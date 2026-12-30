@@ -1,4 +1,4 @@
-import type { RunInput, Runtime } from "#channel/types.js";
+import type { Runtime } from "#channel/types.js";
 import {
   EVE_ROOT_ATTRIBUTE,
   EVE_TYPE_ATTRIBUTE,
@@ -6,49 +6,42 @@ import {
 } from "#execution/eve-workflow-attributes.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
+  readRequestLegacyAgentNames,
   scopeContinuationToken,
   scopeRuntimeContinuations,
 } from "#execution/request-agent.js";
+import { inactiveCommandResult } from "#execution/session-commands.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
-import { workflowRuns } from "#hosts/runtime/workflow-host.js";
+import { workflowRuns, type WorkflowRunRecord } from "#hosts/runtime/workflow-host.js";
+import { readNonEmptyString } from "#shared/guards.js";
+import { isRunExpired, isRunNotFound } from "#shared/run-errors.js";
 
-const FIRST_HOSTED_AGENT_VERSION: readonly [number, number, number] = [1, 28, 0];
 const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 const LEGACY_RUNTIME_CACHE_LIMIT = 10_000;
-const LEGACY_RUNTIME_READ_TIMEOUT_MS = 1_500;
+const LEGACY_RUNTIME_READ_TIMEOUT_MS = 5_000;
 
-export interface PreHostedAgentRunRecord {
-  readonly attributes?: Readonly<Record<string, string | undefined>>;
-  readonly expiredAt?: Date;
-}
+type PreHostedAgentRunRecord = Pick<WorkflowRunRecord, "attributes" | "expiredAt">;
 
 interface LegacySessionRuntime {
-  readonly known: boolean;
   readonly agentId?: string;
   readonly agentName?: string;
 }
 
+type LegacySessionRuntimeRead =
+  | { readonly kind: "runtime"; readonly runtime: LegacySessionRuntime }
+  | { readonly kind: "empty" };
+
 const legacySessionRuntimeCache = new Map<string, LegacySessionRuntime>();
 
-export function isPreHostedAgentVersion(version: string | undefined): boolean {
+function isPreHostedAgentVersion(version: string | undefined): boolean {
   if (version === undefined) return false;
   const match = SEMVER_PREFIX.exec(version.trim());
   if (match === null) return false;
-  const parsed: readonly [number, number, number] = [
-    Number(match[1]),
-    Number(match[2]),
-    Number(match[3]),
-  ];
-  if (parsed[0] !== FIRST_HOSTED_AGENT_VERSION[0]) {
-    return parsed[0] < FIRST_HOSTED_AGENT_VERSION[0];
-  }
-  if (parsed[1] !== FIRST_HOSTED_AGENT_VERSION[1]) {
-    return parsed[1] < FIRST_HOSTED_AGENT_VERSION[1];
-  }
-  return parsed[2] < FIRST_HOSTED_AGENT_VERSION[2];
+  const major = Number(match[1]);
+  return major < 1 || (major === 1 && Number(match[2]) < 28);
 }
 
-export function isPreHostedAgentRun(run: PreHostedAgentRunRecord): boolean {
+function isPreHostedAgentRun(run: PreHostedAgentRunRecord): boolean {
   if (run.attributes?.[SESSION_AGENT_ATTRIBUTE] !== undefined) return false;
   if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) return false;
   const type = run.attributes?.[EVE_TYPE_ATTRIBUTE];
@@ -56,139 +49,136 @@ export function isPreHostedAgentRun(run: PreHostedAgentRunRecord): boolean {
   return isPreHostedAgentVersion(run.attributes?.[EVE_VERSION_ATTRIBUTE]);
 }
 
-function legacySessionOwnerRootId(
-  sessionId: string,
-  attributes: Readonly<Record<string, string | undefined>> | undefined,
-): string | undefined {
-  if (attributes?.[EVE_TYPE_ATTRIBUTE] === "subagent") {
-    const root = attributes[EVE_ROOT_ATTRIBUTE];
-    return typeof root === "string" && root.length > 0 ? root : undefined;
-  }
-  return sessionId;
-}
-
-async function readLegacySessionRuntime(rootSessionId: string): Promise<LegacySessionRuntime> {
+async function readLegacySessionRuntime(rootSessionId: string): Promise<LegacySessionRuntimeRead> {
   const cached = legacySessionRuntimeCache.get(rootSessionId);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined) return { kind: "runtime", runtime: cached };
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), LEGACY_RUNTIME_READ_TIMEOUT_MS);
-  try {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`Timed out reading legacy session "${rootSessionId}" runtime identity.`));
+    }, LEGACY_RUNTIME_READ_TIMEOUT_MS);
+  });
+  const read = (async (): Promise<LegacySessionRuntimeRead> => {
     for await (const event of streamSessionEvents(rootSessionId, {
       follow: false,
       signal: controller.signal,
       startIndex: 0,
     })) {
-      if (event.type !== "session.started") break;
-      const runtime = event.data.runtime;
-      const agentId =
-        typeof runtime?.agentId === "string" && runtime.agentId.length > 0
-          ? runtime.agentId
-          : undefined;
-      const agentName =
-        typeof runtime?.agentName === "string" && runtime.agentName.length > 0
-          ? runtime.agentName
-          : undefined;
-      if (agentId === undefined && agentName === undefined) return { known: false };
-      const result: LegacySessionRuntime = { known: true, agentId, agentName };
-      if (legacySessionRuntimeCache.size >= LEGACY_RUNTIME_CACHE_LIMIT) {
-        legacySessionRuntimeCache.clear();
+      if (event.type !== "session.started") return { kind: "runtime", runtime: {} };
+      const agentId = readNonEmptyString(event.data.runtime?.agentId);
+      const agentName = readNonEmptyString(event.data.runtime?.agentName);
+      const runtime: LegacySessionRuntime = { agentId, agentName };
+      if (agentId !== undefined || agentName !== undefined) {
+        if (legacySessionRuntimeCache.size >= LEGACY_RUNTIME_CACHE_LIMIT) {
+          legacySessionRuntimeCache.clear();
+        }
+        legacySessionRuntimeCache.set(rootSessionId, runtime);
       }
-      legacySessionRuntimeCache.set(rootSessionId, result);
-      return result;
+      return { kind: "runtime", runtime };
     }
-    return { known: false };
-  } catch {
-    return { known: false };
+    return { kind: "empty" };
+  })();
+  read.catch(() => {});
+  try {
+    return await Promise.race([read, timeout]);
   } finally {
     clearTimeout(timer);
     controller.abort();
   }
 }
 
-function matchesLegacyAgentNames(
-  runtime: LegacySessionRuntime,
-  legacyAgentNames: readonly string[] | undefined,
-): boolean {
-  if (legacyAgentNames === undefined || legacyAgentNames.length === 0) return true;
-  if (!runtime.known) return true;
-  return (
-    (runtime.agentId !== undefined && legacyAgentNames.includes(runtime.agentId)) ||
-    (runtime.agentName !== undefined && legacyAgentNames.includes(runtime.agentName))
-  );
-}
-
 export async function canReachLegacyHostedRun(input: {
-  readonly legacyAgentNames?: readonly string[];
+  readonly legacyAgentNames: readonly string[];
   readonly run: PreHostedAgentRunRecord;
   readonly sessionId: string;
 }): Promise<boolean> {
-  if (!isPreHostedAgentRun(input.run)) return false;
-  if (input.legacyAgentNames === undefined || input.legacyAgentNames.length === 0) return true;
-  const rootSessionId = legacySessionOwnerRootId(input.sessionId, input.run.attributes);
-  if (rootSessionId === undefined) return true;
-  const runtime = await readLegacySessionRuntime(rootSessionId);
-  return matchesLegacyAgentNames(runtime, input.legacyAgentNames);
+  if (input.legacyAgentNames.length === 0 || !isPreHostedAgentRun(input.run)) return false;
+  const rootSessionId =
+    input.run.attributes?.[EVE_TYPE_ATTRIBUTE] === "subagent"
+      ? readNonEmptyString(input.run.attributes[EVE_ROOT_ATTRIBUTE])
+      : input.sessionId;
+  if (rootSessionId === undefined) return false;
+  const read = await readLegacySessionRuntime(rootSessionId);
+  if (read.kind === "empty") return true;
+  return (
+    (read.runtime.agentId !== undefined && input.legacyAgentNames.includes(read.runtime.agentId)) ||
+    (read.runtime.agentName !== undefined &&
+      input.legacyAgentNames.includes(read.runtime.agentName))
+  );
+}
+
+export async function requestMayReachLegacyHostedRun(
+  request: Request,
+  sessionId: string,
+  run?: PreHostedAgentRunRecord,
+): Promise<boolean> {
+  const legacyAgentNames = readRequestLegacyAgentNames(request);
+  if (legacyAgentNames === undefined) return false;
+  const target = run ?? (await workflowRuns.readWorldRun(sessionId, { resolveData: "none" }));
+  return (
+    target !== undefined &&
+    (await canReachLegacyHostedRun({ legacyAgentNames, run: target, sessionId }))
+  );
 }
 
 export async function isOwnedLegacyHostedSession(
   sessionId: string,
-  legacyAgentNames?: readonly string[],
+  legacyAgentNames: readonly string[],
 ): Promise<boolean> {
+  if (legacyAgentNames.length === 0) return false;
   const run = await workflowRuns.readWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return false;
-  return await canReachLegacyHostedRun({ legacyAgentNames, run, sessionId });
+  try {
+    return await canReachLegacyHostedRun({ legacyAgentNames, run, sessionId });
+  } catch (error) {
+    if (isRunNotFound(error) || isRunExpired(error)) return false;
+    throw error;
+  }
 }
 
 export function scopeRuntimeContinuationsWithLegacyFallback(
   runtime: Runtime,
-  input: {
-    readonly agentId: string;
-    readonly legacyAgentNames?: readonly string[];
-  },
+  agentId: string,
+  legacyAgentNames: readonly string[],
 ): Runtime {
-  const scopedRuntime = scopeRuntimeContinuations(runtime, input.agentId);
-  const scope = (token: string) => scopeContinuationToken(token, input.agentId);
-  const scopeRun = (runInput: RunInput): RunInput =>
-    runInput.continuationToken === undefined || runInput.continuationToken === ""
-      ? runInput
-      : { ...runInput, continuationToken: scope(runInput.continuationToken) };
+  const scopedRuntime = scopeRuntimeContinuations(runtime, agentId);
+  const resolveOwnedLegacy = async (token: string) => {
+    if (scopeContinuationToken(token, agentId) === token) return undefined;
+    const legacy = await runtime.resolveContinuation(token);
+    if (legacy === undefined) return undefined;
+    return (await isOwnedLegacyHostedSession(legacy.sessionId, legacyAgentNames))
+      ? legacy
+      : undefined;
+  };
 
   return {
     ...scopedRuntime,
     async resolveContinuation(token, options) {
-      const scoped = scope(token);
-      const found = await runtime.resolveContinuation(scoped, options);
-      if (found !== undefined || scoped === token) return found;
-      const legacy = await runtime.resolveContinuation(token);
+      const found = await scopedRuntime.resolveContinuation(token, options);
+      if (found !== undefined) return found;
+      const legacy = await resolveOwnedLegacy(token);
       if (legacy === undefined) return undefined;
-      if (!(await isOwnedLegacyHostedSession(legacy.sessionId, input.legacyAgentNames))) {
-        return undefined;
-      }
       return options?.runnable === true
         ? await runtime.resolveContinuation(token, options)
         : legacy;
     },
     async dispatchContinuation(dispatchInput) {
-      const scoped = scope(dispatchInput.continuationToken);
-      const scopedSuccessor =
-        dispatchInput.successor === undefined ? undefined : scopeRun(dispatchInput.successor);
-      const result = await runtime.dispatchContinuation({
-        ...dispatchInput,
-        continuationToken: scoped,
-        ...(scopedSuccessor !== undefined && { successor: scopedSuccessor }),
-      });
-      if (result.status !== "session_not_active" || scoped === dispatchInput.continuationToken) {
-        return result;
-      }
-      const legacy = await runtime.resolveContinuation(dispatchInput.continuationToken);
-      if (legacy === undefined) return result;
-      if (!(await isOwnedLegacyHostedSession(legacy.sessionId, input.legacyAgentNames))) {
-        return result;
-      }
+      const result = await scopedRuntime.dispatchContinuation(dispatchInput);
+      if (result.status !== inactiveCommandResult(dispatchInput.command).status) return result;
+      if ((await resolveOwnedLegacy(dispatchInput.continuationToken)) === undefined) return result;
+      const successor = dispatchInput.successor;
       return await runtime.dispatchContinuation({
         ...dispatchInput,
-        continuationToken: dispatchInput.continuationToken,
-        ...(scopedSuccessor !== undefined && { successor: scopedSuccessor }),
+        ...(successor !== undefined &&
+          successor.continuationToken !== undefined &&
+          successor.continuationToken !== "" && {
+            successor: {
+              ...successor,
+              continuationToken: scopeContinuationToken(successor.continuationToken, agentId),
+            },
+          }),
       });
     },
   };

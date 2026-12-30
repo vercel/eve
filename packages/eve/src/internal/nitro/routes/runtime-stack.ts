@@ -74,7 +74,6 @@ export async function resolveNitroChannelRuntimeBundle(
           ...overrideSource,
           agentId: servedAgent,
           legacyAgentNames: undefined,
-          legacyUnscoped: undefined,
           ...(overrideSource.kind === "disk" &&
             overrideSource.scheduleCollectionsSource === undefined && {
               scheduleCollectionsSource: resolveNitroCompiledArtifactsSource(config),
@@ -82,20 +81,13 @@ export async function resolveNitroChannelRuntimeBundle(
         };
   const runtime = createWorkflowRuntime({ compiledArtifactsSource });
   const agentScope = servedAgent ?? compiledArtifactsSource.agentId;
-  const bindHostedRequest = (agentName: string) => {
-    if (request === undefined) return;
-    if (overrideSource === undefined && compiledArtifactsSource.legacyUnscoped === true) {
-      const agentNames = compiledArtifactsSource.legacyAgentNames ?? [agentName];
-      bindRequestToAgent(request, agentScope, { legacyHosted: { agentNames } });
-      return;
-    }
-    bindRequestToAgent(request, agentScope);
-  };
+  if (request !== undefined) {
+    bindRequestToAgent(request, agentScope, compiledArtifactsSource.legacyAgentNames);
+  }
   if (overrideSource === undefined && compiledArtifactsSource.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
     if (bundled?.loadRootChannels !== undefined && bundled.hostMetadata !== undefined) {
       const channels = await bundled.loadRootChannels();
-      bindHostedRequest(bundled.hostMetadata.agentName);
       return {
         agentName: bundled.hostMetadata.agentName,
         channels,
@@ -108,10 +100,8 @@ export async function resolveNitroChannelRuntimeBundle(
     }
   }
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-  const resolvedAgentName = agent.name ?? agent.id ?? "eve";
-  bindHostedRequest(resolvedAgentName);
   return {
-    agentName: resolvedAgentName,
+    agentName: agent.name ?? agent.id ?? "eve",
     compiledArtifactsSource: agent.source ?? compiledArtifactsSource,
     channels: agent.channels?.() ?? [],
     resolveRemoteAgentStreamHeaders: lazyRemoteAgentStreamHeaders(() => agent),

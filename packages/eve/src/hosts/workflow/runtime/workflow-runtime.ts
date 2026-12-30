@@ -383,13 +383,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
     resolveContinuation,
   };
   if (servedAgent === undefined) return runtime;
-  if (config?.compiledArtifactsSource?.legacyUnscoped === true) {
-    return scopeRuntimeContinuationsWithLegacyFallback(runtime, {
-      agentId: servedAgent,
-      legacyAgentNames: config.compiledArtifactsSource.legacyAgentNames,
-    });
-  }
-  return scopeRuntimeContinuations(runtime, servedAgent);
+  const legacyAgentNames = config?.compiledArtifactsSource?.legacyAgentNames;
+  return legacyAgentNames === undefined
+    ? scopeRuntimeContinuations(runtime, servedAgent)
+    : scopeRuntimeContinuationsWithLegacyFallback(runtime, servedAgent, legacyAgentNames);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

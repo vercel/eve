@@ -88,7 +88,7 @@ it("throws when the channel declares no events at all", async () => {
   ).rejects.toThrow('Channel "ci" does not declare the event "build.failed"');
 });
 
-it("emits both scoped and legacy unscoped keys for hosted builds with legacyUnscoped, but only scoped keys for strict served agents", async () => {
+it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate scope resolution, and keeps strict served agents scoped-only", async () => {
   const resolvableEvents = [
     {
       name: "build.failed",
@@ -103,50 +103,52 @@ it("emits both scoped and legacy unscoped keys for hosted builds with legacyUnsc
   const hostedSource = {
     agentId: "route:/eve/alpha",
     kind: "bundled" as const,
-    legacyUnscoped: true,
+    legacyAgentNames: ["alpha"],
   };
-  const overrideSource = {
-    agentId: "ref:served",
-    kind: "disk" as const,
-    appRoot: "/virtual",
-  };
+  const overrideSource = { agentId: "ref:served", appRoot: "/virtual", kind: "disk" as const };
+  const scopedKey = channelEventKey("build.failed", { project: "web" }, "route:/eve/alpha");
+  const legacyKey = channelEventKey("build.failed", { project: "web" });
 
   await createEmitChannelEventFn(
     "ci",
     async () => resolvableEvents,
     () => hostedSource,
   )("build.failed", { project: "web" }, occurrence);
-  expect(host.emit).toHaveBeenNthCalledWith(
-    1,
-    "ci",
+  expect(host.emit.mock.calls).toEqual([
+    ["ci", [scopedKey, legacyKey], occurrence, hostedSource],
     [
-      channelEventKey("build.failed", { project: "web" }, "route:/eve/alpha"),
-      channelEventKey("build.failed", { project: "web" }),
+      "ci",
+      [resolutionKey("build.failed", { org: "web" }, "route:/eve/alpha")],
+      { ...occurrence, resolveEvent: "build.failed" },
+      hostedSource,
     ],
-    occurrence,
-    hostedSource,
-  );
+  ]);
+
+  host.emit
+    .mockReset()
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(false)
+    .mockResolvedValueOnce(true);
+  await expect(
+    createEmitChannelEventFn(
+      "ci",
+      async () => resolvableEvents,
+      () => hostedSource,
+    )("build.failed", { project: "web" }, occurrence),
+  ).resolves.toBe(true);
   expect(host.emit).toHaveBeenNthCalledWith(
-    2,
+    3,
     "ci",
-    [
-      resolutionKey("build.failed", { org: "web" }, "route:/eve/alpha"),
-      resolutionKey("build.failed", { org: "web" }),
-    ],
+    [resolutionKey("build.failed", { org: "web" })],
     { ...occurrence, resolveEvent: "build.failed" },
     hostedSource,
   );
 
-  host.emit.mockClear();
+  host.emit.mockReset().mockResolvedValue(true);
   await resolveChannelScopes(
     { emit: host.emit },
     {
-      channels: [
-        {
-          definition: { catalog: async () => resolvableEvents },
-          name: "ci",
-        } as never,
-      ],
+      channels: [{ definition: { catalog: async () => resolvableEvents }, name: "ci" } as never],
       connections: [],
     },
     "ci",
@@ -155,32 +157,29 @@ it("emits both scoped and legacy unscoped keys for hosted builds with legacyUnsc
   );
   expect(host.emit).toHaveBeenCalledExactlyOnceWith(
     "ci",
-    [
-      channelEventKey("build.failed", { project: "web" }, "route:/eve/alpha"),
-      channelEventKey("build.failed", { project: "web" }),
-    ],
+    [scopedKey, legacyKey],
     { data: {}, id: "o1" },
     hostedSource,
   );
 
-  host.emit.mockClear();
+  host.emit.mockReset().mockResolvedValue(false);
   await createEmitChannelEventFn(
     "ci",
     async () => resolvableEvents,
     () => overrideSource,
   )("build.failed", { project: "web" }, occurrence);
-  expect(host.emit).toHaveBeenNthCalledWith(
-    1,
-    "ci",
-    [channelEventKey("build.failed", { project: "web" }, "ref:served")],
-    occurrence,
-    overrideSource,
-  );
-  expect(host.emit).toHaveBeenNthCalledWith(
-    2,
-    "ci",
-    [resolutionKey("build.failed", { org: "web" }, "ref:served")],
-    { ...occurrence, resolveEvent: "build.failed" },
-    overrideSource,
-  );
+  expect(host.emit.mock.calls).toEqual([
+    [
+      "ci",
+      [channelEventKey("build.failed", { project: "web" }, "ref:served")],
+      occurrence,
+      overrideSource,
+    ],
+    [
+      "ci",
+      [resolutionKey("build.failed", { org: "web" }, "ref:served")],
+      { ...occurrence, resolveEvent: "build.failed" },
+      overrideSource,
+    ],
+  ]);
 });

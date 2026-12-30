@@ -7,12 +7,8 @@ import {
   INVOCATION_TOKEN_ATTRIBUTE,
   invocationOwnerKey,
 } from "#execution/invocation/metadata.js";
-import { canReachLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/index.js";
-import {
-  SESSION_AGENT_ATTRIBUTE,
-  readRequestLegacyHostedFallback,
-  requestMayReachSessionAgent,
-} from "#execution/request-agent.js";
+import { requestMayReachLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/index.js";
+import { SESSION_AGENT_ATTRIBUTE, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
 export async function readOwnedInvocationRun(
@@ -25,21 +21,15 @@ export async function readOwnedInvocationRun(
   const run = inProcess ?? worldRun;
   if (run === undefined || run.attributes[INVOCATION_TOKEN_ATTRIBUTE] === undefined)
     return undefined;
-  if (!requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE])) {
-    const legacyHosted = readRequestLegacyHostedFallback(request);
-    if (
-      legacyHosted === undefined ||
-      worldRun === undefined ||
-      !(await canReachLegacyHostedRun({
-        legacyAgentNames: legacyHosted.agentNames,
-        run: worldRun,
-        sessionId,
-      }))
-    ) {
-      return undefined;
-    }
+  if (run.attributes[INVOCATION_OWNER_ATTRIBUTE] !== invocationOwnerKey(auth)) return undefined;
+  if (
+    !requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE]) &&
+    (worldRun === undefined ||
+      !(await requestMayReachLegacyHostedRun(request, sessionId, worldRun)))
+  ) {
+    return undefined;
   }
-  return run.attributes[INVOCATION_OWNER_ATTRIBUTE] === invocationOwnerKey(auth) ? run : undefined;
+  return run;
 }
 
 export async function readWorldRun(sessionId: string, params?: { readonly resolveData: "none" }) {

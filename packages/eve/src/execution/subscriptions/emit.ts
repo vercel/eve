@@ -15,7 +15,7 @@ export function createEmitChannelEventFn(
   return async (event, input, occurrence) => {
     const [
       { checkEventInput, closestEventsHint, readEventCatalog },
-      { channelEventKey, resolutionKey },
+      { channelEventKeys, resolutionKey },
     ] = await Promise.all([
       import("#execution/subscriptions/event-definitions.js"),
       import("#execution/subscriptions/keys.js"),
@@ -37,14 +37,9 @@ export function createEmitChannelEventFn(
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     const source = compiledArtifactsSource?.();
     const { id, data } = occurrence;
-    const includeLegacyUnscoped = source?.legacyUnscoped === true && source.agentId !== undefined;
     const delivered = await owners.emit(
       channelName,
-      scopes.flatMap((scope) =>
-        includeLegacyUnscoped
-          ? [channelEventKey(event, scope, source.agentId), channelEventKey(event, scope)]
-          : [channelEventKey(event, scope, source?.agentId)],
-      ),
+      scopes.flatMap((scope) => channelEventKeys(event, scope, source)),
       { id, data },
       source,
     );
@@ -55,13 +50,21 @@ export function createEmitChannelEventFn(
       if (group) {
         const queued = await owners.emit(
           channelName,
-          includeLegacyUnscoped
-            ? [resolutionKey(event, group, source.agentId), resolutionKey(event, group)]
-            : [resolutionKey(event, group, source?.agentId)],
+          [resolutionKey(event, group, source?.agentId)],
           { id, data, resolveEvent: event },
           source,
         );
-        return delivered || queued;
+        if (queued) return true;
+        if (source?.agentId !== undefined && source.legacyAgentNames !== undefined) {
+          const legacyQueued = await owners.emit(
+            channelName,
+            [resolutionKey(event, group)],
+            { id, data, resolveEvent: event },
+            source,
+          );
+          return delivered || legacyQueued;
+        }
+        return delivered;
       }
     }
     return delivered;

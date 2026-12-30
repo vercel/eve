@@ -1,6 +1,6 @@
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { checkEventInput, readEventCatalog } from "#execution/subscriptions/event-definitions.js";
-import { channelEventKey } from "#execution/subscriptions/keys.js";
+import { channelEventKeys } from "#execution/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import type { SubscriptionOccurrence } from "#execution/subscriptions/state.js";
@@ -23,14 +23,12 @@ export async function resolveChannelScopes(
   if (!definition || !resolver) return false;
   const { scopes, data } = await resolver.resolve(parseJsonObject(occurrence.data));
   if (!scopes.length) return false;
-  const includeLegacyUnscoped = source?.legacyUnscoped === true && source.agentId !== undefined;
-  const validated = await Promise.all(
-    scopes.map(async (scope) => await checkEventInput(definition, scope)),
-  );
-  const keys = validated.flatMap((scope) =>
-    includeLegacyUnscoped
-      ? [channelEventKey(resolveEvent, scope, source.agentId), channelEventKey(resolveEvent, scope)]
-      : [channelEventKey(resolveEvent, scope, source?.agentId)],
-  );
+  const keys = (
+    await Promise.all(
+      scopes.map(async (scope) =>
+        channelEventKeys(resolveEvent, await checkEventInput(definition, scope), source),
+      ),
+    )
+  ).flat();
   return owners.emit(channelName, keys, { id, data }, source);
 }

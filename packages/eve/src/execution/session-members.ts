@@ -16,20 +16,14 @@ const NO_MEMBERS = "-";
 const FIRST_SESSION_MEMBERS_VERSION: readonly [number, number, number] = [1, 10, 0];
 const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 
-export interface SessionMembersRunRecord {
-  readonly attributes?: Readonly<Record<string, string | undefined>>;
-  readonly expiredAt?: Date;
-}
-
 export type SessionMembers =
   | {
       readonly kind: "members";
       readonly agent: string | undefined;
       readonly address: string | undefined;
-      readonly run?: SessionMembersRunRecord;
       includes(auth: SessionAuthContext): boolean;
     }
-  | { readonly kind: "legacy"; readonly run?: SessionMembersRunRecord }
+  | { readonly kind: "legacy" }
   | { readonly kind: "denied" };
 
 export function isSessionOperator(auth: SessionAuthContext): boolean {
@@ -73,15 +67,14 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
   if (attribute !== undefined) {
-    return sessionMembers(attribute, run.attributes ?? {}, run);
+    return sessionMembers(attribute, run.attributes ?? {});
   }
-  return isLegacySessionRun(run) ? { kind: "legacy", run } : { kind: "denied" };
+  return isLegacySessionRun(run) ? { kind: "legacy" } : { kind: "denied" };
 }
 
 function sessionMembers(
   attribute: string,
   attributes: Readonly<Record<string, string | undefined>>,
-  run?: SessionMembersRunRecord,
 ): SessionMembers {
   const creators =
     attribute === NO_MEMBERS || attribute.length === 0
@@ -91,7 +84,6 @@ function sessionMembers(
     kind: "members",
     agent: attributes[SESSION_AGENT_ATTRIBUTE],
     address: attributes[SESSION_ADDRESS_ATTRIBUTE],
-    ...(run !== undefined && { run }),
     includes: (auth) => creators.has(invocationOwnerKey(auth)),
   };
 }

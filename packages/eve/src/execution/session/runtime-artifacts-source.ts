@@ -33,7 +33,6 @@ export type RuntimeCompiledArtifactsSource =
 interface SourceIdentity {
   readonly agentId?: string;
   readonly legacyAgentNames?: readonly string[];
-  readonly legacyUnscoped?: boolean;
 }
 
 export interface RuntimeMemoryCompiledArtifactsSource extends SourceIdentity {
@@ -125,13 +124,11 @@ export const createBundledRuntimeCompiledArtifactsSource = (
   options: {
     readonly agentId?: string;
     readonly legacyAgentNames?: readonly string[];
-    readonly legacyUnscoped?: boolean;
   } = {},
 ): RuntimeBundledCompiledArtifactsSource => ({
   kind: "bundled",
   ...(options.agentId !== undefined && { agentId: options.agentId }),
   ...(options.legacyAgentNames !== undefined && { legacyAgentNames: options.legacyAgentNames }),
-  ...(options.legacyUnscoped === true && { legacyUnscoped: true }),
   ...(sandboxScope !== undefined && { sandboxScope }),
 });
 
@@ -139,8 +136,6 @@ export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot: string,
   options: {
     readonly agentId?: string;
-    readonly legacyAgentNames?: readonly string[];
-    readonly legacyUnscoped?: boolean;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
   } = {},
@@ -148,8 +143,6 @@ export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot,
   kind: "disk",
   ...(options.agentId !== undefined && { agentId: options.agentId }),
-  ...(options.legacyAgentNames !== undefined && { legacyAgentNames: options.legacyAgentNames }),
-  ...(options.legacyUnscoped === true && { legacyUnscoped: true }),
   ...(options.sandboxAppRoot !== undefined && { sandboxAppRoot: options.sandboxAppRoot }),
   ...(options.sandboxScope !== undefined && { sandboxScope: options.sandboxScope }),
 });
@@ -169,9 +162,13 @@ export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
   const agent = source.agentId === undefined ? "" : `:agent=${encodeURIComponent(source.agentId)}`;
-  if (source.kind === "memory") return `memory:${source.id}${agent}`;
-  if (source.kind !== "disk") return `bundled${agent}`;
-  const base = `disk:${source.appRoot}${agent}`;
+  const legacy =
+    source.legacyAgentNames === undefined
+      ? ""
+      : `:legacy=${source.legacyAgentNames.map(encodeURIComponent).join(",")}`;
+  if (source.kind === "memory") return `memory:${source.id}${agent}${legacy}`;
+  if (source.kind !== "disk") return `bundled${agent}${legacy}`;
+  const base = `disk:${source.appRoot}${agent}${legacy}`;
   return source.scheduleCollectionsSource === undefined
     ? base
     : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
@@ -261,8 +258,9 @@ export async function materializeCompiledArtifactsSource(
     const sandboxScope = returned.sandboxScope ?? source.sandboxScope;
     const scheduleCollectionsSource =
       returned.scheduleCollectionsSource ?? source.scheduleCollectionsSource;
+    const { legacyAgentNames: _legacyAgentNames, ...returnedWithoutLegacy } = returned;
     const materialized: RuntimeDiskCompiledArtifactsSource = {
-      ...returned,
+      ...returnedWithoutLegacy,
       ...(sandboxScope !== undefined && { sandboxScope }),
       ...(scheduleCollectionsSource !== undefined && { scheduleCollectionsSource }),
       ...(source.agentId !== undefined && { agentId: source.agentId }),

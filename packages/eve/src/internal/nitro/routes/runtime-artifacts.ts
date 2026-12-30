@@ -1,4 +1,5 @@
 import type { Runtime } from "#channel/types.js";
+import { collectLegacyAgentNames } from "#execution/request-agent.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
@@ -15,7 +16,6 @@ export interface DevelopmentNitroArtifactsConfig {
     readonly runtime: Runtime;
   };
   readonly kind: "development";
-  readonly legacyAgentNames?: readonly string[];
 }
 
 export interface ProductionNitroArtifactsConfig {
@@ -36,13 +36,7 @@ export function resolveNitroCompiledArtifactsSource(
       if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
-      ...(config.agentId !== undefined && {
-        agentId: config.agentId,
-        legacyUnscoped: true,
-        ...(config.legacyAgentNames !== undefined && {
-          legacyAgentNames: config.legacyAgentNames,
-        }),
-      }),
+      ...(config.agentId !== undefined && { agentId: config.agentId }),
       sandboxAppRoot: config.appRoot,
     });
   }
@@ -53,14 +47,15 @@ export function resolveNitroCompiledArtifactsSource(
       config.agentId === undefined
         ? undefined
         : (config.legacyAgentNames ??
-          (bundled.hostMetadata?.agentName !== undefined
-            ? [bundled.hostMetadata.agentName]
-            : undefined));
+          collectLegacyAgentNames(
+            bundled.agentConfig?.id,
+            bundled.agentConfig?.name,
+            bundled.hostMetadata?.agentName,
+          ));
     return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
       ...(config.agentId !== undefined && {
         agentId: config.agentId,
-        legacyUnscoped: true,
-        ...(legacyAgentNames !== undefined && { legacyAgentNames }),
+        ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
       }),
     });
   }

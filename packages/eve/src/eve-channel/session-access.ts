@@ -1,10 +1,7 @@
 import type { SessionAuthContext } from "#channel/types.js";
-import { canReachLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/index.js";
-import {
-  isRequestBoundToAgent,
-  readRequestLegacyHostedFallback,
-  requestMayReachSessionAgent,
-} from "#execution/request-agent.js";
+import { requestMayReachLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/index.js";
+import { readInProcessRun } from "#execution/hosts.js";
+import { isRequestBoundToAgent, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import {
   isSessionOperator,
   readSessionMembers,
@@ -45,18 +42,20 @@ export async function admitToSession(input: {
   if (members.kind === "denied") return input.unavailable();
   const sessionAgent = members.kind === "members" ? members.agent : undefined;
   if (!requestMayReachSessionAgent(input.request, sessionAgent)) {
-    const legacyHosted = readRequestLegacyHostedFallback(input.request);
-    if (
-      legacyHosted === undefined ||
-      members.run === undefined ||
-      !(await canReachLegacyHostedRun({
-        legacyAgentNames: legacyHosted.agentNames,
-        run: members.run,
-        sessionId,
-      }))
-    ) {
+    if (sessionAgent !== undefined || readInProcessRun(sessionId) !== undefined) {
       return input.unavailable();
     }
+    let allowed: boolean;
+    try {
+      allowed = await requestMayReachLegacyHostedRun(input.request, sessionId);
+    } catch (error) {
+      const errorId = logError(log, "session access check failed", error, { sessionId });
+      return Response.json(
+        { error: "Session access could not be checked.", errorId, ok: false },
+        { status: 503 },
+      );
+    }
+    if (!allowed) return input.unavailable();
   }
   if (operator) return undefined;
   if (members.kind === "legacy") return undefined;

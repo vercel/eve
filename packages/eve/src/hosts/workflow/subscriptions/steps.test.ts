@@ -1,3 +1,6 @@
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { channelEventKey } from "#execution/subscriptions/keys.js";
+import { withSessionLineStream } from "#testing/session-line-stream.js";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SCOPE_RESOLUTION, SubscriptionRetryError } from "#shared/channel-subscriptions.js";
 import { RetryableError } from "#hosts/workflow/retryable-error.js";
@@ -20,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   attachFactory: vi.fn((_runtime: unknown, _defaults: unknown) => mocks.attach),
   hooks: new Set<string>(),
   getHookByToken: vi.fn(),
+  getWorldRun: vi.fn(),
   resumeHook: vi.fn(async (_token: string, _message: unknown) => {}),
   startWorkflow: vi.fn(async (_reference: unknown, _args: unknown) => ({ runId: "run-new" })),
   startWorkflowOnDeployment: vi.fn(),
@@ -93,6 +97,7 @@ vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
   getHookByToken: mocks.getHookByToken,
+  getWorld: async () => ({ runs: { get: mocks.getWorldRun } }),
   resumeHook: (target: string | { token: string }, message: unknown) =>
     mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
@@ -634,4 +639,72 @@ it("removes a key from the subscription key index without failing when the index
 it("does nothing for the key index steps when no index is installed", async () => {
   await expect(indexKeyStep("token-1")).resolves.toBeUndefined();
   await expect(unindexKeyStep("token-1")).resolves.toBeUndefined();
+});
+
+it("filters pre-1.28 unscoped channel subscription deliveries to the owning hosted agent", async () => {
+  const onEvent = vi.fn(async () => "delivered");
+  useSubscriptions(onEvent);
+  const legacyBinding: SubscriptionBinding = {
+    ...binding,
+    sessionId: "wrun_pre128_sub_alpha",
+    source: {
+      event: "checks_finished",
+      input: { pull: 7 },
+      key: channelEventKey("checks_finished", { pull: 7 }),
+      kind: "channel",
+      name: "github",
+      ttlMs: null,
+    },
+  };
+  mocks.getWorldRun.mockResolvedValue({
+    attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.27.0" },
+    runId: "wrun_pre128_sub_alpha",
+  });
+
+  await withSessionLineStream(
+    "wrun_pre128_sub_alpha",
+    [
+      {
+        data: { runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" } },
+        type: "session.started",
+      },
+    ],
+    async () => {
+      await dispatchSubscriptionStep({
+        binding: legacyBinding,
+        event: {
+          data: {},
+          id: "evt_beta",
+          origin: {
+            compiledArtifactsSource: {
+              agentId: "route:/eve/beta",
+              appRoot: "/virtual",
+              kind: "disk",
+              legacyAgentNames: ["beta"],
+            },
+            deploymentId: "dpl_beta",
+          },
+        },
+      });
+      expect(onEvent).not.toHaveBeenCalled();
+
+      await dispatchSubscriptionStep({
+        binding: legacyBinding,
+        event: {
+          data: {},
+          id: "evt_alpha",
+          origin: {
+            compiledArtifactsSource: {
+              agentId: "route:/eve/alpha",
+              appRoot: "/virtual",
+              kind: "disk",
+              legacyAgentNames: ["alpha"],
+            },
+            deploymentId: "dpl_alpha",
+          },
+        },
+      });
+      expect(onEvent).toHaveBeenCalledOnce();
+    },
+  );
 });

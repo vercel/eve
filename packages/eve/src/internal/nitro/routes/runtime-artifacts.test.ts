@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import {
+  EMPTY_MODEL_METADATA,
+  getRuntimeCompiledArtifactsCacheKey,
   installBundledCompiledArtifacts,
   installCompiledArtifactsOverride,
   resolveSessionAgentFromSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import {
-  readRequestLegacyHostedFallback,
+  readRequestLegacyAgentNames,
   requestMayReachSessionAgent,
 } from "#execution/request-agent.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
@@ -64,7 +66,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
     });
   });
 
-  it("preserves agentId and hosted legacy fallback metadata on bundled and disk artifact sources", async () => {
+  it("preserves agentId and hosted legacyAgentNames on bundled sources and agentId on disk sources", async () => {
     await withScopedRuntimeSession(async () => {
       await installEmptyBundledArtifacts();
 
@@ -78,7 +80,6 @@ describe("resolveNitroCompiledArtifactsSource", () => {
         agentId: "alpha",
         kind: "bundled",
         legacyAgentNames: ["test-agent"],
-        legacyUnscoped: true,
         sandboxScope: "test-sandbox-scope",
       });
 
@@ -87,14 +88,11 @@ describe("resolveNitroCompiledArtifactsSource", () => {
           agentId: "beta",
           appRoot: "/tmp/dev-app",
           kind: "development",
-          legacyAgentNames: ["beta-id", "beta"],
         }),
       ).toMatchObject({
         agentId: "beta",
         appRoot: "/tmp/dev-app",
         kind: "disk",
-        legacyAgentNames: ["beta-id", "beta"],
-        legacyUnscoped: true,
         sandboxAppRoot: "/tmp/dev-app",
       });
     });
@@ -155,11 +153,9 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       };
 
       const hostedReq = new Request("https://eve.test/eve/sales/v1/sessions/s1");
-      await resolveNitroChannelRuntimeBundle(config, hostedReq);
+      const hostedBundle = await resolveNitroChannelRuntimeBundle(config, hostedReq);
       expect(requestMayReachSessionAgent(hostedReq, "route:/eve/sales")).toBe(true);
-      expect(readRequestLegacyHostedFallback(hostedReq)).toEqual({
-        agentNames: ["sales-agent"],
-      });
+      expect(readRequestLegacyAgentNames(hostedReq)).toEqual(["sales-agent"]);
 
       installCompiledArtifactsOverride({
         materialize: async () => undefined,
@@ -170,21 +166,21 @@ describe("resolveNitroCompiledArtifactsSource", () => {
           id: "override-1",
           kind: "memory",
           metadata: null,
-          modelMetadata: {
-            fetchedAt: null,
-            kind: "eve-model-metadata",
-            models: [],
-            providerAliases: {},
-            version: 1,
-          },
+          modelMetadata: EMPTY_MODEL_METADATA,
         }),
       });
       try {
         const overrideReq = new Request("https://eve.test/eve/sales/v1/sessions/s1");
         const bundle = await resolveNitroChannelRuntimeBundle(config, overrideReq);
         expect(requestMayReachSessionAgent(overrideReq, "memory:override-1")).toBe(true);
-        expect(readRequestLegacyHostedFallback(overrideReq)).toBeUndefined();
-        expect(bundle.compiledArtifactsSource.legacyUnscoped).toBeUndefined();
+        expect(readRequestLegacyAgentNames(overrideReq)).toBeUndefined();
+        expect(bundle.compiledArtifactsSource.legacyAgentNames).toBeUndefined();
+        expect(getRuntimeCompiledArtifactsCacheKey(hostedBundle.compiledArtifactsSource)).not.toBe(
+          getRuntimeCompiledArtifactsCacheKey({
+            ...hostedBundle.compiledArtifactsSource,
+            legacyAgentNames: undefined,
+          }),
+        );
       } finally {
         delete (globalThis as Record<PropertyKey, unknown>)[
           Symbol.for("eve.compiledArtifactsOverride")

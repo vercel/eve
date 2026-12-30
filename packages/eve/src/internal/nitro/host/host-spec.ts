@@ -18,7 +18,7 @@ import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
-import { deriveHostedAgentId } from "#execution/request-agent.js";
+import { collectLegacyAgentNames, deriveHostedAgentId } from "#execution/request-agent.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
@@ -161,15 +161,6 @@ export function createHostSpec(
     websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
     ...(hostMetadata.workflowVm !== undefined && { workflowVm: hostMetadata.workflowVm }),
   };
-}
-
-function collectLegacyAgentNames(...candidates: readonly (string | undefined)[]): string[] {
-  const names = new Set<string>();
-  for (const candidate of candidates) {
-    const trimmed = candidate?.trim();
-    if (trimmed !== undefined && trimmed.length > 0) names.add(trimmed);
-  }
-  return [...names];
 }
 
 function hasWorkflowProgram(config: RuntimeAgentDefinition): boolean {
