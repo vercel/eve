@@ -1,28 +1,16 @@
 import assert from "node:assert/strict";
-import { defineEval, type EveEvalTurn } from "eve/evals";
+import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
+import { modelInputTokens, type CalibrationSessionTelemetry } from "@eve-e2e/config";
 import { expectHealthyTurn } from "@eve-e2e/config/cache-checks";
 
 import { CALIBRATION_CASE, PACKET_ALPHA_CODE, PACKET_BETA_CODE } from "../agent/lib/packets";
-import type { SessionTelemetry } from "../agent/lib/telemetry";
 
 const MIN_HYDRATED_CONTEXT_WINDOW = 128_000;
 const MIN_HYDRATED_MAX_OUTPUT = 4_096;
 const MIN_ACTUAL_INPUT_TOKENS = 15_000;
 const MIN_ESTIMATE_RATIO = 0.5;
 const MAX_ESTIMATE_RATIO = 1.6;
-
-function modelInputTokens(turn: EveEvalTurn): number[] {
-  return turn.events.flatMap((event) =>
-    event.type === "usage.recorded" &&
-    event.data.kind === "model" &&
-    event.data.owner !== undefined &&
-    "runId" in event.data.owner &&
-    typeof event.data.usage.inputTokens === "number"
-      ? [event.data.usage.inputTokens]
-      : [],
-  );
-}
 
 /**
  * Verifies two live-model invariants on a static string model with high reasoning:
@@ -56,7 +44,7 @@ export default defineEval({
       `/fixture-telemetry?sessionId=${encodeURIComponent(turn.session.id)}`,
     );
     assert.equal(response.ok, true, `telemetry route failed (${response.status})`);
-    const telemetry = (await response.json()) as SessionTelemetry;
+    const telemetry = (await response.json()) as CalibrationSessionTelemetry;
 
     const turnCalls = telemetry.calls.filter((entry) => entry.purpose === "turn");
     const actualInputs = modelInputTokens(turn);

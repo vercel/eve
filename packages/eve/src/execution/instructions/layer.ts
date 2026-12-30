@@ -104,19 +104,23 @@ export function createWorkspaceHarness(options?: WorkspaceHarnessOptions): Harne
       ? undefined
       : createWorkspacePromptSection(options.workspaceSpec);
   const provider = options?.sandboxProvider;
+  const needsCwd =
+    provider !== undefined &&
+    (STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider) ||
+      (provider === "host" && options?.resolveHostCwd !== undefined));
   return defineHarness({
     async instructions(ctx, below) {
-      const blocks = await below();
-      const hasSandboxTool = Object.keys(ctx.tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
-      const cwd = hasSandboxTool
-        ? provider === undefined
-          ? undefined
-          : STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
-            ? WORKSPACE_ROOT
-            : provider === "host"
-              ? await options?.resolveHostCwd?.()
-              : undefined
-        : undefined;
+      const cwdPromise = needsCwd
+        ? ctx.getTools().then((tools) => {
+            const hasSandboxTool = Object.keys(tools).some((name) => SANDBOX_TOOL_NAMES.has(name));
+            return hasSandboxTool
+              ? STATIC_WORKSPACE_ROOT_PROVIDERS.has(provider)
+                ? WORKSPACE_ROOT
+                : options?.resolveHostCwd?.()
+              : undefined;
+          })
+        : Promise.resolve(undefined);
+      const [blocks, cwd] = await Promise.all([below(), cwdPromise]);
       const parts = [
         ...(cwd === undefined ? [] : [`Current working directory: ${cwd}`]),
         ...(workspaceText === undefined ? [] : [workspaceText]),
@@ -146,7 +150,7 @@ export function dynamicInstructionsLayer(
         return mergeAnnouncements(lower, {
           [id]: userInstruction(
             instruction?.role === "user" ? instruction.content : undefined,
-            digestOf(value),
+            instruction?.role === "user" ? (kept?.digest ?? digestOf(value)) : "",
           ),
         });
       },

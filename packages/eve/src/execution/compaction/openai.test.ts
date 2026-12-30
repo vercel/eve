@@ -230,7 +230,7 @@ function compact(history: readonly EveModelMessage[]) {
         text: "",
       } as HarnessCompactionCallResult;
     },
-    history,
+    getHistory: async () => history,
     model: { contextWindowTokens: 1_000, id: "gpt-5", provider: "openai.responses" },
     overflow: false,
     requested: true,
@@ -306,7 +306,7 @@ describe("openaiNativeCompaction.keepRecord", () => {
       seen.push(ctx);
       return [
         { content: "SUMMARY", kind: "context.compaction", role: "user" },
-        ...ctx.history.slice(-1),
+        ...(await ctx.getHistory()).slice(-1),
       ];
     };
     return { seen, summarize };
@@ -316,7 +316,7 @@ describe("openaiNativeCompaction.keepRecord", () => {
     ({
       estimate: (messages: readonly EveModelMessage[]) => estimateTokens(toAiSdkMessages(messages)),
       fixedTokens: 100,
-      history,
+      getHistory: async () => history,
       model: { contextWindowTokens: 100_000, id: "gpt-5", provider: "openai.responses" },
       overflow: false,
       requested: true,
@@ -337,7 +337,7 @@ describe("openaiNativeCompaction.keepRecord", () => {
     const kept = await openaiNativeCompaction.keepRecord(summarize)(context(history));
 
     expect(kept![0]).toEqual(eveRecord);
-    expect(seen[0]!.history).toEqual(history.slice(1));
+    expect(await seen[0]!.getHistory()).toEqual(history.slice(1));
     expect(() =>
       checkHistory(toAiSdkMessages(history) as never, toAiSdkMessages(kept!) as never, {
         limit: 100_000,
@@ -370,7 +370,7 @@ describe("openaiNativeCompaction.keepRecord", () => {
     const history = [eveAsk, answer];
 
     await openaiNativeCompaction.keepRecord(summarize)(context(history));
-    expect(seen[0]!.history).toEqual(history);
+    expect(await seen[0]!.getHistory()).toEqual(history);
     expect(
       await openaiNativeCompaction.keepRecord(summarize)(context([eveRecord])),
     ).toBeUndefined();

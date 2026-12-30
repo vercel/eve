@@ -23,11 +23,7 @@ import {
   type ToolWait,
 } from "#execution/core/tool-registration.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import {
-  endContinuation,
-  saveContinuations,
-  settle as settleBatchCalls,
-} from "#harness/session-machine/transitions.js";
+import { detachContinuation, endContinuation } from "#harness/session-machine/transitions.js";
 import { detachedOwnerOfCall } from "#harness/session-machine/view.js";
 import {
   asksAbout,
@@ -317,7 +313,8 @@ export async function detachResumableContinuation(
     return;
   }
   await checkpointStart(rt, store, callId, def, rec.input, rt.config.abortSignal);
-  await withdrawAsks(store, asksAbout(store, callId), "asker-ended");
+  const openAsks = asksAbout(store, callId);
+  if (openAsks.length > 0) await withdrawAsks(store, openAsks, "asker-ended");
   const tCtx = helper.ctxOf(callId, rt.ctx, rt.config.abortSignal, catalog?.directory, undefined, {
     runtime: rt,
     store,
@@ -353,31 +350,29 @@ export async function detachResumableContinuation(
     store,
     callId,
     rec.toolName,
-    def,
+    def === undefined ? undefined : { ...def, toModelOutput: undefined },
     detached.receipt,
     false,
   );
-  await store.apply(saveContinuations(store.view(), [packed]));
   await store.apply(
-    settleBatchCalls(
+    detachContinuation(
       store.view(),
       {
-        results: [
-          {
-            part: {
-              output: projectedReceipt,
-              toolCallId: callId,
-              toolName: rec.toolName,
-              type: "tool-result",
-            },
-            result: {
-              callId,
-              kind: "tool-result",
-              output: detached.receipt,
-              toolName: rec.toolName,
-            },
+        continuation: packed,
+        receipt: {
+          part: {
+            output: projectedReceipt,
+            toolCallId: callId,
+            toolName: rec.toolName,
+            type: "tool-result",
           },
-        ],
+          result: {
+            callId,
+            kind: "tool-result",
+            output: detached.receipt,
+            toolName: rec.toolName,
+          },
+        },
       },
       rt.config.continuations,
     ),
@@ -416,6 +411,7 @@ export function startResumableContinuation(
     ...(event && { event }),
     ...(excludedTools?.length && { excludedTools }),
     input: (rawInput ?? null) as JsonValue,
+    ...(input.programCall === true && { programCall: true }),
     state: null,
     toolName,
     ...(event?.turnId && { turnId: event.turnId }),
@@ -462,7 +458,14 @@ export async function startInlineResumableContinuation(
     opts.ctx,
     opts.abortSignal,
     opts.toolDirectory,
-    canBackground && opts.yieldSignal !== undefined ? { yieldSignal: opts.yieldSignal } : undefined,
+    canBackground && opts.yieldSignal !== undefined
+      ? {
+          ...(base.programCall === true && { programCall: true }),
+          yieldSignal: opts.yieldSignal,
+        }
+      : base.programCall === true
+        ? { programCall: true }
+        : undefined,
     undefined,
     {
       ...(opts.messages !== undefined && { messages: opts.messages }),

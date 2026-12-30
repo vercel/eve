@@ -104,3 +104,94 @@ test("back-to-back executions can recover, but equal completion timestamps canno
     );
   }
 });
+
+test("separates adjusted-input self-healing and later-turn human recovery from same-input retries", () => {
+  const sameInput = attempt(10, { outcome: "failed", fingerprint: "a" });
+  const adjusted = attempt(30, { outcome: "failed", fingerprint: "bad-flag" });
+  const humanLater = attempt(50, {
+    turn: "turn-1",
+    outcome: "failed",
+    fingerprint: "stuck",
+  });
+  const delegatedUnrecovered = attempt(60, {
+    turn: "child-1",
+    outcome: "failed",
+    fingerprint: "child",
+    delegated: { parent: "session", root: "session" },
+  });
+  const overlappingFail = attempt(70, {
+    session: "session-overlap",
+    turn: "turn-overlap",
+    outcome: "failed",
+    fingerprint: "ov-1",
+  });
+  const calls = [
+    sameInput,
+    attempt(20, { fingerprint: "a" }),
+    adjusted,
+    attempt(40, { fingerprint: "good-flag" }),
+    humanLater,
+    attempt(90, { turn: "turn-2", fingerprint: "fixed-after-human" }),
+    delegatedUnrecovered,
+    attempt(100, {
+      turn: "child-2",
+      fingerprint: "child-ok",
+      delegated: { parent: "session", root: "session" },
+    }),
+    overlappingFail,
+    attempt(75, {
+      session: "session-overlap",
+      turn: "turn-overlap",
+      durationMs: 10,
+      fingerprint: "ov-2",
+    }),
+  ];
+  const result = retryOutcomes(calls);
+  assert.deepEqual([...result.recovered], [sameInput]);
+  assert.deepEqual([...result.selfHealedAdjusted], [adjusted]);
+  assert.deepEqual([...result.recoveredAfterHuman], [humanLater]);
+  assert.equal(result.selfHealedAdjusted.has(sameInput), false);
+  assert.equal(result.selfHealedAdjusted.has(overlappingFail), false);
+  assert.equal(result.recoveredAfterHuman.has(delegatedUnrecovered), false);
+});
+
+test("recovery sweep scales linearly-logarithmically on 50,000 calls and preserves zero-duration tie exclusions", () => {
+  const zeroDurationTie = attempt(100, {
+    session: "tie-session",
+    turn: "t1",
+    outcome: "failed",
+    fingerprint: "f1",
+  });
+  const tieResult = retryOutcomes([
+    zeroDurationTie,
+    attempt(100, {
+      session: "tie-session",
+      turn: "t1",
+      durationMs: 0,
+      fingerprint: "f2",
+    }),
+    attempt(100, {
+      session: "tie-session",
+      turn: "t2",
+      durationMs: 0,
+      fingerprint: "f3",
+    }),
+  ]);
+  assert.equal(tieResult.selfHealedAdjusted.size, 0);
+  assert.equal(tieResult.recoveredAfterHuman.size, 0);
+
+  const calls: Observation[] = [];
+  for (let i = 0; i < 25_000; i++)
+    calls.push(attempt(10 + i * 2, { turn: `ok-${i}`, fingerprint: `ok-${i}` }));
+  for (let i = 0; i < 25_000; i++)
+    calls.push(
+      attempt(100_000 + i * 2, {
+        turn: `fail-${i}`,
+        fingerprint: `fail-${i}`,
+        outcome: "failed",
+      }),
+    );
+  const large = retryOutcomes(calls);
+  assert.equal(large.selfHealedAdjusted.size, 0);
+  assert.equal(large.recoveredAfterHuman.size, 0);
+});

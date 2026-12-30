@@ -8,7 +8,7 @@ import type {
 } from "#context/core-host.js";
 import type { ContextAccessor } from "#context/key.js";
 import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
-import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   mergeProviderOptionsShallow,
@@ -19,6 +19,7 @@ import {
   type CallAttemptMeta,
   type CallAttemptRequest,
   type HarnessStack,
+  type HydrateModelReference,
 } from "#definitions/harness/stack.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
@@ -196,8 +197,6 @@ export async function runShapedRequest(
   attempt: number,
   model: HarnessModelSnapshot,
   history: readonly ModelMessage[],
-  instructions: readonly InstructionBlock[],
-  tools: Readonly<Record<string, HarnessTool>>,
   toolDirectory: ToolDirectory,
   baseRequest: HarnessRequest,
   announce?: (announcement: HarnessAnnouncementInput) => void,
@@ -208,20 +207,15 @@ export async function runShapedRequest(
   const shaped = await runRequestStage(
     stack,
     () => ({
-      ...harnessContext(runtime.ctx, {
-        ...(runtime.config.abortSignal !== undefined && {
-          abortSignal: runtime.config.abortSignal,
-        }),
+      ...harnessObserverContext(runtime.ctx, {
         finalReplyOnly: runtime.finalReplyOnly,
         history,
-        instructions,
-        model,
         outputSchema: session.outputSchema,
         session,
         ...(sessionId !== undefined && { sessionId }),
-        tools,
         view: store.view().projection.view,
       }),
+      ...(runtime.config.abortSignal !== undefined && { abortSignal: runtime.config.abortSignal }),
       announce: announce ?? (() => {}),
       attachments: {
         renderWith(render: RenderAttachment) {
@@ -230,10 +224,10 @@ export async function runShapedRequest(
         },
       },
       attempt,
+      getToolDirectory: async () => toolDirectory,
       model,
       purpose,
       step: store.position().stepIndex,
-      toolDirectory,
     }),
     async () => baseRequest,
   );
@@ -379,6 +373,7 @@ export async function resolveAttemptModel(
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
   modelCredentials: NonNullable<StepRuntime["hostPorts"]["auth"]>["modelCredentials"],
   nativeCompaction?: StepRuntime["hostPorts"]["provider"]["nativeCompaction"],
+  hydrateModelReference?: HydrateModelReference,
 ): Promise<AttemptModelTarget> {
   if (override === undefined || override === base.reference.id || override === base.model)
     return base;
@@ -386,6 +381,16 @@ export async function resolveAttemptModel(
     typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
     modelCredentials,
   );
+  const rawReference: RuntimeModelReference = {
+    id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
+  };
+  const reference =
+    hydrateModelReference !== undefined
+      ? await hydrateModelReference(
+          rawReference,
+          typeof override === "string" ? undefined : loaded.model,
+        )
+      : rawReference;
   return definedFields<AttemptModelTarget>({
     model: loaded.model,
     profile: resolveBaseModelProfile(
@@ -393,9 +398,7 @@ export async function resolveAttemptModel(
       undefined,
       nativeCompaction?.nativeFor(modelIdentity(loaded.model)),
     ),
-    reference: {
-      id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
-    },
+    reference,
     renew: loaded.renew,
     scoped: loaded.scoped,
   });
@@ -446,6 +449,7 @@ export async function resolveModelSwitchTarget(
     runtime.config.resolveModel,
     runtime.hostPorts.auth?.modelCredentials,
     runtime.hostPorts.provider.nativeCompaction,
+    runtime.config.harness.hydrateModelReference,
   );
   const snapshot = snapshotOf(active);
   let { catalog, instructions, tools } = base;

@@ -146,9 +146,14 @@ export {
   answerFromSlackAction,
   ANSWER_ACTION_PREFIX,
   renderInteractionBlocks,
+  renderInteractionControls,
   type DerivedHitlResponse,
   type SlackHitlAction,
   type SlackHitlRoute,
+  type SlackInteractionActionsBlock,
+  type SlackInteractionControlElement,
+  type SlackInteractionControlOptions,
+  type SlackInteractionOptionOverride,
 } from "#channels/slack/hitl.js";
 
 export {

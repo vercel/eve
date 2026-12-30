@@ -28,7 +28,11 @@ import type { ScheduleDefinition } from "#definitions/authoring/schedule.js";
 import type { DynamicSkillResult, SkillDefinition } from "#definitions/authoring/skill.js";
 import { sessionFrameOf } from "#definitions/frame.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
-import { DefinitionFailedError, type HarnessLayer } from "#definitions/harness/stack.js";
+import {
+  DefinitionFailedError,
+  type HarnessLayer,
+  type HydrateModelReference,
+} from "#definitions/harness/stack.js";
 import {
   digestOf,
   MEMOS_CAP,
@@ -288,6 +292,7 @@ export interface PreparedAgentNode {
   readonly dynamicTools: readonly HarnessLayer[];
   readonly hasConnections: boolean;
   readonly hooks: readonly HarnessLayer[];
+  readonly hydrateModelReference?: HydrateModelReference;
   readonly memory: readonly HarnessLayer[];
   readonly modelLayers: readonly HarnessLayer[];
   readonly parentModelLayer?: HarnessLayer;
@@ -731,8 +736,10 @@ export function lowerAgentConfigNode(
     approval: effectiveApproval,
     compaction: Object.keys(compaction).length > 0 ? compaction : undefined,
     defaultTools: def.defaultTools,
+    description: inherited?.description ?? def.description,
     eagerToolExecution: def.experimental?.eagerToolExecution === true ? true : undefined,
     harness,
+    hydrateModelReference: prepared.hydrateModelReference,
     id: prepared.agentId,
     instructions: prepared.staticInstructionsSystem.length
       ? prepared.staticInstructionsSystem

@@ -1,6 +1,6 @@
 import { join, resolve } from "node:path";
 
-import { byokProviderEnvVar } from "#setup/scaffold/index.js";
+import { byokProviderEnvVar } from "#setup/scaffold/create/project-meta.js";
 import { whimsyFor } from "#setup/cli/index.js";
 
 import { select, text, type Asker } from "../ask.js";

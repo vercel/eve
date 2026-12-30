@@ -1,5 +1,5 @@
 import { tasksSnapshotOf } from "#definitions/harness/context.js";
-import { hasStage, runOnion, type HarnessStack } from "#definitions/harness/stack.js";
+import { hasStage, once, runOnion, type HarnessStack } from "#definitions/harness/stack.js";
 import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
 import * as HD from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
@@ -153,7 +153,8 @@ export const runCallStage = <TResult, TTarget = unknown>(
     baseCtx.purpose === "turn"
       ? (options?.bindCompact?.((t) => refreshes.push(t)) ?? baseCtx.compact)
       : undefined;
-  const tasks = baseCtx.tasks ?? tasksSnapshotOf();
+  const loadTasks = baseCtx.getTasks ?? once(() => tasksSnapshotOf());
+  const noEstimate = async (): Promise<number | undefined> => undefined;
   const fresh = (epoch: number, req: CallAttemptRequest) => {
     let cur = req;
     for (let i = epoch; i < refreshes.length; i += 1)
@@ -184,10 +185,10 @@ export const runCallStage = <TResult, TTarget = unknown>(
             rawCompact(o, fresh(entryEpoch, current), state.resolvedTarget),
           ),
         }),
-        ...(stale && { estimatedInputTokens: desc(undefined) }),
+        ...(stale && { getEstimatedInputTokens: desc(noEstimate) }),
+        getTasks: desc(loadTasks),
         model: desc(state.modelSnapshot),
         request: desc(current.model === undefined ? current : stripCallModel(current)),
-        ...(tasks !== undefined && { tasks: desc(tasks) }),
       }) as HD.HarnessCallContext;
       return call(ctx, async (ov) => {
         const {

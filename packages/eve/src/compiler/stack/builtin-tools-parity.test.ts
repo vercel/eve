@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
 import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
 import { resolveStep, stepCatalog, type HarnessStack } from "#definitions/harness/stack.js";
-import { runAgentRouterTask } from "#execution/tools/agent-router.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { ensureEveCoreHostRegistered } from "#hosts/register-eve-host.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
@@ -32,12 +35,29 @@ import { webSearch } from "#public/tools/web-search.js";
 import { workflow } from "#public/tools/workflow.js";
 import { writeFile } from "#public/tools/write-file.js";
 import { defineDynamic, defineWorkflowTool } from "#public/tools/index.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import type { DynamicToolEntry } from "#tools/dynamic.js";
+
+ensureEveCoreHostRegistered();
 
 const NON_TOOL_EXPORTS = new Set(["./tools/approval"]);
 
+const LIVE_SDK_MODEL = {
+  doGenerate: async () => ({}),
+  doStream: async () => ({}),
+  modelId: "claude-haiku-5",
+  provider: "anthropic.messages",
+  specificationVersion: "v3",
+} as const;
+
 const BUILTIN_TOOL_MATRIX: Readonly<Record<string, () => readonly DynamicToolEntry[]>> = {
-  "./tools/agent": () => [agent()],
+  "./tools/agent": () => [
+    agent(),
+    agent({ models: { "openai/gpt-5.4": "Hard tasks" } }),
+    agent({ models: "*" }),
+    agent({ models: { haiku: { description: "Fast lookups", model: LIVE_SDK_MODEL } } }),
+    agent({ models: (selection) => selection.model }),
+  ],
   "./tools/agent_router": () => [agentRouter()],
   "./tools/ask_question": () => [askQuestion],
   "./tools/bash": () => [bash],
@@ -59,7 +79,6 @@ const BUILTIN_TOOL_MATRIX: Readonly<Record<string, () => readonly DynamicToolEnt
 
 function withCompiledWorkflowIds<T>(fn: () => Promise<T>): Promise<T> {
   const targets: readonly [object, string][] = [
-    [runAgentRouterTask, "workflow//eve-test//agent-router"],
     [runWorkflowProgramExecute, "workflow//eve-test//workflow-execute"],
     [runWorkflowProgramTask, "workflow//eve-test//workflow-task"],
   ];
@@ -104,13 +123,13 @@ async function resolveFromHarness(harness: HarnessStack, toolName: string) {
 async function resolveTool(
   toolName: string,
   entry: unknown,
-  options?: { readonly approval?: () => "user-approval"; readonly tool?: false },
+  options?: { readonly approval?: () => "user-approval"; readonly tool?: false | "deferred" },
 ) {
   const sessionAgent = sessionAgentFromConfig({
     ...(options?.approval && { approval: options.approval }),
     defaultTools: false,
     model: "openai/gpt-5.4",
-    ...(options?.tool === false && { tool: false }),
+    ...(options?.tool !== undefined && { tool: options.tool }),
     tools: { [toolName]: entry as never },
   });
   return resolveFromHarness(await sessionAgent.harness(), toolName);
@@ -198,7 +217,7 @@ describe("built-in tool static vs dynamic parity", () => {
     }
   });
 
-  it("respects tool: false and non-workflow hosts for both static and dynamic agent()", async () => {
+  it("respects tool: false, tool: deferred, and works on createCoreAgent for both static and dynamic agent()", async () => {
     const { live: staticHidden } = await resolveTool("agent", agent(), { tool: false });
     const { live: dynamicHidden } = await resolveTool(
       "agent",
@@ -207,6 +226,15 @@ describe("built-in tool static vs dynamic parity", () => {
     );
     expect(staticHidden).toBeUndefined();
     expect(dynamicHidden).toBeUndefined();
+
+    const { live: staticDeferred } = await resolveTool("agent", agent(), { tool: "deferred" });
+    const { live: dynamicDeferred } = await resolveTool(
+      "agent",
+      defineDynamic(() => agent()),
+      { tool: "deferred" },
+    );
+    expect(staticDeferred?.deferred).toBe(true);
+    expect(dynamicDeferred?.deferred).toBe(true);
 
     const inProcessLifecycle = { bindNode: () => ({}) } as never;
     const staticCore = createCoreAgent(
@@ -227,28 +255,116 @@ describe("built-in tool static vs dynamic parity", () => {
         inProcessLifecycle,
       ),
     );
-    expect((await resolveFromHarness(staticCore.harness, "agent")).live).toBeUndefined();
-    expect((await resolveFromHarness(dynamicCore.harness, "agent")).live).toBeUndefined();
+    expect((await resolveFromHarness(staticCore.harness, "agent")).live).toBeDefined();
+    expect((await resolveFromHarness(dynamicCore.harness, "agent")).live).toBeDefined();
   });
 
-  it("keeps agent({ models }) static-only at typecheck and runtime", async () => {
-    const modelsTool = agent({ models: { "openai/gpt-5.4": "Hard tasks" } });
-    expect((await resolveTool("agent", modelsTool)).live).toBeDefined();
-
-    const verifyTypeError = () => {
-      // @ts-expect-error agent({ models }) is static-only and cannot be returned from defineDynamic()
-      defineDynamic(() => modelsTool);
-    };
-    expect(typeof verifyTypeError).toBe("function");
-
-    await expect(
-      resolveTool(
-        "agent",
-        defineDynamic(() => modelsTool as never),
-      ),
-    ).rejects.toThrow(
-      'returned eve\'s built-in workflow tool "agent", which only works as a static tool',
+  it("settles and cancels dynamically dropped agent() and agentRouter() tasks via builtin fallbacks", async () => {
+    let offerAgent = true;
+    let offerRouter = true;
+    let childParked = false;
+    let routerParked = false;
+    const pauseChildTool = defineResumableTool({
+      description: "Briefly park child.",
+      inputSchema: z.object({}),
+      onSteer: "cancel",
+      resume: () => ({ done: "child-resumed" }),
+      start: (_input, ctx) => {
+        childParked = true;
+        offerAgent = false;
+        return { state: "paused", wait: { wakeAt: ctx.now() + 80 } };
+      },
+    });
+    const pauseWorkerTool = defineResumableTool({
+      description: "Park routed worker on a timer.",
+      inputSchema: z.object({}),
+      onSteer: "cancel",
+      resume: () => ({ done: "timer-expired" }),
+      start: (_input, ctx) => {
+        routerParked = true;
+        offerRouter = false;
+        return { state: "paused", wait: { wakeAt: ctx.now() + 60_000 } };
+      },
+    });
+    const workerModel = createScriptedModel(
+      () => ({ toolCall: { id: "pause-worker", input: {}, name: "pause_worker" } }),
+      { chunkDelayInMs: null },
     );
+    let rootStep = 0;
+    const rootModel = createScriptedModel(
+      ({ prompt }) => {
+        const text = JSON.stringify(prompt);
+        if (
+          text.includes("Do child work") &&
+          !text.includes("Run both dynamic delegation tools.")
+        ) {
+          if (text.includes("child-resumed")) return "child-copy-done";
+          return { toolCall: { id: "pause-child", input: {}, name: "pause_child" } };
+        }
+        rootStep += 1;
+        if (rootStep === 1) {
+          return {
+            toolCalls: [
+              { id: "dyn-agent-1", input: { message: "Do child work" }, name: "dyn_agent" },
+              { id: "dyn-router-1", input: { message: "Route work" }, name: "dyn_router" },
+            ],
+          };
+        }
+        if (rootStep === 2) {
+          return {
+            toolCall: {
+              id: "cancel-router",
+              input: { taskId: "dyn-router-1" },
+              name: "eve__task_cancel",
+            },
+          };
+        }
+        if (rootStep === 3) return "waiting-for-child";
+        return "parent-finished";
+      },
+      { chunkDelayInMs: null },
+    );
+    const coreInput = toServerCoreAgentInput(
+      {
+        defaultTools: false,
+        model: rootModel.model,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Handle routed tasks.",
+            model: workerModel.model,
+            tools: { pause_worker: pauseWorkerTool },
+          },
+        },
+        tools: {
+          dyn_agent: defineDynamic(() => (offerAgent ? agent() : null)),
+          dyn_router: defineDynamic(() => (offerRouter ? agentRouter() : null)),
+          pause_child: pauseChildTool,
+        },
+      },
+      "root",
+      { bindNode: () => ({}) } as never,
+    );
+    let clock = 1_000;
+    const session = createCoreSession({
+      agent: coreInput,
+      now: () => clock,
+      sessionId: "dropped-dynamic-delegation",
+      storage: memory(),
+    });
+
+    const parked = await session.send("Run both dynamic delegation tools.");
+    expect(childParked).toBe(true);
+    expect(routerParked).toBe(true);
+    expect(parked.status).toBe("parked");
+    clock += 100;
+    await session.scanDueAlarms(clock);
+    const result = await session.wake();
+    expect(result?.status).toBe("idle");
+    expect(result?.settledTurn?.output).toBe("parent-finished");
+    const finalPrompt = JSON.stringify(rootModel.calls.at(-1)?.prompt ?? []);
+    expect(finalPrompt).toContain("child-copy-done");
+    expect(finalPrompt).toContain("Stopped dyn-router-1");
   });
 
   it("rejects dynamic tools colliding with a static workflow tool on sessionAgentFromConfig", async () => {

@@ -154,6 +154,7 @@ function planRuntimeOptions(plan: AgentPlan) {
       extraCapabilityHarnesses: plan.capabilityHarnesses,
     }),
     ...(plan.searchSources !== undefined && { extraSearchSources: plan.searchSources }),
+    hasDynamicSkills: plan.skills.dynamic.length > 0,
     hasDynamicSubagents: plan.subagents.length > 0,
     readSkills,
     ...(resolveHostCwd !== undefined && { resolveHostCwd }),

@@ -36,6 +36,7 @@ import {
   checkRule95,
   checkRule96WorkflowQuarantine,
   checkRule97NoFunctionToStringCacheKey,
+  checkRule98NoHarnessLayerPrepareHooks,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
   WORKFLOW_QUARANTINE_FILES,
@@ -726,6 +727,7 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
   const r90 = {
     internalInboundByDomain: new Map(),
     tuiOutboundByFile: new Map(),
+    tuiSetupCliOutboundByFile: new Map(),
   };
   checkRule90(
     makeFile(
@@ -739,7 +741,15 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
   checkRule90(
     makeFile(
       "packages/eve/src/cli/dev/tui/example.ts",
-      'import "#setup/flows/login.js";\nimport "#internal/user-agent.js";\nimport "#cli/format.js";',
+      [
+        'import "#setup/flows/login.js";',
+        'import "#setup/prompter.js";',
+        'import "#internal/user-agent.js";',
+        'import "#cli/commands/info.js";',
+        'import "#cli/dev/environment.js";',
+        'import "#cli/dev/tui/traces/trace-store.js";',
+        'import "#cli/format.js";',
+      ].join("\n"),
     ),
     r90,
   );
@@ -748,6 +758,7 @@ test("rule 90 counts internal inbound by domain and tui outbound", () => {
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/internal"), false);
   assert.equal(r90.internalInboundByDomain.has("packages/eve/src/testing"), false);
   assert.equal(r90.tuiOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 2);
+  assert.equal(r90.tuiSetupCliOutboundByFile.get("packages/eve/src/cli/dev/tui/example.ts"), 3);
 });
 
 test("rule 93 validates public exports, build excludes, and CI extension cache paths", async () => {
@@ -1086,6 +1097,39 @@ test("rule 97 bans prepare.toString() cache keys in sandbox and hosts", () => {
     makeFile(
       "packages/eve/src/hosts/runtime/inline-sandbox.ts",
       `export const key = (rev: string) => \`inline:\${rev}\`;`,
+    ),
+    clean,
+  );
+  assert.deepEqual(clean, []);
+});
+
+test("rule 98 bans prepare* hooks on HarnessLayer", () => {
+  const violations = [];
+  checkRule98NoHarnessLayerPrepareHooks(
+    makeFile(
+      "packages/eve/src/definitions/harness/stack.ts",
+      `export type HarnessLayer = {
+        readonly label: string;
+        readonly prepareTurnContext?: () => void;
+        readonly prepareTools?: () => Promise<void>;
+      };`,
+    ),
+    violations,
+  );
+  assert.equal(violations.length, 2);
+  assert.deepEqual(
+    violations.map((v) => v.rule),
+    [98, 98],
+  );
+
+  const clean = [];
+  checkRule98NoHarnessLayerPrepareHooks(
+    makeFile(
+      "packages/eve/src/definitions/harness/stack.ts",
+      `export type HarnessLayer = {
+        readonly label: string;
+        readonly resolveTools?: () => Promise<void>;
+      };`,
     ),
     clean,
   );

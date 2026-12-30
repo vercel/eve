@@ -15,7 +15,6 @@ export function workflowIdForHandling(
     case "workflow-tool-call":
       return handling.target.workflowId;
     case "remote-agent-call":
-    case "self-agent-call":
     case "subagent-call":
       return agentToolServeWorkflowReference.workflowId;
   }
