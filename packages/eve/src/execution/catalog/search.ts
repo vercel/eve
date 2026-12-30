@@ -8,6 +8,7 @@ import {
   SKILL_TOOL_NAME,
   SUBSCRIBE_TOOL,
 } from "#protocol/catalog-tools.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
@@ -183,7 +184,10 @@ export async function searchDirectoryCatalog(input: {
       `${searchToolName} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
     );
   }
-  const namespace = parseNamespace(query);
+  const { namespace, remainder, word } = parseNamespaceQuery(query);
+  if (isReservedEveNamespace(namespace)) {
+    throw new Error(reservedEveNamespaceMessage(word, remainder, searchToolName));
+  }
   const inScope = (name: string) =>
     !exclude?.has(name) && (namespace === undefined || inNamespace(name, namespace));
 
@@ -374,10 +378,43 @@ function unknownNamespaceMessage(
   return `No entries are named "${namespace}__…". ${hint}`;
 }
 
-function parseNamespace(query: string): string | undefined {
-  const word = (query.trim().split(/\s+/u)[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");
-  const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
-  return namespace === "" ? undefined : namespace;
+function isReservedEveNamespace(namespace: string | undefined): boolean {
+  return namespace !== undefined && eveNamespaceReservation(namespace) !== undefined;
+}
+
+function reservedEveNamespaceMessage(word: string, remainder: string, searchToolName: string) {
+  const target = word.endsWith("__") ? "them directly if they are" : `"${word}" directly if it is`;
+  const quoted = JSON.stringify(remainder);
+  const retry = isReservedEveNamespace(parseNamespaceQuery(remainder).namespace)
+    ? `call ${searchToolName} with plain words`
+    : `call ${searchToolName}({ query: ${quoted} })`;
+  const details = isEmptyQuery(remainder)
+    ? ` Call ${target} in your tool list, or call ${searchToolName} with plain words.`
+    : ` Your other terms (${quoted}) were not searched. Call ${target} in your tool list, or ${retry}.`;
+  return `"eve__…" names are built-in framework tools, not searchable catalog entries.${details}`;
+}
+
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
+
+function parseNamespaceQuery(query: string) {
+  const [first = "", ...rest] = query.trim().split(/\s+/u);
+  let start = 0;
+  let end = first.length;
+  while (start < end && !isWordChar(first.charCodeAt(start))) start++;
+  while (end > start && !isWordChar(first.charCodeAt(end - 1))) end--;
+  const word = first.slice(start, end);
+  let namespaceEnd = Math.max(0, word.lastIndexOf("__"));
+  while (namespaceEnd > 0 && word.charCodeAt(namespaceEnd - 1) === 95) namespaceEnd--;
+  const namespace = word.slice(0, namespaceEnd);
+  return { namespace: namespace === "" ? undefined : namespace, remainder: rest.join(" "), word };
 }
 
 function inNamespace(name: string, namespace: string): boolean {
