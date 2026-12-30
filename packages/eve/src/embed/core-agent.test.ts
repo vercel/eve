@@ -738,6 +738,17 @@ describe("createStructuredOutputHarness", () => {
       },
       "unresolvable $ref",
     ],
+    [
+      "invalid regex syntax",
+      {
+        properties: {
+          channel: { pattern: "(?i)abc", type: "string" },
+          openTasks: { items: { type: "string" }, type: "array" },
+        },
+        type: "object",
+      },
+      "invalid pattern",
+    ],
   ])(
     "fails closed on malformed outputSchema (%s) instead of accepting wrong types",
     async (_label, badSchema, expectedReason) => {
@@ -828,7 +839,7 @@ describe("createStructuredOutputHarness", () => {
       {
         toolCall: {
           id: "anchor-bad",
-          input: { channel: false, openTasks: "not an array" },
+          input: { channel: false, openTasks: [] },
           name: "structured_reply",
         },
       },
@@ -857,6 +868,54 @@ describe("createStructuredOutputHarness", () => {
     });
     expect(anchorModel.callCount()).toBe(2);
     anchorSession.close();
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const backreferenceSchema = {
+        properties: {
+          openTasks: { items: { type: "string" }, type: "array" },
+          token: { pattern: "^(a)\\1$", type: "string" },
+        },
+        required: ["openTasks", "token"],
+        type: "object",
+      };
+      const backreferenceModel = createScriptedModel([
+        {
+          toolCall: {
+            id: "backref-bad-sibling",
+            input: { openTasks: "not an array", token: "aa" },
+            name: "structured_reply",
+          },
+        },
+        {
+          toolCall: {
+            id: "backref-good",
+            input: { openTasks: ["t1"], token: "aa" },
+            name: "structured_reply",
+          },
+        },
+      ]);
+      const backreferenceSession = createCoreSession({
+        agent: {
+          harness: createStructuredOutputHarness(backreferenceSchema),
+          model: backreferenceModel.model,
+          name: "structured-backreference",
+        },
+        storage: memory(),
+      });
+      const backreferenceSettled = await backreferenceSession.send("Backreference sitrep");
+      expect(backreferenceSettled.status).toBe("idle");
+      expect(backreferenceSettled.settledTurn?.isError).not.toBe(true);
+      expect(backreferenceSettled.settledTurn?.output).toEqual({
+        openTasks: ["t1"],
+        token: "aa",
+      });
+      expect(backreferenceModel.callCount()).toBe(2);
+      expect(warn).toHaveBeenCalledOnce();
+      backreferenceSession.close();
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("enforces agent-wide denial and human approval with toolCatalogHarness for direct and deferred tools", async () => {
