@@ -1009,6 +1009,23 @@ describe("Slack input request cards", () => {
     });
   });
 
+  it("keeps the link label if the answered section no longer has space for its URL", async () => {
+    const { answer, ask, blocksOf, calls } = harness();
+    const question = dayQuestion();
+    const prefix = "x".repeat(2945) + " ";
+    const url = "https://example.com/documentation";
+    const prompt = `${prefix}[the issue](${url})?`;
+    await ask({ ...question, request: { ...question.request, prompt } });
+    await answer(question.interactionId, { optionId: "Saturday" });
+
+    const [posted] = blocksOf(calls("thread.post")[0]);
+    const [answered] = blocksOf(calls("chat.update")[0]);
+    expect(posted).toMatchObject({ text: { text: `${prefix}<${url}|the issue>?` } });
+    expect(answered).toMatchObject({
+      text: { text: `${prefix}the issue?\n:white_check_mark: *Saturday* by <@U_BOB>` },
+    });
+  });
+
   it("ignores cards recorded before the upgrade", async () => {
     const { ask, calls, channel, settle } = harness();
     await ask(approval("a_deploy", "deploy"));

@@ -4,6 +4,7 @@ import {
   markdownBoldToSlackMrkdwn,
   slackMrkdwnToMarkdown,
 } from "@chat-adapter/slack/format";
+import { truncate } from "#channel/text.js";
 
 const BARE_USER_ID = /(?<![<A-Za-z0-9])@([UW](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;
 const BARE_CHANNEL_ID = /(?<![<A-Za-z0-9])#([CG](?=[A-Z0-9]*[0-9])[A-Z0-9]{8,12})(?![A-Za-z0-9])/gu;
@@ -16,6 +17,26 @@ export function linkSlackEntityIds(input: string): string {
 export function formatPromptMrkdwn(prompt: string): string {
   if (!prompt.includes("](")) return formatPromptText(prompt);
   return rewriteSlackText(prompt, formatPromptText, escapeSlackText, formatPromptLink);
+}
+
+export function truncatePromptMrkdwn(text: string, maxLength: number): string {
+  const ellipsis = "...";
+  if (text.length <= maxLength) return text;
+  const parts: string[] = [];
+  let offset = 0;
+  let removed = 0;
+  const budget = maxLength - ellipsis.length;
+  for (const match of text.matchAll(/<https?:\/\/[^<>|\n]+\|([^<>\n]+)>/giu)) {
+    const start = match.index - removed;
+    if (text.length - removed <= maxLength || start >= budget) break;
+    const token = match[0];
+    if (start + token.length <= budget) continue;
+    const label = match[1]!;
+    parts.push(text.slice(offset, match.index), label);
+    offset = match.index + token.length;
+    removed += token.length - label.length;
+  }
+  return truncate(parts.join("") + text.slice(offset), maxLength, ellipsis);
 }
 
 function formatPromptText(text: string): string {
