@@ -5,14 +5,23 @@ import {
   extractRetryAfterMs,
 } from "#execution/model-port/call/errors.js";
 import { summarizeKnownError } from "#execution/model-port/semantic-errors/index.js";
+import { walkCauseChain } from "#shared/errors.js";
 import { isModelCallError } from "#shared/model-error.js";
 import { sleep } from "#shared/wait-with-signal.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
 const MODEL_CALL_MAX_ATTEMPTS = 5;
 const GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS = 2;
+const MODEL_STREAM_STALLED_MAX_ATTEMPTS = 2;
 const MODEL_CALL_RETRY_BASE_DELAY_MS = 500;
 const MODEL_CALL_RETRY_MAX_DELAY_MS = 30_000;
+
+function isModelStreamStalledError(error: unknown): boolean {
+  for (const link of walkCauseChain(error)) {
+    if ((link as { readonly name?: unknown }).name === "ModelStreamStalledError") return true;
+  }
+  return false;
+}
 
 export async function retryTransientError(
   error: unknown,
@@ -28,6 +37,9 @@ export async function retryTransientError(
     attempt >= GATEWAY_STREAM_TIMEOUT_MAX_ATTEMPTS &&
     summarizeKnownError(error)?.id === "gateway-stream-timeout"
   ) {
+    return false;
+  }
+  if (attempt >= MODEL_STREAM_STALLED_MAX_ATTEMPTS && isModelStreamStalledError(error)) {
     return false;
   }
   const backoff = Math.min(

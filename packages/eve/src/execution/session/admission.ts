@@ -5,6 +5,7 @@ import type {
   RuntimeActionResultHookPayload,
   SessionAuthContext,
   SessionControlIdentity,
+  SubagentInteractionHookPayload,
 } from "#channel/types.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import type { ControlSettlement } from "#harness/facts.js";
@@ -32,6 +33,7 @@ type SessionAdmission =
   | { readonly kind: "consumed" }
   | { readonly kind: "unsupported"; readonly settlement: ControlSettlement }
   | { readonly kind: "runtime-action-result"; readonly payload: RuntimeActionResultHookPayload }
+  | { readonly kind: "subagent-interaction"; readonly payload: SubagentInteractionHookPayload }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage };
 
 export async function admitSessionInboxPayload(
@@ -52,7 +54,7 @@ export async function admitSessionInboxPayload(
     return { kind: "consumed" };
   }
   if (value.kind === "subagent-interaction") {
-    return { kind: "consumed" };
+    return { kind: "subagent-interaction", payload: value };
   }
 
   let command;

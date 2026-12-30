@@ -77,7 +77,7 @@ export function activeStepAdmission(
     isSteeringDelivery(
       { auth, principalPolicy, turnPolicy, payloads: [] },
       { callerCallId: undefined, principal: principalOf(turnAuth) },
-      { paused: open.length > 0 },
+      { heldOnPerson: open.length > 0 },
     )
   )
     return "steer";

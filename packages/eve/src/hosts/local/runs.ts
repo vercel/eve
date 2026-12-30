@@ -62,11 +62,12 @@ export function createInProcessRuns(host: {
     commandLate: async (sessionId, command) =>
       void (await host.dispatchSession({ command, sessionId })),
   };
-  const { stopLate } = agentSessionsOver({
-    deliveryId: (kind, sessionId) => `agent-session:late:${createUlid()}:${sessionId}:${kind}`,
+  const sessionAgentSessions = agentSessionsOver({
+    deliveryId: (kind, sessionId) => `agent-session:direct:${createUlid()}:${sessionId}:${kind}`,
     local,
     remote,
   });
+  const { stopLate } = sessionAgentSessions;
 
   const runHost = (runId: string): RunHost => {
     let hooks = 0;
@@ -96,7 +97,9 @@ export function createInProcessRuns(host: {
   };
 
   const startRun: StartWorkflowToolRun = async (input) => {
-    const hookToken = workflowToolRunHookToken(input);
+    const hookToken = input.hookToken ?? workflowToolRunHookToken(input);
+    const existing = [...runs.values()].find((candidate) => candidate.hookToken === hookToken);
+    if (existing !== undefined) return { hookToken, runId: existing.runId };
     const runId = `wrun_in_process_${createUlid()}`;
     const crossed = await host.cross<WorkflowToolRunInput>({
       ...input,
@@ -129,6 +132,7 @@ export function createInProcessRuns(host: {
   };
 
   return {
+    agentSessions: sessionAgentSessions,
     startRun,
     stopLate,
     runEnded: (runId: string) => runs.get(runId)?.ended,

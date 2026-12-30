@@ -16,14 +16,13 @@ const CACHE_DIRECTORY_PATH = join("node_modules", ".cache", "eve", "workflow-dri
 const BUILD_CODE_DIRECTORIES = ["internal/workflow-build", "internal/bundler"];
 const BUILD_CODE_FILES = [
   "execution/code-mode/agent-call-reference.js",
-  "sandbox/runtime/bash-job-reference.js",
   "hosts/workflow/runtime/stable-workflow-names.js",
   "hosts/workflow/runtime/workflow-registry.js",
   "internal/application/import-specifier.js",
   "internal/application/package.js",
   "shared/package-name.js",
-  "runtime/subagents/workflow-reference.js",
-  "execution/core/workflow-entry-point.js",
+  "subagents/workflow-reference.js",
+  "execution/core/tool-registration.js",
 ];
 
 const buildCodeHashes = new Map<string, Promise<Record<string, string>>>();

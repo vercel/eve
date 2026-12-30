@@ -75,6 +75,9 @@ export type InternalAgentModelDefinition = {
   sourceField?: "compaction.model";
   sourceModelOption?: string;
   sourceModelResolver?: true;
+  dynamicBinding?: JsonObject;
+  dynamicSlotScope?: string;
+  dynamicToolName?: string;
   providerOptions?: Record<string, JsonObject>;
   promptCache?: AgentPromptCacheDefinition;
   experimentalCacheAwareWaits?: boolean;
@@ -380,8 +383,8 @@ export interface AgentWorkflowDefinition {
   readonly modelCallsPerStep?: number;
   /**
    * How long the agent's run data is kept after the run finishes.
-   * Applied to every run that owns the session, including successors created
-   * by deployment handoff.
+   * Applied to every run of the session, including deployment handoff
+   * successors, session timeout runs, and workflow tool runs.
    *
    * When omitted, eve uses the session's resolved OTel trace decision: full
    * input and output capture keeps the World's default; dropped traces or

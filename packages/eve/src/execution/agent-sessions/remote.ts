@@ -35,17 +35,17 @@ import { formatTraceparent, writeAgentDispatchTracestate } from "#protocol/trace
 import { formatSubagentInput, type SubagentParentContext } from "#subagents/invocation.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
-import type { RuntimeSubagentRegistry } from "#runtime/subagents/registry.js";
+import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import type {
   DynamicRemoteAgentConfig,
   RemoteAgentCredentials,
-} from "#runtime/subagents/dynamic-remote-agent-config.js";
+} from "#subagents/dynamic-remote-agent-config.js";
 import { remoteAgentCredentials } from "#execution/agent-sessions/remote-credentials.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
 import type { JsonValue } from "#shared/json.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 import type { Answer } from "#shared/input.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   writeForwardedAudienceBaggage,
@@ -196,7 +196,7 @@ export async function startRemoteAgentSession(input: {
       "baggage",
       writeForwardedParentSessionBaggage(conversationBaggage, input.parent?.lineage),
     );
-    return agentDelegation.fetch(createRemoteAgentSessionUrl(input.remote), {
+    return agentDelegation.fetch(await createRemoteAgentSessionUrl(input.remote), {
       body: JSON.stringify(requestBody),
       headers: {
         "content-type": "application/json",
@@ -389,7 +389,7 @@ export async function continueRemoteAgentSession(input: {
   if (forwardedPrincipal !== undefined) {
     requestBody.forwardedPrincipal = forwardedPrincipal;
   }
-  const response = await fetch(createRemoteAgentContinueUrl(input.remote, input.sessionId), {
+  const response = await fetch(await createRemoteAgentContinueUrl(input.remote, input.sessionId), {
     body: JSON.stringify(requestBody),
     headers: {
       "content-type": "application/json",
@@ -438,13 +438,19 @@ function buildForwardedPrincipalField(input: {
 }
 
 export async function cancelRemoteAgentTurn(input: {
-  readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
+  readonly remote: Pick<
+    ResolvedRuntimeRemoteAgentNode,
+    "auth" | "headers" | "name" | "resolveUrl" | "url"
+  >;
   readonly sessionId: string;
 }): Promise<CancelTurnResult> {
-  const response = await fetch(createRemoteAgentCancelTurnUrl(input.remote, input.sessionId), {
-    headers: await resolveRemoteAgentRequestHeaders(input.remote),
-    method: "POST",
-  });
+  const response = await fetch(
+    await createRemoteAgentCancelTurnUrl(input.remote, input.sessionId),
+    {
+      headers: await resolveRemoteAgentRequestHeaders(input.remote),
+      method: "POST",
+    },
+  );
 
   if (!response.ok) {
     throw new Error(
@@ -486,12 +492,16 @@ function setHeader(headers: Record<string, string>, name: string, value: string 
 
 export async function resetRemoteAgentSession(input: {
   readonly reason: string;
-  readonly remote: Pick<ResolvedRuntimeRemoteAgentNode, "auth" | "headers" | "name" | "url">;
+  readonly remote: Pick<
+    ResolvedRuntimeRemoteAgentNode,
+    "auth" | "headers" | "name" | "resolveUrl" | "url"
+  >;
   readonly sessionId: string;
 }): Promise<ResetResponse> {
   const headers = await resolveRemoteAgentRequestHeaders(input.remote);
+  const remoteUrl = await resolveRemoteNodeUrl(input.remote);
   const response = await fetch(
-    createRemoteAgentRouteUrl(input.remote.url, createEveSessionResetRoutePath(input.sessionId)),
+    createRemoteAgentRouteUrl(remoteUrl, createEveSessionResetRoutePath(input.sessionId)),
     {
       body: JSON.stringify({ reason: input.reason }),
       headers: { "content-type": "application/json", ...headers },
@@ -569,7 +579,7 @@ export function resolveRemoteAgentForAction(input: {
 }
 
 export async function resolveRemoteAgentStreamHeaders(input: {
-  readonly bundle?: import("#runtime/graph.js").AgentNodeBundle;
+  readonly subagentRegistries?: readonly RuntimeSubagentRegistry[];
   readonly subagentRegistry?: RuntimeSubagentRegistry;
   readonly name: string;
   readonly resolverId?: string;
@@ -581,13 +591,8 @@ export async function resolveRemoteAgentStreamHeaders(input: {
   }
 
   const registries =
-    input.bundle !== undefined
-      ? [...new Set([input.bundle.graph.root, ...input.bundle.graph.nodesByNodeId.values()])].map(
-          (node) => node.subagentRegistry,
-        )
-      : input.subagentRegistry !== undefined
-        ? [input.subagentRegistry]
-        : [];
+    input.subagentRegistries ??
+    (input.subagentRegistry !== undefined ? [input.subagentRegistry] : []);
   for (const subagentRegistry of registries) {
     const { dynamicNodeIds, dynamicResolvers } = subagentRegistry;
     if (dynamicNodeIds.has(input.resolverId)) {
@@ -606,7 +611,7 @@ export async function resolveRemoteAgentStreamHeaders(input: {
     if (
       definition.kind !== "remote" ||
       definition.name !== input.name ||
-      definition.url !== input.url
+      (await resolveRemoteNodeUrl(definition)) !== input.url
     ) {
       throw new Error("Remote child stream resolver does not match the authored remote agent.");
     }
@@ -616,22 +621,40 @@ export async function resolveRemoteAgentStreamHeaders(input: {
   throw new Error("This remote child's stream doesn't match an authored remote agent.");
 }
 
-function createRemoteAgentSessionUrl(remote: ResolvedRuntimeRemoteAgentNode): string {
-  return createRemoteAgentRouteUrl(remote.url, remote.path);
+export async function resolveRemoteNodeUrl(
+  remote: Pick<ResolvedRuntimeRemoteAgentNode, "resolveUrl" | "url">,
+): Promise<string> {
+  if (remote.resolveUrl !== undefined) {
+    const resolved = await remote.resolveUrl();
+    return resolved.trim();
+  }
+  return remote.url;
 }
 
-function createRemoteAgentCancelTurnUrl(
-  remote: Pick<ResolvedRuntimeRemoteAgentNode, "url">,
+async function createRemoteAgentSessionUrl(
+  remote: ResolvedRuntimeRemoteAgentNode,
+): Promise<string> {
+  return createRemoteAgentRouteUrl(await resolveRemoteNodeUrl(remote), remote.path);
+}
+
+async function createRemoteAgentCancelTurnUrl(
+  remote: Pick<ResolvedRuntimeRemoteAgentNode, "resolveUrl" | "url">,
   sessionId: string,
-): string {
-  return createRemoteAgentRouteUrl(remote.url, createEveSessionCancelRoutePath(sessionId));
+): Promise<string> {
+  return createRemoteAgentRouteUrl(
+    await resolveRemoteNodeUrl(remote),
+    createEveSessionCancelRoutePath(sessionId),
+  );
 }
 
-function createRemoteAgentContinueUrl(
+async function createRemoteAgentContinueUrl(
   remote: ResolvedRuntimeRemoteAgentNode,
   sessionId: string,
-): string {
-  return createRemoteAgentRouteUrl(remote.url, createEveSessionRoutePath(sessionId));
+): Promise<string> {
+  return createRemoteAgentRouteUrl(
+    await resolveRemoteNodeUrl(remote),
+    createEveSessionRoutePath(sessionId),
+  );
 }
 
 async function resolveRemoteAgentRequestHeaders(

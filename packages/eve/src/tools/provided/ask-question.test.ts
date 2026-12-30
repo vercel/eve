@@ -1,13 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { DEFAULT_ASK_QUESTION } from "#tools/core-default-tools.js";
 import {
   ASK_QUESTION_INPUT_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
   askQuestion,
+  toAskQuestionOutput,
+  toAskQuestionRequest,
 } from "#tools/provided/ask-question.js";
-import { toAskQuestionOutput, toAskQuestionRequest } from "#tools/provided/ask-question-body.js";
-import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 function accepts(value: unknown): boolean {
   const result = ASK_QUESTION_INPUT_SCHEMA["~standard"].validate(value);
@@ -24,17 +26,35 @@ const colorQuestion = {
 };
 
 describe("askQuestion", () => {
-  it("defines a blocking workflow tool that asks through ctx.ask()", async () => {
+  it("defines a resumable tool that asks through a session interaction", async () => {
     const definition = askQuestion;
-    const ask = vi.fn().mockResolvedValue({ optionId: "Blue", status: "answered" });
 
-    expect(isWorkflowToolDefinition(definition)).toBe(true);
     expect(definition.description).toBe(ASK_QUESTION_TOOL_DESCRIPTION);
-    await expect(definition.execute(colorQuestion, { ask } as never)).resolves.toEqual({
-      answer: "Blue",
-      status: "answered",
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        model: createScriptedModel([
+          { toolCall: { id: "ask-1", input: colorQuestion, name: "ask_question" } },
+          ({ prompt }) => `Chose:${JSON.stringify(prompt.at(-1))}`,
+        ]).model,
+        name: "ask-question-test",
+        tools: { ask_question: definition },
+      },
+      storage: memory(),
     });
-    expect(ask).toHaveBeenCalledExactlyOnceWith(toAskQuestionRequest(colorQuestion));
+    const parked = await session.send("Pick a color.");
+    expect(parked.status).toBe("parked");
+    const pending = await session.pending();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.request).toMatchObject({
+      allowFreeform: true,
+      display: "select",
+      kind: "question",
+      prompt: toAskQuestionRequest(colorQuestion).prompt,
+    });
+    const settled = await session.answer(pending[0]!.interactionId, { optionId: "Blue" });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.output).toContain("Blue");
   });
 
   it("accepts one question with at most three label and description options", () => {

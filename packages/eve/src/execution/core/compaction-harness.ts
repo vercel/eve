@@ -34,9 +34,15 @@ export async function nativeThenText<T>(
   runText: () => Promise<T | undefined> | T | undefined,
   fallback: () => Promise<T | undefined> | T | undefined,
   isEnabled?: () => Promise<boolean>,
+  maxThresholdTokens?: number,
 ): Promise<T | undefined> {
   if (isEnabled !== undefined) {
-    if (belowThreshold(ctx, thresholdTokens(ctx.model.contextWindowTokens, threshold))) {
+    if (
+      belowThreshold(
+        ctx,
+        thresholdTokens(ctx.model.contextWindowTokens, threshold, maxThresholdTokens),
+      )
+    ) {
       return undefined;
     }
     if (!(await isEnabled())) return await runText();
@@ -52,7 +58,15 @@ export async function nativeThenText<T>(
     });
     return await fallback();
   }
-  return kept === undefined && (ctx.overflow || ctx.requested) ? await fallback() : kept;
+  const cappedByTokenLimit =
+    maxThresholdTokens !== undefined &&
+    !belowThreshold(
+      ctx,
+      thresholdTokens(ctx.model.contextWindowTokens, threshold, maxThresholdTokens),
+    );
+  return kept === undefined && (ctx.overflow || ctx.requested || cappedByTokenLimit)
+    ? await fallback()
+    : kept;
 }
 
 export function defaultCompactionStrategy(
@@ -72,8 +86,14 @@ export function defaultCompactionStrategy(
       threshold,
       () => native.compact({ threshold }),
       () => text(ctx, below),
-      () => native.preserveNativeRecords((sub) => text(sub, below)),
+      () =>
+        native.preserveNativeRecords((sub) =>
+          sub.requested || sub.overflow || sub.fixedTokens <= ctx.fixedTokens
+            ? text(sub, below)
+            : text({ ...sub, tokens: ctx.tokens }, below),
+        ),
       () => native.isEnabled(),
+      options.thresholdTokens,
     );
   };
 }

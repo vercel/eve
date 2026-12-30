@@ -1,6 +1,9 @@
 import { sleep } from "@workflow/core";
-import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
+import {
+  cancelWorkflowWorkStep,
+  retireIdleWorkflowTasksStep,
+} from "#hosts/workflow/tools/workflow-work-steps.js";
 import type { SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import { SessionHandoff } from "#hosts/workflow/session/handoff.js";
 import type { SessionBoot, SessionHost } from "#execution/session/program.js";
@@ -23,9 +26,11 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
       sessionWritable: boot.sessionWritable,
     }),
     applyRunMessages: (input) => applyRunMessagesStep(input),
-    dispatchRuns: (input) => dispatchCoordinationStep(input),
+    cancelWork: (input) => cancelWorkflowWorkStep(input),
     refreshChannelStatus: (input) => refreshChannelStatusStep(input),
-    runTurnStep: (input) => turnStep(input),
+    retireIdleTasks: (input) => retireIdleWorkflowTasksStep(input),
+    runTurnStep: (input) =>
+      turnStep(boot.retention === undefined ? input : { ...input, retention: boot.retention }),
     until: (at) => sleep(new Date(at)),
     toolStubs: workflowToolStubs,
   };

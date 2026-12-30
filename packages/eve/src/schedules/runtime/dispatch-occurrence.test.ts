@@ -14,10 +14,14 @@ import {
   type ScheduleBoundCallContext,
 } from "#schedules/runtime/collection-client.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
-const bundle = { compiledArtifactsSource: {}, graph: { root: { channels: [] } } } as never;
+const testAgent = sessionAgentFromConfig({
+  id: "fixture",
+  model: "openai/gpt-5.4",
+  name: "fixture",
+});
 const ctx = new ContextContainer();
 const callContext: ScheduleBoundCallContext = {
   abortSignal: new AbortController().signal,
@@ -73,7 +77,7 @@ describe("the schedule handle an occurrence callback receives", () => {
       );
       const fired = await client.create({ name: "fired", expression, payload: { task: "a" } });
       const other = await client.create({ name: "other", expression, payload: { task: "b" } });
-      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.set(SessionAgentKey, testAgent);
       scope.mockClear();
 
       await client.invoke(fired.name);
@@ -117,7 +121,7 @@ describe("the schedule handle an occurrence callback receives", () => {
     const stored = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body));
 
     await dispatchScheduledOccurrence({
-      bundle,
+      target: { channels: [] },
       runtime: {} as never,
       collection: "requests",
       definition,

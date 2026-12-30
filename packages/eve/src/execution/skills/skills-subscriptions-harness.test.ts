@@ -11,7 +11,7 @@ import {
   type SubscriptionAccessSnapshot,
 } from "#execution/subscriptions/harness.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME, SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { STOP_SUBSCRIPTION_TOOL, SUBSCRIBE_TOOL } from "#runtime/subscriptions/tools.js";
+import { STOP_SUBSCRIPTION_TOOL, SUBSCRIBE_TOOL } from "#execution/subscriptions/tools.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import type { CatalogSkill } from "#shared/step-catalog.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

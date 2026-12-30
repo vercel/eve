@@ -390,4 +390,18 @@ describe("bootInitialOwner", () => {
     expect(createTurnControl).toHaveBeenCalledOnce();
     expect(startSessionTimeoutStep).not.toHaveBeenCalled();
   });
+
+  it("forwards session retention to the session timeout control", async () => {
+    const inbox = createInbox();
+    vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
+
+    const boot = await bootInitialOwner(
+      initialInput({ retention: 0 }),
+      "session-1",
+      workflowOwnerPorts("session-1"),
+    );
+
+    await boot!.session.sessionTimeoutControl!.start();
+    expect(startSessionTimeoutStep).toHaveBeenCalledWith(expect.objectContaining({ retention: 0 }));
+  });
 });

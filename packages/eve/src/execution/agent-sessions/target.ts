@@ -4,11 +4,10 @@ import { NonRetryableError } from "#shared/run-errors.js";
 
 import { createLogger } from "#context/logging.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
-import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
-import type { CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
-import type { DynamicSubagentAgentConfig } from "#runtime/subagents/dynamic-agent-config.js";
-import type { DynamicRemoteAgentConfig } from "#runtime/subagents/dynamic-remote-agent-config.js";
+import { findStaticAgentTarget, type RuntimeSubagentRegistry } from "#subagents/registry.js";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
+import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config.js";
+import type { DynamicRemoteAgentConfig } from "#subagents/dynamic-remote-agent-config.js";
 import type {
   RuntimeAgentDispatchRequest,
   RuntimeRemoteAgentDispatchRequest,
@@ -57,8 +56,13 @@ export type SubagentStartTarget =
       readonly dynamicRemoteAgent?: DynamicRemoteAgentConfig;
     };
 
+export interface SubagentRosterTarget {
+  readonly nodeId?: string;
+  readonly subagentRegistry: RuntimeSubagentRegistry;
+}
+
 export function resolveAgentAction(input: {
-  readonly bundle: CompiledBundle;
+  readonly bundle: SubagentRosterTarget;
   readonly callId: string;
   readonly dynamicSelections: DynamicSubagentSelections;
   readonly input: AgentActionInput;
@@ -82,7 +86,7 @@ export function resolveAgentAction(input: {
 }
 
 export function remoteAgentNames(
-  bundle: CompiledBundle,
+  bundle: SubagentRosterTarget,
   dynamicSelections: DynamicSubagentSelections,
 ): readonly string[] {
   const names = new Set(bundle.subagentRegistry.subagentsByName.keys());
@@ -102,7 +106,7 @@ function agentActionInput(input: AgentActionInput): JsonObject {
 }
 
 function findAgentDefinition(
-  bundle: CompiledBundle,
+  bundle: SubagentRosterTarget,
   dynamicSelections: DynamicSubagentSelections,
   name: string,
 ) {
@@ -116,7 +120,7 @@ function findAgentDefinition(
 
 export function resolveAgentStartTarget(input: {
   readonly action: RuntimeAgentDispatchRequest;
-  readonly bundle: CompiledBundle;
+  readonly bundle: SubagentRosterTarget;
   readonly dynamicSelections: DynamicSubagentSelections;
   readonly isRootSession: boolean;
 }): SubagentStartTarget {

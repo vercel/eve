@@ -18,6 +18,10 @@ const criteria = {
 
 export type TranscriptLabel = keyof typeof criteria | "unavailable";
 
+export function isTranscriptLabel(value: unknown): value is TranscriptLabel {
+  return typeof value === "string" && (value === "unavailable" || Object.hasOwn(criteria, value));
+}
+
 export async function reviewExchange(
   config: Config,
   ctx: HookContext,

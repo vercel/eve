@@ -1,5 +1,5 @@
 import { PROGRAM_MAX_AGENT_CALLS, PROGRAM_MAX_OUTPUT_BYTES } from "#execution/code-mode/limits.js";
-import type { WorkflowProgramOptions } from "#execution/core/workflow-entry-point.js";
+import type { WorkflowProgramOptions } from "#execution/core/tool-registration.js";
 import type {
   InteractionDisplay,
   InteractionOption,

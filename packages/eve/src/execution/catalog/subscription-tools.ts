@@ -5,7 +5,7 @@ import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import {
   EVENT_SUBSCRIBE_ACTION,
   toolFilterMayOfferEvents,
-} from "#runtime/subscriptions/actions.js";
+} from "#execution/subscriptions/actions.js";
 import {
   subscribeToChannel,
   offeredSubscriptions,
@@ -13,8 +13,8 @@ import {
   type ConnectionSubscriptionGate,
   type OfferedSubscription,
   type SubscribeInput,
-} from "#runtime/subscriptions/tools.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+} from "#execution/subscriptions/tools.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { formatDuration } from "#shared/format-duration.js";
 import { isObject } from "#shared/guards.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";

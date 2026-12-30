@@ -110,3 +110,49 @@ describe("HTTP Basic with invalid configured credentials", () => {
     }
   });
 });
+
+describe("HTTP Basic with a password function", () => {
+  const request = (credentials: string) =>
+    new Request("https://agent.example/eve/v1/session", {
+      headers: { authorization: basicHeader(credentials) },
+    });
+
+  it("reads the password on each request", async () => {
+    let password = "first";
+    const authFn = httpBasic({ username: "ops", password: async () => password });
+
+    expect(await authFn(request("ops:first"))).toMatchObject({ principalId: "ops" });
+    password = "second";
+    expect(await authFn(request("ops:first"))).toBeNull();
+    expect(await authFn(request("ops:second"))).toMatchObject({ principalId: "ops" });
+  });
+
+  it.each([
+    {
+      name: "throws",
+      password: () => {
+        throw new Error("CALLER_TOKEN=leaked-value is not set");
+      },
+    },
+    {
+      name: "rejects",
+      password: () => Promise.reject(new Error("CALLER_TOKEN=leaked-value is not set")),
+    },
+    { name: "returns an empty value", password: () => "" },
+    { name: "returns whitespace", password: async () => "  " },
+  ])("fails closed when it $name and logs once without the detail", async ({ password }) => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const authFn = httpBasic({ username: "ops", password });
+
+      expect(await authFn(request("ops:"))).toBeNull();
+      expect(await authFn(request("ops:leaked-value"))).toBeNull();
+      expect(errorSpy.mock.calls).toEqual([
+        [expect.stringContaining("[eve:auth.http-basic] httpBasic is misconfigured")],
+      ]);
+      expect(JSON.stringify(errorSpy.mock.calls)).not.toContain("leaked-value");
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});

@@ -6,6 +6,7 @@ import type { ContextAccessor } from "#context/key.js";
 import { ContinuationHookTokensKey, ContinuationTokenKey } from "#context/keys.js";
 import {
   bindRequestToAgent,
+  deriveHostedAgentId,
   requestMayReachSessionAgent,
   scopeRuntimeContinuations,
   scopeContinuationToken,
@@ -29,6 +30,25 @@ describe("unscopeContinuationToken", () => {
 
   it("leaves a token scoped to another agent as it is", () => {
     expect(unscopeContinuationToken("slack@beta:C1", "alpha")).toBe("slack@beta:C1");
+  });
+});
+
+describe("deriveHostedAgentId", () => {
+  it("keeps distinct route prefixes collision-free including /eve/eve, /eve/sales, and /sales", () => {
+    const ids = [
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/eve/eve" }),
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/eve/sales" }),
+      deriveHostedAgentId({ agentName: "sales", publicRoutePrefix: "/sales/" }),
+      deriveHostedAgentId({ agentName: "sales", workspaceMember: true }),
+    ];
+    expect(ids).toEqual(["route:/eve/eve", "route:/eve/sales", "route:/sales", "workspace:sales"]);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it("returns undefined for standalone builds without a distinct prefix or workspaceMember", () => {
+    expect(deriveHostedAgentId({ agentName: "beta" })).toBeUndefined();
+    expect(deriveHostedAgentId({ agentName: "beta", publicRoutePrefix: "/eve" })).toBeUndefined();
+    expect(deriveHostedAgentId({ agentName: "  ", workspaceMember: true })).toBeUndefined();
   });
 });
 

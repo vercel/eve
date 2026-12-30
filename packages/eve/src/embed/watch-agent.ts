@@ -1,5 +1,5 @@
 import { loadAgent, type LoadAgentOptions } from "#embed/load-agent.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 
 export interface WatchAgentReloadEvent {
   readonly agent: SessionAgent;

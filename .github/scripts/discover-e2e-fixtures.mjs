@@ -25,7 +25,7 @@ const REDEPLOY_TAG = "redeploy";
 const LOCAL_REQUIRED_SHARDS = 12;
 const LOCAL_OPTIONAL_SHARDS = 1;
 const VERCEL_PACKED_SHARDS = 6;
-const VERCEL_STRESS_FIXTURE = "agent-workflow-stress";
+const VERCEL_STRESS_FIXTURES = new Set(["agent-workflow-stress", "agent-production-stress"]);
 const LOCAL_EXTENSION_BUILD_FIXTURES = new Set([
   "extensions",
   "dist-extensions",
@@ -43,6 +43,7 @@ const LOCAL_FIXTURE_MIN_WEIGHT = {
   "agent-compaction-regressions": 95,
   "agent-prompt-cache": 95,
   "agent-workflow-stress": 85,
+  "agent-production-stress": 45,
 };
 
 export function discoverE2eFixtures({ registry, fixtures, eventName, changedFiles }) {
@@ -206,7 +207,7 @@ function packModelSuiteShards(modelMatrix, fixturesByName) {
  * with dedicated workflow steps (such as stress perf reporting) standalone.
  */
 function packWorldSuiteShards(worldLegs, fixturesByName) {
-  const isStress = (leg) => leg.name === VERCEL_STRESS_FIXTURE;
+  const isStress = (leg) => VERCEL_STRESS_FIXTURES.has(leg.name);
   const bins = [
     ...worldLegs.filter(isStress).map((leg) => [leg]),
     ...packByWeight(

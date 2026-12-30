@@ -1,7 +1,7 @@
 import type { ModelMessage } from "ai";
 
 import type { AlsContext } from "#context/container.js";
-import { resolveKey, type ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
@@ -13,6 +13,9 @@ import {
   DefinitionFailedError,
   isDynamicModelSelectionError,
   resolveStep,
+  type CallInput,
+  type HarnessStepDraft,
+  type ModelChoice,
   type StepSource,
 } from "#definitions/harness/stack.js";
 import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
@@ -51,11 +54,17 @@ import type {
 } from "#harness/types.js";
 import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
+import { holdingDetachedTaskIds, type ContinuationSteerPolicy } from "#kernel/continuation.js";
 import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = /*#__PURE__*/ createLogger("harness.step");
+
+export const LiveStepScopeKey = /*#__PURE__*/ new ContextKey<{
+  readonly runtime: StepRuntime;
+  readonly store: SessionStore;
+}>("eve.liveStepScope");
 
 export interface SessionStore {
   readonly session: () => HarnessSession;
@@ -154,7 +163,13 @@ export function createStepRuntimeAndStore(input: {
     setFrameworkTools: input.setFrameworkTools,
   };
 
+  if (ctx !== undefined) ctx.setVirtualContext(LiveStepScopeKey, { runtime, store });
+
   return { runtime, store };
+}
+
+export function workingTaskIdsOf(_runtime: StepRuntime, store: SessionStore): readonly string[] {
+  return holdingDetachedTaskIds(store.view().turn.detached);
 }
 
 export function hasQueuedTurnInput(view: SessionView): boolean {
@@ -189,8 +204,9 @@ export function parkSession(
   runtime: StepRuntime,
   store: SessionStore,
   wakeAt?: number,
+  steerActions?: Readonly<Record<string, ContinuationSteerPolicy>>,
 ): StepResult {
-  const wait = waitOf(runtime, store);
+  const wait = waitOf(runtime, store, steerActions ? { steerActions } : undefined);
   if (
     wait.kind === "runnable" &&
     (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))
@@ -269,23 +285,31 @@ export async function prepareModelCall(
   store: SessionStore,
   preview: Prompt,
   onTurnContext?: (messages: readonly EveModelMessage[]) => void,
-): Promise<StepResult | undefined> {
+  options?: {
+    readonly call?: CallInput;
+    readonly onModelChosen?: (choice: ModelChoice | undefined) => void;
+  },
+): Promise<{ readonly draft: HarnessStepDraft } | { readonly failed: StepResult }> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
+  const step = stepSourceOf(runtime, store);
+  const evaluate = {
+    abortSignal: runtime.config.abortSignal,
+    conversation,
+  };
   try {
-    const { turnContext } = await resolveStep(stepSourceOf(runtime, store), {
-      evaluate: {
-        abortSignal: runtime.config.abortSignal,
-        conversation,
-      },
+    const { draft, turnContext } = await resolveStep(step, {
+      ...(options?.call !== undefined && { call: options.call }),
+      evaluate,
       evaluateTurnContext: onTurnContext !== undefined,
+      ...(options?.onModelChosen !== undefined && { onModelChosen: options.onModelChosen }),
     });
     onTurnContext?.(turnContext);
+    return { draft };
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;
-    return failTurn(runtime, store, error, "REACTION_FAILED");
+    return { failed: await failTurn(runtime, store, error, "REACTION_FAILED") };
   }
-  return undefined;
 }
 
 export async function failTurnForEffect(

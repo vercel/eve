@@ -1,24 +1,49 @@
-import { isRootOnlyTool } from "#harness/execute-tool.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
-import type { ResolvedAgentGraphBundle, ResolvedRuntimeAgentNode } from "#runtime/graph.js";
-import { findStaticAgentTarget } from "#runtime/subagents/registry.js";
-import { declared } from "#runtime/types.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
 import { CONNECTION_SLUG_PATTERN, TOOL_SLUG_PATTERN } from "#shared/grammar.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { isScheduleCollectionDefinition } from "#shared/schedule-collection-definition.js";
 import {
   isScheduleCollectionTool,
-  scheduleCollectionToolSlot,
+  scheduleCollectionToolPrefix,
 } from "#shared/schedule-collection-tools.js";
 import type { ToolStub } from "#tool-stubs/types.js";
+import { isDisabledToolSentinel } from "#tools/definition.js";
+import { AGENT_TOOL_NAME } from "#tools/framework/agent-contract.js";
+import { isWebSearchToolDefinition } from "#tools/provided/web-search.js";
 
 export class InvalidToolStubTargetError extends Error {}
 
+const DEFAULT_ROOT_ONLY_TOOLS = new Set([AGENT_TOOL_NAME]);
+const DEFAULT_TOOL_NAMES = new Set<string>([
+  "bash",
+  "read_file",
+  "write_file",
+  "edit_file",
+  "web_fetch",
+  "web_search",
+]);
+
+function extensionNamespaceOf(key: string): string | undefined {
+  const index = key.lastIndexOf("__");
+  return index > 0 ? key.slice(0, index) : undefined;
+}
+
+function unqualifiedName(name: string, namespace: string | undefined): string {
+  if (namespace === undefined) return name;
+  const prefix = `${namespace}__`;
+  return name.startsWith(prefix) ? name.slice(prefix.length) : "";
+}
+
 export function validateToolStubTargets(
   rules: readonly ToolStub[],
-  graph: ResolvedAgentGraphBundle,
+  config: RuntimeAgentDefinition,
 ): void {
   for (const rule of rules) {
-    const target = stubTargetKind(graph, rule.tool.split("/"));
+    const target = stubTargetKind(config, rule.tool.split("/"));
     if (target === undefined) {
       throw new InvalidToolStubTargetError(
         `Tool stub "${rule.id}" names an unknown or unsupported tool path "${rule.tool}".`,
@@ -35,80 +60,89 @@ export function validateToolStubTargets(
 type StubTargetKind = "tool" | "provider-tool";
 
 function stubTargetKind(
-  graph: ResolvedAgentGraphBundle,
+  root: RuntimeAgentDefinition,
   path: readonly string[],
 ): StubTargetKind | undefined {
   if (path.some((part) => part.length === 0)) return undefined;
-  let node = graph.root;
+  let node = flattenAgentConfigExtensions(root);
   for (const [index, name] of path.entries()) {
     if (index === path.length - 1) return stubTargetKindOf(node, name, index > 0);
-    const registry = node.subagentRegistry;
-    const target =
-      findStaticAgentTarget(registry, name, index === 0) ??
-      registry.dynamicResolvers.find((resolver) => resolver.name === name);
-    if (target?.kind !== "subagent") return undefined;
-    const nextNode = graph.nodesByNodeId.get(target.nodeId);
-    if (nextNode === undefined) return undefined;
-    node = nextNode;
+    if (index === 0 && name === AGENT_TOOL_NAME) {
+      continue;
+    }
+    const sub = node.subagents?.[name];
+    if (sub === undefined || isRemoteAgentDefinition(sub)) return undefined;
+    node = flattenAgentConfigExtensions(sub as RuntimeAgentDefinition);
   }
   return undefined;
 }
 
 function stubTargetKindOf(
-  node: ResolvedRuntimeAgentNode,
+  node: RuntimeAgentDefinition,
   name: string,
   inSubagent: boolean,
 ): StubTargetKind | undefined {
-  const tool = node.turnAgent.tools.find((tool) => tool.name === name);
-  if (tool !== undefined) {
-    if (inSubagent && isRootOnlyTool(tool)) return undefined;
-    return tool.behavior?.handling?.kind === "provider-tool" ? "provider-tool" : "tool";
+  const staticTool = node.tools?.[name];
+  if (staticTool !== undefined) {
+    if (isDisabledToolSentinel(staticTool)) return undefined;
+    if (inSubagent && DEFAULT_ROOT_ONLY_TOOLS.has(name)) return undefined;
+    return isWebSearchToolDefinition(staticTool) ? "provider-tool" : "tool";
   }
-  return hasStubTool(node, name) ? "tool" : undefined;
-}
-
-function hasStubTool(node: ResolvedRuntimeAgentNode, name: string): boolean {
-  const subagent = node.subagentRegistry.dynamicResolvers.find(
-    (resolver) => resolver.name === name,
-  );
-  if (subagent !== undefined) return subagent.tool !== false;
-  if (eveNamespaceReservation(name) !== undefined) return false;
-  for (const connection of node.agent.connections) {
-    const prefix = connectionToolName(connection.connectionName, "");
-    if (name.startsWith(prefix)) return name.length > prefix.length;
+  if (node.defaultTools !== false && DEFAULT_TOOL_NAMES.has(name)) {
+    return name === "web_search" ? "provider-tool" : "tool";
   }
-  for (const resolver of declared(node.agent, "connection")) {
-    const prefix = connectionToolName(resolver.slug, "");
-    if (name.startsWith(prefix) && name.length > prefix.length) return true;
-    const local = unqualifiedName(name, resolver.extensionNamespace);
+  const sub = node.subagents?.[name];
+  if (sub !== undefined) {
+    const toolFlag =
+      typeof sub === "object" && sub !== null ? (Reflect.get(sub, "tool") as unknown) : undefined;
+    if (toolFlag === false) {
+      return undefined;
+    }
+    return "tool";
+  }
+  if (!inSubagent && name === AGENT_TOOL_NAME && node.tool !== false) return "tool";
+  if (eveNamespaceReservation(name) !== undefined) return undefined;
+  for (const [connName, connEntry] of Object.entries(node.connections ?? {})) {
+    if (!isDynamicSentinel(connEntry)) {
+      const prefix = connectionToolName(connName, "");
+      if (name.startsWith(prefix)) return name.length > prefix.length ? "tool" : undefined;
+    }
+  }
+  for (const [connName, connEntry] of Object.entries(node.connections ?? {})) {
+    if (!isDynamicSentinel(connEntry)) continue;
+    const prefix = connectionToolName(connName, "");
+    if (name.startsWith(prefix) && name.length > prefix.length) return "tool";
+    const local = unqualifiedName(name, extensionNamespaceOf(connName));
     const separator = local.indexOf("__");
     if (
       separator > 0 &&
       separator + 2 < local.length &&
       CONNECTION_SLUG_PATTERN.test(local.slice(0, separator))
-    )
-      return true;
+    ) {
+      return "tool";
+    }
   }
-  if (!TOOL_SLUG_PATTERN.test(name)) return false;
-  return (
-    declared(node.agent, "tool").some(
-      (resolver) =>
-        resolver.slug === name ||
-        TOOL_SLUG_PATTERN.test(unqualifiedName(name, resolver.extensionNamespace)),
-    ) ||
-    declared(node.agent, "memory").some(
-      (memory) => memory.offersTools === true && name.startsWith(`${memory.slot}__`),
-    ) ||
-    declared(node.agent, "schedules").some(
-      (collection) =>
-        collection.offersTools === true &&
-        isScheduleCollectionTool(scheduleCollectionToolSlot(collection), name),
-    )
-  );
-}
-
-function unqualifiedName(name: string, namespace: string | undefined): string {
-  if (namespace === undefined) return name;
-  const prefix = `${namespace}__`;
-  return name.startsWith(prefix) ? name.slice(prefix.length) : "";
+  if (!TOOL_SLUG_PATTERN.test(name)) return undefined;
+  for (const [toolKey, toolEntry] of Object.entries(node.tools ?? {})) {
+    if (!isDynamicSentinel(toolEntry)) continue;
+    if (
+      toolKey === name ||
+      TOOL_SLUG_PATTERN.test(unqualifiedName(name, extensionNamespaceOf(toolKey)))
+    ) {
+      return "tool";
+    }
+  }
+  for (const [slot] of Object.entries((node.memory as Record<string, unknown> | undefined) ?? {})) {
+    if (name.startsWith(`${slot}__`)) return "tool";
+  }
+  for (const [slug, sched] of Object.entries(node.schedules ?? {})) {
+    if (
+      isScheduleCollectionDefinition(sched) &&
+      (sched as { readonly tool?: unknown }).tool !== false &&
+      isScheduleCollectionTool(scheduleCollectionToolPrefix(slug), name)
+    ) {
+      return "tool";
+    }
+  }
+  return undefined;
 }

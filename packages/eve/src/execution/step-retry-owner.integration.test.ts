@@ -91,7 +91,7 @@ async function converse(lost: number | undefined) {
   return completions;
 }
 
-const TURN_STEPS = 4;
+const TURN_STEPS = 6;
 
 it("runs the conversation in its turn steps when none loses its completion", async () => {
   expect(await converse(undefined)).toBe(TURN_STEPS);

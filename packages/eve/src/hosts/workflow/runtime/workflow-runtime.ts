@@ -55,9 +55,10 @@ import {
 } from "#hosts/workflow/runtime/runtime.js";
 import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
+  readSessionActiveTurn,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -75,6 +76,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
+import { scopeRuntimeContinuationsWithLegacyFallback } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
   scopeRuntimeContinuations,
@@ -353,6 +355,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       return await readSessionStreamVersion(sessionId);
     },
 
+    async getTurnState(sessionId: string) {
+      return await readSessionActiveTurn(sessionId);
+    },
+
     async readChildBinding(sessionId: string, childSessionId: string) {
       return await readRemoteChildBinding(sessionId, childSessionId);
     },
@@ -376,7 +382,11 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     resolveContinuation,
   };
-  return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
+  if (servedAgent === undefined) return runtime;
+  const legacyAgentNames = config?.compiledArtifactsSource?.legacyAgentNames;
+  return legacyAgentNames === undefined
+    ? scopeRuntimeContinuations(runtime, servedAgent)
+    : scopeRuntimeContinuationsWithLegacyFallback(runtime, servedAgent, legacyAgentNames);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

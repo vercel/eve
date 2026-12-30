@@ -1,4 +1,9 @@
-import { ContextContainer, contextStorage, type AlsContext } from "#context/container.js";
+import {
+  ContextContainer,
+  contextStorage,
+  parentContextOf,
+  type AlsContext,
+} from "#context/container.js";
 import type { SessionAuth, SessionParent, SessionTurn } from "#context/keys.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { eveGlobal } from "#shared/eve-global.js";
@@ -47,6 +52,16 @@ const runtimes = eveGlobal(
   () => new WeakMap<AlsContext, ConstructorRuntime>(),
 );
 
+function findConstructorRuntime(context: AlsContext | undefined): ConstructorRuntime | undefined {
+  let current = context;
+  while (current !== undefined) {
+    const opener = runtimes.get(current);
+    if (opener !== undefined) return opener;
+    current = parentContextOf(current);
+  }
+  return undefined;
+}
+
 export function createSandboxEnvironment<
   Options extends object | undefined = object,
   Session extends SandboxSession = SandboxSession,
@@ -57,8 +72,7 @@ export function createSandboxEnvironment<
     provider: runtime.providerName,
     async open(...args: SandboxOpenArguments<Options>) {
       const options = args[0] as object | undefined;
-      const context = contextStorage.getStore();
-      const opener = context === undefined ? undefined : runtimes.get(context);
+      const opener = findConstructorRuntime(contextStorage.getStore());
       if (opener === undefined) {
         throw new Error(
           "Sandbox environments can only open sandboxes inside defineSandbox(). " +

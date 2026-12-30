@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
 
-import { resolveTextInput, typedResponseId } from "#harness/hitl/delivery.js";
+import { resolveTextInput, resolveTypedApproval, typedResponseId } from "#harness/hitl/delivery.js";
 import { withoutSettledInput } from "#hosts/workflow/session/interrupted-step.js";
 import { emptySessionView, foldLines } from "#protocol/session-projection/fold.js";
+import { initialSessionProjection } from "#protocol/session-projection.js";
 
 it.each([
   {
@@ -179,4 +180,161 @@ it("withoutSettledInput ignores earlier checkpointed typed responses and strips 
     deliveries: [{ deliveryId: "del-queued", parts: [] }],
     message: undefined,
   });
+});
+
+it("resolveTypedApproval skips older detached background approvals so a foreground approval still resolves", () => {
+  const projection = initialSessionProjection();
+  foldLines(
+    projection.view,
+    [
+      {
+        at: "2026-10-15T00:00:00Z",
+        facts: [
+          { data: {}, type: "session.started" },
+          {
+            data: { cause: { policy: "system" }, follows: null, turnId: "turn_0" },
+            type: "turn.started",
+          },
+          { data: { owner: { turnId: "turn_0" }, runId: "run_0" }, type: "model.requested" },
+          {
+            data: {
+              callId: "c-bg-root",
+              capability: { kind: "tool", name: "cm_root" },
+              input: {},
+              owner: { runId: "run_0" },
+            },
+            scope: { runId: "run_0", turnId: "turn_0" },
+            type: "call.requested",
+          },
+          {
+            data: {
+              kind: "tool",
+              name: "cm_root",
+              startedBy: { callId: "c-bg-root" },
+              taskId: "task-bg-1",
+            },
+            scope: { turnId: "turn_0" },
+            type: "task.started",
+          },
+          {
+            data: {
+              callId: "c-bg-inner",
+              capability: { kind: "tool", name: "inner_op" },
+              input: {},
+              owner: { taskId: "task-bg-1" },
+            },
+            scope: { taskId: "task-bg-1", turnId: "turn_0" },
+            type: "call.requested",
+          },
+          {
+            data: {
+              interactionId: "ask-bg-older",
+              request: {
+                kind: "approval",
+                options: [{ id: "approve", label: "Approve" }],
+                prompt: "Approve background op?",
+              },
+              subject: { callId: "c-bg-inner" },
+            },
+            scope: { taskId: "task-bg-1", turnId: "turn_0" },
+            type: "interaction.opened",
+          },
+          {
+            data: {
+              callId: "c-fg",
+              capability: { kind: "tool", name: "fg_op" },
+              input: {},
+              owner: { runId: "run_0" },
+            },
+            scope: { runId: "run_0", turnId: "turn_0" },
+            type: "call.requested",
+          },
+          {
+            data: {
+              interactionId: "ask-fg-newer",
+              request: {
+                kind: "approval",
+                options: [{ id: "approve", label: "Approve" }],
+                prompt: "Approve foreground op?",
+              },
+              subject: { callId: "c-fg" },
+            },
+            scope: { turnId: "turn_0" },
+            type: "interaction.opened",
+          },
+        ],
+      },
+    ],
+    0,
+  );
+
+  const resolved = resolveTypedApproval(
+    {
+      projection,
+      turn: {
+        batches: [
+          {
+            assistant: [],
+            key: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+            owner: "c-bg-root",
+            work: {
+              "c-bg-inner": {
+                call: { input: {}, toolName: "inner_op" },
+                phase: {
+                  approval: {
+                    interactionId: "ask-bg-older",
+                    request: { kind: "approval", prompt: "Approve background op?" },
+                  },
+                  kind: "awaiting_approval",
+                },
+              },
+            },
+          },
+          {
+            assistant: [],
+            key: { sequence: 0, stepIndex: 1, turnId: "turn_0" },
+            work: {
+              "c-fg": {
+                call: { input: {}, toolName: "fg_op" },
+                phase: {
+                  approval: {
+                    interactionId: "ask-fg-newer",
+                    request: { kind: "approval", prompt: "Approve foreground op?" },
+                  },
+                  kind: "awaiting_approval",
+                },
+              },
+            },
+          },
+        ],
+        detached: [
+          {
+            callId: "c-bg-root",
+            detached: true,
+            kind: "builtin-durable",
+            onSteer: "keep",
+            state: {},
+            task: {
+              holdsTurn: true,
+              status: "working",
+              taskId: "task-bg-1",
+              taskKind: "tool",
+              toolName: "cm_root",
+            },
+            version: 1,
+          },
+        ],
+        remembered: {},
+      },
+    },
+    { deliveries: [{ deliveryId: "del-1", parts: [] }], message: "approve" },
+  );
+
+  expect(resolved?.answers).toEqual([
+    expect.objectContaining({
+      interactionId: "ask-fg-newer",
+      optionId: "approve",
+    }),
+  ]);
+  expect(resolved?.message).toBeUndefined();
 });

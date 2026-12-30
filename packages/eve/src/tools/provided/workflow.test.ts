@@ -6,15 +6,17 @@ vi.mock("#hosts/workflow/dynamic-workflow/workflow.js", async (importOriginal) =
   runJsProgram: mocks.runJsProgram,
 }));
 
-import { toolsLayer } from "#compiler/stack/tools.js";
-import { withAttachedStackContinuations } from "#execution/core/continuation-driver.js";
+import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { registrationOf } from "#execution/core/tool-registration.js";
-import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
 } from "#hosts/workflow/dynamic-workflow/tool.js";
-import { normalizeToolDefinition } from "#internal/authored-definition/schema-backed.js";
+import { always } from "#public/tools/approval/index.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { createCoreSession, memory } from "#embed/core-session.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import { workflow } from "#tools/provided/workflow.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
@@ -71,13 +73,21 @@ describe("workflow", () => {
       const previousWorkflowId = Reflect.get(entry.fn, "workflowId");
       Reflect.set(entry.fn, "workflowId", `workflow//test//${entry.id}`);
       try {
-        const normalized = normalizeToolDefinition(entry.definition, "Invalid workflow.");
-        expect(normalized).toMatchObject({
-          kind: "tool",
-          definition: {
-            workflow: { entryPoint: entry.id },
-            workflowProgram: { maxSubagents: 4 },
-          },
+        const core = createCoreAgent(
+          toServerCoreAgentInput(
+            { model: "openai/gpt-5.4", tools: { workflow: entry.definition } },
+            "wf-test",
+            undefined,
+            undefined,
+            { workflowRuns: true },
+          ),
+        );
+        const lowered = core.harness.layers
+          .find((l) => l.staticTools?.has("workflow"))
+          ?.staticTools?.get("workflow")?.definition;
+        expect(lowered).toMatchObject({
+          behavior: { handling: { target: { entryPoint: entry.id } } },
+          workflowProgram: { maxSubagents: 4 },
         });
       } finally {
         if (previousWorkflowId === undefined) {
@@ -125,9 +135,7 @@ describe("workflow", () => {
     expect(isWorkflowToolDefinition(definition)).toBe(true);
     expect(typeof definition.execute).toBe("function");
     const reg = registrationOf(definition);
-    expect(reg?.kind === "durable" && reg.mode === "full" ? reg.build : undefined).toBe(
-      withStackDurableBatchContinuation,
-    );
+    expect(reg?.kind === "durable" && reg.batch).toBe(true);
     expect(definition.description).toContain("tools.<name>(input)");
     expect(definition.description).toContain("search({ query })");
     expect(definition.description).toContain("ctx.agent(name, { message, outputSchema? })");
@@ -136,22 +144,30 @@ describe("workflow", () => {
       readWorkflowProgramOptions(workflow({ mode: "execute", tools: true, exclude: [] })),
     ).toEqual({ maxSubagents: 100, tools: true });
 
-    const normalized = normalizeToolDefinition(definition, "Invalid workflow.");
-    expect(normalized).toMatchObject({
-      kind: "tool",
-      definition: {
-        hasExecute: true,
-        workflowProgram: { maxSubagents: 6, tools: true, exclude: ["reviewer", "desk__record"] },
-      },
+    const core = createCoreAgent(
+      toServerCoreAgentInput(
+        { model: "openai/gpt-5.4", tools: { workflow: definition } },
+        "wf-test",
+        undefined,
+        undefined,
+        { workflowRuns: true },
+      ),
+    );
+    const lowered = core.harness.layers
+      .find((l) => l.staticTools?.has("workflow"))
+      ?.staticTools?.get("workflow")?.definition;
+    expect(lowered).toBeDefined();
+    expect(readWorkflowProgramOptions(definition)).toEqual({
+      exclude: ["reviewer", "desk__record"],
+      maxSubagents: 6,
+      tools: true,
     });
 
-    const dynamicLayer = toolsLayer({ logicalPath: "tools/dyn.ts", slug: "dyn" }, () => definition);
-    const attached = withAttachedStackContinuations(undefined, {
-      activeStages: 0,
-      layers: [dynamicLayer],
-      naked: false,
-    });
-    expect(attached?.some((driver) => driver.kind === "builtin-durable")).toBe(true);
+    expect(
+      defaultContinuationDrivers().some(
+        (driver) => driver.kind === "builtin-durable" && driver.resumeBatch !== undefined,
+      ),
+    ).toBe(true);
   });
 
   it("caps model-facing outputs over 10,000 estimated tokens while leaving smaller outputs untouched", async () => {
@@ -235,5 +251,39 @@ describe("workflow", () => {
     expect(readWorkflowProgramOptions(spreadTask)).toEqual({ maxSubagents: 7 });
     const spreadExec = { ...execTool, description: "Overridden execute" };
     expect(readWorkflowProgramOptions(spreadExec)).toEqual({ maxSubagents: 8 });
+  });
+
+  it("preserves and enforces approval on lowered workflow({ mode: 'execute', tools: true }) tools", async () => {
+    const policy = always();
+    const gated = Object.assign(workflow({ maxSubagents: 4, mode: "execute", tools: true }), {
+      approval: policy,
+      availableInSubagents: false,
+    });
+    const scripted = createScriptedModel([
+      { toolCall: { id: "wf-1", input: { js: "return 1;" }, name: "workflow" } },
+      "Finished.",
+    ]);
+    const coreInput = toServerCoreAgentInput(
+      { model: scripted.model, tools: { workflow: gated } },
+      "gated-wf",
+      undefined,
+      undefined,
+      { workflowRuns: true },
+    );
+    const core = createCoreAgent(coreInput);
+    const lowered = core.harness.layers
+      .find((l) => l.staticTools?.has("workflow"))
+      ?.staticTools?.get("workflow")?.definition;
+    expect(lowered?.approval).toBe(policy);
+    expect(lowered?.availableInSubagents).toBe(false);
+    expect(lowered?.rootOnly).toBe(true);
+
+    const session = createCoreSession({ agent: coreInput, storage: memory() });
+    const result = await session.send("Run the workflow.");
+    expect(result.status).toBe("parked");
+    const pending = await session.pending();
+    expect(pending).toHaveLength(1);
+    expect(pending[0]?.request.kind).toBe("approval");
+    await session.close();
   });
 });

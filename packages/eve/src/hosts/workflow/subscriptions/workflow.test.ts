@@ -6,7 +6,7 @@ import {
   subscriptionKeyHookToken,
   type OpenOutcome,
   type SubscriptionBinding,
-} from "../../../runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const world = vi.hoisted(() => {
   class FakeHook<T> {

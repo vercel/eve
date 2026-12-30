@@ -13,6 +13,9 @@ export function formatLanguageModelGatewayId(model: PublicAgentTurnModelDefiniti
     return model.id;
   }
   const provider = model.provider.split(".")[0];
+  if (provider === "gateway" && model.modelId.includes("/")) {
+    return model.modelId;
+  }
   const modelId = model.modelId.replace(/^(claude-[a-z]+-\d+)-(\d+)$/, "$1.$2");
   return `${provider}/${modelId}`;
 }

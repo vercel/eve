@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
-import { installLocalDevCapabilityEnvironment } from "#runtime/local-dev-capability.js";
+import { installLocalDevCapabilityEnvironment } from "#services/dev-client/local-dev-capability.js";
 import {
   getBoundSandboxEnvironment,
   runWithSandboxConstructorRuntime,

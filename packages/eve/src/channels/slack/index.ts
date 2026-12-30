@@ -54,8 +54,12 @@ export type {
   SlackShortcutContext,
   SlackShortcutMessage,
   SlackMentionResult,
+  SlackMessageKind,
   SlackModalView,
   SlackReceiveTarget,
+  SlackSessionKeyContext,
+  SlackSessionKeyResolver,
+  SlackSessionKeySource,
   SlackSessionTarget,
   SlackRespondOptions,
   SlackSendOptions,
@@ -142,9 +146,14 @@ export {
   answerFromSlackAction,
   ANSWER_ACTION_PREFIX,
   renderInteractionBlocks,
+  renderInteractionControls,
   type DerivedHitlResponse,
   type SlackHitlAction,
   type SlackHitlRoute,
+  type SlackInteractionActionsBlock,
+  type SlackInteractionControlElement,
+  type SlackInteractionControlOptions,
+  type SlackInteractionOptionOverride,
 } from "#channels/slack/hitl.js";
 
 export {

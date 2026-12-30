@@ -1,4 +1,4 @@
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { deref, isArray } from "#connections/runtime/openapi-schema.js";
 import { isObject } from "#shared/guards.js";
 

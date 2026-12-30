@@ -12,9 +12,16 @@ import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import { hasQuickJSFlowAssets } from "#internal/workflow-build/builder-support.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.js";
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
+import { collectLegacyAgentNames, deriveHostedAgentId } from "#execution/request-agent.js";
+import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
+import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 
 export interface HostMode {
   readonly preset: "vercel" | undefined;
@@ -36,11 +43,13 @@ export type HostRuntimePlugin =
   | "skill-files";
 
 export interface HostSpec {
+  readonly agentId?: string;
   readonly agentName: string;
   readonly authored: HostAuthoredSources;
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
+  readonly legacyAgentNames?: readonly string[];
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable;
   readonly runtime: HostRuntime;
@@ -72,14 +81,15 @@ export function createHostSpec(
   dirs: HostDirectories,
 ): HostSpec {
   const { appRoot, compiledArtifacts } = preparedHost;
-  const { graph, hostMetadata, paths } = preparedHost.compileResult;
+  const { agentConfig, hostMetadata, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
   const { preset } = mode;
   const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
   const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
+  const flatRoot = flattenAgentConfigExtensions(agentConfig);
   const routes = createHostRouteTable({
+    agentConfig,
     channelRoutes: rootNodeMeta.channelRoutes,
-    graph,
     mode: "production",
     scheduleRegistrations: preparedHost.scheduleRegistrations,
     vercel: preset === "vercel",
@@ -95,12 +105,31 @@ export function createHostSpec(
     ...(preset !== "vercel" ? (["connection-drain"] as const) : []),
   ];
 
+  const skillNames = Object.entries(flatRoot.skills ?? {}).flatMap(([key, entry]) => {
+    if (isDynamicSentinel(entry) || typeof entry !== "object" || entry === null) return [];
+    const name = (entry as { readonly name?: unknown }).name;
+    return [typeof name === "string" ? name : key];
+  });
+
+  const publicRoutePrefix = normalizePublicRoutePrefix(mode.publicRoutePrefix);
+  const agentId = deriveHostedAgentId({
+    agentName: hostMetadata.agentName,
+    publicRoutePrefix,
+    workspaceMember: mode.workspaceMember,
+  });
+  const legacyAgentNames =
+    agentId === undefined
+      ? undefined
+      : collectLegacyAgentNames(agentConfig.id ?? hostMetadata.agentName);
+
   return {
+    ...(agentId !== undefined && { agentId }),
     agentName: hostMetadata.agentName,
     authored: { packageRoot, tsconfig: resolveAuthoredTsConfigPath(packageRoot) },
     extensionMounts: hostMetadata.extensionMounts,
     extensionOverridePaths: extensionOverridePaths(hostMetadata),
     externals: createExternalsPolicy({ hostMetadata, preset }),
+    ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -108,7 +137,7 @@ export function createHostSpec(
       outputDir: dirs.outputDir,
       skillsRoot: join(
         paths.compileDirectoryPath,
-        graph.root.agent.workspaceResourceRoot.logicalPath,
+        rootNodeMeta.workspaceResourceRoot.logicalPath,
         "skills",
       ),
       workflowBuildDir: preparedHost.workflowBuildDir,
@@ -117,13 +146,14 @@ export function createHostSpec(
     routes,
     runtime: {
       lazyWorkflowWorld: preset === "vercel",
-      workflowSandbox: hasWorkflowProgram(graph),
+      workflowSandbox: hasWorkflowProgram(agentConfig),
     },
     runtimePlugins,
-    skills: graph.root.agent.skills.map((skill) => skill.name),
+    skills: skillNames,
     vercel: createEveVercelOptions({
       agentName: hostMetadata.agentName,
       enabled: preset === "vercel",
+      excludeQuickJSAssets: hasQuickJSFlowAssets(hostMetadata.workflowVm),
       publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
       workspaceMember: mode.workspaceMember,
@@ -133,10 +163,22 @@ export function createHostSpec(
   };
 }
 
-function hasWorkflowProgram(graph: ResolvedAgentGraphBundle): boolean {
-  for (const node of graph.nodesByNodeId.values()) {
-    if (node.agent.tools.some((tool) => tool.workflowProgram !== undefined)) return true;
-    if (node.agent.definitions.some((definition) => definition.kind === "tool")) return true;
+function hasWorkflowProgram(config: RuntimeAgentDefinition): boolean {
+  const flat = flattenAgentConfigExtensions(config);
+  for (const tool of Object.values(flat.tools ?? {})) {
+    if (isDynamicSentinel(tool)) return true;
+    if (
+      typeof tool === "object" &&
+      tool !== null &&
+      readWorkflowProgramOptions(tool) !== undefined
+    ) {
+      return true;
+    }
+  }
+  for (const sub of Object.values(flat.subagents ?? {})) {
+    if (!isDynamicSentinel(sub) && !isRemoteAgentDefinition(sub) && hasWorkflowProgram(sub)) {
+      return true;
+    }
   }
   return false;
 }

@@ -1,6 +1,6 @@
 import { readDurableSession } from "#execution/durable-session-read.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
-import { workflowToolContinuations } from "#execution/core/workflow-tool-runs.js";
+import { readWorkflowToolContinuations } from "#execution/tools/workflow/continuation-state.js";
 import { holdsHitlRequests } from "#harness/hitl/view.js";
 import { queuedInput, storedProjection } from "#harness/session-machine/view.js";
 import { sessionWait } from "#kernel/wait.js";
@@ -11,7 +11,8 @@ export function isSessionStateIdleForHandoff(input: {
   readonly sessionState: DurableSessionState;
 }): boolean {
   const { state } = readDurableSession(input.sessionState);
-  const continuations = workflowToolContinuations(state);
+  const { foreground } = readWorkflowToolContinuations(state);
+  const continuations = foreground.map(({ continuation: { state: _s, ...summary } }) => summary);
   if (holdsHitlRequests(state)) return false;
   const projection = storedProjection(state);
   return (

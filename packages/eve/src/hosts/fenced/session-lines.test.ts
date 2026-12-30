@@ -310,6 +310,111 @@ describe("the session line store over SessionStorage", () => {
     expect(textDecoder.decode(second.value)).toBe("line-1\n");
     expect((await reader.read()).done).toBe(true);
   });
+
+  it("recovers a partially drained checkpoint with newly staged lines even if the batch reports a rollback", async () => {
+    const storage = createMemoryStorage();
+    const sessionId = "session-retry";
+    const record = {
+      ...createInitialSessionRecord(sessionId, 0),
+      nextLineSeq: 2,
+      pendingLines: [
+        { encoded: encodeText("first\n"), seq: 0 },
+        { encoded: encodeText("second\n"), seq: 1 },
+      ],
+    };
+    const cas = storage.cas.bind(storage);
+    vi.spyOn(storage, "cas")
+      .mockImplementationOnce(cas)
+      .mockRejectedValueOnce(new Error("Storage unavailable"));
+    await expect(drainPendingLines(storage, sessionId, record)).rejects.toThrow(
+      "Storage unavailable",
+    );
+    await expect(storedLineCount(storage, sessionId)).resolves.toBe(1);
+
+    storage.casMany = async (ops) => {
+      const existing = await Promise.all(ops.map(({ key }) => storage.get(key)));
+      return existing.some((entry) => entry !== undefined)
+        ? ops.map(() => ({ ok: false }))
+        : Promise.all(
+            ops.map(({ key, expectedVersion, value }) => cas(key, expectedVersion, value)),
+          );
+    };
+    const checkpoint = {
+      ...record,
+      linesClosed: true,
+      nextLineSeq: 3,
+      pendingLines: [...record.pendingLines, { encoded: encodeText("third\n"), seq: 2 }],
+    };
+    await storage.cas(sessionStorageKey(sessionId), null, JSON.stringify(checkpoint));
+
+    const reader = createStoredLineStore(storage);
+    await expect(chunksOf(reader.readable(sessionId))).resolves.toEqual([
+      "first\n",
+      "second\n",
+      "third\n",
+    ]);
+    await expect(storedLineCount(storage, sessionId)).resolves.toBe(3);
+    await expect(storage.get(`lines:${sessionId}/closed`)).resolves.toMatchObject({
+      value: "closed",
+    });
+  });
+
+  it("batches pending line writes through optional storage.casMany while preserving conflict detection", async () => {
+    const inner = createMemoryStorage();
+    let casCalls = 0;
+    let casManyCalls = 0;
+    const storage = {
+      ...inner,
+      cas: async (key: string, expectedVersion: string | null, value: string) => {
+        casCalls += 1;
+        return inner.cas(key, expectedVersion, value);
+      },
+      casMany: async (
+        ops: readonly {
+          readonly key: string;
+          readonly expectedVersion: string | null;
+          readonly value: string;
+        }[],
+      ) => {
+        casManyCalls += 1;
+        return Promise.all(ops.map((op) => inner.cas(op.key, op.expectedVersion, op.value)));
+      },
+    };
+
+    const pendingLines = [
+      { encoded: encodeText("l0\n"), seq: 0 },
+      { encoded: encodeText("l1\n"), seq: 1 },
+      { encoded: encodeText("l2\n"), seq: 2 },
+    ];
+    await drainPendingLines(storage, "s-batch", {
+      ...createInitialSessionRecord("s-batch", 0),
+      nextLineSeq: 3,
+      pendingLines,
+    });
+    expect(casManyCalls).toBe(1);
+    expect(casCalls).toBe(0);
+    await expect(storedLineCount(storage, "s-batch")).resolves.toBe(3);
+
+    await drainPendingLines(storage, "s-batch", {
+      ...createInitialSessionRecord("s-batch", 0),
+      nextLineSeq: 4,
+      pendingLines: [...pendingLines, { encoded: encodeText("l3\n"), seq: 3 }],
+    });
+    expect(casManyCalls).toBe(2);
+    expect(casCalls).toBe(3);
+    await expect(storedLineCount(storage, "s-batch")).resolves.toBe(4);
+
+    await expect(
+      drainPendingLines(storage, "s-batch", {
+        ...createInitialSessionRecord("s-batch", 0),
+        nextLineSeq: 3,
+        pendingLines: [
+          { encoded: encodeText("l0\n"), seq: 0 },
+          { encoded: encodeText("corrupted\n"), seq: 1 },
+        ],
+      }),
+    ).rejects.toThrow(/already stores a different line at sequence 1/);
+  });
 });
 
 function encodeText(text: string): string {

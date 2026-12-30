@@ -25,7 +25,6 @@ export function toEntryStep<T extends ModelMessage>(
   const entryStep: StepFields = {
     approvalRequests: step.approvalRequests,
     policyApprovals: step.policyApprovals,
-    promotedTasks: step.promotedTasks,
     callId: step.callId,
     content: (step.content ?? []).map((part) => toEntryPart(part, resolve)),
     continuations: step.continuations,
@@ -38,7 +37,6 @@ export function toEntryStep<T extends ModelMessage>(
     toolCalls: (step.toolCalls ?? []).map((toolCall) => entryCallOf(toolCall, resolve)),
     toolResults: (step.toolResults ?? []).map((toolResult) => entryCallOf(toolResult, resolve)),
     usage: step.usage,
-    workflow: step.workflow,
   };
   return [entryStep, [...responseMessages]];
 }

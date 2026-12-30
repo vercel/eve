@@ -21,7 +21,6 @@ import {
   type SandboxSessionContext,
 } from "#public/sandbox/provider.js";
 import type {
-  VercelSandboxMountMode,
   VercelSandboxMounts,
   VercelSandboxRuntimeOptions,
 } from "#sandbox/contracts/vercel-sandbox.js";
@@ -368,15 +367,17 @@ function requirePreparedVercelTemplate(artifact: SandboxJson): VercelSandboxPrep
   return artifact.snapshotId === undefined ? {} : { snapshotId: artifact.snapshotId };
 }
 
-function toVercelMounts(
-  mounts: VercelSandboxMounts,
-): Record<string, { readonly drive: string; readonly mode: VercelSandboxMountMode }> {
+function toVercelMounts(mounts: VercelSandboxMounts): NonNullable<VercelCreateOptions["mounts"]> {
   return Object.fromEntries(
     Object.entries(mounts).map(([path, mount]) => [
       path,
-      "mode" in mount
-        ? { drive: mount.drive, mode: mount.mode }
-        : { drive: mount.name, mode: "read-write" },
+      "mode" in mount && mount.mode === "snapshot"
+        ? {
+            drive: mount.drive,
+            mode: "snapshot" as const,
+            ...(mount.snapshot !== undefined && { snapshot: mount.snapshot }),
+          }
+        : { drive: "mode" in mount ? mount.drive : mount.name, mode: "read-write" as const },
     ]),
   );
 }
@@ -465,9 +466,9 @@ async function publishTemplatePointer(
     }
   }
   const {
+    architecture: _architecture,
     credentials: _credentials,
     image: _image,
-    runtime: _runtime,
     source: _source,
     ...createOptions
   } = input.createOptions;
@@ -633,8 +634,8 @@ function createSessionCreateParams(
   }
 
   const {
+    architecture: _architecture,
     image: _image,
-    runtime: _runtime,
     source: _source,
     ...baseSessionCreateOptions
   } = createOptions;

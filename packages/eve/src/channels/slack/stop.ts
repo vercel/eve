@@ -1,4 +1,5 @@
 import type { ChannelResolveSession } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -67,11 +68,12 @@ export function parseSlackStopEvent(
 
 export async function handleSlackSessionStopped(input: {
   readonly api: SlackTransportOptions | undefined;
+  readonly appId?: string;
   readonly config: SlackChannelConfig;
   readonly event: SlackStopEvent;
   readonly resolveSession: ChannelResolveSession;
 }): Promise<void> {
-  const { api, config, event, resolveSession } = input;
+  const { api, appId, config, event, resolveSession } = input;
   const codeChannel =
     config.codeChannels === true &&
     (event.threadTs === "" ||
@@ -79,15 +81,18 @@ export async function handleSlackSessionStopped(input: {
         event.channelId,
         buildSlackWorkspaceHandle({
           api,
+          ...(appId !== undefined && { appId }),
           botToken: config.credentials?.botToken,
           installationTeamId: event.installationTeamId,
           teamId: event.teamId,
         }).request,
+        { appId, teamId: event.installationTeamId ?? event.teamId },
       )));
   const threadTs = codeChannel ? "" : event.threadTs;
   const stopEvent = threadTs === event.threadTs ? event : { ...event, threadTs };
   const { slack, thread } = buildSlackBinding({
     api,
+    ...(appId !== undefined && { appId }),
     botToken: config.credentials?.botToken,
     channelId: stopEvent.channelId,
     codeChannel,
@@ -95,7 +100,23 @@ export async function handleSlackSessionStopped(input: {
     teamId: stopEvent.teamId,
     threadTs,
   });
-  const token = slackSessionToken(slackSessionTargetOf(slack));
+  const defaultKey = slackSessionToken(slackSessionTargetOf(slack));
+  const token = applyResolvedSessionKey(
+    config.sessionKey === undefined
+      ? undefined
+      : await config.sessionKey({
+          appId,
+          channelId: stopEvent.channelId,
+          codeChannel,
+          defaultKey,
+          installationTeamId: stopEvent.installationTeamId,
+          source: "stop",
+          teamId: stopEvent.teamId,
+          threadTs,
+          userId: stopEvent.userId,
+        }),
+    defaultKey,
+  );
   const defaultAuth =
     stopEvent.userId === undefined
       ? null

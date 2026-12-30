@@ -67,10 +67,7 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import {
-  withAttachedStackContinuations,
-  type ContinuationDriver,
-} from "#execution/core/continuation-driver.js";
+import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
   resolveCoreHost,
@@ -87,6 +84,7 @@ import { clearSession, createKernel } from "#execution/core/kernel-host.js";
 import { runSlice } from "#execution/core/model-call-batching.js";
 import { waitOf } from "#execution/core/step-session.js";
 import { withToolStartCheckpoint } from "#execution/tool-port/call-executor.js";
+import { earliestWakeAt } from "#kernel/continuation.js";
 import { activeStepAdmission } from "#kernel/admission.js";
 import { omitClientContext, readClientContext } from "#shared/client-context.js";
 import { inputTextKey } from "#shared/input-text.js";
@@ -120,7 +118,12 @@ import {
   interruptStartedCalls,
   receive,
 } from "#harness/session-machine/transitions.js";
-import { activeTurnId, isBetweenTurns, turnPosition } from "#harness/session-machine/view.js";
+import {
+  activeTurnId,
+  detachedTreeContinuations,
+  isBetweenTurns,
+  turnPosition,
+} from "#harness/session-machine/view.js";
 import { announceWaiting } from "#harness/session-machine/waiting.js";
 import {
   isTurnCancellation,
@@ -360,9 +363,8 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             await checkpoint(snapshot(session));
           };
 
-    const resolvedContinuations = withAttachedStackContinuations(continuations, stack, now);
     const hitl = resolveHitlHandlers({
-      continuations: resolvedContinuations,
+      continuations,
       harness: stack,
       hitl: input.hitl,
     });
@@ -370,7 +372,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
       abortSignal: effectiveAbortSignal,
       capabilities,
       checkpoint: runCheckpoint,
-      continuations: resolvedContinuations,
+      continuations,
       ctx,
       defaultSettings,
       eagerToolExecution: eagerToolExecution === true,
@@ -822,6 +824,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             slice = { ...slice, session: await lifecycleScope.commit(slice.session) };
           }
           computedIdleWakeAt = lifecycleScope.idleWakeAt?.();
+        }
+        const detachedWakeAt = earliestWakeAt(
+          detachedTreeContinuations(sessionView(currentProjection(ctx), slice.session.state).turn),
+        );
+        if (detachedWakeAt !== undefined) {
+          computedIdleWakeAt =
+            computedIdleWakeAt === undefined
+              ? detachedWakeAt
+              : Math.min(computedIdleWakeAt, detachedWakeAt);
         }
       } catch (error) {
         await lifecycleScope?.rollback?.(error);

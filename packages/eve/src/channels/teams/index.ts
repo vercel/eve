@@ -29,6 +29,8 @@ export {
   type TeamsRequestOptions,
   type TeamsRespondOptions,
   type TeamsSendOptions,
+  type TeamsSessionKeyContext,
+  type TeamsSessionKeyResolver,
   type TeamsSessionOperations,
   type TeamsThread,
 } from "#channels/teams/teamsChannel.js";

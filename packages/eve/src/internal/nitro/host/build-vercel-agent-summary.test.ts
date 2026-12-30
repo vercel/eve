@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { disableTool } from "#tools/definition.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
 import { defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
@@ -34,7 +35,7 @@ describe("buildVercelAgentSummary", () => {
         },
       },
     };
-    const { graph, hostMetadata } = await compileFromMemory({
+    const { agentConfig, hostMetadata } = await compileFromMemory({
       connections: Object.fromEntries(
         ["issues", "read-only"].map((name) => [
           name,
@@ -48,7 +49,7 @@ describe("buildVercelAgentSummary", () => {
       ),
       model: "openai/gpt-5.4",
     });
-    const summary = buildVercelAgentSummary({ graph, hostMetadata, publicRoutePrefix });
+    const summary = buildVercelAgentSummary({ agentConfig, hostMetadata, publicRoutePrefix });
     expect(summary.connections.find((entry) => entry.name === "issues")).toEqual({
       name: "issues",
       description: "Issues",
@@ -63,8 +64,8 @@ describe("buildVercelAgentSummary", () => {
     );
   });
 
-  it("projects the effective compiled graph into the public summary", async () => {
-    const { graph, hostMetadata } = await compileFromMemory({
+  it("projects the effective compiled manifest into the public summary", async () => {
+    const { agentConfig, hostMetadata } = await compileFromMemory({
       model: "openai/gpt-5.4",
       instructions: {
         summary: defineInstructions({ content: "Resolved instructions.", role: "user" }),
@@ -83,8 +84,8 @@ describe("buildVercelAgentSummary", () => {
     });
 
     const summary = buildVercelAgentSummary({
+      agentConfig,
       generatorVersion: GENERATOR_VERSION,
-      graph,
       hostMetadata,
     });
 
@@ -105,12 +106,12 @@ describe("buildVercelAgentSummary", () => {
       logicalPath: "tools/weather.ts",
       name: "weather",
     });
-    expect(summary.skills).toContainEqual({
-      description: "Research skill.",
-      logicalPath: "skills/research.ts",
-      name: "research",
-      sourceKind: "module",
-    });
+    expect(summary.skills).toContainEqual(
+      expect.objectContaining({
+        description: "Research skill.",
+        name: "research",
+      }),
+    );
     expect(summary.schedules).toContainEqual({
       cron: "0 9 * * *",
       logicalPath: "schedules/digest.ts",
@@ -119,12 +120,23 @@ describe("buildVercelAgentSummary", () => {
     expect(summary.channels).toContainEqual(
       expect.objectContaining({ method: "POST", name: "custom", urlPath: "/custom" }),
     );
-    expect(summary.sandbox).toEqual({ logicalPath: "sandbox.ts" });
+  });
+
+  it("omits disabled tools from the published catalog", async () => {
+    const { agentConfig, hostMetadata } = await compileFromMemory({
+      model: "openai/gpt-5.4",
+      tools: { agent: disableTool() },
+    });
+    const summary = buildVercelAgentSummary({
+      agentConfig,
+      hostMetadata,
+    });
+    expect(summary.tools.map(({ name }) => name)).not.toContain("agent");
   });
 
   it("surfaces the installed package version by default", async () => {
-    const { graph, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
-    const summary = buildVercelAgentSummary({ graph, hostMetadata });
+    const { agentConfig, hostMetadata } = await compileFromMemory({ model: "openai/gpt-5.4" });
+    const summary = buildVercelAgentSummary({ agentConfig, hostMetadata });
 
     expect(summary.generatorVersion.length).toBeGreaterThan(0);
   });

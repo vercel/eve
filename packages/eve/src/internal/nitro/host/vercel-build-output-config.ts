@@ -5,6 +5,7 @@ import { createEveWorkflowQueueTrigger } from "#hosts/workflow/queue.js";
 import type { HostRouteTable, HostRouteVercelFunction } from "#internal/nitro/host/host-routes.js";
 import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
+import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
@@ -14,6 +15,7 @@ export { EVE_WORKFLOW_FLOW_ROUTE_PATH };
 
 type FunctionRule = {
   environment: Record<string, string>;
+  excludeFiles?: string[];
   experimentalTriggers?: ReturnType<(typeof QUEUE_TRIGGERS)[HostRouteVercelFunction]>[];
   maxDuration?: "max";
 };
@@ -28,6 +30,7 @@ const QUEUE_TRIGGERS = {
 export function createEveVercelOptions(input: {
   agentName: string;
   enabled: boolean;
+  excludeQuickJSAssets?: boolean;
   publicRoutePrefix?: string;
   routeTable: Pick<HostRouteTable, "routes" | "scheduleTasks">;
   workspaceMember?: boolean;
@@ -66,6 +69,16 @@ export function createEveVercelOptions(input: {
       : []),
   ]);
 
+  const excludeQuickJSAssets =
+    input.excludeQuickJSAssets === true &&
+    functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH] !== undefined;
+  if (excludeQuickJSAssets) {
+    functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH] = {
+      ...functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]!,
+      excludeFiles: [],
+    };
+  }
+
   const schedules = Object.fromEntries(
     input.routeTable.scheduleTasks
       .filter((task) => task.timezone !== undefined)
@@ -88,6 +101,9 @@ export function createEveVercelOptions(input: {
         version: resolveInstalledPackageInfo().version,
       },
     },
+    ...(excludeQuickJSAssets && {
+      functions: { excludeFiles: [WORKFLOW_FLOW_ASSETS_DIR] },
+    }),
     schedules: "private" as const,
     functionRules,
   };

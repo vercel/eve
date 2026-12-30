@@ -10,14 +10,14 @@ import { coreAgentStepLifecycleOf } from "#embed/core-agent.js";
 import { AuthKey, SessionIdKey, SessionKey, SteeredByKey, type Session } from "#context/keys.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { EMPTY_STACK } from "#definitions/harness/stack.js";
-import { toServerCoreAgentInput } from "#hosts/runtime/inline-agent-plan.js";
+import { toServerCoreAgentInput } from "#hosts/runtime/lower-agent-config.js";
 import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
 import { DefinitionsStateKey } from "#definitions/cached-slot.js";
 import { completeConnectionSignIn } from "#execution/catalog/connection-auth.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
@@ -27,9 +27,9 @@ import {
   McpToolCatalogKey,
 } from "#connections/runtime/mcp-tool-catalog-cache.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   defineInteractiveAuthorization,
   type ConnectionCallbackContext,
@@ -65,11 +65,24 @@ function makeAgent(
 ): SessionAgent {
   const id = overrides.id ?? "root-agent";
   const source: RuntimeCompiledArtifactsSource = overrides.source ?? { kind: "bundled" };
-  return fromCompiledBundle({
-    compiledArtifactsSource: source,
-    nodeId: overrides.nodeId,
-    turnAgent: { id },
-  } as never);
+  return createSessionAgent({
+    adapters: undefined as never,
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => EMPTY_STACK,
+    id: () => id,
+    nodeId: () => overrides.nodeId,
+    reference: () => ({
+      kind: "bundle",
+      ...(overrides.nodeId !== undefined && { nodeId: overrides.nodeId }),
+      source,
+    }),
+    revision: async () => "test",
+    roster: () => undefined as never,
+    sandbox: async () => undefined,
+    settings: () => ({}),
+    source,
+  });
 }
 
 const DEFAULT_AGENT = makeAgent();
@@ -294,6 +307,13 @@ describe("McpToolCatalogCache", () => {
     await expect(runIn(unauthenticatedCtx, () => cache.read(connection))).rejects.toThrow(
       ConnectionAuthorizationFailedError,
     );
+  });
+
+  it("does not reuse an empty skills-only catalog when skill discovery is disabled", async () => {
+    const cache = new McpToolCatalogCache();
+    const ctx = makeContext(makeSession({ sessionId: "s1" }));
+    await runIn(ctx, () => cache.write(makeConnection({ skills: true }), []));
+    expect(await runIn(ctx, () => cache.read(makeConnection({ skills: false })))).toBeUndefined();
   });
 
   it("isolates dynamic headers, forwardPrincipal, providedArguments, and static headers without leaking secrets", async () => {

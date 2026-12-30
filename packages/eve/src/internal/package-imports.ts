@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 const distSourceUrl = new URL("../", import.meta.url).href;
 const OTEL_API_SPECIFIER = "@opentelemetry/api";
 const DIST_IMPORT_OVERRIDES = new Map<string, string>([
-  ["#hosts/runtime/load-agent-modules.js", "hosts/runtime/load-agent-modules.dist.js"],
   ["#hosts/workflow/default-world-modules.js", "hosts/workflow/default-world-modules.dist.js"],
   [
     "#framework/adapters/next/with-eve-loader.js",

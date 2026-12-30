@@ -7,17 +7,19 @@ import * as programmaticSourceLoader from "#public/internal/programmatic-source-
 describe("bundle format contract", () => {
   it("pins the format version with the compile metadata version it covers", () => {
     expect({ BUNDLE_FORMAT_VERSION, COMPILE_METADATA_VERSION }).toEqual({
-      BUNDLE_FORMAT_VERSION: 1,
+      BUNDLE_FORMAT_VERSION: 2,
       COMPILE_METADATA_VERSION: 7,
     });
   });
 
   it("pins the exports that a compiled agent entry imports from the programmatic source loader", () => {
     expect(Object.keys(programmaticSourceLoader).sort()).toEqual([
+      "assembleStaticAgentEntry",
       "createBundledAgentEntry",
       "interopAuthoredModuleNamespace",
       "loadFrameworkProgrammaticModule",
       "memoizeModuleNamespaceFactories",
+      "resolveEntryChannelModules",
     ]);
   });
 });

@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { APICallError, jsonSchema, TypeValidationError } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -867,19 +867,36 @@ describe("image rejection recovery", () => {
         "test",
       ),
     ).toThrow(/timeout\.chunkMs/);
+    for (const invalidTotal of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648]) {
+      expect(() =>
+        validateHarnessRequest(
+          { instructions: [], messages: [], timeout: { totalMs: invalidTotal }, tools: {} },
+          "test",
+        ),
+      ).toThrow(/timeout\.totalMs/);
+    }
+
+    expect(() =>
+      validateHarnessRequest(
+        { allowEmptyStop: "false", instructions: [], messages: [], tools: {} },
+        "test",
+      ),
+    ).toThrow(/allowEmptyStop/);
 
     const switched = refreshSwitchedRequest(
       {
+        allowEmptyStop: false,
         instructions: [],
         messages: [],
-        timeout: { chunkMs: 4_000, firstChunkMs: 5_000 },
+        timeout: { chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 },
         toolChoice: "none",
         tools: {},
       },
-      new Set(["timeout", "toolChoice"]),
+      new Set(["allowEmptyStop", "timeout", "toolChoice"]),
     );
+    expect(switched.allowEmptyStop).toBe(false);
     expect(switched.toolChoice).toBe("none");
-    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000 });
+    expect(switched.timeout).toEqual({ chunkMs: 4_000, firstChunkMs: 5_000, totalMs: 30_000 });
 
     expect(() =>
       streamModelAttempt(
@@ -889,9 +906,120 @@ describe("image rejection recovery", () => {
     ).toThrow(DefinitionFailedError);
     expect(() =>
       streamModelAttempt(
+        { timeout: { totalMs: 0 } },
+        { messages: [], model: {} as never, tools: {} },
+      ),
+    ).toThrow(DefinitionFailedError);
+    expect(() =>
+      streamModelAttempt(
         { toolChoice: { tool: "missing" } },
         { messages: [], model: {} as never, tools: {} },
       ),
     ).toThrow(DefinitionFailedError);
+
+    let abortReason: unknown;
+    const slowModel = new MockLanguageModelV4({
+      doStream: async ({ abortSignal }) =>
+        await new Promise((_, reject) => {
+          abortSignal?.addEventListener(
+            "abort",
+            () => {
+              abortReason = abortSignal.reason;
+              reject(abortSignal.reason);
+            },
+            { once: true },
+          );
+        }),
+    });
+    const timedOut = streamModelAttempt(
+      { timeout: { totalMs: 25 } },
+      { messages: [{ content: "hi", role: "user" }], model: slowModel },
+    );
+    const seenPartTypes: string[] = [];
+    for await (const part of timedOut.fullStream) {
+      seenPartTypes.push(part.type);
+    }
+    expect(abortReason).toBeDefined();
+    expect((abortReason as { readonly name?: string }).name).toBe("TimeoutError");
+    expect(seenPartTypes.some((t) => t === "abort" || t === "error")).toBe(true);
+  });
+
+  it("defaults firstChunkMs to 240,000 ms and chunkMs to 360,000 ms so two stalled attempts fit within 800 s", async () => {
+    vi.useFakeTimers();
+    try {
+      const { streamModelAttempt } = await import("#execution/model-port/call/attempt-helpers.js");
+      let firstAbortReason: unknown;
+      const firstEntered = Promise.withResolvers<void>();
+      const silentModel = new MockLanguageModelV4({
+        doStream: async ({ abortSignal }) => ({
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            start(controller) {
+              firstEntered.resolve();
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  firstAbortReason = abortSignal.reason;
+                  controller.error(abortSignal.reason);
+                },
+                { once: true },
+              );
+            },
+          }),
+        }),
+      });
+      const firstAttempt = streamModelAttempt(
+        {},
+        { messages: [{ content: "hi", role: "user" }], model: silentModel },
+      );
+      const firstConsumed = (async () => {
+        for await (const _part of firstAttempt.fullStream) {
+        }
+      })();
+      await firstEntered.promise;
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(firstAbortReason).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await firstConsumed;
+      expect((firstAbortReason as { readonly name?: string }).name).toBe("TimeoutError");
+
+      let chunkAbortReason: unknown;
+      const chunkEntered = Promise.withResolvers<void>();
+      const midStreamStallModel = new MockLanguageModelV4({
+        doStream: async ({ abortSignal }) => ({
+          stream: new ReadableStream<LanguageModelV4StreamPart>({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              controller.enqueue({ id: "t_1", type: "text-start" });
+              controller.enqueue({ delta: "Hi", id: "t_1", type: "text-delta" });
+              chunkEntered.resolve();
+              abortSignal?.addEventListener(
+                "abort",
+                () => {
+                  chunkAbortReason = abortSignal.reason;
+                  controller.error(abortSignal.reason);
+                },
+                { once: true },
+              );
+            },
+          }),
+        }),
+      });
+      const chunkAttempt = streamModelAttempt(
+        {},
+        { messages: [{ content: "hi", role: "user" }], model: midStreamStallModel },
+      );
+      const chunkConsumed = (async () => {
+        for await (const _part of chunkAttempt.fullStream) {
+        }
+      })();
+      await chunkEntered.promise;
+      await vi.advanceTimersByTimeAsync(359_999);
+      expect(chunkAbortReason).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await chunkConsumed;
+      expect((chunkAbortReason as { readonly name?: string }).name).toBe("TimeoutError");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

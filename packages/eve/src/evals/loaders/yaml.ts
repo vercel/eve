@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
-import { parseYaml } from "#internal/helpers/frontmatter.js";
+import { parseYaml } from "#discover/frontmatter.js";
 
 /**
  * Loads a YAML file and returns its top-level mapping as a plain object.

@@ -10,6 +10,7 @@ import {
 import { stripEveTraceBaggage } from "#protocol/baggage.js";
 import { readGatewayRouting } from "#shared/gateway-routing.js";
 import { isObject } from "#shared/guards.js";
+import { extractProviderCosts, parseNonNegativeUsd } from "#shared/provider-cost.js";
 
 const SUPPRESS_TRACING_KEY = createContextKey("OpenTelemetry SDK Context Key SUPPRESS_TRACING");
 const traceContextSetter: TextMapSetter<Record<string, string>> = {
@@ -37,6 +38,7 @@ export function gatewayCostAttributes(input: {
   cost?: number;
   gatewayCost?: number;
   inputCost?: number;
+  marketCost?: number;
   outputCost?: number;
   generationId?: string;
 }): Attributes {
@@ -44,6 +46,7 @@ export function gatewayCostAttributes(input: {
     "gen_ai.usage.cost": input.cost,
     "gen_ai.usage.gateway_cost": input.gatewayCost,
     "gen_ai.usage.input_cost": input.inputCost,
+    "gen_ai.usage.market_cost": input.marketCost,
     "gen_ai.usage.output_cost": input.outputCost,
     "gen_ai.generation.id": input.generationId,
   };
@@ -52,14 +55,16 @@ export function readGatewayCostData(
   providerMetadata: Readonly<Record<string, unknown>> | undefined,
 ) {
   if (providerMetadata === undefined) return undefined;
-  const gateway = providerMetadata.gateway;
-  if (typeof gateway !== "object" || gateway === null || Array.isArray(gateway)) return undefined;
-  const data = gateway as Record<string, unknown>;
+  const costs = extractProviderCosts(providerMetadata);
+  const gateway = isObject(providerMetadata.gateway) ? providerMetadata.gateway : undefined;
+  if (gateway === undefined && costs.costUsd === undefined) return undefined;
+  const data = gateway ?? {};
   return {
-    cost: readUsd(data.cost),
-    gatewayCost: readUsd(data.gatewayCost),
-    inputCost: readUsd(data.inputInferenceCost),
-    outputCost: readUsd(data.outputInferenceCost),
+    cost: costs.costUsd,
+    gatewayCost: parseNonNegativeUsd(data.gatewayCost),
+    inputCost: parseNonNegativeUsd(data.inputInferenceCost),
+    marketCost: costs.marketCostUsd,
+    outputCost: parseNonNegativeUsd(data.outputInferenceCost),
     generationId:
       typeof data.generationId === "string" && data.generationId.length > 0
         ? data.generationId
@@ -80,11 +85,4 @@ export function gatewayRoutingAttributes(
     "vercel.ai_gateway.affinity.pinned_provider": routing.affinity?.pinnedProvider,
     "vercel.ai_gateway.affinity.displaced_provider": routing.affinity?.displacedProvider,
   };
-}
-
-function readUsd(value: unknown): number | undefined {
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (typeof value !== "string" || value.trim() === "") return undefined;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
 }

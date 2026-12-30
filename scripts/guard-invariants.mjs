@@ -269,8 +269,8 @@
  *   rule 82 — All `public/**` and UI framework entries only re-export from their
  *             owning domain, and internal production code outside the Rule 44/45
  *             public-contract domains does not import `#public/*`.
- *   rule 83 — `harness/` stays below the runtime/host layers: its value imports
- *             cannot reach `execution/`, `internal/`, `runtime/`, or `hosts/`.
+ *   rule 83 — `harness/` stays below the execution/host layers: its value imports
+ *             cannot reach `execution/`, `internal/`, or `hosts/`.
  *   rule 84 — Peer host isolation: `hosts/workflow/` cannot import `hosts/local/`
  *             or `hosts/fenced/`, and `hosts/fenced/` cannot import
  *             `hosts/workflow/`, `hosts/local/`, or `embed/`.
@@ -284,15 +284,16 @@
  *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
  *             `memory/`, and `framework/` are leaf domains reachable only from
  *             their declared callers and exact allowlisted integration edges.
- *   rule 88 — `discover -> runtime -> compiler` DAG: production code in
- *             `discover/` and `runtime/` cannot import `#compiler/` (except the
- *             single lazy `compiled-session-agent.ts` bridge).
+ *   rule 88 — `discover -> compiler` DAG: production code in `discover/` cannot
+ *             import `#compiler/`.
  *   rule 89 — `execution/core/` directional guard: value imports inside
  *             `execution/core/` cannot reach `hosts/workflow/`, `internal/`,
  *             `cli/`, `setup/`, `channels/`, `sandbox/`, or `execution/session/`.
  *   rule 90 — Shrink-only ratchets on `#internal/*` inbound file counts per
- *             domain and `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
- *             imports.
+ *             domain, `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
+ *             imports (`rule90_tuiOutboundByFile`), and `cli/dev/tui/**` outbound
+ *             non-flow `#setup/*` / `#cli/commands/*` / non-TUI `#cli/dev/*`
+ *             imports (`rule90_tuiSetupCliOutboundByFile`).
  *   rule 92 — `client/` allowlist: production files under `packages/eve/src/client/`
  *             may only import `#client/`, `#protocol/`, `#shared/`, `#compiled/`,
  *             `#backcompat/`, and external packages.
@@ -335,6 +336,10 @@
  *             boundary `#hosts/runtime/workflow-host.js` (backed by
  *             `hosts/workflow/host-facade.ts`), which itself may import only
  *             `#hosts/workflow/host-facade.js`.
+ *   rule 98 — No private `prepare*` pre-start hooks on `HarnessLayer` (zero
+ *             baseline): keep built-in layers composable through `defineHarness()`
+ *             and demand-driven async context getters rather than private
+ *             pre-execution side channels.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -1468,6 +1473,8 @@ async function main() {
       internalInboundByDomain: /** @type {Map<string, number>} */ (new Map()),
       tuiBaseline: baseline.rule90_tuiOutboundByFile ?? {},
       tuiOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
+      tuiSetupCliBaseline: baseline.rule90_tuiSetupCliOutboundByFile ?? {},
+      tuiSetupCliOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
     },
     rule94: {
       baseline: baseline.rule94_ambientContextByFile ?? {},
@@ -1569,6 +1576,16 @@ async function main() {
       rule: 90,
       file,
       message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
+    });
+  }
+  for (const { file, was, now } of diffCounts(
+    state.rule90.tuiSetupCliOutboundByFile,
+    state.rule90.tuiSetupCliBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `TUI module has ${now} non-flow \`#setup/*\` / \`#cli/commands/*\` / non-TUI \`#cli/dev/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
     });
   }
 

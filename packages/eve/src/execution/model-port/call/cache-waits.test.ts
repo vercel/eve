@@ -4,12 +4,15 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { HistoryStateKey } from "#context/keys.js";
 import { PROMPT_CACHE_ANNOUNCEMENT_KEY } from "#execution/core/cache-aware-waits.js";
+import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
 import { foldPublication } from "#harness/session-machine/current.js";
-import type { Batch } from "#harness/session-machine/state.js";
-import { batchPendingTaskToolCalls } from "#harness/session-machine/suspended-steps.js";
+import { saveContinuations } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession } from "#harness/types.js";
 import { defineHarness, type Harness } from "#shared/harness-definition.js";
 import type { JsonObject } from "#shared/json.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
 import { taskWaitTool } from "#tools/provided/task-wait.js";
@@ -255,28 +258,52 @@ describe("model-coupled prompt-cache context announcements", () => {
     const anthropic = scripted({
       toolCall: { id: "wait1", input: { timeoutSeconds: 540 }, name: taskWaitTool.name },
     });
-    const result = await createBareStepRunner({
+    const base = blankSession("wait-untouched");
+    const seeded = saveTransition(
+      base,
+      saveContinuations(sessionView(storedProjection(base.state), base.state), [
+        {
+          callId: "job-1",
+          detached: true,
+          kind: "builtin-durable",
+          onSteer: "keep",
+          state: { toolName: "job" },
+          task: {
+            holdsTurn: true,
+            status: "working",
+            taskId: "job-1",
+            taskKind: "tool",
+            toolName: "job",
+            waitingOn: "hook",
+          },
+          version: 1,
+          waiting: { hookTokens: ["job-hook-1"] },
+        },
+      ]),
+    );
+    const before = Date.now();
+    const runner = createBareStepRunner({
       agent: {
         model: {
           id: anthropic.model.modelId,
           experimentalCacheAwareWaits: true,
         },
       },
+      continuations: [createResumableToolDriver({})],
+      harness: [createBackgroundTasksHarness()],
       resolveModel: async () => anthropic.model,
-      tools: new Map([[taskWaitTool.name, taskWaitTool]]),
-    })(blankSession("wait-untouched"), { message: "Wait" });
+      tools: new Map(),
+    });
+    let result = await runner(seeded, { message: "Wait" });
+    while (result.outcome.kind === "continue") result = await runner(result.session);
 
-    const turnState = result.session.state?.["eve.harness.turnState"] as
-      | { batches: Batch[] }
-      | undefined;
-    expect(
-      (turnState?.batches ?? [])
-        .flatMap(batchPendingTaskToolCalls)
-        .map((call) => (call as { timeoutMs?: number }).timeoutMs),
-    ).toEqual([540_000]);
-    expect(userTexts(anthropic.calls[0]!.prompt)).toEqual([
-      expect.stringContaining("240s"),
-      "Wait",
-    ]);
+    expect(result.outcome.kind).toBe("waiting");
+    const wakeAt = result.outcome.kind === "waiting" ? result.outcome.wakeAt : undefined;
+    expect(wakeAt).toBeDefined();
+    expect(wakeAt! - before).toBeGreaterThanOrEqual(539_000);
+    expect(wakeAt! - before).toBeLessThanOrEqual(545_000);
+    expect(userTexts(anthropic.calls[0]!.prompt)).toEqual(
+      expect.arrayContaining([expect.stringContaining("240s"), "Wait"]),
+    );
   });
 });

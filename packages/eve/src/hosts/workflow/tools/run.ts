@@ -34,8 +34,8 @@ export async function runWorkflowToolRun(
   const owner = createBlockingWorkflow(input, host);
   const inbox = openWorkflowToolRunOwnerInbox();
   const isTask = input.entry.entryPoint !== "execute";
-  if (isTask && !(await owner.register())) {
-    await reportTaskStarted(run, host);
+  if (!(await owner.register())) {
+    if (isTask) await reportTaskStarted(run, host);
     return;
   }
   const started = startWorkflowBody({ ...run, host, owner: inbox.owner });

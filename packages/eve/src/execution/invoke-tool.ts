@@ -14,7 +14,7 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, InitiatorAuthKey, SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import { deriveToolSessionId, validateToolSessionKey } from "#execution/tool-session/id.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { isAuthorizationSignal, modelFacingAuthorizationOutput } from "#harness/authorization.js";
@@ -26,11 +26,9 @@ import { checkToolCallInput, toolCallModelOutput } from "#execution/tool-port/to
 import { normalizeToolJsonOutput } from "#execution/tool-port/tool-model-output.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { createLogger, logError } from "#context/logging.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
-import type { AgentSandboxTemplate } from "#runtime/sessions/session-agent.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
-import { compiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import type { AgentSandboxTemplate, SessionAgent } from "#execution/session/session-agent.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject } from "#shared/json.js";
@@ -48,7 +46,7 @@ import type { ToolModelOutput } from "#tools/model-output.js";
 const log = createLogger("invoke-tool");
 
 export interface InvokeToolRuntime extends AgentSandboxTemplate {
-  readonly bundle?: AgentNodeBundle;
+  readonly agent?: SessionAgent;
   readonly callbackBaseUrl: string;
   readonly manifest: InvokeToolManifest;
   readonly nodeId: string;
@@ -168,8 +166,8 @@ async function runInvocation(input: {
     sessionId,
   });
   context.setVirtualContext(SandboxKey, sandbox.access);
-  if (runtime.bundle !== undefined) {
-    context.setVirtualContext(SessionAgentKey, await compiledSessionAgent(runtime.bundle));
+  if (runtime.agent !== undefined) {
+    context.setVirtualContext(SessionAgentKey, runtime.agent);
   }
 
   try {
@@ -284,7 +282,6 @@ async function runCall(input: {
 
   const executeOptions: ToolExecuteOptions = {
     abortSignal: signal,
-    allowTaskPromotion: false,
     ctx: input.ctx,
     messages: [],
     toolCallId: callId,

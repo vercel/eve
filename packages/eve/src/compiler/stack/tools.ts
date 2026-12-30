@@ -12,25 +12,20 @@ import {
 } from "#execution/tool-auth.js";
 import { programFields } from "#execution/code-mode/harness.js";
 import { liveRegistrationFields, registrationOf } from "#execution/core/tool-registration.js";
-import { withStackDurableBatchContinuation } from "#execution/durable/index.js";
 import { startsTasks } from "#harness/execute-tool.js";
 import { createWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { registerDynamicDefinitionSource } from "#internal/authored-definition/source-identity.js";
-import { compiledBundleOf, type CompiledBundle } from "#runtime/sessions/session-agent-key.js";
-import { workflowIdForHandling } from "#runtime/subagents/workflow-reference.js";
-import type { ResolvedDynamicDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import type { ResolvedDynamicDefinition } from "#compiler/types.js";
 import { assertNoOwnTaskIdInput } from "#internal/authored-guards.js";
 import { TOOL_SLUG_PATTERN, TOOL_SLUG_RULE } from "#shared/grammar.js";
 import { parseJsonObject, parseJsonValue, type JsonObject } from "#shared/json.js";
 import { readWorkflowFunctionId } from "#shared/workflow-function-id.js";
+import { attachAgentToolOrigin, readAgentToolModels } from "#tools/agent-models.js";
 import type { InternalToolDefinition, ToolDefinition } from "#tools/definition.js";
 import { isBrandedToolEntry, type DynamicToolEntry } from "#tools/dynamic.js";
-import {
-  isFrameworkTool,
-  isInteractionOnly,
-  isPromotesToTask,
-} from "#tools/provided/framework-tool.js";
+import { isFrameworkTool, isInteractionOnly } from "#tools/provided/framework-tool.js";
 import {
   isWebSearchToolDefinition,
   type WebSearchFallbackProvider,
@@ -50,7 +45,7 @@ import {
   isWorkflowToolDefinition,
   readWorkflowToolEntryPoints,
 } from "#tools/workflow-definition.js";
-import type { WorkflowToolEntryPoint } from "#execution/core/workflow-entry-point.js";
+import type { WorkflowToolEntryPoint } from "#execution/core/tool-registration.js";
 import {
   createWorkflowProgramExecuteInput,
   readWorkflowProgramOptions,
@@ -58,7 +53,6 @@ import {
 } from "#tools/workflow-program-input.js";
 import {
   authoredEvaluate,
-  digestOf,
   dynamicLayer,
   entryVersions,
   mergeToolEntries,
@@ -66,31 +60,16 @@ import {
   slotsOf,
   type InternalContext,
 } from "#definitions/cached-slot.js";
+import { canonicalJson, digestCanonicalList } from "#definitions/memo-version.js";
 import { webSearchHarnessToolDefinition } from "#definitions/harness/context.js";
 import type { HarnessLayer, HarnessStack, ToolEntry } from "#definitions/harness/stack.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
 
 export interface DynamicToolNodeInfo {
+  readonly nodeId?: string;
   readonly reservedWorkflowNames?: ReadonlySet<string>;
   readonly staticToolNames?: ReadonlySet<string>;
-}
-
-export function dynamicToolNodeInfoOf(
-  bundle: Pick<CompiledBundle, "subagentRegistry" | "toolRegistry">,
-): DynamicToolNodeInfo {
-  const toolsByName = bundle.toolRegistry?.toolsByName;
-  const subagentRegistry = bundle.subagentRegistry;
-  return {
-    reservedWorkflowNames: new Set([
-      ...[...(toolsByName?.values() ?? [])]
-        .filter(({ prepared }) => workflowIdForHandling(prepared.behavior?.handling) !== undefined)
-        .map(({ prepared }) => prepared.name),
-      ...(subagentRegistry?.preparedTools ?? []).map((tool) => tool.name),
-      ...(subagentRegistry?.dynamicResolvers ?? []).map((dynamic) => dynamic.name),
-    ]),
-    staticToolNames: new Set(toolsByName?.keys() ?? []),
-  };
 }
 
 export function staticToolsLayerFor(tools?: HarnessToolMap): HarnessLayer {
@@ -166,10 +145,12 @@ export function toolsLayer(
                     readonly endsTurn?: boolean;
                     readonly fallback?: WebSearchFallbackProvider;
                     readonly frameworkTool?: boolean;
+                    readonly interactionOnly?: boolean;
                     readonly name: string;
-                    readonly promotesToTask?: boolean;
                     readonly provider?: WebSearchProvider;
                     readonly providerOptions?: WebSearchProviderOptions;
+                    readonly rootOnly?: boolean;
+                    readonly startsTasks?: boolean;
                     readonly workflowProgram?: WorkflowProgramOptions;
                   };
                   return [
@@ -196,9 +177,11 @@ export function toolsLayer(
                               description: info.description ?? "",
                               ...(info.endsTurn === true && { endsTurn: true }),
                               ...(info.frameworkTool === true && { frameworkTool: true }),
+                              ...(info.interactionOnly === true && { interactionOnly: true }),
                               inputSchema: UNSPECIFIED_INPUT_SCHEMA,
                               name: info.name,
-                              ...(info.promotesToTask === true && { promotesToTask: true }),
+                              ...(info.rootOnly === true && { rootOnly: true }),
+                              ...(info.startsTasks === true && { startsTasks: true }),
                               version: versionOf(decl),
                               ...(info.workflowProgram !== undefined && {
                                 workflowProgram: info.workflowProgram,
@@ -221,7 +204,6 @@ export function toolsLayer(
         return { ...lower, entries: mergeToolEntries(lower.entries, added) };
       },
     }),
-    continuationBuilder: withStackDurableBatchContinuation,
   };
 }
 
@@ -244,14 +226,17 @@ export function toolEntries(
 }
 
 export interface ToolSource {
+  readonly exportName?: string;
   readonly extensionNamespace?: string;
   readonly logicalPath: string;
   readonly slug: string;
+  readonly sourceId?: string;
 }
 
 const MAX_CACHED_KEYS_PER_DEFINITION = 16;
 
 interface CachedBuiltTool {
+  readonly canonicalDecl: string;
   readonly declaration: JsonObject;
   readonly slotDigest: string;
   readonly slotValue: readonly JsonObject[];
@@ -271,10 +256,12 @@ function cachedBuiltTool(
   if (hit !== undefined) return hit;
   const tool = liveTool(source, name, entry);
   const decl = parseJsonValue(declaration(tool)) as JsonObject;
+  const canonicalDecl = canonicalJson(decl);
   const slotValue = [decl] as const;
   const built: CachedBuiltTool = {
+    canonicalDecl,
     declaration: decl,
-    slotDigest: digestOf(slotValue),
+    slotDigest: digestCanonicalList([canonicalDecl]),
     slotValue,
     tool,
   };
@@ -296,13 +283,25 @@ export function contributeTools(
   readonly value: readonly JsonObject[] | null;
   readonly live?: readonly HarnessToolDefinition[];
 } {
+  const slotScope = `tool:${source.extensionNamespace ?? ""}:${source.slug}`;
   const built = namedTools(source, result).map(({ entry, name }) => {
     assertToolNameAvailable(ctx, source, name, node);
+    if (readAgentToolModels(entry) !== undefined) {
+      attachAgentToolOrigin(entry, {
+        ...(source.exportName !== undefined && { exportName: source.exportName }),
+        logicalPath: source.logicalPath,
+        slotScope,
+        sourceId: source.sourceId ?? `dynamic:${source.logicalPath}`,
+        toolName: name,
+      });
+    }
     return { ...cachedBuiltTool(source, name, entry), entry, name };
   });
   if (built.length === 0) return { value: null };
   const staticToolNames =
-    node !== undefined ? node.staticToolNames : compiledBundleOf(ctx)?.toolRegistry.toolsByName;
+    node !== undefined
+      ? node.staticToolNames
+      : new Set(Object.keys(ctx.get(SessionAgentKey)?.config?.tools ?? {}));
   for (const { entry, name } of built) {
     if (staticToolNames?.has(name) === true) continue;
     registerDynamicDefinitionSource(entry, { kind: "tool", logicalPath: source.logicalPath, name });
@@ -316,6 +315,7 @@ export function contributeTools(
     };
   }
   return {
+    digest: digestCanonicalList(built.map(({ canonicalDecl }) => canonicalDecl)),
     live: built.map(({ tool }) => tool),
     value: built.map(({ declaration: value }) => value),
   };
@@ -342,17 +342,7 @@ interface CompiledWorkflow {
   readonly workflowId: string;
 }
 
-function compiledWorkflow(
-  source: ToolSource,
-  name: string,
-  entry: object,
-  workflowProgram: WorkflowProgramOptions | undefined,
-): CompiledWorkflow {
-  if (isFrameworkTool(entry) && workflowProgram === undefined) {
-    throw new Error(
-      `The defineDynamic() in "${source.logicalPath}" returned eve's built-in workflow tool "${name}", which only works as a static tool. Export it from its own file under agent/tools/ instead.`,
-    );
-  }
+function compiledWorkflow(source: ToolSource, name: string, entry: object): CompiledWorkflow {
   const [entryPoint] = readWorkflowToolEntryPoints(entry);
   const fn = entryPoint === undefined ? undefined : Reflect.get(entry, entryPoint);
   let workflowId = typeof fn === "function" ? readWorkflowFunctionId(fn) : undefined;
@@ -402,13 +392,10 @@ function assertToolNameAvailable(
     }
     return;
   }
-  const bundle = compiledBundleOf(ctx);
-  if (bundle === undefined) return;
-  const { subagentRegistry, toolRegistry } = bundle;
+  const agent = ctx.get(SessionAgentKey);
+  const subagentRegistry = agent?.roster({}).remote;
+  if (subagentRegistry === undefined) return;
   const workflowNames = new Set([
-    ...[...toolRegistry.toolsByName.values()]
-      .filter(({ prepared }) => workflowIdForHandling(prepared.behavior?.handling) !== undefined)
-      .map(({ prepared }) => prepared.name),
     ...subagentRegistry.preparedTools.map((tool) => tool.name),
     ...subagentRegistry.dynamicResolvers.map((dynamic) => dynamic.name),
   ]);
@@ -456,13 +443,15 @@ function liveTool(
   };
   const workflowProgram = readWorkflowProgramOptions(entry);
   if (isWorkflowToolDefinition(entry) && workflowProgram?.tools !== true) {
-    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry, workflowProgram);
+    const { entryPoint, workflowId } = compiledWorkflow(source, name, entry);
+    const rootOnly = entry.availableInSubagents === false ? true : undefined;
     return createWorkflowToolHarnessDefinition({
       definition: {
         ...common,
         ...programFields(workflowProgram),
+        ...(rootOnly === true && { rootOnly: true }),
         behavior: {
-          availability: [],
+          availability: rootOnly === true ? ["root-session"] : [],
           handling: {
             kind: "dispatch",
             target: {
@@ -495,7 +484,6 @@ function liveTool(
   const prewarm = readToolPrewarm(entry);
   return {
     ...common,
-    ...(isPromotesToTask(entry.execute) && { promotesToTask: true }),
     execute: createToolExecuteWithAuth({
       execute: (input, context) => entry.execute(input as never, context),
       scope: name,
@@ -519,7 +507,9 @@ function declaration(tool: HarnessToolDefinition): JsonObject {
   if (tool.endsTurn === true) result.endsTurn = true;
   if (tool.availableInSubagents === false) result.availableInSubagents = false;
   if (tool.frameworkTool === true) result.frameworkTool = true;
-  if (startsTasks(tool) || tool.promotesToTask === true) result.promotesToTask = true;
+  if (tool.interactionOnly === true) result.interactionOnly = true;
+  if (tool.rootOnly === true) result.rootOnly = true;
+  if (startsTasks(tool)) result.startsTasks = true;
   if (tool.workflowProgram !== undefined) {
     result.workflowProgram = {
       maxSubagents: tool.workflowProgram.maxSubagents,

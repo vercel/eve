@@ -8,7 +8,7 @@ import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime
 import { slackChannel } from "#channels/slack/index.js";
 import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
 import { teamsChannel } from "#channels/teams/index.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import type { H3Event } from "nitro";
 
 vi.mock("#internal/nitro/routes/runtime-stack.js", () => ({

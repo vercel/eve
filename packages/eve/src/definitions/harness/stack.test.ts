@@ -5,10 +5,11 @@ import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
-import { agentContentsOf, fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { captureLogRecords } from "#testing/log-records.js";
+import { extractCausalDag, VirtualClock } from "#testing/perf-invariants.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   fromPublicTools,
@@ -25,6 +26,7 @@ import {
   harnessStepDraft,
   hasStage,
   runCallStage,
+  runHarnessObservers,
   runRequestStage,
   section,
   SECTION_ORDER,
@@ -43,18 +45,19 @@ import {
 } from "#execution/catalog/directory-harness.js";
 import { defineRouteTool } from "#execution/catalog/route-tool.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
 import {
-  catalogBundle,
   connectionRegistry,
   connectionTool,
   fakeConnection,
+  catalogAgent,
   inlineTool,
   nativeCatalog,
   toolMap,
 } from "#testing/catalog-fixtures.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import type { SessionEvent } from "#protocol/session-event.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { withPublished } from "#testing/session-machine.js";
 import {
@@ -133,16 +136,15 @@ describe("defineHarness and stack composition", () => {
       announce: () => {},
       attempt: 1,
       channel: { kind: "unknown", metadata: {} },
-      history: [],
+      getHistory: async () => [],
+      getTasks: async () => undefined,
+      getToolDirectory: async () => EMPTY_TOOL_DIRECTORY,
       input: "",
-      instructions: [{ text: "base" }],
       model: { id: "openai/gpt-5.4" },
       now: new Date(0),
       purpose: "turn",
       session: { id: "s-req" } as never,
       step: 1,
-      toolDirectory: EMPTY_TOOL_DIRECTORY,
-      tools: {},
       turn: null,
       view: {} as never,
     }));
@@ -302,6 +304,8 @@ describe("defineHarness and stack composition", () => {
         customStack,
         {
           compact: async () => false,
+          getEstimatedInputTokens: async () => undefined,
+          getTasks: async () => undefined,
           hasEmittedOutput: false,
           model: { id: "openai/gpt-5.4" },
           purpose: "turn",
@@ -342,31 +346,31 @@ describe("defineHarness and stack composition", () => {
     expect(nakedStack.layers.map((l) => l.id)).toContain("eve.tools");
   });
 
-  it("evaluates fixed-DAG snapshots strictly in order: model -> tools -> instructions -> turnContext", async () => {
+  it("launches model, tools, instructions, and turnContext concurrently while resolving demand-driven getters", async () => {
     const order: string[] = [];
     const observed: {
       instructionsModel?: string;
       instructionsTools?: readonly string[];
-      contextModel?: string;
-      contextTools?: readonly string[];
-      contextInstructions?: readonly InstructionBlock[];
+      toolsModel?: string;
     } = {};
 
     const stack = stackOf([
       {
         harness: defineHarness({
-          turnContext: async (ctx, below) => {
+          turnContext: async (_ctx, below) => {
             order.push("turnContext");
-            observed.contextModel = ctx.model?.id;
-            observed.contextTools = Object.keys(ctx.tools);
-            observed.contextInstructions = ctx.instructions;
             return [...(await below()), { content: "Anchored.", role: "user" }];
           },
           instructions: async (ctx, below) => {
+            const [lower, model, tools] = await Promise.all([
+              below(),
+              ctx.getModel(),
+              ctx.getTools(),
+            ]);
             order.push("instructions");
-            observed.instructionsModel = ctx.model?.id;
-            observed.instructionsTools = Object.keys(ctx.tools);
-            return [...(await below()), "Rule one."];
+            observed.instructionsModel = model?.id;
+            observed.instructionsTools = Object.keys(tools);
+            return [...lower, "Rule one."];
           },
           model: () => {
             order.push("model");
@@ -380,8 +384,10 @@ describe("defineHarness and stack composition", () => {
             }),
           },
           selectTools: async (ctx, below) => {
-            order.push(`tools:${ctx.model?.id ?? "none"}`);
-            return await below();
+            const [lower, model] = await Promise.all([below(), ctx.getModel()]);
+            observed.toolsModel = model?.id;
+            order.push(`tools:${model?.id ?? "none"}`);
+            return lower;
           },
         }),
         label: "agent.ts",
@@ -413,15 +419,19 @@ describe("defineHarness and stack composition", () => {
       session: { rootSessionId: "s-dag" },
     };
 
-    await resolveStep(step, { evaluate: { conversation: [] } });
+    const { turnContext } = await resolveStep(step, { evaluate: { conversation: [] } });
 
-    expect(order).toEqual(["model", "tools:openai/gpt-5.4-mini", "instructions", "turnContext"]);
+    expect(order).toContain("model");
+    expect(order).toContain("tools:openai/gpt-5.4-mini");
+    expect(order).toContain("instructions");
+    expect(order).toContain("turnContext");
+    expect(order.indexOf("model")).toBeLessThan(order.indexOf("tools:openai/gpt-5.4-mini"));
+    expect(order.indexOf("tools:openai/gpt-5.4-mini")).toBeLessThan(order.indexOf("instructions"));
+    expect(turnContext).toEqual([{ content: "Anchored.", role: "user" }]);
     expect(observed).toEqual({
-      contextInstructions: [{ text: "Rule one." }],
-      contextModel: "openai/gpt-5.4-mini",
-      contextTools: ["alpha"],
       instructionsModel: "openai/gpt-5.4-mini",
       instructionsTools: ["alpha"],
+      toolsModel: "openai/gpt-5.4-mini",
     });
   });
 
@@ -661,16 +671,15 @@ describe("runRequestStage", () => {
     announce: () => {},
     attempt: 1,
     channel: { kind: "unknown", metadata: {} },
-    history: [],
+    getHistory: async () => [],
+    getTasks: async () => undefined,
+    getToolDirectory: async () => EMPTY_TOOL_DIRECTORY,
     input: "",
-    instructions: [{ text: "Base." }],
     model: { id: "openai/gpt-5.4" },
     now: new Date(0),
     purpose: "turn",
     session: { id: "s-req" } as never,
     step: 1,
-    toolDirectory: EMPTY_TOOL_DIRECTORY,
-    tools: {},
     turn: null,
     view: {} as never,
   });
@@ -979,17 +988,18 @@ describe("fromPublicTools and mergeProvidedTools", () => {
         principalType: "user",
       });
       ctx.set(SessionIdKey, "harness-connections-session");
-      const bundle = catalogBundle({
+      const agent = catalogAgent({
         connections: [linear.definition, github.definition],
+        harness,
       });
-      ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+      ctx.set(SessionAgentKey, agent);
       ctx.set(ConnectionRegistryKey, connectionRegistry([linear, github]));
       enterSessionProjection(ctx, undefined);
       const catalog = await nativeCatalog({
         agentTools: toolMap(inlineTool("read"), inlineTool("deferred_note", { deferred: true })),
         ctx,
         endsTurn: true,
-        harness: buildAgentStack({ ...(await agentContentsOf(bundle)), harness }),
+        harness: await agent.harness(),
         session: {},
       });
       return { catalog, run: <T>(fn: () => T) => contextStorage.run(ctx, fn) };
@@ -1290,8 +1300,8 @@ describe("fromPublicTools and mergeProvidedTools", () => {
     expect(catalog.get("mcp__run")?.approval).toBe(policy);
   });
 
-  it("populates ctx.namespaces once below() resolves floor lazy sources without eagerly evaluating them", async () => {
-    let namespacesAfterBelow: readonly { readonly name: string }[] = [];
+  it("resolves ctx.getNamespaces() from floor lazy sources even before below() without eagerly evaluating them", async () => {
+    let namespacesBeforeBelow: readonly { readonly name: string }[] = [];
     const lazySource: LazyToolSource = {
       describe: async () => undefined,
       list: async () => [],
@@ -1302,9 +1312,8 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       {
         harness: defineHarness({
           selectTools: async (ctx, below) => {
-            const lower = await below();
-            namespacesAfterBelow = ctx.namespaces;
-            return lower;
+            namespacesBeforeBelow = await ctx.getNamespaces();
+            return await below();
           },
         }),
         label: "user",
@@ -1332,7 +1341,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       where: { history: [] },
     });
     await contextStorage.run(container, () => draft.tools());
-    expect(namespacesAfterBelow.map((n) => n.name)).toEqual(["linear"]);
+    expect(namespacesBeforeBelow.map((n) => n.name)).toEqual(["linear"]);
   });
 
   it("includes route tools in buildToolDirectory entries, list(), and describe()", async () => {
@@ -1464,13 +1473,13 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       runRequestStage(
         stack,
         () => ({
-          ...harnessContext(container, { history: [], instructions: [], tools: baseTools }),
+          ...harnessObserverContext(container, { history: [] }),
           announce: () => {},
           attempt: 1,
+          getToolDirectory: async () => catalog.directory,
           model: { id: "test-model" },
           purpose: "turn",
           step: 0,
-          toolDirectory: catalog.directory,
         }),
         async () => ({ instructions: [], messages: [], tools: baseTools }),
       ),
@@ -1700,5 +1709,104 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       request: { below: false, outer: true },
       selectTools: { below: true, outer: true },
     });
+  });
+
+  it("runHarnessObservers overlaps independent on layers while preserving per-layer event order and isolating errors", async () => {
+    const logs = captureLogRecords();
+    const events: readonly SessionEvent[] = [
+      { data: { deliveryId: "d1" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d1" }, follows: null, turnId: "turn-1" },
+        type: "turn.started",
+      },
+    ];
+    const makeCtx = () => {
+      const ctx = new ContextContainer();
+      ctx.set(SessionIdKey, "s-obs");
+      ctx.set(SessionKey, {
+        auth: { current: null, initiator: null },
+        sessionId: "s-obs",
+      } as never);
+      enterSessionProjection(ctx, undefined);
+      return ctx;
+    };
+    const buildStack = (
+      onNode: (node: string, eventType: string) => Promise<void>,
+      failA = false,
+    ) =>
+      stackOf([
+        {
+          harness: defineHarness([
+            {
+              on: {
+                "delivery.admitted": async (ev) => {
+                  await onNode("observer:b", ev.type);
+                },
+                "turn.started": async (ev) => {
+                  await onNode("observer:b", ev.type);
+                },
+              },
+            },
+            {
+              on: {
+                "delivery.admitted": async (ev) => {
+                  await onNode("observer:a", ev.type);
+                  if (failA) throw new Error("observer-a boom");
+                },
+                "turn.started": async (ev) => {
+                  await onNode("observer:a", ev.type);
+                },
+              },
+            },
+          ]),
+          label: "test-observers",
+        },
+      ]);
+
+    expect(
+      await extractCausalDag(["observer:a", "observer:b"], async (enter) => {
+        const ctx = makeCtx();
+        const entered = new Set<string>();
+        await contextStorage.run(ctx, () =>
+          runHarnessObservers(
+            ctx,
+            buildStack(async (node) => {
+              if (!entered.has(node)) {
+                entered.add(node);
+                await enter(node);
+              }
+            }),
+            events,
+          ),
+        );
+      }),
+    ).toEqual([]);
+
+    const clock = new VirtualClock();
+    const orderByLayer: Record<string, string[]> = { "observer:a": [], "observer:b": [] };
+    const ctx = makeCtx();
+    await clock.drive(
+      contextStorage.run(ctx, () =>
+        runHarnessObservers(
+          ctx,
+          buildStack(async (node, eventType) => {
+            await clock.work(`${node}:${eventType}`, node === "observer:a" ? 20 : 30);
+            orderByLayer[node]!.push(eventType);
+          }, true),
+          events,
+        ),
+      ),
+    );
+    expect(clock.now, clock.formatTimeline()).toBe(60);
+    expect(orderByLayer).toEqual({
+      "observer:a": ["delivery.admitted", "turn.started"],
+      "observer:b": ["delivery.admitted", "turn.started"],
+    });
+    expect(
+      logs.records.some(
+        (record) =>
+          record.level === "warn" && JSON.stringify(record.fields).includes("observer-a boom"),
+      ),
+    ).toBe(true);
   });
 });

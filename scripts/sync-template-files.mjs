@@ -287,6 +287,15 @@ function checkTemplateHygiene() {
     const templateWorkspace = existsSync(templateWorkspacePath)
       ? parseYaml(readFileSync(templateWorkspacePath, "utf8"))
       : undefined;
+    for (const entry of templateWorkspace?.minimumReleaseAgeExclude ?? []) {
+      if (typeof entry !== "string") continue;
+      const versionSeparator = entry.indexOf("@", entry.startsWith("@") ? 1 : 0);
+      if (versionSeparator !== -1 && entry.slice(0, versionSeparator).includes("*")) {
+        problems.push(
+          `${template}/pnpm-workspace.yaml: minimumReleaseAgeExclude entry ${JSON.stringify(entry)} cannot combine a wildcard with a version specifier`,
+        );
+      }
+    }
     const templateOverrides = {
       ...manifest.pnpm?.overrides,
       ...templateWorkspace?.overrides,

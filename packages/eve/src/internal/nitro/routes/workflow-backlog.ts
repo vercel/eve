@@ -1,5 +1,5 @@
 import { createLogger, logError } from "#context/logging.js";
-import { registerWorkflowWorldShutdownTask } from "#runtime/workflow-world-lifecycle.js";
+import { registerWorkflowWorldShutdownTask } from "#hosts/workflow-world-lifecycle.js";
 import { readWorkflowRole, WORKFLOW_SERVICE_ROLE } from "#shared/postgres-chart.js";
 
 const log = createLogger("workflow.backlog");

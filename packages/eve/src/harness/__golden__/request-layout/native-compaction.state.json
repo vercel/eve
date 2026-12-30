@@ -75,7 +75,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "cps8-iW_xsc-d66gPsuhzP"
+      "shape": "-CLiC295o5_NeH4k0wG-xv"
     },
     "eve.historyState": {},
     "eve.initiatorAuth": null,
@@ -170,7 +170,7 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0006161429451632779,
+          "estimateRatio": 0.0006226650062266501,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 2,
           "measurementsByModel": {

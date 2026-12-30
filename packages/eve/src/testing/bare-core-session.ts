@@ -4,7 +4,7 @@ import { onTestFinished } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { coreHost, mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
 import {
   buildToolDirectory,
   EMPTY_TOOLS,
@@ -25,7 +25,6 @@ import {
   type CoreSessionSendOptions,
 } from "#embed/core-session.js";
 import { compactHistory } from "#execution/compaction/control.js";
-import { defaultBackgroundTasksPort } from "#execution/core/background-tasks.js";
 import type { AgentSettings } from "#execution/core/effective-agent-config.js";
 import { createKernel } from "#execution/core/kernel-host.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
@@ -249,23 +248,24 @@ export async function testHarnessStage(
         .draft;
     }
     if (input.stage === "request") {
-      const base = harnessContext(ctx, { history: [] });
+      const base = harnessObserverContext(ctx, { history: [] });
+      const directory = buildToolDirectory(stepCatalogFromTable(EMPTY_TOOLS, false), new Map());
       return await runRequestStage(
         stack,
         () => ({
           ...base,
           announce: () => undefined,
           attempt: 0,
+          getToolDirectory: async () => directory,
           model: { id: "test-model", provider: "test" },
           purpose: "turn",
           step: 0,
-          toolDirectory: buildToolDirectory(stepCatalogFromTable(EMPTY_TOOLS, false), new Map()),
         }),
         async () => input.request,
       );
     }
     if (input.stage === "toolResult") {
-      const base = harnessContext(ctx, { history: [] });
+      const base = harnessObserverContext(ctx, { history: [] });
       return await runProjectToolOutput(
         stack,
         (storage) => ({
@@ -417,10 +417,7 @@ export function createBareStepRunner({
     },
   };
   return async (session, input) => {
-    const hostPorts = mergeCoreHost(
-      mergeCoreHost(coreHost(), { host: { backgroundTasks: defaultBackgroundTasksPort } }),
-      config.hostPorts ?? {},
-    );
+    const hostPorts = mergeCoreHost(coreHost(), config.hostPorts ?? {});
     const defaultSession = {
       auth: { current: null, initiator: null },
       sessionId: session.sessionId,

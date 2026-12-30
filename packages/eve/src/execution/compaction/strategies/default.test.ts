@@ -61,16 +61,18 @@ function context(
     channel: { kind: "unknown", metadata: {} },
     estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: 0,
-    history,
+    getHistory: async () => history,
+    getInstructions: async () => [],
+    getPromptMessages: async () => undefined,
+    getTasks: async () => undefined,
+    getTools: async () => ({}),
     input: "",
-    instructions: [],
     model: { contextWindowTokens: 100_000, id: "model", provider: "provider" },
     now: new Date(0),
     overflow: false,
     requested: true,
     session: { id: "session" } as never,
     tokens: 100_000,
-    tools: {},
     turn: null,
     view: {} as never,
     ...overrides,
@@ -174,5 +176,49 @@ describe("createCompactionHarness()", () => {
     await expect(run(createCompactionHarness(), ctx)).rejects.toThrow("aborted");
     expect(wrapped.stub.preserveNativeRecords).not.toHaveBeenCalled();
     expect(requests).toEqual([]);
+  });
+
+  it("compacts the tail under thresholdTokens even when a preserved native prefix makes tail tokens alone sit below the cap", async () => {
+    const preservedPrefix = answer("KEPT");
+    const preservedTokens = 32_000;
+    const tailTokens = 20_000;
+    const stub = {
+      compact: vi.fn(async () => undefined),
+      isEnabled: vi.fn(async () => true),
+      preserveNativeRecords: vi.fn<HarnessNativeCompaction["preserveNativeRecords"]>(
+        async (summarize) => {
+          const summarized = await summarize({
+            ...ctx,
+            fixedTokens: ctx.fixedTokens + preservedTokens,
+            getHistory: ctx.getHistory,
+            tokens: Math.max(0, ctx.tokens - preservedTokens),
+          });
+          return summarized === undefined ? undefined : [preservedPrefix, ...summarized];
+        },
+      ),
+    };
+    const { ctx, requests } = context(undefined, {
+      fixedTokens: 0,
+      model: {
+        contextWindowTokens: 1_000_000,
+        id: "anthropic/claude-opus-4-6",
+        provider: "gateway",
+      },
+      overflow: false,
+      requested: false,
+      tokens: preservedTokens + tailTokens,
+    });
+    Object.assign(ctx, { native: stub });
+
+    const kept = await run(
+      createCompactionHarness({ threshold: 0.9, thresholdTokens: 40_000 }),
+      ctx,
+    );
+
+    expect(stub.compact).toHaveBeenCalledWith({ threshold: 0.9 });
+    expect(stub.preserveNativeRecords).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(1);
+    expect(kept?.[0]).toEqual(preservedPrefix);
+    expect(JSON.stringify(kept)).toContain("SUMMARY");
   });
 });

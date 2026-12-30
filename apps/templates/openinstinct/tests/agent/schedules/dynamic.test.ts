@@ -302,6 +302,7 @@ function attachedSession(id: string, send = vi.fn<Session["send"]>()): Session {
     emitData: vi.fn(),
     end: vi.fn<Session["end"]>(),
     id,
+    getTurnState: vi.fn().mockResolvedValue({ status: "idle" }),
     prewarm: vi.fn<Session["prewarm"]>(),
     reply: vi.fn(),
     respond: vi.fn<Session["respond"]>(),

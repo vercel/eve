@@ -1,4 +1,4 @@
-import { SUBAGENT_SESSION_MARKER } from "#embed/core-subagents.js";
+import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { createImportedHistoryMessages } from "#harness/messages.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs } from "#hosts/storage/encryption.js";

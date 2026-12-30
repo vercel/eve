@@ -138,7 +138,14 @@ export function forwardSessionFastPaths<Target extends object>(
         resolveCanonicalWorkspaceFile({ ...options, signal: wrapSignal(options.signal) }),
     }),
     ...(runFast !== undefined && {
-      runFast: (options) => runFast({ ...options, signal: wrapSignal(options.signal) }),
+      runFast: (options) =>
+        runFast({
+          ...options,
+          signal:
+            Reflect.get(options, Symbol.for("eve.sandbox.cleanup")) === true
+              ? AbortSignal.timeout(5_000)
+              : wrapSignal(options.signal),
+        }),
     }),
     ...(skillsRoot !== undefined && { skillsRoot }),
     ...(spawnBounded !== undefined && {

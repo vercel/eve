@@ -22,7 +22,7 @@ import {
   resolveDefaultContentCapture,
   resolveInstrumentationTraceDecision,
 } from "#instrumentation/content-policy.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   shouldSuppressGatewayTranscripts,
@@ -136,7 +136,11 @@ export async function decideWithTracing<
         type: "decision.settled",
         outcome: "completed",
         output,
-        usage: { ...usage, costUsd: cost?.cost },
+        usage: {
+          ...usage,
+          ...(cost?.cost !== undefined && { costUsd: cost.cost }),
+          ...(cost?.marketCost !== undefined && { marketCostUsd: cost.marketCost }),
+        },
         responseId: result.response.id,
         responseModelId: result.response.modelId,
       });

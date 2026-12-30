@@ -53,7 +53,7 @@ Install the packages for each integration entry you import. Most are optional pe
 | Postgres workflow world (`@workflow/world-postgres`)          | `@workflow/world-postgres` 5.5.0 or later before 5.10 |
 | `braintrustReporter` (`eve/evals/reporters`)                  | `braintrust` 3                                        |
 | `datadogReporter` (`eve/evals/reporters`)                     | `dd-trace` 6.20.1 or later in v6                      |
-| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later in v2                |
+| `@vercel/connect/eve` with eve connections                    | `@vercel/connect` 2.7.0 or later (v2 or v3)           |
 
 Connections with `experimental.events` require a static Connect auth provider with its events bridge.
 SDK-backed handles use the SDK classes installed in your app, not copies bundled with eve.
@@ -172,6 +172,8 @@ try {
 ```
 
 Use `agent.session(sessionId).send(message)` for conversations (`stream()` / `result()` on the delivery), or pass `(sessionId) => definition` to select an agent per session. Sessions default to in-memory; pass `{ storage: memory() | vercel() | kv() | indexedDb() }` from `eve/experimental/agent/storage` (import `createAgent` from `eve/experimental/agent/browser` in browsers; keep credentials server-side). Expose HTTP transport routes with `createFetchHandler(agent, { authorize, canAccessSession })` (or `{ public: true }`; fail-closed by default), mount channel routes with `channels: { chat: channel }` and `createChannelHandler(agent, "chat")`, and handle durable queue wake webhooks with `createQueueHandler(agent)`.
+
+In `eve/experimental/agent/browser`, inline `tools` entries can use `defineDynamic()` from `eve/tools`. Return one `defineTool()` to use the entry's name, a map of named tools, or `null` or `undefined` to omit the entry. `ctx.memo()` keeps JSON results in session storage and binds approvals to the memo values used by the tool. `ctx.getSandbox()` and `webSearch()` still require the server runtime.
 
 ## Stability policy
 

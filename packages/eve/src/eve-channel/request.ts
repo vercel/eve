@@ -16,12 +16,18 @@ import type {
 } from "#channel/types.js";
 import type { Session } from "#channel/session.js";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import { isV26Line } from "#backcompat/v26/lines.js";
-import { v26LineStream } from "#backcompat/v26/history.js";
+import {
+  isCurrentSessionKnown,
+  negotiateSessionStream,
+  readStoredStreamVersion,
+  startEarlierEveProbe,
+  type NegotiatedStream,
+} from "#backcompat/v26/eve-channel-stream.js";
 import { parseSessionCallback } from "#channel/session-callback.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { isRunExpired, isRunMissing } from "#shared/run-errors.js";
 import {
+  emitNdjsonFrame,
   EVE_MESSAGE_STREAM_CONTENT_TYPE,
   EVE_MESSAGE_STREAM_FORMAT,
   EVE_MESSAGE_STREAM_VERSION,
@@ -31,6 +37,7 @@ import {
   EVE_STREAM_VERSION_HEADER,
   parseFollowParam,
   parseIncludeTailIndexParam,
+  parseOutputSchemaField,
   parseStartIndexValue,
   parseTurnMetadataValue,
   SESSION_STREAM_HEARTBEAT_MS,
@@ -57,8 +64,6 @@ import { isAnswer, type ValidatedAnswer } from "#shared/input.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { parseTurnPolicyField } from "#eve-channel/turn-policy-request.js";
 import { type ParsedCreateBody, validateMessageFreeCreate } from "#eve-channel/create-request.js";
-
-const SESSION_VERSION_CHECK_TIMEOUT_MS = 5_000;
 
 export function rejectUnknownFields(
   payload: Record<string, unknown>,
@@ -394,78 +399,46 @@ export async function createSessionStreamResponse(
 
     const earlierEve = canPeekEarly
       ? undefined
-      : startedOnEarlierEve(session, follow && (startIndex ?? 0) > 0, streamVersionPromise);
-    earlierEve?.catch(() => {});
+      : startEarlierEveProbe(session, follow && (startIndex ?? 0) > 0, streamVersionPromise);
 
     let tailIndex: number | undefined;
     let streamVersion: string | undefined;
-    let v26: boolean;
-    let lines: ReadableStream<unknown> | undefined;
+    let negotiated: NegotiatedStream;
+    let lineLimit: number | undefined;
     try {
       if (tailInfoPromise !== undefined) {
         const tailInfo = await tailInfoPromise;
         tailIndex = tailInfo.tailIndex;
         streamVersion = tailInfo.streamVersion;
       }
-      if (canPeekEarly) {
-        if (currentSessions.has(session.id)) {
-          v26 = false;
-        } else if (streamVersion === EVE_MESSAGE_STREAM_VERSION) {
-          rememberCurrentSession(session.id);
-          v26 = false;
-        } else if (tailIndex !== undefined && tailIndex < 0) {
-          v26 = false;
-        } else {
-          const opened = await early!;
-          const peeked = await peekFirstLine(opened, request.signal);
-          lines = prependLine(peeked, peeked.reader);
-          if (peeked.done) {
-            v26 = false;
-          } else if (isV26Line(peeked.value)) {
-            v26 = true;
-          } else {
-            rememberCurrentSession(session.id);
-            v26 = false;
-          }
-        }
-      } else {
-        v26 = await earlierEve!;
-      }
-    } catch (error) {
-      if (lines !== undefined) void lines.cancel().catch(() => {});
-      else void early?.then((opened) => opened.cancel()).catch(() => {});
-      throw error;
-    }
-
-    const from =
-      early === undefined
-        ? Math.max(0, (tailIndex ?? -1) + 1 + (startIndex ?? 0))
-        : (startIndex ?? 0);
-    let lineLimit =
-      includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
-    if (v26) {
-      if (lines !== undefined) {
-        lines = v26LineStream(lines, from);
-      } else {
-        void early?.then((opened) => opened.cancel()).catch(() => {});
-        const live = follow && (await internalSession(session).hasRunnableOwner());
-        if (follow && !live) lineLimit = undefined;
-        lines = v26LineStream(
-          await internalSession(session).getLineStream({
-            follow: live,
-            startIndex: 0,
-            ...(tailIndexPromise !== undefined && !live && { tailIndex: tailIndexPromise }),
+      const from =
+        early === undefined
+          ? Math.max(0, (tailIndex ?? -1) + 1 + (startIndex ?? 0))
+          : (startIndex ?? 0);
+      const initialLineLimit =
+        includeTailIndex && tailIndex !== undefined ? Math.max(0, tailIndex - from + 1) : undefined;
+      negotiated = await negotiateSessionStream({
+        session,
+        signal: request.signal,
+        follow,
+        from,
+        canPeekEarly,
+        earlierEve,
+        early,
+        tailIndex,
+        tailIndexPromise,
+        streamVersion,
+        openLines: ({ follow: openFollow, startIndex: openStart, tailIndex: openTail }) =>
+          internalSession(session).getLineStream({
+            follow: openFollow,
+            startIndex: openStart,
+            ...(openTail !== undefined && { tailIndex: openTail }),
           }),
-          from,
-        );
-      }
-    } else if (lines === undefined) {
-      lines = await (early ??
-        internalSession(session).getLineStream({
-          follow,
-          startIndex: from,
-          ...(tailIndexPromise !== undefined && { tailIndex: tailIndexPromise }),
-        }));
+      });
+      lineLimit = negotiated.boundedByTail ? initialLineLimit : undefined;
+    } catch (error) {
+      void early?.then((opened) => opened.cancel()).catch(() => {});
+      throw error;
     }
     const headers = new Headers({
       "cache-control": "no-store, no-transform",
@@ -478,7 +451,7 @@ export async function createSessionStreamResponse(
     if (includeTailIndex && tailIndex !== undefined) {
       headers.set(EVE_STREAM_TAIL_INDEX_HEADER, String(tailIndex));
     }
-    return new Response(serializeLines(lines, request.signal, lineLimit), { headers });
+    return new Response(serializeLines(negotiated.lines, request.signal, lineLimit), { headers });
   } catch (error) {
     const stranded = sessionCommandErrorResponse(error);
     if (stranded !== undefined) return stranded;
@@ -496,18 +469,6 @@ export async function createSessionStreamResponse(
   }
 }
 
-const currentSessions = new Set<string>();
-const CURRENT_SESSIONS_LIMIT = 10_000;
-
-export function rememberCurrentSession(sessionId: string): void {
-  if (currentSessions.has(sessionId)) return;
-  if (currentSessions.size >= CURRENT_SESSIONS_LIMIT) {
-    const oldest = currentSessions.values().next();
-    if (oldest.done !== true) currentSessions.delete(oldest.value);
-  }
-  currentSessions.add(sessionId);
-}
-
 async function readStreamTailInfo(
   session: Session,
 ): Promise<{ readonly tailIndex: number; readonly streamVersion?: string }> {
@@ -515,7 +476,7 @@ async function readStreamTailInfo(
   if (internal.getStreamTailInfo !== undefined) {
     return await internal.getStreamTailInfo();
   }
-  if (currentSessions.has(session.id) || internal.getStreamVersion === undefined) {
+  if (isCurrentSessionKnown(session.id) || internal.getStreamVersion === undefined) {
     return { tailIndex: await internal.getStreamTailIndex() };
   }
   const [tailIndex, streamVersion] = await Promise.all([
@@ -523,149 +484,6 @@ async function readStreamTailInfo(
     readStoredStreamVersion(session),
   ]);
   return { streamVersion, tailIndex };
-}
-
-async function peekFirstLine(
-  stream: ReadableStream<unknown>,
-  signal?: AbortSignal,
-): Promise<{
-  readonly done: boolean;
-  readonly value?: unknown;
-  readonly reader: ReadableStreamDefaultReader<unknown>;
-}> {
-  if (signal?.aborted) {
-    void stream.cancel().catch(() => {});
-    throw new Error("Session stream read was aborted.");
-  }
-  const reader = stream.getReader();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const read = reader.read();
-  read.catch(() => {});
-  let onAbort: (() => void) | undefined;
-  const guard = new Promise<never>((_, reject) => {
-    onAbort = () => reject(new Error("Session stream read was aborted."));
-    signal?.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(
-      () => reject(new Error("Timed out reading the session's first line.")),
-      SESSION_VERSION_CHECK_TIMEOUT_MS,
-    );
-  });
-  try {
-    const result = await Promise.race([guard, read]);
-    return { done: result.done, reader, value: result.value };
-  } catch (error) {
-    void reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    if (onAbort !== undefined) signal?.removeEventListener("abort", onAbort);
-  }
-}
-
-function prependLine(
-  first: { readonly done: boolean; readonly value?: unknown },
-  reader: ReadableStreamDefaultReader<unknown>,
-): ReadableStream<unknown> {
-  let sentFirst = first.done;
-  return new ReadableStream<unknown>({
-    async pull(controller) {
-      if (!sentFirst) {
-        sentFirst = true;
-        controller.enqueue(first.value);
-        return;
-      }
-      if (first.done) {
-        controller.close();
-        return;
-      }
-      const next = await reader.read();
-      if (next.done) {
-        controller.close();
-        return;
-      }
-      controller.enqueue(next.value);
-    },
-    async cancel(reason) {
-      await reader.cancel(reason).catch(() => {});
-    },
-  });
-}
-
-async function readStoredStreamVersion(session: Session): Promise<string | undefined> {
-  const readVersion = internalSession(session).getStreamVersion;
-  if (readVersion === undefined) return undefined;
-  try {
-    return await readVersion();
-  } catch (error) {
-    if (isRunMissing(error) || isRunExpired(error)) throw error;
-    return undefined;
-  }
-}
-
-async function startedOnEarlierEve(
-  session: Session,
-  hasFirstLine: boolean,
-  knownStreamVersion?: Promise<string | undefined>,
-): Promise<boolean> {
-  if (currentSessions.has(session.id)) return false;
-  const version =
-    knownStreamVersion !== undefined
-      ? await knownStreamVersion
-      : await readStoredStreamVersion(session);
-  if (version === EVE_MESSAGE_STREAM_VERSION) {
-    rememberCurrentSession(session.id);
-    return false;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let reader: ReadableStreamDefaultReader<unknown> | undefined;
-  let settled = false;
-  const first = (async () => {
-    const open = (follow: boolean) =>
-      internalSession(session).getLineStream({ follow, startIndex: 0 });
-    const lines = await (hasFirstLine
-      ? open(true).catch((error: unknown) => {
-          if (settled || isRunMissing(error) || isRunExpired(error)) throw error;
-          return open(false);
-        })
-      : open(false));
-    reader = lines.getReader();
-    if (settled) {
-      void reader.cancel().catch(() => {});
-      return false;
-    }
-    const { done, value } = await reader.read();
-    if (done) return false;
-    if (isV26Line(value)) return true;
-    rememberCurrentSession(session.id);
-    return false;
-  })();
-  first.catch(() => {});
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("Timed out reading the session's first line.")),
-      SESSION_VERSION_CHECK_TIMEOUT_MS,
-    );
-  });
-  try {
-    return await Promise.race([first, timeout]);
-  } finally {
-    settled = true;
-    clearTimeout(timer);
-    void reader?.cancel().catch(() => {});
-  }
-}
-
-function parseOutputSchemaField(value: unknown): JsonObject | Response | undefined {
-  if (value === undefined) return undefined;
-
-  try {
-    return parseJsonObject(value);
-  } catch {
-    return Response.json(
-      { error: "Expected 'outputSchema' to be a JSON-serializable object.", ok: false },
-      { status: 400 },
-    );
-  }
 }
 
 function parseCallbackField(value: unknown): SessionCallback | Response | undefined {
@@ -928,8 +746,6 @@ function serializeLines(
   signal: AbortSignal,
   lineLimit?: number,
 ): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  const record = (value: unknown) => encoder.encode(`${JSON.stringify(value)}\n`);
   let lineCount = 0;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
   let lease: ReturnType<typeof setTimeout> | undefined;
@@ -944,7 +760,7 @@ function serializeLines(
     clearTimeout(heartbeat);
     heartbeat = setTimeout(() => {
       try {
-        controller.enqueue(record(HEARTBEAT_RECORD));
+        controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
         scheduleHeartbeat(controller);
       } catch {
         clearTimers();
@@ -954,7 +770,7 @@ function serializeLines(
 
   const transform = new TransformStream<unknown, Uint8Array>({
     start(controller) {
-      controller.enqueue(record(HEARTBEAT_RECORD));
+      controller.enqueue(emitNdjsonFrame(HEARTBEAT_RECORD));
       if (lineLimit === 0) {
         controller.terminate();
         return;
@@ -963,13 +779,13 @@ function serializeLines(
       lease = setTimeout(() => {
         clearTimers();
         try {
-          controller.enqueue(record(LEASE_ENDED_RECORD));
+          controller.enqueue(emitNdjsonFrame(LEASE_ENDED_RECORD));
           controller.terminate();
         } catch {}
       }, SESSION_STREAM_LEASE_MS);
     },
     transform(line, controller) {
-      controller.enqueue(record(line));
+      controller.enqueue(emitNdjsonFrame(line));
       lineCount += 1;
       if (lineCount === lineLimit) {
         clearTimers();
@@ -980,7 +796,7 @@ function serializeLines(
     },
     flush(controller) {
       clearTimers();
-      controller.enqueue(record(STREAM_ENDED_RECORD));
+      controller.enqueue(emitNdjsonFrame(STREAM_ENDED_RECORD));
     },
   });
   void lines

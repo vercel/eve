@@ -1,80 +1,82 @@
 import { builtinJsonSchema } from "#embed/builtin-schema.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
+import {
+  ASK_QUESTION_SPEC,
+  SLEEP_SPEC,
+  type CoreAskQuestionInput,
+} from "#tools/core-default-specs.js";
 import {
   ASK_QUESTION_OUTPUT_SCHEMA_DATA,
   ASK_QUESTION_SCHEMA,
   ASK_QUESTION_TOOL_DESCRIPTION,
+  createSleepDescription,
+  createSleepSchema,
+  MAX_SLEEP_SECONDS,
   PORTABLE_BUILTIN_TOOL,
+  PORTABLE_SLEEP_MAX_SECONDS,
   SLEEP_OUTPUT_SCHEMA_DATA,
-  SLEEP_SCHEMA,
   SLEEP_TOOL_DESCRIPTION,
-  sleepDurationMs,
   toInterruptibleToolModelOutput,
+  validateMaxSleepSeconds,
 } from "#tools/schema.js";
+import { FRAMEWORK_TOOL, INTERACTION_ONLY } from "#execution/core/tool-registration.js";
 import type { ToolDefinition } from "#tools/definition.js";
 import { isWorkflowToolDefinition } from "#tools/workflow-definition.js";
 
 export { builtinJsonSchema, objectSchema } from "#embed/builtin-schema.js";
+export { ASK_QUESTION_SPEC, SLEEP_SPEC, type CoreAskQuestionInput };
 
-export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ defineBuiltinDurableTool<{
-  readonly question: string;
-  readonly options?: readonly {
-    readonly id?: string;
-    readonly label: string;
-    readonly description: string;
-  }[];
-}>({
-  description: ASK_QUESTION_TOOL_DESCRIPTION,
-  inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
-    if (!isObject(value) || !Array.isArray(value.options)) return undefined;
-    const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
-    if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
-    const ids = value.options.map((o) =>
-      isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
-    );
-    return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
+export const DEFAULT_ASK_QUESTION = /*#__PURE__*/ Object.assign(
+  /*#__PURE__*/ defineResumableTool({
+    ...ASK_QUESTION_SPEC,
+    builtinId: "eve:ask_question",
+    description: ASK_QUESTION_TOOL_DESCRIPTION,
+    inputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_SCHEMA, (value) => {
+      if (!isObject(value) || !Array.isArray(value.options)) return undefined;
+      const labels = value.options.map((o) => (isObject(o) ? o.label : undefined));
+      if (new Set(labels).size !== labels.length) return "Option labels must be unique.";
+      const ids = value.options.map((o) =>
+        isObject(o) ? (typeof o.id === "string" ? o.id : o.label) : undefined,
+      );
+      return new Set(ids).size !== ids.length ? "Option ids must be unique." : undefined;
+    }),
+    outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
+    toModelOutput: toInterruptibleToolModelOutput,
   }),
-  onSteer: "cancel",
-  outputSchema: /*#__PURE__*/ builtinJsonSchema(ASK_QUESTION_OUTPUT_SCHEMA_DATA),
-  run: async ({ options, question }, ctx): Promise<JsonValue> => {
-    const a = await ctx.ask({
-      allowFreeform: true,
-      ...(options && {
-        options: options.map((o) => ({
-          description: o.description,
-          id: o.id ?? o.label,
-          label: o.label,
-        })),
-      }),
-      prompt: question,
-    });
-    if (a.unavailable === true) return { status: "unavailable" };
-    const chosen = options?.find((o) => (o.id ?? o.label) === a.optionId);
-    return {
-      answer: a.text ?? (chosen !== undefined ? (chosen.id ?? chosen.label) : a.optionId) ?? "",
-      status: "answered",
-    };
-  },
-  toModelOutput: toInterruptibleToolModelOutput,
-});
+  { [FRAMEWORK_TOOL]: true, [INTERACTION_ONLY]: true },
+);
 
-export const DEFAULT_SLEEP = /*#__PURE__*/ defineBuiltinDurableTool<{ readonly seconds: number }>({
-  description: SLEEP_TOOL_DESCRIPTION,
-  inputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_SCHEMA, (value) =>
-    isObject(value) && typeof value.seconds === "number" && Number.isFinite(value.seconds)
-      ? undefined
-      : "Expected finite number",
-  ),
-  onSteer: "cancel",
-  outputSchema: /*#__PURE__*/ builtinJsonSchema(SLEEP_OUTPUT_SCHEMA_DATA),
-  run: async ({ seconds }, ctx) => {
-    await ctx.sleep(sleepDurationMs(seconds));
-    return { waitedSeconds: seconds };
-  },
-  toModelOutput: toInterruptibleToolModelOutput,
-});
+function createCoreSleepTool(maxSeconds?: number) {
+  const bound = maxSeconds === undefined ? MAX_SLEEP_SECONDS : validateMaxSleepSeconds(maxSeconds);
+  const schema = createSleepSchema(bound);
+  const description =
+    maxSeconds === undefined ? SLEEP_TOOL_DESCRIPTION : createSleepDescription(bound);
+  return Object.assign(
+    defineResumableTool({
+      ...SLEEP_SPEC,
+      builtinId: "eve:sleep",
+      description,
+      inputSchema: builtinJsonSchema(schema, (value) => {
+        if (
+          !isObject(value) ||
+          typeof value.seconds !== "number" ||
+          !Number.isFinite(value.seconds)
+        ) {
+          return "Expected finite number";
+        }
+        if (value.seconds <= 0) return "Expected seconds > 0";
+        if (value.seconds > bound) return `Expected seconds <= ${bound}`;
+        return undefined;
+      }),
+      outputSchema: builtinJsonSchema(SLEEP_OUTPUT_SCHEMA_DATA),
+      toModelOutput: toInterruptibleToolModelOutput,
+    }),
+    { [FRAMEWORK_TOOL]: true, [INTERACTION_ONLY]: true },
+  );
+}
+
+export const DEFAULT_SLEEP = /*#__PURE__*/ createCoreSleepTool();
 
 export const DEFAULT_CORE_TOOLS = {
   ask_question: DEFAULT_ASK_QUESTION,
@@ -84,13 +86,17 @@ export const DEFAULT_CORE_TOOLS = {
 export function lowerPortableTool(
   toolName: string,
   entry: unknown,
+  allowWorkflowTools = false,
 ): ToolDefinition<any, any> | undefined {
   if (isObject(entry)) {
     const marker = Reflect.get(entry, PORTABLE_BUILTIN_TOOL);
     if (marker === "ask_question") return DEFAULT_ASK_QUESTION;
-    if (marker === "sleep") return DEFAULT_SLEEP;
+    if (marker === "sleep") {
+      const maxSeconds = Reflect.get(entry, PORTABLE_SLEEP_MAX_SECONDS);
+      return typeof maxSeconds === "number" ? createCoreSleepTool(maxSeconds) : DEFAULT_SLEEP;
+    }
   }
-  if (isWorkflowToolDefinition(entry)) {
+  if (!allowWorkflowTools && isWorkflowToolDefinition(entry)) {
     throw new Error(
       `Tool "${toolName}" uses defineWorkflowTool(), which requires the Workflow runtime (eve dev / eve start). In createAgent(), define ordinary tools with defineTool().`,
     );

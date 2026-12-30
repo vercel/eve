@@ -3,11 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { CHANNEL_SENTINEL, type CompiledChannel } from "#channel/compiled-channel.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createToolChannelTo } from "#execution/tools/channel-to.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { CompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
 
 function inbox() {
   const receive = vi.fn(async (_input: unknown) => ({ id: "session_inbox" }) as never);
@@ -17,20 +16,21 @@ function inbox() {
     adapter: { kind: "channel:inbox" },
     receive,
   };
-  const bundle: CompiledRuntimeAgentBundle = {
-    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    graph: {
-      root: {
-        channels: [{ name: "inbox", definition, receive, adapter: definition.adapter }],
-      },
+  const agent = sessionAgentFromConfig(
+    {
+      channels: { inbox: definition },
+      id: "test-agent",
+      model: "openai/gpt-5.4",
+      name: "test-agent",
     },
-  } as never;
-  return { bundle, definition, receive };
+    { compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource() },
+  );
+  return { agent, definition, receive };
 }
 
 describe("createToolChannelTo", () => {
   it("runs receive() outside the tool's session context", async () => {
-    const { bundle, definition, receive } = inbox();
+    const { agent, definition, receive } = inbox();
     let receiveSessionId: string | undefined = "unset";
     receive.mockImplementationOnce(async () => {
       receiveSessionId = contextStorage.getStore()?.get(SessionIdKey);
@@ -39,7 +39,7 @@ describe("createToolChannelTo", () => {
     const to = createToolChannelTo({
       createRuntime: createWorkflowRuntime,
       delegated: false,
-      loadAgent: () => fromCompiledBundle(bundle),
+      loadAgent: () => agent,
     });
     const toolContext = new ContextContainer();
     toolContext.set(SessionIdKey, "session_alice");

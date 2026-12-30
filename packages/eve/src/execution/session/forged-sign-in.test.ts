@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { createEveAuthPorts } from "#runtime/auth-ports.js";
+import { createEveAuthPorts } from "#connections/auth-ports.js";
 import type {
   AuthorizationDefinition,
   ConnectionPrincipal,

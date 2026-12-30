@@ -162,7 +162,7 @@ Every tool or connection called from JavaScript runs through its own [approval p
 - Independent gated calls inside `Promise.all` pause together in one batched approval prompt. When the same `Promise.all` batch also includes un-gated workflow tools or subagents (with no OAuth sign-in challenge), those sibling tasks run first and the batched approval prompt opens once they finish.
 - Under an agent-wide `approval` policy on `defineAgent`, eve skips prompting on the outer `workflow` wrapper (unless the policy explicitly denies it) and enforces approval on each inner call instead.
 - An agent-wide `approval` policy still applies to `eve__search` when the program calls `search()`. Allow `toolName === "eve__search"` in your policy if discovery should run without prompting.
-- Denying an inner call rejects its promise with a catchable `ToolError` (`Tool execution was denied.`). The script can catch it and finish the approved work.
+- Denying an inner call rejects its promise with a catchable `ToolError` (`The person asked to approve this call declined it, so it did not run.`). The script can catch it and finish the approved work.
 - If a connection requires OAuth midway through a script, eve saves VM state, prompts the user to sign in, and resumes at the exact `await` line afterward.
 
 ### Durable pauses and crash replay
@@ -177,7 +177,7 @@ If the worker crashes before a checkpoint, recovery does not ask the model to re
 
 ### Steering and observability
 
-- **Steering:** When a user sends a new message while a program runs or waits, eve cancels pending waits and ends the program with `Stopped early because a new message arrived.`. Completed counts remain in `calls`, and control returns to the model.
+- **Steering:** By default (`defaultSteeringHarness`), when a user sends a new message while a program runs or waits, eve detaches the program into a background task at the current round boundary so the model can read and reply to the message immediately. Open inner approvals stay active, completed results arrive as a `<task_result>` wake, and the model can stop the detached program with `eve__task_cancel`. To abort immediately on steer instead, override `steerWork` with `defineHarness({ steerWork: () => "cancel" })` from `eve/experimental/harness` (which ends the program with `Stopped early because a new message arrived.` while preserving completed counts in `calls`).
 - **Traces:** Nested tool and subagent calls emit standard `call.requested` and `call.settled` events (plus `call.started` once execution begins; `search()` emits call events only when `eve__search` has an approval policy). Vercel [**Agent Runs**](/docs/observability/agent-runs) and local [`eve traces`](/docs/reference/cli#eve-traces) nest every inner span under the `workflow` span.
 - **Channel status:** Built-in channels suppress typing-indicator churn for nested program calls while surfacing approvals, questions, and sign-in prompts normally.
 

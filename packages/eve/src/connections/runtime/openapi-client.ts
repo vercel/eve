@@ -1,5 +1,5 @@
 import { createLogger } from "#context/logging.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { resolveHeaders } from "#connections/runtime/mcp-client.js";
 import {
   omitProvidedArgumentsFromSchema,

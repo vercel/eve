@@ -6,7 +6,7 @@ import {
   settleContinuationCall,
 } from "#execution/core/continuation-driver.js";
 import type { SessionStore } from "#execution/core/step-session.js";
-import { asksAbout, withdrawAsks } from "#hosts/fenced/asks.js";
+import { asksAbout, withdrawAsks } from "#hosts/fenced/durable-tools.js";
 import { SUPERSEDED_BY_MESSAGE } from "#protocol/session-projection/reader.js";
 import { isObject } from "#shared/guards.js";
 

@@ -22,6 +22,7 @@ import type { HarnessModelMessage } from "#harness/messages.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
+import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
@@ -94,6 +95,7 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
   readonly auth?: SessionAuthContext | null;
   readonly authorizationCallbacks?: readonly AuthorizationCallbackInput[];
+  readonly continuationWakes?: readonly ContinuationWakePayload[];
   readonly initiator?: SessionAuthContext | null;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
@@ -251,80 +253,6 @@ export interface SessionInstrumentation {
     },
     execute: (scope: StepInstrumentation<TSession>) => Promise<TResult>,
   ) => Promise<TResult>;
-}
-
-export interface BackgroundTaskOutputContextFactory {
-  (toolName: string, callId: string): import("#tools/model-output.js").ToolModelOutputContext;
-}
-
-export type BackgroundTaskOutputObserver = <T>(
-  tool: string,
-  calls: readonly { readonly callId: string; readonly turnId?: string }[],
-  project: () => T | Promise<T>,
-  recover?: (error: unknown) => T,
-) => Promise<T>;
-
-export type TaskPromotionCancel = () => Promise<void> | void;
-
-export interface PromotedTaskCall {
-  readonly callId: string;
-  readonly clearance: import("#harness/clearance.js").Clearance;
-  readonly handoff: JsonObject;
-  readonly input: unknown;
-  readonly onCancel?: TaskPromotionCancel;
-  readonly preview?: string;
-  readonly toolName: string;
-  readonly workflowId: string;
-}
-
-export interface BackgroundTaskDispatchInput {
-  readonly calls: readonly import("#execution/tool-port/coordination.js").CoordinationToolCall[];
-  readonly clearances: Readonly<Record<string, import("#harness/clearance.js").Clearance>>;
-  readonly owner?: string;
-  readonly promoted?: readonly PromotedTaskCall[];
-  readonly tools: HarnessToolLookup;
-  readonly turnId: string;
-}
-
-export type BackgroundTaskOutputProjector = (input: {
-  readonly authoredProjection: boolean;
-  readonly callId: string;
-  readonly output: import("#tools/model-output.js").ToolModelOutput;
-  readonly toolName: string;
-}) => Promise<import("#tools/model-output.js").ToolModelOutput>;
-
-export interface BackgroundTasksPort {
-  readonly appendContext: (input: {
-    readonly messages: readonly HarnessModelMessage[];
-    readonly observeOutput?: BackgroundTaskOutputObserver;
-    readonly outputContext: BackgroundTaskOutputContextFactory;
-    readonly projectOutput?: BackgroundTaskOutputProjector;
-    readonly session: HarnessSession;
-    readonly tools: HarnessToolLookup | (() => Promise<HarnessToolLookup>);
-  }) => Promise<{
-    readonly messages: readonly HarnessModelMessage[];
-    readonly session: HarnessSession;
-  }>;
-  readonly clearResults: <T extends { readonly state?: SessionStateMap }>(session: T) => T;
-  readonly dispatch: (
-    session: HarnessSession,
-    dispatch: BackgroundTaskDispatchInput,
-  ) => {
-    readonly requests: readonly import("#shared/runtime-action-types.js").RuntimeWorkflowTaskRequest[];
-    readonly session: HarnessSession;
-  };
-  readonly forgetFinishedRuns: (
-    session: HarnessSession,
-    results: readonly import("#shared/runtime-action-types.js").RuntimeActionResult[],
-    turnId: string,
-  ) => { readonly requestIds: readonly string[]; readonly session: HarnessSession };
-  readonly snapshot?: (
-    session: { readonly state?: SessionStateMap },
-    view?: import("#protocol/session-projection/tables.js").SessionView,
-    options?: { readonly finalReplyOnly?: boolean },
-  ) => import("#shared/harness-definition.js").HarnessTasksSnapshot;
-  readonly workingError: (workingTasks: readonly string[]) => string;
-  readonly workingTaskIds: (session: { readonly state?: SessionStateMap }) => readonly string[];
 }
 
 export interface KernelConfig {

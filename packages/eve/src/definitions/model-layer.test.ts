@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { ContextContainer } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
@@ -13,9 +12,9 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { compactionModelLayer, parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
+import { parentModelLayerFor } from "#compiler/stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -112,7 +111,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
   };
   const emptyMetadata = createModelMetadata(null);
 
-  function createSessionContext(compiled: Record<string, unknown>): ContextContainer {
+  function createSessionContext(agentSource: Record<string, unknown>): ContextContainer {
     const ctx = new ContextContainer();
     enterSessionProjection(ctx, undefined);
     ctx.set(SessionIdKey, "child-session");
@@ -122,7 +121,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
       principalId: "alice",
       principalType: "user",
     });
-    ctx.set(SessionAgentKey, { compiled } as never);
+    ctx.set(SessionAgentKey, agentSource as never);
     return ctx;
   }
 
@@ -151,9 +150,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 
     const ctx = createSessionContext({
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: {
-        tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
-      },
+      tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
     });
     ctx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -198,22 +195,8 @@ describe("parentModelLayer with sourceModelResolver", () => {
   it("loads the resolver from the agent graph when not on resolvedAgent.tools and fails clearly if removed on redeploy", async () => {
     const tool = agent({ models: (selection) => selection.model });
     const ctx = createSessionContext({
-      graph: {
-        nodesByNodeId: new Map([
-          [
-            ROOT_COMPILED_AGENT_NODE_ID,
-            {
-              agent: {
-                tools: [
-                  { ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" },
-                ],
-              },
-            },
-          ],
-        ]),
-      },
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: { tools: [] },
+      tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
     });
     ctx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -241,26 +224,14 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const removedCtx = createSessionContext({
-      graph: {
-        nodesByNodeId: new Map([
-          [
-            ROOT_COMPILED_AGENT_NODE_ID,
-            {
-              agent: {
-                tools: [
-                  {
-                    ...toolSource,
-                    agentToolModels: readAgentToolModels(agent({ models: "*" })),
-                    name: "agent",
-                  },
-                ],
-              },
-            },
-          ],
-        ]),
-      },
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: { tools: [] },
+      tools: [
+        {
+          ...toolSource,
+          agentToolModels: readAgentToolModels(agent({ models: "*" })),
+          name: "agent",
+        },
+      ],
     });
     removedCtx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -305,10 +276,10 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
     const layer = parentModelLayerFor({
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: {
-        tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
-      },
-    } as never);
+      tools: [
+        { ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" } as never,
+      ],
+    });
 
     const choice = await chooseModel({ activeStages: 0, layers: [layer], naked: false }, ctx, {
       container: ctx,
@@ -365,7 +336,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 });
 
 describe("chooseModel with purpose: compaction", () => {
-  it("composes user defineHarness({ model }) over compactionModelLayer without overwriting ChosenModelKey", async () => {
+  it("composes user defineHarness({ model }) over a compaction model layer without overwriting ChosenModelKey", async () => {
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "s-compaction-model");
     enterSessionProjection(ctx, undefined);
@@ -396,7 +367,17 @@ describe("chooseModel with purpose: compaction", () => {
       layers: [
         parentModelLayerFor(),
         ...userHarness.layers,
-        compactionModelLayer({ id: "anthropic/claude-haiku-4.5" })!,
+        {
+          id: "eve.model.compaction",
+          label: "agent.ts#compaction.model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? { reference: { id: "anthropic/claude-haiku-4.5" } }
+              : (below() as never),
+        },
         {
           id: "eve.model",
           label: "agent.ts#model",
@@ -517,7 +498,7 @@ describe("chooseModel with purpose: compaction", () => {
   });
 
   it("refreshes model-dependent defineDynamic instructions and tools on below({ model }) fallback without clobbering primary cached slots", async () => {
-    const { dynamicInstructionsLayer } = await import("#compiler/stack/instructions.js");
+    const { dynamicInstructionsLayer } = await import("#execution/instructions/layer.js");
     const { toolsLayer } = await import("#compiler/stack/tools.js");
     const { defineInstructions } = await import("#definitions/authoring/instructions.js");
     const { createBareStepRunner } = await import("#testing/bare-core-session.js");

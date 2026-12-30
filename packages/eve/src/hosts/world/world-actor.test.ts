@@ -4,8 +4,9 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
-import { positiveUsageOf } from "#embed/core-subagents.js";
-import { createBuiltinDurableDriver } from "#hosts/fenced/durable-tools.js";
+import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
+import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
+import type { ActorAccepted } from "#hosts/fenced/fenced-actor.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
@@ -304,7 +305,10 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
             instructions: "Inspect tools.",
             model: createScriptedModel((opts) => {
               seenChildToolNames.push((opts.tools ?? []).map((t) => t.name));
-              return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              if (seenChildToolNames.length === 1) {
+                return { toolCall: { id: "try-admin", input: {}, name: "root_admin" } };
+              }
+              return "Root admin unavailable.";
             }).model,
             modelContextWindowTokens: 128_000,
             tools: { root_admin: restrictedTool, safe_tool: safeTool },
@@ -653,7 +657,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       {
         agentKey: "agent-key-a",
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepA.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepA.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,
@@ -672,7 +676,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       {
         agentKey: "agent-key-b",
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepB.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepB.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,
@@ -695,7 +699,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       },
       {
         continuations: [
-          createBuiltinDurableDriver({ durable_sleep: sleepUnkeyed.body }, { now: () => clock }),
+          createResumableToolDriver({ durable_sleep: sleepUnkeyed.spec }, { now: () => clock }),
         ],
         now: () => clock,
         world,
@@ -1576,5 +1580,104 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const settled = await delivering;
     expect(settled.settledTurn?.output).toBe("Channel reply.");
     expect(recoverCalls).toBe(0);
+  });
+
+  it("does not report a posted retry as new when the local drive finishes during the post", async () => {
+    const { world }: { world: WorldPort } = createSimulatedWorld({ now: () => Date.now() });
+    const turnStarted = Promise.withResolvers<void>();
+    const releaseTurn = Promise.withResolvers<void>();
+    const retryPosted = Promise.withResolvers<void>();
+    const releasePost = Promise.withResolvers<void>();
+    const originalId = "original";
+    const sessionId = "sess-posted-retry";
+    let modelCalls = 0;
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(async () => {
+          modelCalls += 1;
+          if (modelCalls === 2) {
+            turnStarted.resolve();
+            await releaseTurn.promise;
+          }
+          return `Reply ${modelCalls}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        name: "posted-retry",
+      },
+      {
+        world: {
+          ...world,
+          events: {
+            ...world.events,
+            async create(runId, data, params) {
+              const result = await world.events.create(runId, data, params);
+              if (data.eventType === "hook_received" && params?.resumeId === originalId) {
+                retryPosted.resolve();
+                await releasePost.promise;
+              }
+              return result;
+            },
+          },
+        },
+      },
+    );
+    const original = { message: "first", deliveryId: originalId };
+    expect((await rt.deliver(sessionId, original)).settledTurn?.output).toBe("Reply 1");
+
+    const active = rt.deliver(sessionId, { message: "second" });
+    await turnStarted.promise;
+    let accepted: ActorAccepted | undefined;
+    const retry = rt.deliver(sessionId, original, {
+      onAccepted(info) {
+        accepted = info;
+      },
+    });
+    try {
+      await retryPosted.promise;
+      releaseTurn.resolve();
+      await active;
+    } finally {
+      releaseTurn.resolve();
+      releasePost.resolve();
+    }
+    await retry;
+    expect(accepted).toEqual({ nextLineSeq: expect.any(Number) });
+    expect(modelCalls).toBe(2);
+  });
+
+  it("reports running status when a detached delivery joins an active local drive", async () => {
+    const firstTurnStarted = Promise.withResolvers<void>();
+    const releaseFirstTurn = Promise.withResolvers<void>();
+    let call = 0;
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const core = createCoreAgent({
+      defaultTools: false,
+      model: createScriptedModel(async () => {
+        call += 1;
+        if (call === 1) {
+          firstTurnStarted.resolve();
+          await releaseFirstTurn.promise;
+          return "First reply.";
+        }
+        return "Second reply.";
+      }).model,
+      modelContextWindowTokens: 128_000,
+      name: "world-detached-running-status",
+    });
+    const rt = createWorldActorRuntime({ ...core, world });
+
+    const first = rt.deliver("sess-detached-running", { message: "first" });
+    await firstTurnStarted.promise;
+
+    const detached = await rt.deliver(
+      "sess-detached-running",
+      { message: "second", turnPolicy: "queue" },
+      { detached: true },
+    );
+    expect(detached.status).toBe("running");
+
+    releaseFirstTurn.resolve();
+    const firstSettled = await first;
+    expect(firstSettled.settledTurn?.output).toBe("First reply.");
   });
 });

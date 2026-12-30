@@ -15,7 +15,8 @@ import {
   reportChildSessionTeardownFailureStep,
   terminateChildSessionsStep,
 } from "#hosts/workflow/runtime/terminate-child-sessions-step.js";
-import { liveRuns } from "#execution/tasks/table.js";
+import { openWorkflowChildSessions } from "#execution/agent-sessions/child-wake.js";
+import { liveWorkflowRuns } from "#execution/tools/workflow/continuation-state.js";
 import {
   reportSessionSubscriptionRetireFailureStep,
   retireSessionSubscriptionsStep,
@@ -58,7 +59,8 @@ interface SessionFinalizationContext {
 
 function mayHaveLiveRuns(sessionState: DurableSessionState): boolean {
   try {
-    return liveRuns(sessionState.snapshot?.session?.state).length > 0;
+    const state = sessionState.snapshot?.session?.state;
+    return liveWorkflowRuns(state).length > 0 || openWorkflowChildSessions(state).length > 0;
   } catch {
     return true;
   }

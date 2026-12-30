@@ -1,16 +1,38 @@
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
-import { isAbsolute, join, posix as pathPosix, relative } from "node:path";
+import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
+import { normalizeLogicalPath } from "#discover/filesystem.js";
+import { normalizeSkillPackage, type MaterializableSkillPackage } from "#sandbox/skill-package.js";
 import {
   deriveResourceRootEntries,
   type HostBuildMetadata,
   type HostNodeMetadata,
 } from "#shared/host-metadata.js";
-import { normalizeLogicalPath } from "#discover/filesystem.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { ResolvedSkillDefinition, WorkspaceResourceRoot } from "#runtime/types.js";
-import { normalizeSkillPackage, writeSkillPackageDirectory } from "#sandbox/skill-package.js";
+import type { WorkspaceResourceRoot } from "#compiler/types.js";
+
+export interface MaterializableNodeSkill {
+  readonly boundaryRoot?: string;
+  readonly content?: string;
+  readonly description: string;
+  readonly files?: Readonly<Record<string, Uint8Array | string>>;
+  readonly license?: string;
+  readonly metadata?: Readonly<Record<string, string>>;
+  readonly name: string;
+  readonly rootPath?: string;
+  readonly sourceKind?: "markdown" | "module" | "skill-package";
+}
+
+async function writeSkillPackageDirectory(input: {
+  readonly rootPath: string;
+  readonly skill: MaterializableSkillPackage;
+}): Promise<void> {
+  for (const file of input.skill.files) {
+    const filePath = join(input.rootPath, "skills", input.skill.name, file.relativePath);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, file.content);
+  }
+}
 
 const RESOURCES_DIR = "workspace-resources";
 const isOutside = (root: string, target: string) => {
@@ -20,8 +42,8 @@ const isOutside = (root: string, target: string) => {
 
 export async function materializeWorkspaceResources(input: {
   readonly compileDirectoryPath: string;
-  readonly graph: ResolvedAgentGraphBundle;
   readonly hostMetadata: HostBuildMetadata;
+  readonly skillsByNodeId: ReadonlyMap<string, readonly MaterializableNodeSkill[]>;
 }): Promise<HostBuildMetadata> {
   const resourcesRoot = join(input.compileDirectoryPath, RESOURCES_DIR);
   await rm(resourcesRoot, { force: true, recursive: true });
@@ -29,11 +51,8 @@ export async function materializeWorkspaceResources(input: {
     () => input.hostMetadata.appRoot,
   );
   const updatedNodes: Record<string, HostNodeMetadata> = {};
-  const rootByNodeId = new Map<string, WorkspaceResourceRoot>();
 
-  for (const [nodeId, node] of input.graph.nodesByNodeId) {
-    const nodeMeta = input.hostMetadata.nodes[nodeId];
-    if (nodeMeta === undefined) continue;
+  for (const [nodeId, nodeMeta] of Object.entries(input.hostMetadata.nodes)) {
     const dirName = encodeURIComponent(nodeId);
     const nodeRoot = join(resourcesRoot, dirName);
     const workspaceRoot = join(nodeRoot, "workspace");
@@ -51,17 +70,24 @@ export async function materializeWorkspaceResources(input: {
         }
       }
     }
-    for (const skill of node.agent.skills) {
-      if (skill.sourceKind === "skill-package") {
+    for (const skill of input.skillsByNodeId.get(nodeId) ?? []) {
+      if (skill.sourceKind === "skill-package" && skill.rootPath !== undefined) {
         await copySkillPackageDirectory(
-          canonicalAppRoot,
+          skill.boundaryRoot ?? canonicalAppRoot,
           skill.rootPath,
           join(nodeRoot, "skills", skill.name),
         );
       } else {
         await writeSkillPackageDirectory({
           rootPath: nodeRoot,
-          skill: normalizeSkillPackage(skill),
+          skill: normalizeSkillPackage({
+            content: skill.content ?? "",
+            description: skill.description,
+            ...(skill.files !== undefined && { files: skill.files }),
+            ...(skill.license !== undefined && { license: skill.license }),
+            ...(skill.metadata !== undefined && { metadata: skill.metadata }),
+            name: skill.name,
+          }),
         });
       }
     }
@@ -70,32 +96,14 @@ export async function materializeWorkspaceResources(input: {
       logicalPath: normalizeLogicalPath(join(RESOURCES_DIR, dirName)),
       rootEntries: deriveResourceRootEntries(nodeMeta.sandboxWorkspaces),
     };
-    rootByNodeId.set(nodeId, resourceRoot);
     updatedNodes[nodeId] = { ...nodeMeta, workspaceResourceRoot: resourceRoot };
-    (node.agent as { workspaceResourceRoot: WorkspaceResourceRoot }).workspaceResourceRoot =
-      resourceRoot;
-    (node.agent as { skills: readonly ResolvedSkillDefinition[] }).skills = node.agent.skills.map(
-      ({ files: _files, ...rest }) => rest,
-    );
-    (
-      node.sandboxRegistry.sandbox as { workspaceResourceRoot: WorkspaceResourceRoot }
-    ).workspaceResourceRoot = resourceRoot;
-  }
-
-  for (const node of input.graph.nodesByNodeId.values()) {
-    const inheritance = node.sandboxRegistry.sandbox.inheritance;
-    const ownerRoot = inheritance === undefined ? undefined : rootByNodeId.get(inheritance.nodeId);
-    if (inheritance !== undefined && ownerRoot !== undefined) {
-      (inheritance as { workspaceResourceRoot: WorkspaceResourceRoot }).workspaceResourceRoot =
-        ownerRoot;
-    }
   }
 
   return { ...input.hostMetadata, nodes: updatedNodes };
 }
 
 async function copySkillPackageDirectory(
-  canonicalAppRoot: string,
+  authorizedBoundary: string,
   sourcePath: string,
   targetPath: string,
 ): Promise<void> {
@@ -103,7 +111,7 @@ async function copySkillPackageDirectory(
     lstat(sourcePath),
     realpath(sourcePath),
   ]);
-  if (rootStats.isSymbolicLink() && isOutside(canonicalAppRoot, canonicalSourceRoot)) {
+  if (isOutside(authorizedBoundary, canonicalSourceRoot)) {
     throw new Error(`Skill package symlink "${sourcePath}" resolves outside the application root.`);
   }
   const sourceRoot = rootStats.isSymbolicLink() ? canonicalSourceRoot : sourcePath;
@@ -117,7 +125,7 @@ async function copySkillPackageDirectory(
         target !== undefined &&
         (entry.name.toLowerCase() === "skill.md" || isOutside(canonicalSourceRoot, target))
       ) {
-        if (isOutside(canonicalAppRoot, target)) {
+        if (isOutside(authorizedBoundary, target)) {
           throw new Error(
             `Skill package symlink "${entryPath}" resolves outside the application root.`,
           );

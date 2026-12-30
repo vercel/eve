@@ -1,4 +1,4 @@
-import { contextStorage } from "#context/container.js";
+import { contextStorage, rootContextOf } from "#context/container.js";
 import type { ContextReader } from "#context/key.js";
 import type { HarnessSessionBase, SessionPublication, SessionStateMap } from "#harness/types.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
@@ -35,29 +35,32 @@ export function enterSessionProjection(
   ctx: ContextReader,
   state: SessionStateMap | undefined,
 ): void {
-  liveProjections.set(ctx, { projection: storedProjection(state) });
+  liveProjections.set(rootContextOf(ctx), { projection: storedProjection(state) });
 }
 
 export function enterSessionProjectionAt(
   ctx: ContextReader,
   projection: SessionProjection | undefined,
 ): void {
-  liveProjections.set(ctx, { projection: projection ?? storedProjection(undefined) });
+  liveProjections.set(rootContextOf(ctx), {
+    projection: projection ?? storedProjection(undefined),
+  });
 }
 
 export function ensureSessionProjection(
   ctx: ContextReader,
   state: SessionStateMap | undefined,
 ): void {
-  if (!liveProjections.has(ctx)) enterSessionProjection(ctx, state);
+  const key = rootContextOf(ctx);
+  if (!liveProjections.has(key)) enterSessionProjection(key, state);
 }
 
 export function liveProjection(ctx: ContextReader | undefined): SessionProjection | undefined {
-  return ctx === undefined ? undefined : liveProjections.get(ctx)?.projection;
+  return ctx === undefined ? undefined : liveProjections.get(rootContextOf(ctx))?.projection;
 }
 
 export function currentProjection(ctx: ContextReader | undefined): SessionProjection {
-  const live = ctx === undefined ? undefined : liveProjections.get(ctx);
+  const live = ctx === undefined ? undefined : liveProjections.get(rootContextOf(ctx));
   if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
   return live.projection;
 }
@@ -66,7 +69,7 @@ export function projectionFor(
   ctx: ContextReader,
   state: SessionStateMap | undefined,
 ): SessionProjection {
-  return liveProjections.get(ctx)?.projection ?? storedProjection(state);
+  return liveProjections.get(rootContextOf(ctx))?.projection ?? storedProjection(state);
 }
 
 export function nextLinePosition(ctx: ContextReader): number {
@@ -79,14 +82,14 @@ export function recordPublishedLine(
   position: number,
   events: readonly SessionEvent[],
 ): void {
-  const live = liveProjections.get(ctx);
+  const live = liveProjections.get(rootContextOf(ctx));
   if (live === undefined)
     throw new Error("Session publication requires an initialized projection.");
   live.projection = advanceProjection(live.projection, line, position, events);
 }
 
 export function enteredView(ctx: ContextReader): PublicSessionView | undefined {
-  return liveProjections.get(ctx)?.projection.view;
+  return liveProjections.get(rootContextOf(ctx))?.projection.view;
 }
 
 export function currentView(
@@ -96,11 +99,11 @@ export function currentView(
 }
 
 export function recordAppliedSession(ctx: ContextReader, session: HarnessSessionBase): void {
-  appliedSessions.set(ctx, session);
+  appliedSessions.set(rootContextOf(ctx), session);
 }
 
 export function appliedSession<T extends HarnessSessionBase>(ctx: ContextReader): T | undefined {
-  return appliedSessions.get(ctx) as T | undefined;
+  return appliedSessions.get(rootContextOf(ctx)) as T | undefined;
 }
 
 export function saveSessionProjection<T extends HarnessSessionBase>(
@@ -130,7 +133,7 @@ export function foldPublication(
   ctx: ContextReader,
   publication: SessionPublication,
 ): SessionPublication {
-  const live = liveProjections.get(ctx);
+  const live = liveProjections.get(rootContextOf(ctx));
   if (live === undefined) throw new Error("Session lifecycle requires an initialized projection.");
   const events = cascade(live.projection.view, eventsOf(publication));
   live.projection = foldCascadedEvents(live.projection, events, new Date().toISOString());

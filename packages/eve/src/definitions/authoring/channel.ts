@@ -65,6 +65,11 @@ export type {
 } from "#channel/types.js";
 export { SessionStrandedError } from "#shared/session-stranded-error.js";
 export type { Session } from "#channel/session.js";
+export type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+} from "#shared/active-turn.js";
 export type { ChannelAudience } from "#shared/channel-audience.js";
 export type {
   AudienceCaller,

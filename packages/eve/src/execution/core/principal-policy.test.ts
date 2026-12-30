@@ -4,7 +4,7 @@ import type { Approval } from "#approval/definition.js";
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
 import type { CoreAgentInput } from "#embed/core-agent.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { createEveAuthPorts } from "#runtime/auth-ports.js";
+import { createEveAuthPorts } from "#connections/auth-ports.js";
 import type { AuthorizationDefinition } from "#shared/connection-types.js";
 import {
   ALICE,

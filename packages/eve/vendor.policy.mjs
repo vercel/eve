@@ -178,14 +178,14 @@ export default {
     },
     {
       name: "@vercel/cli-config",
-      maxVersions: 4,
+      maxVersions: 2,
       owner: "eve-runtime",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset: "align @vercel/oidc transitive @vercel/cli-config versions",
     },
     {
       name: "@vercel/cli-exec",
-      maxVersions: 3,
+      maxVersions: 2,
       owner: "eve-runtime",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset: "align @vercel/oidc transitive @vercel/cli-exec versions",
@@ -195,21 +195,14 @@ export default {
       maxVersions: 2,
       owner: "eve-runtime",
       issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "align @vercel/detect-agent across eve and @vercel/oidc",
+      sunset: "align @vercel/detect-agent across @vercel/sandbox and @vercel/drives",
     },
     {
       name: "@vercel/oidc",
-      maxVersions: 5,
-      owner: "eve-runtime",
-      issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "align @vercel/oidc across @vercel/* and @workflow/* packages",
-    },
-    {
-      name: "@vercel/queue",
       maxVersions: 2,
       owner: "eve-runtime",
       issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "align @vercel/queue 0.11.1 with @workflow/world-vercel 0.12.1",
+      sunset: "align @vercel/oidc across @vercel/schedules and @vercel/* packages",
     },
     {
       name: "@workflow/serde",
@@ -247,13 +240,6 @@ export default {
       sunset: "align lru-cache major split across transitive deps",
     },
     {
-      name: "mixpart",
-      maxVersions: 2,
-      owner: "eve-runtime",
-      issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "align mixpart across transitive deps",
-    },
-    {
       name: "undici",
       maxVersions: 2,
       owner: "eve-runtime",
@@ -265,8 +251,8 @@ export default {
     {
       name: "zod",
       signature: "$ZodType",
-      maxChunks: 3,
-      maxBytes: 400_000,
+      maxChunks: 2,
+      maxBytes: 330_000,
       owner: "eve-runtime",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset: "when @vercel/cli-config externalizes Zod in its published dist",
@@ -274,10 +260,11 @@ export default {
   ],
   patches: [
     {
-      package: "@ai-sdk/mcp@2.0.114",
-      path: "patches/@ai-sdk__mcp@2.0.114.patch",
+      package: "@ai-sdk/mcp@2.0.122",
+      path: "patches/@ai-sdk__mcp@2.0.122.patch",
       issue: "https://github.com/vercel/eve/issues/7292",
-      sunset: "when @ai-sdk/mcp ships protocol discovery fallback, single SSE, and bounded DELETE",
+      sunset:
+        "when @ai-sdk/mcp ships protocol discovery fallback, single SSE, bounded DELETE, and skills/list and skills/get with capability checks",
     },
     {
       package: "@workflow/core@5.13.2",

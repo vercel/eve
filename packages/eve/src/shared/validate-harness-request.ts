@@ -53,9 +53,9 @@ export function validateToolChoiceAndTimeout(
   }
   if (timeout !== undefined) {
     if (!isObject(timeout)) {
-      mustBe(label, "timeout", "an object with optional firstChunkMs and chunkMs");
+      mustBe(label, "timeout", "an object with optional firstChunkMs, chunkMs, and totalMs");
     }
-    for (const field of ["firstChunkMs", "chunkMs"] as const) {
+    for (const field of ["firstChunkMs", "chunkMs", "totalMs"] as const) {
       const ms = timeout[field];
       if (
         ms !== undefined &&
@@ -209,6 +209,9 @@ export function validateHarnessRequest(value: unknown, label: string): HarnessRe
     if (pc.ttl !== undefined && pc.ttl !== "5m" && pc.ttl !== "1h") {
       mustBe(label, "promptCache.ttl", '"5m" or "1h"');
     }
+  }
+  if (value.allowEmptyStop !== undefined && typeof value.allowEmptyStop !== "boolean") {
+    mustBe(label, "allowEmptyStop", "a boolean");
   }
   validateToolChoiceAndTimeout(value.toolChoice, value.timeout, value.tools, label);
   const validated: unknown =

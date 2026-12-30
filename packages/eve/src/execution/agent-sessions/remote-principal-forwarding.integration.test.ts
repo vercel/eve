@@ -7,7 +7,7 @@ import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { eveChannel } from "#channels/eve.js";
-import type { ResolvedRuntimeRemoteAgentNode } from "#runtime/types.js";
+import type { ResolvedRuntimeRemoteAgentNode } from "#compiler/types.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { RuntimeRemoteAgentDispatchRequest } from "#shared/action-types.js";
 

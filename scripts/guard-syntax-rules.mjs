@@ -466,7 +466,7 @@ const SANDBOX_PROVIDER_DIRS = [
   "packages/eve/src/sandbox/providers/",
 ];
 const SANDBOX_CORE_IMPORT_RE =
-  /^#(?:sandbox\/(?:provider|state)|sandbox\/runtime\/(?:active-connections|session|logging-session)|execution\/tool-session\/.+|runtime\/sandbox\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
+  /^#(?:sandbox\/(?:provider|state|development-lazy-prewarm|ensure|prepared-artifacts|prewarm|registry)|sandbox\/runtime\/(?:active-connections|session|logging-session)|execution\/tool-session\/.+|shared\/sandbox-(?:provider|session|write-files))\.js$/;
 const SANDBOX_CORE_IMPORT_EXEMPTIONS = new Map([
   ["packages/eve/src/sandbox/providers/default.ts", new Set(["#sandbox/state.js"])],
 ]);
@@ -551,31 +551,17 @@ function checkRule45(file, allowlist, violations) {
 
 // ---------- Rule 46: tasks own their records and model text ----------
 
-const TASK_TABLE_FILE_RE = /^packages\/eve\/src\/execution\/tasks\/table[\w-]*\.ts$/;
 const TASK_RENDER_FILE = "packages/eve/src/execution/tasks/render.ts";
-const RUNNING_WORK_FILE = "packages/eve/src/execution/core/running-work.ts";
 const CHECKPOINT_MIGRATIONS_FILE =
   "packages/eve/src/backcompat/checkpoints/checkpoint-migrations.ts";
-const RUNNING_WORK_ACCESS_FNS = new Set(["readRunningWork", "writeRunningWork"]);
-const RUNNING_WORK_OWNER_FILES = new Set([
-  RUNNING_WORK_FILE,
-  "packages/eve/src/execution/core/workflow-tool-runs.ts",
-]);
 const TASK_MODEL_MARKERS = ["<task_result", "[Tasks]", "Started task ", "Sent to task "];
 
 function checkRule46(file, violations) {
   if (!file.posix.startsWith(EVE_SRC) || file.posix.endsWith(".test.ts")) return;
-  const checkKey =
-    file.posix !== RUNNING_WORK_FILE &&
-    file.posix !== CHECKPOINT_MIGRATIONS_FILE &&
-    file.content.includes("eve.work");
-  const checkAccess =
-    !RUNNING_WORK_OWNER_FILES.has(file.posix) &&
-    !TASK_TABLE_FILE_RE.test(file.posix) &&
-    file.content.includes("RunningWork");
+  const checkKey = file.posix !== CHECKPOINT_MIGRATIONS_FILE && file.content.includes("eve.work");
   const checkMarkers =
     file.posix !== TASK_RENDER_FILE && TASK_MODEL_MARKERS.some((m) => file.content.includes(m));
-  if (!checkKey && !checkAccess && !checkMarkers) return;
+  if (!checkKey && !checkMarkers) return;
 
   const ast = file.getAst();
   walkAst(ast, (node) => {
@@ -588,7 +574,7 @@ function checkRule46(file, violations) {
           file,
           ast,
           node,
-          "names the session's record of running work outside execution/core/running-work.ts. Read and write it through its owners' helpers.",
+          "names legacy eve.work running-work state outside backcompat/checkpoints/checkpoint-migrations.ts. Store workflow tool state in unified TurnState continuations.",
         );
       }
       if (checkMarkers) {
@@ -604,19 +590,6 @@ function checkRule46(file, violations) {
           );
         }
       }
-    } else if (
-      checkAccess &&
-      ts.isCallExpression(node) &&
-      RUNNING_WORK_ACCESS_FNS.has(calleeName(node.expression) ?? "")
-    ) {
-      push(
-        violations,
-        46,
-        file,
-        ast,
-        node,
-        "reads or writes the record of running work outside its owners. Use execution/tasks/table.ts for tasks and execution/core/workflow-tool-runs.ts for the runs a turn waits on.",
-      );
     }
   });
 }
@@ -775,7 +748,6 @@ const FACT_VALUE_HELPERS = new Set([
 ]);
 const FACT_READER_PREFIXES = [
   "packages/eve/src/backcompat/v26/history.ts",
-  "packages/eve/src/backcompat/v26/history.fixtures.ts",
   "packages/eve/src/backcompat/v26/legacy-session/snapshot.ts",
   "packages/eve/src/instrumentation/",
   "packages/eve/src/client/",
@@ -1319,10 +1291,10 @@ const EXTENDED_LEAF_EXEMPTIONS = [
   (from, target) =>
     from === "services/dev-client/credential-gate.ts" && target === "#setup/vercel-deployment.js",
   (from, target) =>
-    (from === "compiler/stack/compiled-agent.ts" || from === "execution/session/turn-step.ts") &&
+    (from === "compiler/stack/compiled-stack.ts" || from === "execution/session/turn-step.ts") &&
     target === "#memory/definition.js",
   (from, target) =>
-    (from === "internal/authored-definition/memory.ts" || from === "runtime/types.ts") &&
+    (from === "internal/authored-definition/memory.ts" || from === "compiler/types.ts") &&
     target === "#memory/index.js",
   (from, target) =>
     (from === "internal/nitro/host/build-application.ts" ||
@@ -1393,7 +1365,7 @@ export function checkDomainImports(file, violations) {
     if (
       from.startsWith("harness/") &&
       !imp.isTypeOnly &&
-      /^#(?:execution|internal|runtime|hosts)\//.test(target)
+      /^#(?:execution|internal|hosts)\//.test(target)
     ) {
       rule = 83;
     }
@@ -1411,14 +1383,7 @@ export function checkDomainImports(file, violations) {
     ) {
       rule = 86;
     }
-    if (
-      (from.startsWith("discover/") || from.startsWith("runtime/")) &&
-      target.startsWith("#compiler/") &&
-      !(
-        from === "runtime/sessions/compiled-session-agent.ts" &&
-        target === "#compiler/stack/compiled-agent.js"
-      )
-    ) {
+    if (from.startsWith("discover/") && target.startsWith("#compiler/")) {
       rule = 88;
     }
     if (
@@ -1449,7 +1414,6 @@ const RAW_WORKFLOW_IMPORT = /^(?:@workflow\/|workflow(?:\/|$))/;
 // callers rather than opening Workflow internals to the surrounding runtime directories.
 export const WORKFLOW_ENTRY_CALLERS = new Map(
   Object.entries({
-    "backcompat/superseded-tasks/reconcile-interrupted-tasks.ts": ["tasks/steps.js"],
     "cli/commands/logs-events.ts": ["sdk-runtime.js", "world-dir.js", "world-local.js"],
     "cli/dev/diagnostic-dump.ts": ["world-dir.js"],
     "execution/session/active-turn.ts": [
@@ -1485,17 +1449,11 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "session/settle-control-delivery-step.js",
       "subagents/parent-notification.js",
     ],
-    "execution/session/task-steps.ts": ["tasks/steps.js"],
     "execution/session/turn-step.ts": [
       "session/interrupted-step.js",
       "subagents/parent-notification.js",
     ],
-    "execution/session/turn.ts": [
-      "runtime/coordination-dispatch-step.js",
-      "session/task-tool-tracing-step.js",
-      "tools/apply-run-messages.js",
-      "tools/interrupt.js",
-    ],
+    "execution/session/turn.ts": ["tools/apply-run-messages.js"],
     "execution/session/workflow-tool-run.ts": [
       "subagents/event-proxy-step.js",
       "tools/apply-run-messages.js",
@@ -1504,18 +1462,9 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/withdraw-step.js",
     ],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
-    "hosts/local/runtime.ts": [
-      "runtime/coordination-dispatch-step.js",
-      "tools/apply-run-messages.js",
-    ],
+    "hosts/local/runtime.ts": ["tools/apply-run-messages.js"],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
-    "hosts/runtime/provided-workflow-tools.ts": [
-      "dynamic-workflow/tool.js",
-      "subagents/workflow.js",
-      "tools/agent-router-workflow.js",
-      "tools/provided/ask-question-workflow.js",
-      "tools/provided/sleep-workflow.js",
-    ],
+    "hosts/runtime/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
     "hosts/runtime/workflow-host.ts": [
       "invocation/owned-run.js",
       "invocation/workflow-execution.js",
@@ -1685,14 +1634,24 @@ export function checkRule90(file, state) {
   }
   if (from.startsWith("cli/dev/tui/")) {
     let tuiOutbound = 0;
+    let tuiSetupCliOutbound = 0;
     for (const imp of imports) {
       const target = aliasOfSpecifier(file.posix, imp.specifier);
       if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
         tuiOutbound++;
+      } else if (
+        target.startsWith("#setup/") ||
+        target.startsWith("#cli/commands/") ||
+        (target.startsWith("#cli/dev/") && !target.startsWith("#cli/dev/tui/"))
+      ) {
+        tuiSetupCliOutbound++;
       }
     }
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
+    }
+    if (tuiSetupCliOutbound > 0) {
+      state.tuiSetupCliOutboundByFile.set(file.posix, tuiSetupCliOutbound);
     }
   }
 }
@@ -1942,6 +1901,7 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
   checkRule97NoFunctionToStringCacheKey(file, v);
+  checkRule98NoHarnessLayerPrepareHooks(file, v);
 }
 
 export function checkRule97NoFunctionToStringCacheKey(file, violations) {
@@ -1972,6 +1932,44 @@ export function checkRule97NoFunctionToStringCacheKey(file, violations) {
         node,
         "Never call prepare.toString() for template or cache keys — closure-captured state is invisible to source text (use an explicit revision or randomUUID()).",
       );
+    }
+  });
+}
+
+export function checkRule98NoHarnessLayerPrepareHooks(file, violations) {
+  if (isTestFile(file.posix)) return;
+  if (!file.posix.startsWith("packages/eve/src/definitions/harness/")) return;
+  const ast = file.getAst();
+  const checkMembers = (members) => {
+    for (const member of members) {
+      if (
+        (member.kind !== ts.SyntaxKind.PropertySignature &&
+          member.kind !== ts.SyntaxKind.MethodSignature) ||
+        member.name === undefined
+      ) {
+        continue;
+      }
+      const name =
+        ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)
+          ? member.name.text
+          : undefined;
+      if (name !== undefined && /^prepare[A-Z]/.test(name)) {
+        push(
+          violations,
+          98,
+          file,
+          ast,
+          member,
+          `HarnessLayer must not declare private pre-start hook "${name}". Use composable defineHarness() stages and async context getters instead.`,
+        );
+      }
+    }
+  };
+  walkAst(ast, (node) => {
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === "HarnessLayer") {
+      if (ts.isTypeLiteralNode(node.type)) checkMembers(node.type.members);
+    } else if (ts.isInterfaceDeclaration(node) && node.name.text === "HarnessLayer") {
+      checkMembers(node.members);
     }
   });
 }

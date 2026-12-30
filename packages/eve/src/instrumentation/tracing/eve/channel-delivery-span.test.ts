@@ -4,12 +4,12 @@ import { callAdapterEventHandler, type ChannelAdapter } from "#channel/adapter.j
 import type { ChannelAdapterContext } from "#channel/adapter.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { createLogger } from "#context/logging.js";
 import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 
 const reply = {
   data: { kind: "text", partId: "part_0", phase: "reply", value: "It's sunny in Oslo." },
@@ -30,10 +30,7 @@ beforeEach(() => {
   ctx = new ContextContainer();
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle({
-      compiledArtifactsSource: {},
-      resolvedAgent: { config: { name: "weather" } },
-    } as CompiledBundle),
+    sessionAgentFromConfig({ id: "weather", model: "openai/gpt-5.4", name: "weather" }),
   );
   ctx.set(SessionIdKey, "session-1");
   vi.spyOn(console, "error").mockImplementation(() => {});

@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installWorkflowHost } from "#hosts/workflow/host/host.js";
 
-import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import { SessionStrandedError } from "#shared/session-stranded-error.js";
 import { HookNotFoundError, RunExpiredError, WorkflowRunNotFoundError } from "@workflow/errors";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { readSessionEventStream } from "#execution/session-event-stream.js";
+import { readSessionActiveTurn, readSessionEventStream } from "#execution/session-event-stream.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { sessions } from "#public/server/index.js";
@@ -253,5 +253,131 @@ describe("sessions.attach().stream()", () => {
     resolveTail(1);
     await expect(reading).resolves.toEqual([]);
     expect(startIndexes).toEqual([]);
+  });
+});
+
+function v26Record(type: string, data: Record<string, unknown>, index: number) {
+  return {
+    data,
+    meta: { at: `2026-10-22T21:36:${String(index % 60).padStart(2, "0")}.000Z` },
+    type,
+  };
+}
+
+function v26PriorTurns(turnCount: number): unknown[] {
+  const records: unknown[] = [
+    v26Record(
+      "session.started",
+      { runtime: { agentId: "legacy", agentName: "legacy", eveVersion: "0.82.0" } },
+      0,
+    ),
+  ];
+  for (let i = 0; i < turnCount; i += 1) {
+    const turnId = `turn_old_${i}`;
+    records.push(
+      v26Record("turn.started", { sequence: i, turnId }, records.length),
+      v26Record(
+        "step.started",
+        { modelId: "mock", sequence: i, stepIndex: 0, turnId },
+        records.length,
+      ),
+      v26Record(
+        "step.completed",
+        { finishReason: "stop", sequence: i, stepIndex: 0, turnId },
+        records.length,
+      ),
+      v26Record("turn.completed", { sequence: i, turnId }, records.length),
+    );
+  }
+  return records;
+}
+
+describe("readSessionActiveTurn bounded v26 tail", () => {
+  it("never reads from index 0 and recovers an active v26 turn starting within the expanded 512-line window", async () => {
+    const records = v26PriorTurns(180);
+    const activeTurnId = "turn_active_mid";
+    records.push(
+      v26Record("turn.started", { sequence: 180, turnId: activeTurnId }, records.length),
+      v26Record(
+        "message.received",
+        {
+          message: "continue",
+          parts: [{ text: "continue", type: "text" }],
+          sequence: 180,
+          turnId: activeTurnId,
+        },
+        records.length,
+      ),
+    );
+    for (let step = 0; step < 90; step += 1) {
+      records.push(
+        v26Record(
+          "step.started",
+          { modelId: "mock", sequence: 180, stepIndex: step, turnId: activeTurnId },
+          records.length,
+        ),
+      );
+    }
+
+    const stream = mockSessionStream(records, { open: true });
+    const snapshot = await readSessionActiveTurn("wrun_v26_expanded");
+
+    expect(snapshot).toMatchObject({ status: "running", turnId: activeTurnId });
+    expect(snapshot.truncated).toBeUndefined();
+    expect(stream.startIndexes.length).toBeGreaterThanOrEqual(2);
+    expect(stream.startIndexes.every((idx) => typeof idx === "number" && idx > 0)).toBe(true);
+  });
+
+  it("never reads from index 0 and reports truncated running for a single v26 turn exceeding 512 records", async () => {
+    const records = v26PriorTurns(40);
+    const longTurnId = "turn_very_long";
+    records.push(v26Record("turn.started", { sequence: 40, turnId: longTurnId }, records.length));
+    for (let step = 0; step < 560; step += 1) {
+      records.push(
+        v26Record(
+          "step.started",
+          { modelId: "mock", sequence: 40, stepIndex: step, turnId: longTurnId },
+          records.length,
+        ),
+      );
+    }
+
+    const stream = mockSessionStream(records, { open: true });
+    const snapshot = await readSessionActiveTurn("wrun_v26_truncated");
+
+    expect(snapshot).toEqual({
+      status: "running",
+      truncated: true,
+      turnId: longTurnId,
+    });
+    expect(stream.startIndexes.length).toBeGreaterThanOrEqual(2);
+    expect(stream.startIndexes.every((idx) => typeof idx === "number" && idx > 0)).toBe(true);
+  });
+
+  it("never reads from index 0 and returns idle when the last v26 turn ended with turn.completed past the 64-line tail", async () => {
+    const records = v26PriorTurns(180);
+    const completedTurnId = "turn_done_long";
+    records.push(
+      v26Record("turn.started", { sequence: 180, turnId: completedTurnId }, records.length),
+    );
+    for (let step = 0; step < 90; step += 1) {
+      records.push(
+        v26Record(
+          "step.started",
+          { modelId: "mock", sequence: 180, stepIndex: step, turnId: completedTurnId },
+          records.length,
+        ),
+      );
+    }
+    records.push(
+      v26Record("turn.completed", { sequence: 180, turnId: completedTurnId }, records.length),
+    );
+
+    const stream = mockSessionStream(records, { open: true });
+    const snapshot = await readSessionActiveTurn("wrun_v26_idle");
+
+    expect(snapshot).toEqual({ status: "idle" });
+    expect(stream.startIndexes.length).toBeGreaterThanOrEqual(1);
+    expect(stream.startIndexes.every((idx) => typeof idx === "number" && idx > 0)).toBe(true);
   });
 });

@@ -2,10 +2,7 @@ import type { Experimental_SandboxSession } from "ai";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type * as Vercel from "@vercel/sandbox";
-import {
-  createSandboxPrepareContext,
-  type SandboxTemplateResources,
-} from "#runtime/sandbox/prewarm.js";
+import { createSandboxPrepareContext, type SandboxTemplateResources } from "#sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { DockerSandbox } from "#sandbox/providers/docker.js";
@@ -15,7 +12,11 @@ import {
   getSandboxEnvironmentRuntime,
   type SandboxEnvironmentIdentity,
 } from "#context/sandbox-environment.js";
-import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
+import type {
+  SandboxNetworkPolicy,
+  SandboxNetworkResponse,
+  SandboxNetworkRule,
+} from "#shared/sandbox-network-policy.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
 
 const HOME_PROBE = `printf '%s\\n' "$HOME"`;
@@ -287,5 +288,26 @@ describe("public sandbox types", () => {
         ? { -readonly [Key in keyof T]: Writable<T[Key]> }
         : T;
     expectTypeOf<Writable<SandboxNetworkPolicy>>().toExtend<Vercel.NetworkPolicy>();
+    const response: SandboxNetworkResponse = {
+      body: '{"error":"forbidden"}',
+      contentType: "application/json",
+      headers: { "x-reason": "policy" },
+      statusCode: 403,
+    };
+    const rule: SandboxNetworkRule = {
+      match: { method: ["POST"] },
+      response,
+    };
+    // @ts-expect-error response cannot be combined with transform.
+    const mixedTransform: SandboxNetworkRule = {
+      response,
+      transform: [],
+    };
+    // @ts-expect-error response cannot be combined with forwardURL.
+    const mixedForward: SandboxNetworkRule = {
+      forwardURL: "https://proxy.example.com",
+      response,
+    };
+    void [rule, mixedTransform, mixedForward];
   });
 });

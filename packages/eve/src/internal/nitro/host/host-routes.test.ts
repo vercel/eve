@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
-import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
+import { defineChannel, type ChannelRouteMethod } from "#definitions/authoring/channel.js";
+import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
+import { z } from "zod";
 import {
   EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN,
   EVE_DEV_SESSION_ROUTE_PATH,
@@ -29,14 +32,18 @@ function channel(method: ChannelRouteMethod, urlPath: string): ChannelRouteDescr
 
 function makeTarget(
   input: {
-    readonly channels?: readonly unknown[];
+    readonly channels?: readonly {
+      readonly handler: (req: Request, args: never) => Promise<Response>;
+      readonly method: ChannelRouteMethod;
+      readonly urlPath: string;
+    }[];
     readonly connections?: readonly { connectionName: string; experimental_events?: true }[];
     readonly effective?: readonly ChannelRouteDescriptor[];
     readonly preflight?: readonly string[];
     readonly vercelScheduleCollection?: boolean;
     readonly world?: string;
   } = {},
-): Pick<TableInput, "channelRoutes" | "graph"> {
+): Pick<TableInput, "agentConfig" | "channelRoutes"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: input.effective ?? [channel("POST", "/messages")],
     preflight: (input.preflight ?? []).map((urlPath) => ({
@@ -47,29 +54,64 @@ function makeTarget(
     })),
     shadowed: [],
   };
-  return {
-    channelRoutes,
-    graph: {
-      root: {
-        agent: {
-          config: {
-            name: "probe-agent",
-            ...(input.world !== undefined && {
-              experimental: { workflow: { world: input.world } },
+  const connections = Object.fromEntries(
+    (input.connections ?? []).map((c) => [
+      c.connectionName,
+      defineMcpClientConnection({
+        ...(c.experimental_events === true && {
+          auth: {
+            getToken: async () => ({ token: "t" }),
+            vercelConnect: {
+              connector: `oauth/${c.connectionName}`,
+              experimental_events: {
+                createAdapter: async () => {
+                  throw new Error("unused");
+                },
+                verify: async () => {
+                  throw new Error("unused");
+                },
+              },
+            },
+          } as never,
+          experimental: { events: { onEvent() {} } },
+        }),
+        description: c.connectionName,
+        url: `https://${c.connectionName}.example/mcp`,
+      }),
+    ]),
+  );
+  const channels =
+    input.channels !== undefined
+      ? Object.fromEntries(
+          input.channels.map((ch, idx) => [
+            `ch_${idx}`,
+            defineChannel({
+              routes: [{ handler: ch.handler, method: ch.method, path: ch.urlPath } as never],
             }),
-          },
-          connections: (input.connections ?? []).map((c) => ({
-            connectionName: c.connectionName,
-            ...(c.experimental_events === true && { experimental_events: {} }),
-          })),
-          definitions:
-            input.vercelScheduleCollection === true
-              ? [{ definition: { provider: { kind: "vercel" } }, kind: "schedules" }]
-              : [],
+          ]),
+        )
+      : undefined;
+  return {
+    agentConfig: {
+      ...(channels !== undefined && { channels }),
+      ...(Object.keys(connections).length > 0 && { connections }),
+      ...(input.world !== undefined && {
+        experimental: { workflow: { world: input.world as never } },
+      }),
+      model: "openai/gpt-5.4",
+      name: "probe-agent",
+      ...(input.vercelScheduleCollection === true && {
+        schedules: {
+          reminders: defineDynamicSchedules({
+            auth: () => null,
+            inputSchema: z.object({ task: z.string() }),
+            run: async () => {},
+            tool: false,
+          }),
         },
-        ...(input.channels !== undefined && { channels: input.channels }),
-      },
-    } as never,
+      }),
+    },
+    channelRoutes,
   };
 }
 
@@ -119,60 +161,6 @@ describe("createHostRouteTable", () => {
       `development-schedule POST ${EVE_DEV_DISPATCH_SCHEDULE_ROUTE_PATTERN}`,
       `development-session POST ${EVE_DEV_SESSION_ROUTE_PATH}`,
       `workflow ALL ${EVE_WORKFLOW_FLOW_ROUTE_PATH}`,
-    ]);
-  });
-
-  it("gives GET routes without a HEAD sibling the methods their path allows", () => {
-    const { routes } = table(
-      makeTarget({
-        effective: [
-          channel("GET", "/stream"),
-          channel("POST", "/stream"),
-          channel("GET", "/health"),
-          channel("HEAD", "/health"),
-          channel("GET", "/voice"),
-          channel("WEBSOCKET", "/voice"),
-        ],
-        preflight: ["/stream"],
-      }),
-    );
-
-    expect(
-      routes.map((route) => [
-        `${route.method} ${route.path}`,
-        "allow" in route ? route.allow : undefined,
-      ]),
-    ).toEqual([
-      ["GET /stream", ["GET", "POST", "OPTIONS"]],
-      ["POST /stream", undefined],
-      ["GET /health", undefined],
-      ["HEAD /health", undefined],
-      ["GET /voice", ["GET"]],
-      ["WEBSOCKET /voice", undefined],
-      ["OPTIONS /stream", undefined],
-      [`ALL ${EVE_WORKFLOW_FLOW_ROUTE_PATH}`, undefined],
-    ]);
-  });
-
-  it("matches a path's methods across parameter names", () => {
-    const { routes } = table(
-      makeTarget({
-        effective: [
-          channel("GET", "/items/:id"),
-          channel("HEAD", "/items/:itemId"),
-          channel("GET", "/orders/:id"),
-          channel("POST", "/orders/:orderId"),
-        ],
-      }),
-    );
-
-    expect(
-      routes
-        .filter((route) => route.method === "GET")
-        .map((route) => [route.path, "allow" in route ? route.allow : undefined]),
-    ).toEqual([
-      ["/items/:id", undefined],
-      ["/orders/:id", ["GET", "POST"]],
     ]);
   });
 

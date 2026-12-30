@@ -234,6 +234,7 @@ function toJsonObject(source: ToolSchemaSource, direction: SchemaDirection): Jso
 }
 
 export const PORTABLE_BUILTIN_TOOL = Symbol.for("eve.portable-builtin-tool");
+export const PORTABLE_SLEEP_MAX_SECONDS = Symbol.for("eve.portable-sleep-max-seconds");
 
 export const ASK_QUESTION_TOOL_DESCRIPTION =
   'Ask the user a question and wait for the answer. Use this only when you cannot make good progress without the user\'s input: to choose between materially different approaches, fill in a missing requirement, or confirm something risky or irreversible. Do not ask for information you can find with your other tools, and do not ask the user to confirm routine steps.\n\nUsage:\n- Ask one focused question that includes the context needed to answer it.\n- For a decision, offer 2-3 mutually exclusive options. Put the option you recommend first and end its label with "(Recommended)".\n- Do not add an "Other" option; the user can always type their own answer.\n- The result\'s `answer` is the chosen option\'s label or the user\'s own words.\n- If the question stopped early because a new message arrived, respond to that message instead.\n- If the status is "unavailable", no one can answer in this session; continue with your best judgment and state the assumption you made.';
@@ -241,6 +242,45 @@ export const ASK_QUESTION_TOOL_DESCRIPTION =
 export const MAX_SLEEP_SECONDS = 9_007_199_254_740;
 export const SLEEP_TOOL_DESCRIPTION =
   "Wait for a specified amount of time before continuing. Use this when a process or condition needs time to change before it is useful to check its progress or status again.";
+
+export function validateMaxSleepSeconds(maxSeconds: number): number {
+  if (
+    typeof maxSeconds !== "number" ||
+    !Number.isFinite(maxSeconds) ||
+    maxSeconds <= 0 ||
+    maxSeconds > MAX_SLEEP_SECONDS
+  ) {
+    throw new RangeError(
+      `maxSeconds must be a finite number greater than 0 and at most ${MAX_SLEEP_SECONDS}.`,
+    );
+  }
+  return maxSeconds;
+}
+
+export function createSleepDescription(maxSeconds: number): string {
+  const limit =
+    maxSeconds >= 60 && maxSeconds % 60 === 0
+      ? `${maxSeconds / 60} ${maxSeconds === 60 ? "minute" : "minutes"}`
+      : `${maxSeconds} ${maxSeconds === 1 ? "second" : "seconds"}`;
+  return `${SLEEP_TOOL_DESCRIPTION} One call waits at most ${limit}; call it again to wait longer.`;
+}
+
+export function createSleepSchema(maxSeconds = MAX_SLEEP_SECONDS): JsonObject {
+  return strictObj(
+    {
+      seconds: {
+        description:
+          maxSeconds === MAX_SLEEP_SECONDS
+            ? "How long to wait, in seconds."
+            : `How long to wait, in seconds, up to ${maxSeconds}.`,
+        exclusiveMinimum: 0,
+        maximum: maxSeconds,
+        type: "number",
+      },
+    },
+    ["seconds"],
+  );
+}
 
 export const INTERRUPTED_TOOL_MODEL_TEXT =
   "Interrupted: the user sent a new message. Respond to that message instead.";
@@ -329,17 +369,7 @@ export const ASK_QUESTION_OUTPUT_SCHEMA_DATA: JsonObject = {
   ],
 };
 
-export const SLEEP_SCHEMA: JsonObject = /*#__PURE__*/ strictObj(
-  {
-    seconds: {
-      description: "How long to wait, in seconds.",
-      exclusiveMinimum: 0,
-      maximum: MAX_SLEEP_SECONDS,
-      type: "number",
-    },
-  },
-  ["seconds"],
-);
+export const SLEEP_SCHEMA: JsonObject = /*#__PURE__*/ createSleepSchema(MAX_SLEEP_SECONDS);
 
 export const SLEEP_OUTPUT_SCHEMA_DATA: JsonObject = {
   oneOf: [

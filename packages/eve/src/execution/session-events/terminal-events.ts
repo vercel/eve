@@ -8,7 +8,7 @@ import {
   SessionKey,
   SteeredByKey,
 } from "#context/keys.js";
-import { deserializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext } from "#execution/session/serialize-context.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
 import { createLineCommitter } from "#harness/session-machine/lines.js";
 import { enterSessionProjectionAt } from "#harness/session-machine/current.js";

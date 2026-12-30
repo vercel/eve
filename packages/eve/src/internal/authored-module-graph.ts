@@ -29,7 +29,7 @@ export interface AuthoredModuleGraph {
 
 export function createAuthoredModuleGraph(
   modulePaths: readonly string[],
-  options: { readonly appRoot?: string } = {},
+  options: { readonly appRoot?: string; readonly cacheBust?: string } = {},
 ): AuthoredModuleGraph {
   const entries = [...new Set(modulePaths.map((modulePath) => resolve(modulePath)))].filter(
     (modulePath) => AUTHORED_BUNDLED_MODULE_EXTENSION.test(modulePath),
@@ -46,6 +46,7 @@ export function createAuthoredModuleGraph(
           entries,
           normalizeExternalDependencies(externalDependencies),
           options.appRoot,
+          options.cacheBust,
         ).catch((error: unknown) => {
           failures.set(key, error);
           return undefined;
@@ -73,6 +74,7 @@ async function writeAuthoredModuleGraph(
   modulePaths: readonly string[],
   externalDependencies: readonly string[],
   appRoot: string | undefined,
+  cacheBust: string | undefined,
 ): Promise<ReadonlyMap<string, string>> {
   const entryPaths = new Map<string, string>();
   if (modulePaths.length === 0) return entryPaths;
@@ -84,7 +86,7 @@ async function writeAuthoredModuleGraph(
   );
   const sourcemap = evaluatedBundleSourcemap();
   const graphId = createHash("sha1")
-    .update([...inputs.values()].join("\0"))
+    .update([...inputs.values(), ...(cacheBust !== undefined ? [cacheBust] : [])].join("\0"))
     .digest("hex")
     .slice(0, 12);
   const fileName =

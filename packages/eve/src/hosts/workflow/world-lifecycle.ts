@@ -4,4 +4,4 @@ export {
   registerWorkflowWorldCloser,
   registerWorkflowWorldLoader,
   registerWorkflowWorldShutdownTask,
-} from "#runtime/workflow-world-lifecycle.js";
+} from "#hosts/workflow-world-lifecycle.js";

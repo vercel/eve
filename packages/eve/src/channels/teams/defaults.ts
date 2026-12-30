@@ -4,7 +4,11 @@ import { surfaceEvents } from "#channel/surface.js";
 import type { SessionAuthContext } from "#channel/types.js";
 
 import { resolvedPromptAnswer } from "#channel/resolved-prompt.js";
-import { splitTeamsMessageText, type TeamsMention } from "#channels/teams/api.js";
+import {
+  splitTeamsMessageText,
+  teamsContinuationToken,
+  type TeamsMention,
+} from "#channels/teams/api.js";
 import {
   renderAnsweredInteractionMessage,
   renderInteractionMessage,
@@ -66,10 +70,25 @@ type TeamsHandlerChannel = Parameters<
   NonNullable<TeamsChannelEvents["turn.started"]>
 >[1]["channel"];
 
+function customTeamsContinuationToken(channel: TeamsHandlerChannel): string | undefined {
+  const activeToken = channel.continuation?.token;
+  if (activeToken === undefined || activeToken.length === 0) return undefined;
+  const conversationId = channel.state.conversationId;
+  if (!conversationId) return activeToken;
+  const defaultToken = teamsContinuationToken({
+    conversationId,
+    replyToActivityId: channel.state.replyToActivityId,
+    tenantId: channel.state.tenantId,
+  });
+  return activeToken === defaultToken ? undefined : activeToken;
+}
+
 async function showTeamsRequest(channel: TeamsHandlerChannel, request: Interaction): Promise<void> {
+  const continuationToken = customTeamsContinuationToken(channel);
   const posted = await channel.thread.post(
     renderInteractionMessage(request, {
       adaptiveCardVersion: channel.adaptiveCardVersion,
+      ...(continuationToken !== undefined && { continuationToken }),
       replyToActivityId: channel.teams.replyToActivityId,
     }),
   );
@@ -141,8 +160,10 @@ function signInOptions(channel: TeamsHandlerChannel, signIn: SignIn) {
       ? undefined
       : channel.state.approvalResponderAccounts?.[signIn.principalId];
   const user = responder ?? (signIn.responseId === undefined ? channel.state.triggeringUser : null);
+  const continuationToken = customTeamsContinuationToken(channel);
   return {
     adaptiveCardVersion: channel.adaptiveCardVersion,
+    ...(continuationToken !== undefined && { continuationToken }),
     replyToActivityId: channel.teams.replyToActivityId,
     requester: user === null || user === undefined ? undefined : (user.name ?? user.id),
   };

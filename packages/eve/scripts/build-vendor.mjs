@@ -1,17 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire, isBuiltin } from "node:module";
 import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildWithRolldown,
-  collectModuleSpecifiers,
   isBareSpecifier,
   loadRolldownParseAst,
   parsePackageName,
   specifierToFacadeId,
 } from "./rolldown.mjs";
+import { pathSource } from "../src/internal/bundler/filters.ts";
 import { onVendoredDependencyLog } from "../src/internal/bundler/vendored-dependency-log.ts";
 
 export { specifierToFacadeId };
@@ -224,6 +224,12 @@ function createPolicyReplacePlugin(policy, packageRoot) {
   const virtualModules = new Map();
   const matchedSpecifiers = new Set();
   const matchedStampedRules = new Set();
+  const stampRules = rules.flatMap((rule, index) => {
+    if (rule.kind !== "stamp-package-version") return [];
+    return [
+      { index, rule, id: new RegExp(`[\\\\/]${pathSource(`${rule.package}/${rule.file}`)}$`) },
+    ];
+  });
 
   return {
     name: "eve:vendor-policy-replace",
@@ -268,32 +274,32 @@ function createPolicyReplacePlugin(policy, packageRoot) {
       }
       return null;
     },
-    load(id) {
-      return virtualModules.get(id) ?? null;
-    },
-    transform(code, id) {
-      const normalized = id.replaceAll("\\", "/");
-      for (let index = 0; index < rules.length; index += 1) {
-        const rule = rules[index];
-        if (rule.kind !== "stamp-package-version") continue;
-        if (!normalized.endsWith(`/${rule.package}/${rule.file}`)) continue;
-        const info = findOwningPackageInfo(id);
-        if (info === undefined) {
-          throw new Error(`Could not resolve owning package.json for "${id}".`);
-        }
-        if (!code.includes(rule.find)) {
-          throw new Error(
-            `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
-          );
-        }
-        matchedStampedRules.add(index);
-        return {
-          code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
-          map: null,
-        };
-      }
-      return null;
-    },
+    load: (id) => virtualModules.get(id) ?? null,
+    ...(stampRules.length > 0 && {
+      transform: {
+        filter: { id: stampRules.map((entry) => entry.id) },
+        handler(code, id) {
+          for (const { index, rule, id: pattern } of stampRules) {
+            if (!pattern.test(id)) continue;
+            const info = findOwningPackageInfo(id);
+            if (info === undefined) {
+              throw new Error(`Could not resolve owning package.json for "${id}".`);
+            }
+            if (!code.includes(rule.find)) {
+              throw new Error(
+                `Expected "${rule.find}" in "${rule.package}/${rule.file}" for stamp-package-version rule.`,
+              );
+            }
+            matchedStampedRules.add(index);
+            return {
+              code: code.replace(rule.find, `version: ${JSON.stringify(info.version)}`),
+              map: null,
+            };
+          }
+          return null;
+        },
+      },
+    }),
     buildEnd(error) {
       if (error !== undefined) return;
       for (let index = 0; index < rules.length; index += 1) {
@@ -347,11 +353,10 @@ function createExternalContractPlugin(externalPackages, packageRoot, parseAst) {
   return {
     name: "eve:vendor-external-contracts",
     resolveId(source, importer, options) {
-      if (importer?.startsWith(ESM_INTEROP_PREFIX)) {
-        return { id: source, external: true };
+      if (importer?.startsWith(ESM_INTEROP_PREFIX)) return { id: source, external: true };
+      if (!isBareSpecifier(source) || !matchesPackageOrSubpath(source, externalPackages)) {
+        return null;
       }
-      if (!isBareSpecifier(source)) return null;
-      if (!matchesPackageOrSubpath(source, externalPackages)) return null;
       if (options.kind === "require-call") {
         const id = `${ESM_INTEROP_PREFIX}${source}`;
         if (!interopSources.has(id)) {
@@ -361,9 +366,7 @@ function createExternalContractPlugin(externalPackages, packageRoot, parseAst) {
       }
       return { id: source, external: true };
     },
-    load(id) {
-      return interopSources.get(id) ?? null;
-    },
+    load: (id) => interopSources.get(id) ?? null,
   };
 }
 
@@ -371,22 +374,25 @@ function createNeutralCrossReferencePlugin(neutralSpecifiers, extraEntries) {
   return {
     name: "eve:vendor-neutral-cross-ref",
     resolveId(source) {
-      if (!isBareSpecifier(source)) return null;
-      if (!neutralSpecifiers.has(source)) return null;
-      const facadeId = specifierToFacadeId(source, extraEntries);
-      return { id: `${NEUTRAL_REF_PREFIX}${facadeId}.js`, external: true };
+      if (!isBareSpecifier(source) || !neutralSpecifiers.has(source)) return null;
+      return {
+        id: `${NEUTRAL_REF_PREFIX}${specifierToFacadeId(source, extraEntries)}.js`,
+        external: true,
+      };
     },
-    renderChunk(code, chunk) {
-      if (!code.includes(NEUTRAL_REF_PREFIX)) return null;
-      const chunkDir = posix.dirname(chunk.fileName.replaceAll("\\", "/"));
-      const rewritten = code.replace(
-        new RegExp(`${NEUTRAL_REF_PREFIX}([A-Za-z0-9_./-]+)`, "gu"),
-        (_match, targetFile) => {
-          const rel = posix.relative(chunkDir, targetFile);
-          return rel.startsWith(".") ? rel : `./${rel}`;
-        },
-      );
-      return { code: rewritten, map: null };
+    renderChunk: {
+      filter: { code: NEUTRAL_REF_PREFIX },
+      handler(code, chunk) {
+        const chunkDir = posix.dirname(chunk.fileName.replaceAll("\\", "/"));
+        const rewritten = code.replace(
+          new RegExp(`${NEUTRAL_REF_PREFIX}([A-Za-z0-9_./-]+)`, "gu"),
+          (_match, targetFile) => {
+            const rel = posix.relative(chunkDir, targetFile);
+            return rel.startsWith(".") ? rel : `./${rel}`;
+          },
+        );
+        return { code: rewritten, map: null };
+      },
     },
   };
 }
@@ -415,12 +421,8 @@ function createFacadeSource(specifier, usage, packageRoot, parseAst, policy) {
 function createFacadeVirtualPlugin(facadeMap) {
   return {
     name: "eve:vendor-virtual-facades",
-    resolveId(source) {
-      return facadeMap.has(source) ? source : null;
-    },
-    load(id) {
-      return facadeMap.get(id) ?? null;
-    },
+    resolveId: (source) => (facadeMap.has(source) ? source : null),
+    load: (id) => facadeMap.get(id) ?? null,
   };
 }
 
@@ -485,10 +487,10 @@ function hasTopLevelAwait(node) {
   return false;
 }
 
-async function assertSynchronousRequireSafe(vendorDir, entryIds, parseAst) {
+function assertSynchronousRequireSafe(chunkByFile, entryIds, parseAst) {
   for (const entryId of entryIds) {
-    const entryFile = join(vendorDir, `${entryId}.js`);
-    if (!existsSync(entryFile)) {
+    const entryFile = `${entryId}.js`;
+    if (!chunkByFile.has(entryFile)) {
       throw new Error(`Expected world require wrapper target ${entryFile} to exist.`);
     }
     const visited = new Set();
@@ -497,19 +499,22 @@ async function assertSynchronousRequireSafe(vendorDir, entryIds, parseAst) {
       const file = queue.pop();
       if (visited.has(file)) continue;
       visited.add(file);
-      const source = await readFile(file, "utf8");
-      const ast = parseAst(source, { lang: "js", sourceType: "module" }, file);
-      if (hasTopLevelAwait(ast.body ?? [])) {
+      const chunk = chunkByFile.get(file);
+      if (
+        chunk.code.includes("await") &&
+        hasTopLevelAwait(
+          parseAst(chunk.code, { lang: "js", sourceType: "module" }, file).body ?? [],
+        )
+      ) {
         throw new Error(
-          `Vendor chunk "${relative(vendorDir, file)}" reachable from require()-loaded "${entryId}.js" contains top-level await, which fails under synchronous require() with ERR_REQUIRE_ASYNC_MODULE.`,
+          `Vendor chunk "${file}" reachable from require()-loaded "${entryFile}" contains top-level await, which fails under synchronous require() with ERR_REQUIRE_ASYNC_MODULE.`,
         );
       }
-      for (const specifier of collectModuleSpecifiers(ast, { includeDynamic: false })) {
-        if (!specifier.startsWith(".")) continue;
-        const target = resolve(dirname(file), specifier);
-        if (existsSync(target) && !visited.has(target)) {
-          queue.push(target);
-        }
+      for (const imported of chunk.imports) {
+        const target = imported.startsWith(NEUTRAL_REF_PREFIX)
+          ? imported.slice(NEUTRAL_REF_PREFIX.length)
+          : imported;
+        if (chunkByFile.has(target) && !visited.has(target)) queue.push(target);
       }
     }
   }
@@ -662,14 +667,12 @@ async function runStagedVendorBuild({
 
   const packagesByName = new Map();
   const expectedFiles = new Set();
-  const emittedNeutralChunks = [];
-  const emittedNodeChunks = [];
+  const chunkByFile = new Map();
 
   const runVendorRolldownPass = async ({
     assertNoBuiltins = false,
     chunkFileNames,
     conditionNames,
-    emittedChunks,
     input,
     passName,
     platform,
@@ -686,7 +689,11 @@ async function runStagedVendorBuild({
           generateBundle(_outputOptions, bundle) {
             for (const output of Object.values(bundle)) {
               if (output.type !== "chunk") continue;
-              emittedChunks.push({ code: output.code, fileName: output.fileName });
+              chunkByFile.set(output.fileName, {
+                code: output.code,
+                fileName: output.fileName,
+                imports: output.imports,
+              });
               if (!assertNoBuiltins) continue;
               for (const imported of [...output.imports, ...output.dynamicImports]) {
                 if (imported.startsWith("node:") || isBuiltin(imported)) {
@@ -753,7 +760,6 @@ async function runStagedVendorBuild({
   await runVendorRolldownPass({
     assertNoBuiltins: true,
     chunkFileNames: "_chunks/vm-[name]-[hash].js",
-    emittedChunks: emittedNeutralChunks,
     input: neutralInputs,
     passName: "neutral",
     platform: "neutral",
@@ -766,7 +772,6 @@ async function runStagedVendorBuild({
   await runVendorRolldownPass({
     chunkFileNames: "_chunks/[name]-[hash].js",
     conditionNames: ["eve-source"],
-    emittedChunks: emittedNodeChunks,
     input: nodeInputs,
     passName: "node",
     platform: "node",
@@ -810,13 +815,13 @@ async function runStagedVendorBuild({
       expectedFiles.add(destRel.replaceAll("\\", "/"));
     }
     if (assetSpec.coLocateWith !== undefined) {
-      const entryPath = join(outputDir, `${assetSpec.coLocateWith}.js`);
-      if (!existsSync(entryPath)) {
+      const entryChunk = chunkByFile.get(`${assetSpec.coLocateWith}.js`);
+      if (entryChunk === undefined) {
+        const entryPath = join(outputDir, `${assetSpec.coLocateWith}.js`);
         throw new Error(`Expected co-located entry "${entryPath}" for "${assetSpec.from}".`);
       }
-      const entrySource = await readFile(entryPath, "utf8");
       for (const destRel of assetSpec.destFiles ?? assetSpec.files.map((f) => posix.basename(f))) {
-        if (!entrySource.includes(destRel)) {
+        if (!entryChunk.code.includes(destRel)) {
           throw new Error(
             `Expected pinned entry "${assetSpec.coLocateWith}.js" to retain direct reference to co-located asset "${destRel}".`,
           );
@@ -873,7 +878,7 @@ async function runStagedVendorBuild({
   }
 
   for (const rule of policy.allowEmbeddedCopies ?? []) {
-    const matchedChunks = [...emittedNeutralChunks, ...emittedNodeChunks].filter((chunk) =>
+    const matchedChunks = [...chunkByFile.values()].filter((chunk) =>
       chunk.code.includes(rule.signature),
     );
     const totalBytes = matchedChunks.reduce(
@@ -898,7 +903,7 @@ async function runStagedVendorBuild({
     );
   }
 
-  await assertSynchronousRequireSafe(outputDir, policy.worldRequireEntries ?? [], parseAst);
+  assertSynchronousRequireSafe(chunkByFile, policy.worldRequireEntries ?? [], parseAst);
 
   const sbomPath = join(outputDir, "sbom.cdx.json");
   await writeFile(

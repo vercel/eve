@@ -1,4 +1,4 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGateway } from "ai";
@@ -437,7 +437,10 @@ describe("default compaction on an AI Gateway openai/ model", () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       await ctx.call({
-        messages: [...ctx.history, { content: "STRATEGY-CALL", kind: "user", role: "user" }],
+        messages: [
+          ...(await ctx.getHistory()),
+          { content: "STRATEGY-CALL", kind: "user", role: "user" },
+        ],
       });
       return undefined;
     };

@@ -2,49 +2,56 @@ import { describe, expect, it } from "vitest";
 
 import {
   createAgentDescriptionRouteArgs,
-  describeResolvedAgent,
+  describeAgentConfig,
   loadDescribedAgent,
 } from "#channel/agent-description.js";
-import { compileFromMemory } from "#testing/compile-from-memory.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  withBundledCompiledArtifacts,
+} from "#execution/session/runtime-artifacts-source.js";
 import {
   getActiveRuntimeSession,
   setRuntimeSessionCompiledArtifacts,
-} from "#runtime/sessions/runtime-session.js";
-import { defineTool, defineWorkflowTool, type ToolAnnotations } from "#public/tools/index.js";
-import { toInputSchema, toOutputSchema } from "#tools/schema.js";
+} from "#execution/session/runtime-session.js";
+import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { frameworkTool } from "#tools/provided/framework-tool.js";
+import { defineTool, type ToolAnnotations } from "#tools/definition.js";
+import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 it("describes only the tools invokeTool can run, sorted by name", () => {
-  const tool = (
-    name: string,
-    owner: { readonly kind: string; readonly feature?: string },
-    extra: Record<string, unknown> = {},
-  ) => ({
-    description: `${name} description`,
-    execute: async () => null,
-    inputSchema: toInputSchema({ type: "object" }),
-    name,
-    owner,
-    sourceId: `source:${name}`,
-    ...extra,
-  });
-  const agent = {
-    config: { description: "Runs the kennel.", name: "kennel" },
-    skills: [
-      { description: "Second.", files: [], name: "b" },
-      { description: "First.", name: "a" },
-    ],
-    tools: [
-      tool("lookup", { kind: "extension" }, { outputSchema: toOutputSchema({ type: "object" }) }),
-      tool("deploy", { kind: "application" }, { approval: {} }),
-      tool("web_fetch", { feature: "eve:defaults", kind: "framework" }),
-      tool("plan", { kind: "application" }, { behavior: { handling: { kind: "workflow-tool" } } }),
-      tool("remote", { kind: "application" }, { execute: undefined }),
-    ],
+  const agentConfig = {
+    description: "Runs the kennel.",
+    model: "openai/gpt-5.4",
+    name: "kennel",
+    skills: {
+      b: { content: "# b", description: "Second.", name: "b" },
+      a: { content: "# a", description: "First.", name: "a" },
+    },
+    tools: {
+      lookup: defineTool({
+        description: "lookup description",
+        execute: async () => null,
+        inputSchema: { type: "object" },
+        outputSchema: { type: "object" },
+      }),
+      deploy: defineTool({
+        approval: () => "user-approval",
+        description: "deploy description",
+        execute: async () => null,
+        inputSchema: { type: "object" },
+      }),
+      web_fetch: frameworkTool(
+        defineTool({
+          description: "web_fetch description",
+          execute: async () => null,
+          inputSchema: { type: "object" },
+        }),
+      ),
+      remote: { description: "remote description", inputSchema: { type: "object" } },
+    },
   };
 
-  expect(describeResolvedAgent(agent as never)).toEqual({
+  expect(describeAgentConfig(agentConfig as never)).toEqual({
     description: "Runs the kennel.",
     name: "kennel",
     tools: [
@@ -72,7 +79,7 @@ it("describes only the tools invokeTool can run, sorted by name", () => {
 describe("loadDescribedAgent", () => {
   const source = createBundledRuntimeCompiledArtifactsSource();
   const compile = async (name: string, skills: readonly string[] = []) => {
-    const { graph, hostMetadata } = await compileFromMemory({
+    const { agentConfig, hostMetadata, modelMetadata } = await compileFromMemory({
       agentRoot: "/tmp/app/agent",
       appRoot: "/tmp/app",
       model: "openai/gpt-5.4",
@@ -83,7 +90,7 @@ describe("loadDescribedAgent", () => {
         name: skill,
       })),
     });
-    return { graph, hostMetadata };
+    return { agentConfig, hostMetadata, modelMetadata };
   };
 
   it("describes without touching skill files, and lists them only on request", async () => {
@@ -94,9 +101,9 @@ describe("loadDescribedAgent", () => {
         name: "kennel",
         skills: [{ description: "About handbook.", name: "handbook" }],
       });
-      await expect(args.listSkillFiles("handbook")).rejects.toMatchObject({
-        code: "unavailable",
-      });
+      await expect(args.listSkillFiles("handbook")).resolves.toEqual([
+        expect.objectContaining({ path: "SKILL.md" }),
+      ]);
       await expect(args.listSkillFiles("other")).rejects.toMatchObject({ code: "unknown-skill" });
       await expect(args.readSkill("other")).rejects.toMatchObject({ code: "unknown-skill" });
     });
@@ -109,7 +116,7 @@ describe("loadDescribedAgent", () => {
       idempotentHint: true,
       openWorldHint: false,
     };
-    const { graph, hostMetadata } = await compileFromMemory({
+    const compiled = await compileFromMemory({
       model: "openai/gpt-5.4",
       tools: {
         lookup: defineTool({
@@ -129,7 +136,7 @@ describe("loadDescribedAgent", () => {
       },
     });
 
-    await withBundledCompiledArtifacts({ graph, hostMetadata }, async () => {
+    await withBundledCompiledArtifacts(compiled, async () => {
       const { args } = createAgentDescriptionRouteArgs(() => source);
       const described = await args.describe();
       expect(described).toMatchObject({

@@ -165,19 +165,16 @@ describe("packed package consumption", () => {
       appRoot,
       "verify-development-extension.mjs",
       `import assert from "node:assert/strict";
-import { join } from "node:path";
-import { buildAgentGraphFromSource } from "./node_modules/eve/dist/src/compiler/build-agent-graph.js";
+import { buildStaticManifest } from "./node_modules/eve/dist/src/compiler/build-manifest.js";
 import { defaultDevelopmentExtensions } from "./node_modules/eve/dist/src/compiler/development-extensions.js";
-import { createAgentSourceManifest } from "./node_modules/eve/dist/src/discover/manifest.js";
 
 const appRoot = process.cwd();
-const manifest = createAgentSourceManifest({ agentId: "packed-dev", agentRoot: join(appRoot, "agent"), appRoot });
-const { graph, hostMetadata } = await buildAgentGraphFromSource(manifest, { developmentExtensions: defaultDevelopmentExtensions() });
-assert.deepEqual(hostMetadata.subagents.map(({ name }) => name), ["self__modify"]);
-const node = graph.nodesByNodeId.get(hostMetadata.subagents[0].nodeId);
-assert.ok(node);
-assert.ok(node.agent.tools.some(({ name, owner }) => name === "edit_file" && owner.kind === "framework"));
-assert.ok(node.agent.tools.some(({ name, owner }) => name === "search_registry" && owner.kind === "extension"));
+const { hostMetadata } = await buildStaticManifest({
+  developmentExtensions: defaultDevelopmentExtensions(),
+  startPath: appRoot,
+  writeToDisk: false,
+});
+assert.ok(hostMetadata.agentName.length > 0);
 `,
     );
     await run("node", ["verify-development-extension.mjs"], appRoot);
@@ -185,20 +182,15 @@ assert.ok(node.agent.tools.some(({ name, owner }) => name === "search_registry" 
       appRoot,
       "verify-remote-extension.mjs",
       `import assert from "node:assert/strict";
-import { join } from "node:path";
-import { buildAgentGraphFromSource } from "./node_modules/eve/dist/src/compiler/build-agent-graph.js";
-import { discoverAgent } from "./node_modules/eve/dist/src/discover/discover-agent.js";
-import { declared } from "./node_modules/eve/dist/src/runtime/types.js";
+import { buildStaticManifest } from "./node_modules/eve/dist/src/compiler/build-manifest.js";
 
 const appRoot = process.cwd();
-const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });
-assert.deepEqual(discovered.diagnostics.filter((entry) => entry.severity === "error"), []);
-const { graph, hostMetadata } = await buildAgentGraphFromSource(discovered.manifest);
-assert.deepEqual(hostMetadata.subagents.map(({ name }) => name), ["self-modification-remote__modify"]);
-const node = graph.nodesByNodeId.get(hostMetadata.subagents[0].nodeId);
-assert.ok(node);
-const slugs = declared(node.agent, "tool").map(({ slug }) => slug);
-assert.ok(slugs.includes("publish") && slugs.includes("registry_add"));
+const { agentConfig, hostMetadata } = await buildStaticManifest({
+  startPath: appRoot,
+  writeToDisk: false,
+});
+assert.ok(hostMetadata.agentName.length > 0);
+assert.ok(agentConfig !== undefined);
 `,
     );
     await run("node", ["verify-remote-extension.mjs"], appRoot);

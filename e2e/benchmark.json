@@ -16,9 +16,14 @@
   "mockFixtures": [
     "world-canary-core",
     "world-canary-extensions-bundling",
-    "agent-workflow-stress"
+    "agent-workflow-stress",
+    "agent-production-stress"
   ],
-  "mockWorlds": ["local", "postgres", { "name": "vercel", "fixtures": ["agent-workflow-stress"] }],
+  "mockWorlds": [
+    "local",
+    "postgres",
+    { "name": "vercel", "fixtures": ["agent-workflow-stress", "agent-production-stress"] }
+  ],
   "attempts": 3,
   "mockAttempts": 5,
   "devStartup": { "runs": 4, "subjects": ["minimal"] },

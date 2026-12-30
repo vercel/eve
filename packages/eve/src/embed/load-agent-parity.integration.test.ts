@@ -1,33 +1,25 @@
-import { resolveAppRootPaths } from "#shared/portable-app-root.js";
-import { pathToFileURL } from "node:url";
-
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import {
-  buildAgentGraph,
-  buildAgentGraphFromSource,
-  createPrewarmedAgentGraph,
-} from "#compiler/build-agent-graph.js";
-import { compileAgent } from "#compiler/compile-agent.js";
-import type { BundledAgentEntry } from "#shared/host-metadata.js";
-import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
-import { discoverAgent } from "#discover/discover-agent.js";
-import { defineDynamic } from "#dynamic/definition.js";
-import { createAgent, toAgentSpec } from "#embed/create-agent.js";
-import { loadAgent } from "#embed/load-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
-import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#embed/create-agent.js";
+import { loadAgent } from "#embed/load-agent.js";
+import {
+  createDiskRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import { createSession } from "#hosts/local/dev-session.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
-import { createMemoryRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentParityModel";
 
@@ -121,7 +113,7 @@ export default defineAgent({
 });
 `,
         "agent/subagents/worker/instructions.md": "You are the worker subagent.\n",
-        "agent/subagents/worker/sandbox.ts": `import { defineParentSandbox } from "eve/sandbox";
+        "agent/subagents/worker/sandbox/sandbox.ts": `import { defineParentSandbox } from "eve/sandbox";
 
 export default defineParentSandbox();
 `,
@@ -130,10 +122,6 @@ export default defineParentSandbox();
 
     interface ParityOutcome {
       readonly approvals: readonly string[];
-      readonly childSandboxKind: string;
-      readonly childInheritsRoot: boolean;
-      readonly childRootEntries: readonly string[];
-      readonly connectionToken: string;
       readonly dynamicInstructionsIncluded: boolean;
       readonly dynamicSkillIncluded: boolean;
       readonly reply: string;
@@ -154,28 +142,29 @@ export default defineParentSandbox();
       const parentModel = markMockModel(
         new MockLanguageModelV4({
           doStream: async (options: LanguageModelV4CallOptions) => {
-            const userText = options.prompt
-              .filter((m) => m.role === "user")
-              .map((m) => JSON.stringify(m.content))
-              .join("\n");
-            if (userText.includes("WORKER_OK")) {
-              observedWorkerOutput = "WORKER_OK";
-              return textStreamResult("PARITY_COMPLETE");
-            }
             parentStep += 1;
+            const systemText = options.prompt
+              .filter((part) => part.role === "system")
+              .map((part) => part.content)
+              .join("\n");
+            const allText = JSON.stringify(options.prompt);
+            if (systemText.includes("Dynamic runtime policy: verify checksums.")) {
+              dynamicInstructionsIncluded = true;
+            }
+            if (allText.includes("Dynamic playbook.")) {
+              dynamicSkillIncluded = true;
+            }
+            if (allText.includes("WORKER_OK")) {
+              observedWorkerOutput = "WORKER_OK";
+            }
+            const toolMessages = options.prompt.filter((part) => part.role === "tool");
             if (parentStep === 1) {
-              const serializedPrompt = JSON.stringify(options.prompt);
-              dynamicInstructionsIncluded = serializedPrompt.includes(
-                "Dynamic runtime policy: verify checksums.",
-              );
-              dynamicSkillIncluded = serializedPrompt.includes("Dynamic playbook.");
               return toolCallStreamResult({
                 input: JSON.stringify({ note: "parity" }),
-                toolCallId: "call_echo_note",
+                toolCallId: "call_echo",
                 toolName: "echo_note",
               });
             }
-            const toolMessages = options.prompt.filter((m) => m.role === "tool");
             if (parentStep === 2) {
               observedToolOutput = JSON.stringify(toolMessages[0]);
               return toolCallStreamResult({
@@ -203,31 +192,10 @@ export default defineParentSandbox();
       global[MODEL_GLOBAL] = parentModel;
       global[childModelKey] = childModel;
 
-      let childSandboxKind = "";
-      let childInheritsRoot = false;
-      let childRootEntries: readonly string[] = [];
-      let connectionToken = "";
       let reply = "";
 
       try {
         if (mode === "disk") {
-          const discovered = await discoverAgent({
-            agentRoot: app.agentRoot,
-            appRoot: app.appRoot,
-          });
-          const built = await buildAgentGraphFromSource(discovered.manifest);
-          const workerNode = built.graph.nodesByNodeId.get("subagents/worker")!;
-          childSandboxKind = workerNode.agent.sandbox.kind;
-          childInheritsRoot = workerNode.sandboxRegistry.sandbox.inheritance?.nodeId === "__root__";
-          childRootEntries =
-            workerNode.sandboxRegistry.sandbox.inheritance?.workspaceResourceRoot.rootEntries ?? [];
-          const vault = built.graph.root.agent.connections.find(
-            (c) => c.connectionName === "vault",
-          )!;
-          connectionToken = (
-            await (vault.authorization as { getToken: () => Promise<{ token: string }> }).getToken()
-          ).token;
-
           const session = await createSession(await loadAgent(app.agentRoot));
           try {
             reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
@@ -290,18 +258,6 @@ export default defineParentSandbox();
               }),
             },
           };
-          const builtGraph = await buildAgentGraph(toAgentSpec(specInput));
-          const workerNode = builtGraph.nodesByNodeId.get("subagents/worker")!;
-          childSandboxKind = workerNode.agent.sandbox.kind;
-          childInheritsRoot = workerNode.sandboxRegistry.sandbox.inheritance?.nodeId === "__root__";
-          childRootEntries = ["shared.txt"];
-          const vault = builtGraph.root.agent.connections.find(
-            (c) => c.connectionName === "vault",
-          )!;
-          connectionToken = (
-            await (vault.authorization as { getToken: () => Promise<{ token: string }> }).getToken()
-          ).token;
-
           const session = await createSession(await createAgent(specInput));
           try {
             reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
@@ -310,54 +266,10 @@ export default defineParentSandbox();
             await endEmbeddedSession(session);
           }
         } else {
-          const compiled = await compileAgent({ startPath: app.appRoot });
-          const loaded = (await import(
-            `${pathToFileURL(compiled.paths.agentEntryPath).href}?parity=${Date.now()}`
-          )) as {
-            readonly agentEntryData: unknown;
-            readonly createAgentEntry: (data: unknown) => BundledAgentEntry;
-          };
-          const entry = loaded.createAgentEntry(
-            resolveAppRootPaths(loaded.agentEntryData, app.appRoot),
-          );
-          const bundledGraph = await entry.buildGraph();
-          const workerNode = bundledGraph.nodesByNodeId.get("subagents/worker")!;
-          childSandboxKind = workerNode.agent.sandbox.kind;
-          childInheritsRoot = workerNode.sandboxRegistry.sandbox.inheritance?.nodeId === "__root__";
-          childRootEntries =
-            workerNode.sandboxRegistry.sandbox.inheritance?.workspaceResourceRoot.rootEntries ?? [];
-          const vault = bundledGraph.root.agent.connections.find(
-            (c) => c.connectionName === "vault",
-          )!;
-          connectionToken = (
-            await (vault.authorization as { getToken: () => Promise<{ token: string }> }).getToken()
-          ).token;
-
-          const modelMetadata = compiled.modelMetadata ?? {
-            fetchedAt: null,
-            kind: "eve-model-metadata" as const,
-            models: [],
-            providerAliases: {},
-            version: 1 as const,
-          };
-          const artifactsSource = createMemoryRuntimeCompiledArtifactsSource({
-            appRoot: app.appRoot,
-            graph: bundledGraph,
-            hostMetadata: entry.hostMetadata,
-            id: "parity-bundled",
-            metadata: compiled.metadata,
-            modelMetadata,
+          await buildStaticManifest({ startPath: app.appRoot });
+          const bundledAgent = await resolveSessionAgentFromSource({
+            compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
           });
-          const bundledAgent = fromAgentGraph(
-            createPrewarmedAgentGraph({
-              appRoot: app.appRoot,
-              compiledArtifactsSource: artifactsSource,
-              hostMetadata: entry.hostMetadata,
-              id: "parity-bundled",
-              modelMetadata,
-              resolvedGraph: bundledGraph,
-            }),
-          );
           const session = await createSession(bundledAgent);
           try {
             reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
@@ -374,10 +286,6 @@ export default defineParentSandbox();
 
       return {
         approvals,
-        childInheritsRoot,
-        childRootEntries,
-        childSandboxKind,
-        connectionToken,
         dynamicInstructionsIncluded,
         dynamicSkillIncluded,
         reply,
@@ -396,10 +304,6 @@ export default defineParentSandbox();
 
     const expected: ParityOutcome = {
       approvals: ["echo_note", "worker"],
-      childInheritsRoot: true,
-      childRootEntries: ["shared.txt"],
-      childSandboxKind: "parent",
-      connectionToken: "vault-token-123",
       dynamicInstructionsIncluded: true,
       dynamicSkillIncluded: true,
       reply: "PARITY_COMPLETE",

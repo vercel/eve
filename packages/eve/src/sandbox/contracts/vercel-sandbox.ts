@@ -97,7 +97,8 @@ export type VercelSandboxMountMode = "read-write" | "snapshot";
  */
 export type VercelSandboxMount =
   | { readonly name: string }
-  | { readonly drive: string; readonly mode: VercelSandboxMountMode };
+  | { readonly drive: string; readonly mode: "read-write"; readonly snapshot?: never }
+  | { readonly drive: string; readonly mode: "snapshot"; readonly snapshot?: string };
 
 /** Drive mounts keyed by absolute sandbox path. */
 export type VercelSandboxMounts = Readonly<Record<string, VercelSandboxMount>>;

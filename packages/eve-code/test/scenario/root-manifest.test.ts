@@ -5,14 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { buildAgentGraphFromSource } from "../../../eve/dist/src/compiler/build-agent-graph.js";
-import type { CompilerDiagnostic } from "../../../eve/dist/src/compiler/diagnostics.js";
-import { discoverAgent } from "../../../eve/dist/src/discover/discover-agent.js";
+import { buildStaticManifest } from "../../../eve/dist/src/compiler/build-manifest.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
 } from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
-import { declared } from "../../../eve/dist/src/runtime/types.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -52,29 +49,19 @@ test("built extension adds no grep tool or GitHub contributions to the root agen
       'import code from "eve-code";\nexport default code({});\n',
     );
     await writeFile(join(appRoot, "agent", "instructions.md"), "Work in the repository.\n");
-    const discovered = await discoverAgent({ appRoot, agentRoot: join(appRoot, "agent") });
+    const result = await buildStaticManifest({ startPath: appRoot, writeToDisk: false });
     assert.deepEqual(
-      discovered.diagnostics.filter((item) => item.severity === "error"),
+      result.diagnostics.filter((item) => item.severity === "error"),
       [],
     );
-    const diagnostics: CompilerDiagnostic[] = [];
-    const { graph } = await buildAgentGraphFromSource(discovered.manifest, { diagnostics });
-    assert.deepEqual(
-      diagnostics.filter((item) => item.severity === "error"),
-      [],
-    );
-    const agent = graph.root.agent;
-    const tools = [
-      ...agent.tools.map(({ name }) => name),
-      ...declared(agent, "tool").map(({ slug }) => slug),
-    ];
-    assert.ok(!tools.includes("code__edit_file"));
-    assert.ok(!tools.includes("code__grep"));
-    assert.ok(!agent.skills.some(({ name }) => name === "code__pr"));
-    assert.ok(!declared(agent, "skill").some(({ slug }) => slug === "code__pr"));
-    const instructions = declared(agent, "instructions");
-    assert.ok(instructions.some(({ slug }) => slug === "code__project"));
-    assert.ok(!instructions.some(({ slug }) => slug === "code__github"));
+    const rootSlots = result.nodeSlots.__root__!;
+    const toolNames = Object.keys(rootSlots.tools);
+    assert.ok(!toolNames.includes("code__edit_file"));
+    assert.ok(!toolNames.includes("code__grep"));
+    assert.ok(!Object.keys(rootSlots.skills).includes("code__pr"));
+    const instructionIds = rootSlots.instructions.map((entry) => entry.sourceId);
+    assert.ok(instructionIds.some((id) => id.includes("ext:code:instructions/project")));
+    assert.ok(!instructionIds.some((id) => id.includes("ext:code:instructions/github")));
   } finally {
     await rm(root, { recursive: true, force: true });
   }

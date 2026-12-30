@@ -1,6 +1,6 @@
-import type { CompileAgentResult } from "#compiler/compile-agent.js";
+import type { BuildManifestResult } from "#compiler/build-manifest.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
-import type { ResolvedScheduleDefinition } from "#runtime/types.js";
+import type { ResolvedScheduleDefinition } from "#compiler/types.js";
 import type { GeneratedCompiledArtifactsFiles } from "#internal/nitro/host/compiled-artifacts.js";
 import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
 import type { DevelopmentExtensionSelection } from "#compiler/development-extensions.js";
@@ -53,7 +53,7 @@ export interface ProductionServerHandle {
 
 export interface PreparedApplicationHost {
   appRoot: string;
-  compileResult: CompileAgentResult;
+  compileResult: BuildManifestResult;
   compiledArtifacts: GeneratedCompiledArtifactsFiles;
   scheduleRegistrations: readonly ScheduleRegistration[];
   schedules: readonly ResolvedScheduleDefinition[];

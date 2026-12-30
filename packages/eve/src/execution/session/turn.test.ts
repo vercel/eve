@@ -10,7 +10,7 @@ import { SessionExecution, type SessionTurnHost } from "#execution/session/turn.
 import { sleep } from "@workflow/core";
 import { createTurnControl } from "#execution/session/turn-control.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
-import { cancelTasksStep } from "#hosts/workflow/tasks/steps.js";
+import { cancelWorkflowWorkStep } from "#hosts/workflow/tools/workflow-work-steps.js";
 import { turnStep } from "#hosts/workflow/host/turn-step.js";
 import { publishSessionEvents, type Entered } from "#execution/publish-session-events.js";
 import type {
@@ -19,7 +19,6 @@ import type {
   SessionCapabilities,
   TurnCaller,
 } from "#channel/types.js";
-import { dispatchCoordinationStep } from "#hosts/workflow/host/dispatch-step.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import {
   type SessionStateValues,
@@ -27,21 +26,12 @@ import {
 } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { DurableStepResult, TurnStepInput } from "#execution/session/turn-step-types.js";
-import type { CoordinationDispatchResult } from "#execution/coordination-dispatch-shared.js";
 import type { IngestDecision } from "#execution/session/ingest-delivery.js";
 import type { PublishedSessionEvents } from "#execution/publish-session-events.js";
-import {
-  createTask,
-  readTaskTable,
-  recordTaskRun,
-  settleTaskCalls,
-  tasksWithResults,
-  writeTaskTable,
-  type TaskTable,
-} from "#execution/tasks/table.js";
-import { registerWorkflowToolRun } from "#execution/core/workflow-tool-runs.js";
-import { startTaskToolCallsStep } from "#hosts/workflow/session/task-tool-tracing-step.js";
-import { interruptWorkflowToolRun } from "#hosts/workflow/tools/interrupt.js";
+import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
+import { saveContinuations, suspendStep } from "#harness/session-machine/transitions.js";
+import { storedProjection } from "#harness/session-machine/view.js";
+import { WORKFLOW_TOOL_CONTINUATION_KIND } from "#execution/tools/workflow/continuation-state.js";
 import { applyRunMessagesStep } from "#hosts/workflow/tools/apply-run-messages-step.js";
 import type {
   WorkflowToolRunMessage,
@@ -51,7 +41,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 
 const WORKFLOW_TURN_HOST: SessionTurnHost = {
   applyRunMessages: (input) => applyRunMessagesStep(input),
-  dispatchRuns: (input) => dispatchCoordinationStep(input),
+  cancelWork: (input) => cancelWorkflowWorkStep(input),
   runTurnStep: (input) => turnStep(input),
   until: (at) => sleep(new Date(at)),
 };
@@ -60,12 +50,6 @@ vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal()),
   getWorkflowMetadata: () => ({ url: "https://parent.example" }),
   sleep: () => new Promise<never>(() => {}),
-}));
-vi.mock("#hosts/workflow/host/dispatch-step.js", () => ({
-  dispatchCoordinationStep: vi.fn(),
-}));
-vi.mock("#hosts/workflow/runtime/coordination-dispatch-step.js", () => ({
-  publishDispatchedCallsStep: vi.fn(),
 }));
 
 const committed = vi.hoisted((): unknown[] => []);
@@ -100,18 +84,11 @@ vi.mock("#execution/publish-session-events.js", async (importOriginal) => {
 vi.mock("#hosts/workflow/host/turn-step.js", () => ({
   turnStep: vi.fn(),
 }));
-vi.mock("#hosts/workflow/tasks/steps.js", async (importOriginal) => ({
-  ...(await importOriginal()),
-  cancelTasksStep: vi.fn(async () => ({ stateDelta: {} })),
+vi.mock("#hosts/workflow/tools/workflow-work-steps.js", () => ({
+  cancelWorkflowWorkStep: vi.fn(async () => ({ stateDelta: {} })),
 }));
 vi.mock("#execution/session/ingest-delivery.js", () => ({
   ingestDelivery: vi.fn(),
-}));
-vi.mock("#hosts/workflow/tools/interrupt.js", () => ({
-  interruptWorkflowToolRun: vi.fn(),
-}));
-vi.mock("#hosts/workflow/session/task-tool-tracing-step.js", () => ({
-  startTaskToolCallsStep: vi.fn(async () => Date.now()),
 }));
 vi.mock("#hosts/workflow/tools/apply-run-messages-step.js", async (importOriginal) => {
   const actual =
@@ -121,7 +98,7 @@ vi.mock("#hosts/workflow/tools/apply-run-messages-step.js", async (importOrigina
 
 beforeEach(() => {
   vi.mocked(applyRunMessagesStep).mockReset();
-  vi.mocked(cancelTasksStep).mockClear();
+  vi.mocked(cancelWorkflowWorkStep).mockClear();
   vi.mocked(ingestDelivery)
     .mockReset()
     .mockImplementation(
@@ -146,16 +123,6 @@ type TurnStepWorkResult = DurableStepResult extends infer R
     : never
   : never;
 const turnStepWork = stepWork<TurnStepInput, TurnStepWorkResult>;
-function dispatchWork(
-  work: (
-    input: Entered<Parameters<typeof dispatchCoordinationStep>[0]>,
-  ) => Promise<Omit<CoordinationDispatchResult, "pending">>,
-) {
-  return stepWork(async (input: Entered<Parameters<typeof dispatchCoordinationStep>[0]>) => ({
-    ...(await work(input)),
-    pending: { executing: [], refused: [], started: [] },
-  }));
-}
 const routeWork = stepWork<
   Parameters<typeof ingestDelivery>[0],
   IngestDecision & PublishedSessionEvents
@@ -488,7 +455,7 @@ describe("SessionExecution checkpoints", () => {
         return () => {};
       },
     };
-    vi.mocked(cancelTasksStep).mockClear();
+    vi.mocked(cancelWorkflowWorkStep).mockClear();
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementationOnce(
@@ -526,7 +493,7 @@ describe("SessionExecution checkpoints", () => {
     await expect(
       execution.runTurn({ delivery: { kind: "deliver", payloads: [{ message: "2026?" }] } }),
     ).resolves.toMatchObject({ kind: "done", output: "Corrected" });
-    expect(cancelTasksStep).not.toHaveBeenCalled();
+    expect(cancelWorkflowWorkStep).not.toHaveBeenCalled();
   });
 
   it("steers a new turn with its caller's waiting messages, but not past a queued control", async () => {
@@ -811,27 +778,19 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
       );
-    vi.mocked(dispatchCoordinationStep).mockImplementation(
-      dispatchWork(async () => ({
-        results: [],
-        serializedContext: {},
-        sessionState,
-      })),
-    );
 
     await expect(
       execution.runTurn({
         delivery: { kind: "deliver", payloads: [{ message: "Start Alice's deployment" }] },
       }),
     ).resolves.toMatchObject({ cancelled: true, kind: "park" });
-    expect(dispatchCoordinationStep).toHaveBeenCalledTimes(1);
     expect(inbox.next).not.toHaveBeenCalled();
-    expect(cancelTasksStep).toHaveBeenCalledWith(
+    expect(cancelWorkflowWorkStep).toHaveBeenCalledWith(
       expect.objectContaining({ reason: "turn-cancelled", turnCalls: true }),
     );
   });
@@ -929,14 +888,11 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
       );
-    vi.mocked(dispatchCoordinationStep).mockImplementation(
-      dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
-    );
     const execution = createExecution({ inbox, queue, sessionState });
 
     await expect(
@@ -953,17 +909,24 @@ describe("SessionExecution checkpoints", () => {
     });
   });
 
-  it("applies steering accepted during a blocking action before its result continues the turn", async () => {
-    const sessionState = state("");
+  it("forwards steering and continuation wakes together to the next turn step", async () => {
+    const sessionState = stateWithBlockingRun();
     const steering: DeliverHookPayload = {
       kind: "deliver",
       payloads: [{ message: "Include Alice's update." }],
     };
-    const actionResult = {
-      callId: "hold-call",
-      kind: "tool-result" as const,
-      output: { deployed: true },
-      toolName: "deploy",
+    const outcome: WorkflowToolRunMessage = {
+      from: {
+        callId: "hold-call",
+        input: {},
+        runId: "hold-run",
+        sequence: 0,
+        stepIndex: 0,
+        toolName: "hold",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: { deployed: true }, status: "completed" },
     };
     const inbox: SessionInbox = {
       claimedTokens: [],
@@ -971,7 +934,7 @@ describe("SessionExecution checkpoints", () => {
       takeLeading: () => [],
       claimSessionHook: vi.fn(),
       claimSessionHooks: vi.fn(),
-      drain: vi.fn().mockReturnValueOnce([steering]).mockReturnValue([]),
+      drain: vi.fn().mockReturnValueOnce([steering, outcome]).mockReturnValue([]),
       hasPending: vi.fn(() => false),
       whenPending: () => new Promise<void>(() => {}),
       next: vi.fn(() => new Promise<never>(() => {})),
@@ -985,7 +948,7 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
@@ -994,15 +957,6 @@ describe("SessionExecution checkpoints", () => {
         turnStepWork(async () => ({
           action: "done",
           output: "done",
-          serializedContext: {},
-          sessionState,
-        })),
-      );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({
-          results: [actionResult],
           serializedContext: {},
           sessionState,
         })),
@@ -1016,10 +970,9 @@ describe("SessionExecution checkpoints", () => {
 
     expect(turnStep).toHaveBeenCalledTimes(2);
     expect(vi.mocked(turnStep).mock.calls[1]?.[0].input).toMatchObject({
+      continuationWakes: [expect.objectContaining({ payload: outcome })],
       delivery: steering,
-      runtimeResults: { results: [actionResult] },
     });
-    expect(dispatchCoordinationStep).toHaveBeenCalledTimes(1);
   });
 
   it("treats input that arrives after a settled turn as the next turn", async () => {
@@ -1218,7 +1171,7 @@ describe("SessionExecution checkpoints", () => {
     const completedState = state("http:completed");
     vi.mocked(publishSessionEvents).mockClear();
     const execution = createExecution({ inbox, queue, sessionState: state("") });
-    vi.mocked(cancelTasksStep).mockClear();
+    vi.mocked(cancelWorkflowWorkStep).mockClear();
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementationOnce(
@@ -1247,7 +1200,7 @@ describe("SessionExecution checkpoints", () => {
         { type: "delivery.settled", data: { deliveryId: "cancel-delivery", outcome: "ignored" } },
       ],
     ]);
-    expect(cancelTasksStep).not.toHaveBeenCalled();
+    expect(cancelWorkflowWorkStep).not.toHaveBeenCalled();
     expect(queue.pendingCount).toBe(1);
   });
 
@@ -1277,14 +1230,7 @@ describe("SessionExecution checkpoints", () => {
     vi.mocked(turnStep).mockImplementation(
       turnStepWork(async () => ({
         action: "paused",
-        ...callsPause({ callIds: ["child-call"] }),
-        serializedContext: {},
-        sessionState,
-      })),
-    );
-    vi.mocked(dispatchCoordinationStep).mockImplementation(
-      dispatchWork(async () => ({
-        results: [],
+        ...continuationsPause(["child-control"]),
         serializedContext: {},
         sessionState,
       })),
@@ -1311,18 +1257,10 @@ describe("SessionExecution checkpoints", () => {
     expect(queue.pendingCount).toBe(0);
   });
 
-  it("routes an answer to its question before the message beside it interrupts the waited call", async () => {
-    const base = { ...state(""), hasProxyInputRequests: true };
+  it("routes an answer to its question before the message beside it wakes the paused turn step", async () => {
     const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: {
-        session: registerWorkflowToolRun(base.snapshot.session, {
-          address: { hookToken: "deploy-control", runId: "deploy-run" },
-          callId: "deploy-call",
-          origin: { stepIndex: 0, turnId: "turn_0" },
-          toolName: "deploy",
-        }),
-      },
+      ...stateWithBlockingRun(),
+      hasProxyInputRequests: true,
     };
     const correction: DeliverHookPayload = {
       kind: "deliver",
@@ -1353,26 +1291,28 @@ describe("SessionExecution checkpoints", () => {
       onInterrupt: vi.fn(() => () => {}),
       restore: vi.fn(),
     };
+    const order: string[] = [];
     vi.mocked(turnStep)
       .mockReset()
-      .mockImplementation(
+      .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["deploy-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          order.push(`step:${JSON.stringify(input.input?.delivery?.payloads)}`);
+          return {
+            action: "paused",
+            ...continuationsPause(["hold-control"]),
+            serializedContext: {},
+            sessionState,
+          };
+        }),
       );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({
-          results: [],
-          serializedContext: {},
-          sessionState,
-        })),
-      );
-    const order: string[] = [];
     vi.mocked(ingestDelivery).mockImplementation(
       routeWork(async (input) => {
         order.push("route");
@@ -1384,11 +1324,6 @@ describe("SessionExecution checkpoints", () => {
         };
       }),
     );
-    vi.mocked(interruptWorkflowToolRun)
-      .mockReset()
-      .mockImplementation(async () => {
-        order.push("interrupt");
-      });
 
     await expect(
       createExecution({ inbox, sessionState }).runTurn({
@@ -1403,28 +1338,12 @@ describe("SessionExecution checkpoints", () => {
     expect(ingestDelivery).toHaveBeenCalledWith(
       expect.objectContaining({ delivery: answerAndCorrection }),
     );
-    expect(interruptWorkflowToolRun).toHaveBeenCalledWith({
-      hookToken: "deploy-control",
-      runId: "deploy-run",
-    });
-    expect(order).toEqual(["route", "interrupt"]);
+    expect(order).toEqual(["route", `step:${JSON.stringify(correction.payloads)}`]);
   });
 
-  it("reports turn.waiting once when task_wait parks on a working task", async () => {
-    const base = state("");
-    const working = createTask(readTaskTable(undefined), {
-      callId: "task-call",
-      kind: "tool",
-      name: "research",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: { session: writeTaskTable(base.snapshot.session, working.table) },
-    };
+  it("cancels working tasks when a task-paused turn is cancelled", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
     const runtimePayloads: SessionInboxPayload[] = [
-      { kind: "runtime-action-result", results: [] },
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
@@ -1446,17 +1365,13 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({
-            callIds: ["wait-call"],
-            dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 1_800_000 }],
-          }),
+          on: "tasks",
           serializedContext: {},
           sessionState,
+          taskIds: [taskId],
         })),
       );
-    vi.mocked(dispatchCoordinationStep).mockClear();
-    vi.mocked(cancelTasksStep).mockClear();
+    vi.mocked(cancelWorkflowWorkStep).mockClear();
 
     await expect(
       createExecution({ inbox, sessionState }).runTurn({
@@ -1468,47 +1383,35 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(dispatchCoordinationStep).not.toHaveBeenCalled();
-    expect(cancelTasksStep).toHaveBeenCalledWith(expect.objectContaining({ turnCalls: false }));
+    expect(cancelWorkflowWorkStep).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "turn-cancelled", taskIds: [taskId] }),
+    );
   });
 
-  it("admits an idle agent task's usage report while the turn waits and counts it", async () => {
-    const base = state("");
-    const created = createTask(readTaskTable(undefined), {
-      callId: "review-call",
-      kind: "agent",
-      name: "reviewer",
-      resumable: true,
-      turnId: "turn_0",
-    });
-    const running = recordTaskRun(created.table, created.taskId, {
-      hookToken: "reviewer-control",
-      runId: "reviewer-run",
-    });
-    const idle = settleTaskCalls(running, {
-      callIds: ["review-call"],
-      outcome: { output: "The plan looks ready.", status: "completed" },
-      taskId: created.taskId,
-    }).table;
-    const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: { session: writeTaskTable(base.snapshot.session, idle) },
+  it("forwards a detached task's usage message as a continuation wake while the turn waits", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const usage: TokenUsage = {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      inputTokens: 250,
+      outputTokens: 25,
+    };
+    const usageMessage: WorkflowToolRunMessage = {
+      from: {
+        callId: "research-call",
+        input: {},
+        runId: "research-run",
+        sequence: 0,
+        stepIndex: 0,
+        taskId,
+        toolName: "research",
+        turnId: "turn_0",
+      },
+      kind: "usage",
+      usage,
     };
     const payloads: SessionInboxPayload[] = [
-      {
-        from: {
-          callId: "review-call",
-          input: {},
-          runId: "reviewer-run",
-          sequence: 0,
-          stepIndex: 0,
-          taskId: created.taskId,
-          toolName: "reviewer",
-          turnId: "turn_0",
-        },
-        kind: "usage",
-        usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 250, outputTokens: 25 },
-      },
+      usageMessage,
       { deliveryId: "cancel-delivery", kind: "cancel" },
     ];
     const inbox: SessionInbox = {
@@ -1530,15 +1433,10 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["research-control"]),
           serializedContext: {},
           sessionState,
         })),
-      );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
       );
     const cursor = new SessionStateCursor({
       history: [],
@@ -1565,15 +1463,9 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
     });
 
-    expect(committed).toContainEqual(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          kind: "delegated-late",
-          usage: expect.objectContaining({ inputTokens: 250, outputTokens: 25 }),
-        }),
-        type: "usage.recorded",
-      }),
-    );
+    expect(vi.mocked(turnStep).mock.calls[1]?.[0].input?.continuationWakes).toEqual([
+      expect.objectContaining({ payload: usageMessage }),
+    ]);
   });
 
   it("applies the run messages read together while the turn waits in one step, in order", async () => {
@@ -1636,15 +1528,10 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["triage-call"] }),
+          ...continuationsPause(["triage-control"]),
           serializedContext: {},
           sessionState,
         })),
-      );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
       );
 
     await expect(
@@ -1709,7 +1596,7 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
@@ -1721,11 +1608,6 @@ describe("SessionExecution checkpoints", () => {
           serializedContext: input.serializedContext,
           sessionState,
         })),
-      );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
       );
 
     await expect(
@@ -1740,98 +1622,9 @@ describe("SessionExecution checkpoints", () => {
     expect(cursor.serializedContext[PUBLISHED]).toEqual([
       "First check passed.+Second check passed.+Third check passed.",
     ]);
-    expect(vi.mocked(turnStep).mock.calls[1]?.[0].input?.runtimeResults?.results).toEqual([
-      expect.objectContaining({ callId: "hold-call" }),
+    expect(vi.mocked(turnStep).mock.calls[1]?.[0].input?.continuationWakes).toEqual([
+      expect.objectContaining({ payload: expect.objectContaining({ kind: "outcome" }) }),
     ]);
-  });
-
-  it("hands the step each workflow run's delegated usage once, even when its outcome arrives twice", async () => {
-    const base = state("");
-    const tools = ["draft", "review"];
-    const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: {
-        session: tools.reduce(
-          (session, name) =>
-            registerWorkflowToolRun(session, {
-              address: { hookToken: `${name}-control`, runId: `${name}-run` },
-              callId: `${name}-call`,
-              origin: { stepIndex: 0, turnId: "turn_0" },
-              toolName: name,
-            }),
-          base.snapshot.session,
-        ),
-      },
-    };
-    const spent = (inputTokens: number): TokenUsage => ({
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      inputTokens,
-      outputTokens: 0,
-    });
-    const outcome = (name: string, inputTokens: number): SessionInboxPayload => ({
-      from: {
-        callId: `${name}-call`,
-        input: {},
-        runId: `${name}-run`,
-        sequence: 0,
-        stepIndex: 0,
-        toolName: name,
-        turnId: "turn_0",
-      },
-      kind: "outcome",
-      result: { output: `${name} finished`, status: "completed" },
-      usage: spent(inputTokens),
-    });
-    const payloads = [outcome("draft", 300), outcome("draft", 300), outcome("review", 500)];
-    const inbox: SessionInbox = {
-      claimedTokens: [],
-      ownerRunId: () => "run_owner",
-      takeLeading: () => [],
-      claimSessionHook: vi.fn(),
-      claimSessionHooks: vi.fn(),
-      drain: vi.fn(() => []),
-      hasPending: vi.fn(() => false),
-      whenPending: () => new Promise<void>(() => {}),
-      next: vi.fn(async () => payloads.shift() ?? new Promise<never>(() => {})),
-      onDelivery: vi.fn(() => () => {}),
-      onInterrupt: vi.fn(() => () => {}),
-      restore: vi.fn(),
-    };
-    vi.mocked(turnStep)
-      .mockReset()
-      .mockImplementationOnce(
-        turnStepWork(async () => ({
-          action: "paused",
-          ...callsPause({ callIds: tools.map((name) => `${name}-call`) }),
-          serializedContext: {},
-          sessionState,
-        })),
-      )
-      .mockImplementationOnce(
-        turnStepWork(async () => ({
-          action: "done",
-          output: "done",
-          serializedContext: {},
-          sessionState,
-        })),
-      );
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
-      );
-
-    await expect(
-      createExecution({ inbox, sessionState }).runTurn({
-        delivery: { kind: "deliver", payloads: [{ message: "Draft the plan and review it." }] },
-      }),
-    ).resolves.toMatchObject({ kind: "done" });
-
-    expect(vi.mocked(turnStep).mock.calls[1]?.[0].input?.runtimeResults?.delegatedUsage).toEqual({
-      "draft-call": spent(300),
-      "review-call": spent(500),
-    });
   });
 
   it("keeps another principal's message out of a turn held on its task until the task reports", async () => {
@@ -1842,47 +1635,30 @@ describe("SessionExecution checkpoints", () => {
       principalType: "user" as const,
     };
     const bob = { ...alice, principalId: "BOB" };
-    const created = workingResearchTask();
-    const sessionState = stateWithTasks(created.table);
-    const reportedState = stateWithTasks(
-      settleTaskCalls(created.table, {
-        callIds: ["research-call"],
-        outcome: { output: "Research is done.", status: "completed" },
-        taskId: created.taskId,
-      }).table,
-    );
+    const { sessionState, taskId } = stateWithWorkingTask();
     const bobsMessage: DeliverHookPayload = {
       auth: bob,
       kind: "deliver",
       payloads: [{ message: "Add a meeting to my calendar." }],
     };
-    const payloads: SessionInboxPayload[] = [
-      bobsMessage,
-      {
-        from: {
-          callId: "research-call",
-          input: {},
-          runId: "research-run",
-          sequence: 0,
-          stepIndex: 0,
-          taskId: created.taskId,
-          toolName: "research",
-          turnId: "turn_0",
-        },
-        kind: "outcome",
-        result: { output: "Research is done.", status: "completed" },
+    const outcomeMessage: WorkflowToolRunMessage = {
+      from: {
+        callId: "research-call",
+        input: {},
+        runId: "research-run",
+        sequence: 0,
+        stepIndex: 0,
+        taskId,
+        toolName: "research",
+        turnId: "turn_0",
       },
-    ];
+      kind: "outcome",
+      result: { output: "Research is done.", status: "completed" },
+    };
+    const payloads: SessionInboxPayload[] = [bobsMessage, outcomeMessage];
     const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(async () => payloads.shift()) };
-    vi.mocked(applyRunMessagesStep).mockImplementation(
-      stepWork(async (input: Entered<Parameters<typeof applyRunMessagesStep>[0]>) => ({
-        cancelled: false,
-        serializedContext: input.serializedContext,
-        sessionState: reportedState,
-      })),
-    );
     const queue = new SessionInputQueue([]);
-    const resumed: { input?: TurnStepInput["input"]; reportedTaskIds?: readonly string[] }[] = [];
+    const resumed: { input?: TurnStepInput["input"] }[] = [];
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementationOnce(
@@ -1891,21 +1667,16 @@ describe("SessionExecution checkpoints", () => {
           on: "tasks",
           serializedContext: input.serializedContext,
           sessionState,
-          taskIds: [created.taskId],
+          taskIds: [taskId],
         })),
       )
       .mockImplementationOnce(
         turnStepWork(async (input) => {
-          resumed.push({
-            input: input.input,
-            reportedTaskIds: tasksWithResults(
-              readTaskTable(input.sessionState.snapshot.session.state),
-            ).map((record) => record.id),
-          });
+          resumed.push({ input: input.input });
           return {
             action: "parked",
             serializedContext: input.serializedContext,
-            sessionState: reportedState,
+            sessionState: state(""),
             settled: { output: "Here is the research." },
           };
         }),
@@ -1921,13 +1692,82 @@ describe("SessionExecution checkpoints", () => {
       }),
     ).resolves.toMatchObject({ kind: "park", settled: { output: "Here is the research." } });
 
-    expect(resumed).toEqual([{ input: undefined, reportedTaskIds: [created.taskId] }]);
+    expect(resumed).toEqual([
+      {
+        input: {
+          continuationWakes: [expect.objectContaining({ payload: outcomeMessage })],
+        },
+      },
+    ]);
     expect(queue.takeNext()).toMatchObject({ delivery: bobsMessage, kind: "turn" });
   });
 
+  it("delivers cross-principal retain steering immediately while paused on working tasks", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const alice = {
+      attributes: {},
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "U_ALICE",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "slack",
+      issuer: "slack:T1",
+      principalId: "U_BOB",
+      principalType: "user" as const,
+    };
+    const bobRetainSteer: DeliverHookPayload = {
+      auth: bob,
+      kind: "deliver",
+      payloads: [{ message: "Include the EU rollout link." }],
+      principalPolicy: "retain",
+      turnPolicy: "steer",
+    };
+    const payloads: SessionInboxPayload[] = [bobRetainSteer];
+    const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(async () => payloads.shift()) };
+    const queue = new SessionInputQueue([]);
+    const resumed: { input?: TurnStepInput["input"] }[] = [];
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: input.serializedContext,
+          sessionState,
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          resumed.push({ input: input.input });
+          return {
+            action: "parked",
+            serializedContext: input.serializedContext,
+            sessionState: state(""),
+            settled: { output: "Updated rollout brief." },
+          };
+        }),
+      );
+
+    await expect(
+      createExecution({ inbox, queue, sessionState }).runTurn({
+        delivery: {
+          auth: alice,
+          kind: "deliver",
+          payloads: [{ message: "Prepare the rollout brief." }],
+        },
+      }),
+    ).resolves.toMatchObject({ kind: "park", settled: { output: "Updated rollout brief." } });
+
+    expect(resumed).toEqual([{ input: { delivery: bobRetainSteer } }]);
+    expect(queue.takeNext()).toBeUndefined();
+  });
+
   it("cancels the tasks still working when a turn ends anyway, so none outlives it", async () => {
-    const created = workingResearchTask();
-    const sessionState = stateWithTasks(created.table);
+    const { sessionState, taskId } = stateWithWorkingTask();
     const inbox: SessionInbox = { ...idleInbox(), next: vi.fn(() => new Promise<never>(() => {})) };
     vi.mocked(turnStep)
       .mockReset()
@@ -1939,8 +1779,8 @@ describe("SessionExecution checkpoints", () => {
           settled: { isError: true, output: "The model provider failed." },
         })),
       );
-    vi.mocked(cancelTasksStep).mockImplementationOnce(
-      stepWork(async (input: Entered<Parameters<typeof cancelTasksStep>[0]>) => ({
+    vi.mocked(cancelWorkflowWorkStep).mockImplementationOnce(
+      stepWork(async (input: Entered<Parameters<typeof cancelWorkflowWorkStep>[0]>) => ({
         serializedContext: input.serializedContext,
         sessionState: input.sessionState,
       })),
@@ -1952,25 +1792,14 @@ describe("SessionExecution checkpoints", () => {
       }),
     ).resolves.toMatchObject({ kind: "park", settled: { isError: true } });
 
-    expect(cancelTasksStep).toHaveBeenCalledTimes(1);
-    expect(cancelTasksStep).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: "turn-ended", taskIds: [created.taskId] }),
+    expect(cancelWorkflowWorkStep).toHaveBeenCalledTimes(1);
+    expect(cancelWorkflowWorkStep).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "turn-ended", taskIds: [taskId] }),
     );
   });
 
-  it("times a task wait out at the deadline it gives the host, then hands the timeout to the model", async () => {
-    const base = state("");
-    const working = createTask(readTaskTable(undefined), {
-      callId: "task-call",
-      kind: "tool",
-      name: "research",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: { session: writeTaskTable(base.snapshot.session, working.table) },
-    };
+  it("wakes a timed continuation pause at the deadline it gives the host", async () => {
+    const { sessionState } = stateWithWorkingTask();
     const inbox: SessionInbox = {
       claimedTokens: [],
       takeLeading: () => [],
@@ -1985,7 +1814,6 @@ describe("SessionExecution checkpoints", () => {
       restore: vi.fn(),
       ownerRunId: () => "run_owner",
     };
-    vi.mocked(startTaskToolCallsStep).mockResolvedValueOnce(1_000_000);
     const deadlines: number[] = [];
     let pass: () => void = () => {};
     const host: SessionTurnHost = {
@@ -1997,26 +1825,23 @@ describe("SessionExecution checkpoints", () => {
         });
       },
     };
-    let continued: unknown;
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({
-            callIds: ["wait-call"],
-            dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 30_000 }],
-          }),
+          ...continuationsPause(["research-control"], 1_030_000),
           serializedContext: {},
           sessionState,
         })),
       )
       .mockImplementationOnce(
-        turnStepWork(async (input) => {
-          continued = input;
-          return { action: "done", output: "done", serializedContext: {}, sessionState };
-        }),
+        turnStepWork(async () => ({
+          action: "done",
+          output: "done",
+          serializedContext: {},
+          sessionState: state(""),
+        })),
       );
 
     const running = createExecution({ host, inbox, sessionState }).runTurn({
@@ -2026,22 +1851,11 @@ describe("SessionExecution checkpoints", () => {
     pass();
 
     await expect(running).resolves.toMatchObject({ kind: "done" });
-    expect(JSON.stringify(continued)).toContain("Stopped waiting after");
+    expect(turnStep).toHaveBeenCalledTimes(2);
   });
 
   it("does not let steering that woke a wait interrupt the step that reads it", async () => {
-    const base = state("");
-    const working = createTask(readTaskTable(undefined), {
-      callId: "task-call",
-      kind: "tool",
-      name: "research",
-      resumable: false,
-      turnId: "turn_0",
-    });
-    const sessionState: DurableSessionState = {
-      ...base,
-      snapshot: { session: writeTaskTable(base.snapshot.session, working.table) },
-    };
+    const { sessionState } = stateWithWorkingTask();
     const steering: DeliverHookPayload = {
       kind: "deliver",
       payloads: [{ message: "Also check Bob's notes." }],
@@ -2067,26 +1881,13 @@ describe("SessionExecution checkpoints", () => {
       onInterrupt: vi.fn(() => () => {}),
       restore: vi.fn(),
     };
-    vi.mocked(dispatchCoordinationStep)
-      .mockReset()
-      .mockImplementation(
-        dispatchWork(async () => ({
-          results: [],
-          serializedContext: {},
-          sessionState,
-        })),
-      );
     let continuation: { delivery?: DeliverHookPayload; steered?: boolean } = {};
     vi.mocked(turnStep)
       .mockReset()
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({
-            callIds: ["wait-call"],
-            dispatch: false,
-            taskToolCalls: [{ callId: "wait-call", kind: "eve__task_wait", timeoutMs: 1_800_000 }],
-          }),
+          ...continuationsPause(["research-control"]),
           serializedContext: {},
           sessionState,
         })),
@@ -2097,7 +1898,7 @@ describe("SessionExecution checkpoints", () => {
             delivery: input.input?.delivery,
             steered: input.steeringSignal?.aborted,
           };
-          return { action: "done", output: "done", serializedContext: {}, sessionState };
+          return { action: "done", output: "done", serializedContext: {}, sessionState: state("") };
         }),
       );
 
@@ -2175,14 +1976,11 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementation(
         turnStepWork(async () => ({
           action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
+          ...continuationsPause(["hold-control"]),
           serializedContext: {},
           sessionState,
         })),
       );
-    vi.mocked(dispatchCoordinationStep).mockImplementation(
-      dispatchWork(async () => ({ results: [], serializedContext: {}, sessionState })),
-    );
 
     await expect(createExecution({ inbox, sessionState }).runTurn(undefined)).resolves.toEqual({
       cancelled: true,
@@ -2190,36 +1988,8 @@ describe("SessionExecution checkpoints", () => {
     });
 
     const [announced] = vi.mocked(applyRunMessagesStep).mock.invocationCallOrder;
-    const [cancelled] = vi.mocked(cancelTasksStep).mock.invocationCallOrder;
+    const [cancelled] = vi.mocked(cancelWorkflowWorkStep).mock.invocationCallOrder;
     expect(announced).toBeLessThan(cancelled!);
-  });
-
-  it("cancels a paused turn when dispatch sets a pending hook session end", async () => {
-    const sessionState = stateWithBlockingRun();
-    vi.mocked(turnStep)
-      .mockReset()
-      .mockImplementationOnce(
-        turnStepWork(async () => ({
-          action: "paused",
-          ...callsPause({ callIds: ["hold-call"] }),
-          serializedContext: {},
-          sessionState,
-        })),
-      );
-    vi.mocked(dispatchCoordinationStep).mockImplementation(
-      dispatchWork(async () => ({
-        results: [],
-        serializedContext: { "eve.reactions": { sessionEnd: { hook: "gate" } } },
-        sessionState,
-      })),
-    );
-
-    await expect(
-      createExecution({ inbox: idleInbox(), sessionState }).runTurn(undefined),
-    ).resolves.toEqual({
-      cancelled: true,
-      kind: "park",
-    });
   });
 
   it("does not cancel a non-existent turn when a hook ends the session during a control step", async () => {
@@ -2240,19 +2010,104 @@ describe("SessionExecution checkpoints", () => {
       kind: "park",
       settled: undefined,
     });
-    expect(cancelTasksStep).not.toHaveBeenCalled();
+    expect(cancelWorkflowWorkStep).not.toHaveBeenCalled();
+  });
+
+  it("preserves FIFO order when a buffered continuation wake exceeds the batch budget", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const ref: WorkflowToolRunRef = {
+      callId: "research-call",
+      input: {},
+      runId: "research-run",
+      sequence: 0,
+      stepIndex: 0,
+      taskId,
+      toolName: "research",
+      turnId: "turn_0",
+    };
+    const started: WorkflowToolRunMessage = { from: ref, kind: "started" };
+    const oversizedReply: WorkflowToolRunMessage = {
+      callIds: ["research-call"],
+      from: ref,
+      kind: "reply",
+      output: "x".repeat(70_000),
+    };
+    const outcome: WorkflowToolRunMessage = {
+      from: ref,
+      kind: "outcome",
+      result: { output: "done", status: "completed" },
+    };
+    const inboxUsage: WorkflowToolRunMessage = {
+      from: ref,
+      kind: "usage",
+      usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 10, outputTokens: 5 },
+    };
+    const inboxPending: SessionInboxPayload[] = [inboxUsage];
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      drain: vi.fn().mockReturnValueOnce([started, oversizedReply, outcome]).mockReturnValue([]),
+      takeLeading: <T extends SessionInboxPayload>(
+        accepts: (payload: SessionInboxPayload) => payload is T,
+      ): T[] => {
+        const taken: T[] = [];
+        for (
+          let next = inboxPending[0];
+          next !== undefined && accepts(next);
+          next = inboxPending[0]
+        ) {
+          taken.push(next);
+          inboxPending.shift();
+        }
+        return taken;
+      },
+    };
+    const batches: string[][] = [];
+    const wakeKinds = (input: TurnStepInput) =>
+      (input.input?.continuationWakes ?? []).map((wake) =>
+        typeof wake.payload === "object" && wake.payload !== null && "kind" in wake.payload
+          ? String(wake.payload.kind)
+          : "",
+      );
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "continue",
+          serializedContext: {},
+          sessionState,
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "continue", serializedContext: {}, sessionState };
+        }),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "continue", serializedContext: {}, sessionState };
+        }),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          batches.push(wakeKinds(input));
+          return { action: "done", output: "done", serializedContext: {}, sessionState: state("") };
+        }),
+      );
+
+    await expect(
+      createExecution({ inbox, sessionState }).runTurn({
+        delivery: { kind: "deliver", payloads: [{ message: "Run research." }] },
+      }),
+    ).resolves.toMatchObject({ kind: "done", output: "done" });
+
+    expect(batches).toEqual([["started"], ["reply"], ["outcome", "usage"]]);
   });
 
   it("refreshes channel status on bounded durable timers while suspended on tasks", async () => {
-    const { table, taskId } = workingResearchTask();
-    const sessionState = stateWithTasks(table);
-    const settledState = stateWithTasks(
-      settleTaskCalls(table, {
-        callIds: ["research-call"],
-        outcome: { output: "done", status: "completed" },
-        taskId,
-      }).table,
-    );
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const settledState = state("");
     const timerGates: Array<() => void> = [];
     let releaseInbox!: () => void;
     const inboxGate = new Promise<void>((resolve) => {
@@ -2315,11 +2170,10 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          on: "tasks",
+          on: "continuations",
           serializedContext: { refreshes: 0 },
           sessionState,
           statusKeepalive: { intervalMs: 1_000, maxRefreshes: 2 },
-          taskIds: [taskId],
         })),
       )
       .mockImplementationOnce(
@@ -2353,15 +2207,8 @@ describe("SessionExecution checkpoints", () => {
   });
 
   it("stops suspended status keepalive early when refreshChannelStatus reports inactive", async () => {
-    const { table, taskId } = workingResearchTask();
-    const sessionState = stateWithTasks(table);
-    const settledState = stateWithTasks(
-      settleTaskCalls(table, {
-        callIds: ["research-call"],
-        outcome: { output: "done", status: "completed" },
-        taskId,
-      }).table,
-    );
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const settledState = state("");
     const timerGates: Array<() => void> = [];
     let releaseInbox!: () => void;
     const inboxGate = new Promise<void>((resolve) => {
@@ -2421,11 +2268,10 @@ describe("SessionExecution checkpoints", () => {
       .mockImplementationOnce(
         turnStepWork(async () => ({
           action: "paused",
-          on: "tasks",
+          on: "continuations",
           serializedContext: {},
           sessionState,
           statusKeepalive: { intervalMs: 1_000, maxRefreshes: 5 },
-          taskIds: [taskId],
         })),
       )
       .mockImplementationOnce(
@@ -2449,6 +2295,144 @@ describe("SessionExecution checkpoints", () => {
     inboxPending = true;
     releaseInbox();
     await expect(running).resolves.toMatchObject({ kind: "done", output: "ok" });
+  });
+
+  it("refreshes suspended status keepalive during paused on tasks", async () => {
+    const { sessionState, taskId } = stateWithWorkingTask();
+    const settledState = state("");
+    const timerGates: Array<() => void> = [];
+    let releaseInbox!: () => void;
+    const inboxGate = new Promise<void>((resolve) => {
+      releaseInbox = resolve;
+    });
+    let inboxPending = false;
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      hasPending: () => inboxPending,
+      whenPending: () => inboxGate,
+      next: vi.fn(async (): Promise<SessionInboxPayload> => {
+        await inboxGate;
+        inboxPending = false;
+        return {
+          from: {
+            callId: "research-call",
+            input: {},
+            runId: "research-run",
+            sequence: 0,
+            stepIndex: 0,
+            taskId,
+            toolName: "research",
+            turnId: "turn_0",
+          },
+          kind: "outcome",
+          result: { output: "done", status: "completed" },
+        };
+      }),
+    };
+    const refreshChannelStatus = vi.fn(
+      stepWork(async (input: Entered<{ serializedContext: Record<string, unknown> }>) => ({
+        active: true,
+        serializedContext: input.serializedContext,
+      })),
+    );
+    const host: SessionTurnHost = {
+      ...WORKFLOW_TURN_HOST,
+      refreshChannelStatus,
+      until: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            timerGates.push(resolve);
+          }),
+      ),
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async () => ({
+          action: "paused",
+          on: "tasks",
+          serializedContext: {},
+          sessionState,
+          statusKeepalive: { intervalMs: 1_000, maxRefreshes: 5 },
+          taskIds: [taskId],
+        })),
+      )
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "task-keepalive-ok",
+          serializedContext: input.serializedContext,
+          sessionState: settledState,
+        })),
+      );
+
+    const running = createExecution({ host, inbox, sessionState }).runTurn(undefined);
+
+    await vi.waitFor(() => expect(timerGates).toHaveLength(1));
+    timerGates[0]!();
+    await vi.waitFor(() => expect(refreshChannelStatus).toHaveBeenCalledTimes(1));
+
+    inboxPending = true;
+    releaseInbox();
+    await expect(running).resolves.toMatchObject({ kind: "done", output: "task-keepalive-ok" });
+  });
+
+  it("drains multiple overflow continuation wake batches before exiting on done", async () => {
+    const bigPayload = "x".repeat(40_000);
+    const makeWake = (callId: string, taskId: string): WorkflowToolRunMessage => ({
+      from: {
+        callId,
+        input: {},
+        runId: `run-${callId}`,
+        sequence: 0,
+        stepIndex: 0,
+        taskId,
+        toolName: "bg",
+        turnId: "turn_0",
+      },
+      kind: "outcome",
+      result: { output: bigPayload, status: "completed" },
+    });
+    const pending: SessionInboxPayload[] = [makeWake("c1", "t1"), makeWake("c2", "t2")];
+    const inbox: SessionInbox = {
+      claimedTokens: [],
+      ownerRunId: () => "run_owner",
+      takeLeading: () => [],
+      claimSessionHook: vi.fn(),
+      claimSessionHooks: vi.fn(),
+      drain: () => pending.splice(0),
+      hasPending: () => pending.length > 0,
+      whenPending: () => new Promise<void>(() => {}),
+      next: vi.fn(() => new Promise<never>(() => {})),
+      restore: vi.fn(),
+      onDelivery: () => () => {},
+      onInterrupt: () => () => {},
+    };
+    const drainedBatches: number[] = [];
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => ({
+          action: "done",
+          output: "finished",
+          serializedContext: input.serializedContext,
+          sessionState: input.sessionState,
+        })),
+      )
+      .mockImplementation(
+        turnStepWork(async (input) => {
+          drainedBatches.push(input.input?.continuationWakes?.length ?? 0);
+          return {
+            action: "parked",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+
+    const outcome = await createExecution({ inbox, sessionState: state("") }).runTurn(undefined);
+    expect(outcome).toMatchObject({ kind: "done", output: "finished" });
+    expect(drainedBatches).toEqual([1, 1]);
   });
 });
 
@@ -2583,39 +2567,91 @@ function createExecution(input: {
   });
 }
 
-function workingResearchTask(): { readonly table: TaskTable; readonly taskId: string } {
-  const created = createTask(readTaskTable(undefined), {
-    callId: "research-call",
-    kind: "tool",
-    name: "research",
-    resumable: false,
-    turnId: "turn_0",
-  });
-  const table = recordTaskRun(created.table, created.taskId, {
-    hookToken: "research-control",
-    runId: "research-run",
-  });
-  return { table, taskId: created.taskId };
-}
-
-function stateWithTasks(table: TaskTable): DurableSessionState {
+function stateWithWorkingTask(): {
+  readonly sessionState: DurableSessionState;
+  readonly taskId: string;
+} {
   const base = state("");
-  return { ...base, snapshot: { session: writeTaskTable(base.snapshot.session, table) } };
+  const taskId = "research-task-1";
+  const session = saveTransition(
+    base.snapshot.session,
+    saveContinuations(
+      sessionView(storedProjection(base.snapshot.session.state), base.snapshot.session.state),
+      [
+        {
+          callId: taskId,
+          detached: true,
+          kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+          onSteer: "keep",
+          state: {
+            activeCalls: [{ callId: "research-call", turnId: "turn_0" }],
+            hookToken: "research-control",
+            phase: "detached",
+            resumable: false,
+            runId: "research-run",
+            started: true,
+            taskId,
+            taskKind: "tool",
+            toolName: "research",
+          },
+          task: {
+            holdsTurn: true,
+            status: "working",
+            taskId,
+            taskKind: "tool",
+            toolName: "research",
+            waitingOn: "hook",
+          },
+          version: 1,
+          waiting: { hookTokens: ["research-control"] },
+        },
+      ],
+    ),
+  );
+  return { sessionState: { ...base, snapshot: { session } }, taskId };
 }
 
 function stateWithBlockingRun(): DurableSessionState {
   const base = state("");
-  return {
-    ...base,
-    snapshot: {
-      session: registerWorkflowToolRun(base.snapshot.session, {
-        address: { hookToken: "hold-control", runId: "hold-run" },
+  const parked = saveTransition(
+    base.snapshot.session,
+    suspendStep(
+      sessionView(storedProjection(base.snapshot.session.state), base.snapshot.session.state),
+      {
+        event: { sequence: 0, stepIndex: 0, turnId: "turn_0" },
+        messages: [
+          {
+            content: [{ input: {}, toolCallId: "hold-call", toolName: "hold", type: "tool-call" }],
+            role: "assistant",
+          },
+        ],
+        tasks: [],
+      },
+    ),
+  );
+  const session = saveTransition(
+    parked,
+    saveContinuations(sessionView(storedProjection(parked.state), parked.state), [
+      {
         callId: "hold-call",
-        origin: { stepIndex: 0, turnId: "turn_0" },
-        toolName: "hold",
-      }),
-    },
-  };
+        kind: WORKFLOW_TOOL_CONTINUATION_KIND,
+        onSteer: "cancel",
+        state: {
+          callId: "hold-call",
+          hookToken: "hold-control",
+          phase: "running",
+          runId: "hold-run",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "hold",
+          turnId: "turn_0",
+        },
+        version: 1,
+        waiting: { hookTokens: ["hold-control"] },
+      },
+    ]),
+  );
+  return { ...base, snapshot: { session } };
 }
 
 function state(continuationToken: string): DurableSessionState {
@@ -2626,15 +2662,10 @@ function state(continuationToken: string): DurableSessionState {
   });
 }
 
-function callsPause(input: {
-  readonly callIds: readonly string[];
-  readonly dispatch?: boolean;
-  readonly taskToolCalls?: Extract<TurnPause, { on: "calls" }>["taskToolCalls"];
-}): TurnPause {
+function continuationsPause(hookTokens: readonly string[], wakeAt?: number): TurnPause {
   return {
-    callIds: input.callIds,
-    dispatch: input.dispatch ?? true,
-    on: "calls",
-    taskToolCalls: input.taskToolCalls ?? [],
+    hookTokens,
+    on: "continuations",
+    ...(wakeAt !== undefined && { wakeAt }),
   };
 }

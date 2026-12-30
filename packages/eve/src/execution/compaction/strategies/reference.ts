@@ -55,7 +55,7 @@ export function referenceCompaction(options: ReferenceCompactionOptions = {}): H
 
   return defineHarness({
     compact: async (ctx, below) => {
-      const history = ctx.history;
+      const history = await ctx.getHistory();
       const earlier = earlierReferences(history, prefix);
       const reserved = ctx.estimate([
         {
@@ -66,14 +66,14 @@ export function referenceCompaction(options: ReferenceCompactionOptions = {}): H
               MAX_COUNT_PLACEHOLDER,
             ),
           ]),
-          role: "assistant",
+          role: "user",
         },
       ]);
       const kept = await text(
         {
           ...ctx,
           fixedTokens: ctx.fixedTokens + reserved,
-          history: earlier.history,
+          getHistory: async () => earlier.history,
         },
         below,
       );

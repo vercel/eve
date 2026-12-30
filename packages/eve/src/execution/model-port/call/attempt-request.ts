@@ -65,13 +65,7 @@ export async function shapeAttemptRequest(
   projectedMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
 ) {
-  const {
-    active,
-    catalog: activeCatalog,
-    instructions: activeInitialInstructions,
-    snapshot: activeSnapshot,
-    tools: activeDraftTools,
-  } = target;
+  const { active, catalog: activeCatalog, snapshot: activeSnapshot } = target;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   let catalog = activeCatalog;
   let instructions = prepared.instructions;
@@ -86,6 +80,7 @@ export async function shapeAttemptRequest(
   let maxOutputTokens = override.maxOutputTokens;
   let toolChoice = override.toolChoice;
   let timeout = override.timeout;
+  let allowEmptyStop = override.allowEmptyStop;
   let pendingRequest: RequestMessages | undefined;
   let requestShaped = false;
   let shapedRequest: HarnessRequest | undefined;
@@ -104,6 +99,7 @@ export async function shapeAttemptRequest(
       }
     }
     const baseRequest = definedFields<HarnessRequest>({
+      allowEmptyStop: override.allowEmptyStop,
       instructions: override.instructions,
       maxOutputTokens: override.maxOutputTokens,
       messages: override.messages,
@@ -122,8 +118,6 @@ export async function shapeAttemptRequest(
       attempt + 1,
       activeSnapshot,
       request.history,
-      activeInitialInstructions,
-      activeDraftTools,
       activeCatalog.directory,
       baseRequest,
       (a) => pendingAnnouncements.push(a),
@@ -150,6 +144,7 @@ export async function shapeAttemptRequest(
       requestHeaders = shaped.headers;
       toolChoice = shaped.toolChoice;
       timeout = shaped.timeout;
+      allowEmptyStop = shaped.allowEmptyStop;
     }
   }
   messages ??= await materializeAttempt(
@@ -248,12 +243,13 @@ export async function shapeAttemptRequest(
                 if (t !== undefined) persistedInstructions.add(t);
               }
             }
-            while (
-              at > minAt &&
-              out[at - 1]!.role === "user" &&
-              "kind" in out[at - 1]! &&
-              (out[at - 1] as { readonly kind?: string }).kind === "context.instruction"
-            ) {
+            while (at > minAt && out[at - 1]!.role === "user" && "kind" in out[at - 1]!) {
+              const kind = (out[at - 1] as { readonly kind?: string }).kind;
+              if (kind === "memory.load") {
+                at -= 1;
+                continue;
+              }
+              if (kind !== "context.instruction") break;
               const t = messageTextOf(out[at - 1]!.content);
               if (
                 t === undefined ||
@@ -309,5 +305,6 @@ export async function shapeAttemptRequest(
     toolMessages,
     toolChoice,
     timeout,
+    allowEmptyStop,
   ] as const;
 }

@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { CORE_TASK_CANCEL_TOOL_NAME, CORE_TASK_WAIT_TOOL_NAME } from "#embed/bare-core-agent.js";
+import { createCoreActorRuntime } from "#embed/core-actor.js";
+import type { ChildSessionEvent } from "#embed/core-entry.js";
 import { createCoreSession } from "#embed/core-session.js";
-import { createCoreActorRuntime, type CoreActorRuntime } from "#embed/core-subagents.js";
+import { unchargedChildUsage, type CoreActorRuntime } from "#hosts/fenced/child-sessions.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import {
   parseSessionRecord,
   sessionStorageKey,
@@ -544,6 +548,210 @@ describe("depth-3 subagent tree DST, usage conservation law, and recursive cance
       expect(
         usage.combined,
         `fanout conservation failed seed=${seed} cancelSecond=${cancelSecond}: actual=${JSON.stringify(actual)} billed=${JSON.stringify(usage.billed)} uncharged=${JSON.stringify(usage.uncharged)}`,
+      ).toEqual(actual);
+    }
+  });
+
+  it("conserves tokens across pure-harness ctx.sessions open/send/wait/approve/deny/cancel/close", async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const seed = 95_000 + i;
+      const rng = mulberry32(seed);
+      const storage = createMemoryStorage();
+      const rootSessionId = `ctx-tree-${seed}`;
+      const doCancel = i % 3 === 0;
+      const approveChild = i % 2 === 0;
+      const actual = { inputTokens: 0, outputTokens: 0 };
+      const tick = () => {
+        const u = { inputTokens: rng.int(10, 40), outputTokens: rng.int(5, 20) };
+        actual.inputTokens += u.inputTokens;
+        actual.outputTokens += u.outputTokens;
+        return u;
+      };
+
+      const leafWorker = {
+        defaultTools: false as const,
+        description: "Worker using approval-gated tool.",
+        model: createScriptedModel(
+          (_opts, n) =>
+            n === 1
+              ? {
+                  toolCall: { id: `gated-${seed}`, input: {}, name: "gated_action" },
+                  usage: tick(),
+                }
+              : { text: `worker-settled-${seed}`, usage: tick() },
+          { chunkDelayInMs: null },
+        ).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          gated_action: defineTool({
+            approval: () => "user-approval",
+            description: "Requires approval.",
+            execute: async () => "approved-result",
+            inputSchema: z.object({}),
+          }),
+        },
+      };
+      const customHarness = defineHarness({
+        tools: {
+          child_approve: defineTool({
+            description: "Approve or deny child.",
+            execute: async ({ approve, interactionId, name }, ctx) => {
+              if (approve) await ctx.sessions!.approve(name, interactionId);
+              else await ctx.sessions!.deny(name, interactionId, "nope");
+              return { handled: true };
+            },
+            inputSchema: z.object({
+              approve: z.boolean(),
+              interactionId: z.string(),
+              name: z.string(),
+            }),
+          }),
+          child_cancel: defineTool({
+            description: "Cancel child.",
+            execute: async ({ name }, ctx) => {
+              await ctx.sessions!.cancel(name);
+              return { cancelled: name };
+            },
+            inputSchema: z.object({ name: z.string() }),
+          }),
+          child_close: defineTool({
+            description: "Close child.",
+            execute: async ({ name }, ctx) => {
+              await ctx.sessions!.close(name);
+              return { closed: name };
+            },
+            inputSchema: z.object({ name: z.string() }),
+          }),
+          child_send: defineTool({
+            description: "Open and send to named child.",
+            execute: async ({ message, name }, ctx) => {
+              await ctx.sessions!.open(name, {
+                agent: leafWorker,
+                onSettle: "deliver",
+                relayApprovals: "parent",
+              });
+              await ctx.sessions!.send(name, message);
+              return { sent: name };
+            },
+            inputSchema: z.object({ message: z.string(), name: z.string() }),
+          }),
+          child_wait: defineResumableTool<
+            { readonly names: readonly string[] },
+            { readonly names: readonly string[] },
+            readonly ChildSessionEvent[]
+          >({
+            description: "Wait for named child.",
+            inputSchema: z.object({ names: z.array(z.string()) }),
+            resume: (_state, event) => ({
+              done: event.kind === "child" ? event.childEvents : [],
+            }),
+            start: async ({ names }, ctx) => {
+              const ready = await ctx.sessions!.ready(names);
+              if (ready.length > 0) return { done: ready };
+              return { state: { names }, wait: { child: names } };
+            },
+          }),
+        },
+      });
+
+      let step = 0;
+      const rootModel = createScriptedModel(
+        (opts) => {
+          step += 1;
+          const prompt = JSON.stringify(opts.prompt);
+          if (step === 1) {
+            return {
+              toolCall: {
+                id: `cs-${seed}`,
+                input: { message: "need-approval", name: "worker" },
+                name: "child_send",
+              },
+              usage: tick(),
+            };
+          }
+          if (step === 2) {
+            return {
+              toolCall: {
+                id: `cw1-${seed}`,
+                input: { names: ["worker"] },
+                name: "child_wait",
+              },
+              usage: tick(),
+            };
+          }
+          if (step === 3) {
+            if (doCancel) {
+              return {
+                toolCall: {
+                  id: `cc-${seed}`,
+                  input: { name: "worker" },
+                  name: "child_cancel",
+                },
+                usage: tick(),
+              };
+            }
+            const m = /"interactionId":"([^"]+)"/.exec(prompt);
+            if (!m) throw new Error(`Missing approval interactionId in prompt: ${prompt}`);
+            return {
+              toolCall: {
+                id: `ca-${seed}`,
+                input: { approve: approveChild, interactionId: m[1]!, name: "worker" },
+                name: "child_approve",
+              },
+              usage: tick(),
+            };
+          }
+          if (step === 4 && !doCancel) {
+            return {
+              toolCall: {
+                id: `cw2-${seed}`,
+                input: { names: ["worker"] },
+                name: "child_wait",
+              },
+              usage: tick(),
+            };
+          }
+          if ((step === 5 && !doCancel) || (step === 4 && doCancel)) {
+            return {
+              toolCall: {
+                id: `ccl-${seed}`,
+                input: { name: "worker" },
+                name: "child_close",
+              },
+              usage: tick(),
+            };
+          }
+          return { text: `ctx-done-${seed}`, usage: tick() };
+        },
+        { chunkDelayInMs: null },
+      ).model;
+
+      const session = createCoreSession({
+        agent: {
+          defaultTools: false,
+          harness: customHarness,
+          instructions: "Orchestrate worker.",
+          model: rootModel,
+          modelContextWindowTokens: 128_000,
+          name: "ctx-root",
+        },
+        sessionId: rootSessionId,
+        storage,
+      });
+
+      const res = await session.send("orchestrate");
+      expect(res.settledTurn?.output).toBe(`ctx-done-${seed}`);
+
+      const rootRec = await storage.get(sessionStorageKey(rootSessionId));
+      const billed = storedProjection(parseSessionRecord(rootRec!.value).state).view.usage.total;
+      const uncharged = await unchargedChildUsage(storage, undefined, rootSessionId);
+      const combined = {
+        inputTokens: billed.inputTokens + (uncharged?.inputTokens ?? 0),
+        outputTokens: billed.outputTokens + (uncharged?.outputTokens ?? 0),
+      };
+      expect(
+        combined,
+        `ctx.sessions conservation failed seed=${seed} doCancel=${doCancel}`,
       ).toEqual(actual);
     }
   });

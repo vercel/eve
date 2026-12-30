@@ -757,7 +757,7 @@ describe("fallback target identity", () => {
       turn: { output: "Recovered on fallback." },
     });
     expect(warnedModels).toEqual(["openai/gpt-5", "anthropic/claude-sonnet-4-5"]);
-    expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("gateway/anthropic/claude-sonnet-4-5");
+    expect(recordedAttributes.at(-1)?.["$eve.model"]).toBe("anthropic/claude-sonnet-4-5");
   });
 
   it("requests summarized adaptive Claude thinking only for adaptive-capable gateway Anthropic models", async () => {

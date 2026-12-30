@@ -1,9 +1,12 @@
+import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
+import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createCoreAgent, defineTool } from "#embed/core-agent.js";
 import { withoutInjected } from "#execution/compaction/strategies/injected.js";
+import { attachClientContext } from "#shared/client-context.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import {
   defineHarness,
@@ -20,18 +23,20 @@ import {
   textReply,
   turn,
 } from "#testing/openai-responses.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { foldingHandler } from "#testing/session-machine.js";
 
 const SUMMARIZE: HarnessCompactionStrategy = async (ctx) => {
   if (!ctx.requested && !ctx.overflow && ctx.tokens <= 80) return undefined;
+  const history = await ctx.getHistory();
   const { text } = await ctx.call({
-    messages: withoutInjected(ctx.history),
+    messages: withoutInjected(history),
     providerOptions: { openai: { store: false } },
   });
   return [
     { content: "Summary:", kind: "context.compaction", role: "user" },
     { content: text, role: "assistant" },
-    ...ctx.history.slice(-1),
+    ...history.slice(-1),
   ] satisfies EveModelMessage[];
 };
 const SUMMARIZE_PUBLIC = SUMMARIZE;
@@ -181,7 +186,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
-      await ctx.call({ messages: withoutInjectedEve(ctx.history), tools: "turn" });
+      await ctx.call({ messages: withoutInjectedEve(await ctx.getHistory()), tools: "turn" });
     };
     await withHarness(openaiWithFetch(bodies), harness, compact, true)();
     expect(bodies).toHaveLength(1);
@@ -215,7 +220,7 @@ describe("a strategy that calls the model with ctx.call()", () => {
     });
     const compact: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return;
-      const sendable = withoutInjectedEve(ctx.history);
+      const sendable = withoutInjectedEve(await ctx.getHistory());
       await ctx.call({
         instructions: [],
         maxOutputTokens: 1_024,
@@ -345,7 +350,7 @@ it("sends compacted history on overflow even when call middleware copied the ori
   const harness = defineHarness({
     call: (ctx, below) => below({ messages: [...(ctx.request.messages ?? [])] }),
   });
-  const compact: HarnessCompactionStrategy = (ctx) =>
+  const compact: HarnessCompactionStrategy = async (ctx) =>
     ctx.overflow
       ? [
           {
@@ -353,7 +358,7 @@ it("sends compacted history on overflow even when call middleware copied the ori
             kind: "context.compaction",
             role: "user",
           },
-          ...ctx.history.slice(-1),
+          ...(await ctx.getHistory()).slice(-1),
         ]
       : undefined;
   const session = await withHarness(model, harness, compact)("Is the report done yet?");
@@ -378,12 +383,12 @@ it("keeps compacted history and call middleware instruction overrides across a t
       below({ instructions: [...(ctx.request.instructions ?? []), "KEEP-CASE-NAMES"] }),
   });
   let compactedOnce = false;
-  const compact: HarnessCompactionStrategy = (ctx) => {
+  const compact: HarnessCompactionStrategy = async (ctx) => {
     if (compactedOnce) return undefined;
     compactedOnce = true;
     return [
       { content: "CHECKPOINT-A", kind: "context.compaction", role: "user" },
-      ...ctx.history.slice(-1),
+      ...(await ctx.getHistory()).slice(-1),
     ];
   };
 
@@ -551,15 +556,16 @@ describe("unified model stage with purpose: compaction", () => {
         defaultTools: false,
         harness: defineHarness({
           compact: async (ctx) => {
-            if (ctx.history.some((m) => m.kind === "context.compaction")) return undefined;
+            const history = await ctx.getHistory();
+            if (history.some((m) => m.kind === "context.compaction")) return undefined;
             const result = await ctx.call({
               instructions: "turn",
-              messages: ctx.history,
+              messages: history,
               tools: "turn",
             });
             return [
               { content: result.text, kind: "context.compaction", role: "user" },
-              ...ctx.history.slice(-1),
+              ...history.slice(-1),
             ];
           },
           tools: {
@@ -807,5 +813,116 @@ describe("unified model stage with purpose: compaction", () => {
     expect(bodies.length).toBeGreaterThanOrEqual(1);
     for (const body of bodies) expect(body).toMatchObject({ store: false, user: "turn-user" });
     expect(JSON.stringify(compacted.history)).toContain("Merged compaction summary.");
+  });
+
+  it("applies Anthropic conversation cache breakpoints on direct-call with promptCache: turn and omits them with promptCache: none", async () => {
+    const prompts: LanguageModelV4CallOptions["prompt"][] = [];
+    const anthropicModel = new MockLanguageModelV4({
+      doStream: async (options) => {
+        prompts.push(options.prompt);
+        return textStreamResult("In-place summary.");
+      },
+      modelId: "claude-sonnet-4-6",
+      provider: "anthropic.messages",
+    });
+    const compact: HarnessCompactionStrategy = async (ctx) => {
+      if (!ctx.requested) return undefined;
+      const messages: EveModelMessage[] = [
+        ...((await ctx.getPromptMessages()) ?? (await ctx.getHistory())),
+        { content: "Summarize the conversation so far.", kind: "user", role: "user" },
+      ];
+      await ctx.call({ messages, promptCache: "turn", tools: "turn" });
+      await ctx.call({ messages, promptCache: "none", tools: "turn" });
+      return undefined;
+    };
+
+    await runCoreHarness({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({ compact }),
+        instructions: "You help Alice.",
+        model: "claude-sonnet-4-6",
+        tools: {
+          lookup: defineTool({
+            description: "Find sources.",
+            execute: async () => "Two cases.",
+            inputSchema: {},
+          }),
+        },
+      },
+      compactOnly: true,
+      resolveModel: async () => anthropicModel,
+      session: {
+        ...fresh(),
+        history: [
+          { content: "Review Alice's contract.", kind: "user", role: "user" },
+          { content: [{ text: "I reviewed it.", type: "text" }], role: "assistant" },
+          { content: "List open risks.", kind: "user", role: "user" },
+        ],
+      },
+      sessionId: "direct-call-anthropic-cache",
+    });
+
+    expect(prompts).toHaveLength(2);
+    const hasCacheControl = (message: LanguageModelV4CallOptions["prompt"][number]) =>
+      (
+        message.providerOptions as
+          | { readonly anthropic?: { readonly cacheControl?: unknown } }
+          | undefined
+      )?.anthropic?.cacheControl !== undefined;
+
+    const cachedConversation = prompts[0]!.filter((message) => message.role !== "system");
+    expect(cachedConversation.filter(hasCacheControl)).toHaveLength(2);
+    expect(hasCacheControl(cachedConversation.at(-1)!)).toBe(true);
+    expect(
+      hasCacheControl(cachedConversation.findLast((message) => message.role === "assistant")!),
+    ).toBe(true);
+
+    const uncachedConversation = prompts[1]!.filter((message) => message.role !== "system");
+    expect(uncachedConversation.some(hasCacheControl)).toBe(false);
+  });
+
+  it("populates ctx.promptMessages with the triggering step's exact projected messages", async () => {
+    const bodies: ResponsesBody[] = [];
+    const seen: {
+      history?: readonly EveModelMessage[];
+      promptMessages?: readonly EveModelMessage[];
+    } = {};
+    const compact: HarnessCompactionStrategy = async (ctx) => {
+      if (seen.promptMessages !== undefined) return undefined;
+      seen.history = await ctx.getHistory();
+      seen.promptMessages = await ctx.getPromptMessages();
+      return undefined;
+    };
+
+    const { harness, modelReference, tools } = createCoreAgent({
+      defaultTools: false,
+      harness: defineHarness({ compact }),
+      instructions: "You help Alice.",
+      model: "gpt-5",
+    });
+    const kernel = createBareStepRunner({
+      agent: { model: modelReference },
+      handleEvent: foldingHandler(),
+      harness,
+      resolveModel: async () => openaiWithFetch(bodies),
+      tools,
+    });
+
+    await runInContext(async () => {
+      let stepped = await kernel(
+        fresh(),
+        attachClientContext({ message: "Which sources back the claim?" }, [
+          "Client context:\nPage: /contracts/42",
+        ]),
+      );
+      while (stepped.outcome.kind === "continue") stepped = await kernel(stepped.session);
+    }, "prompt-messages-test");
+
+    expect(seen.promptMessages).toBeDefined();
+    expect(JSON.stringify(seen.history)).not.toContain("Page: /contracts/42");
+    expect(JSON.stringify(seen.promptMessages)).toContain("Page: /contracts/42");
+    expect(JSON.stringify(seen.promptMessages)).toContain("Which sources back the claim?");
+    expect(seen.promptMessages!.length).toBe(seen.history!.length + 1);
   });
 });

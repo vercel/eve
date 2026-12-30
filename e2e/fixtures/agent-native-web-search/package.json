@@ -24,6 +24,15 @@
   },
   "e2e": {
     "modelMatrix": "full",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      }
+    ],
+    "optionalModels": [
+      "gemini-helium"
+    ],
     "worlds": []
   }
 }

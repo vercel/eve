@@ -1,4 +1,5 @@
 import type { SessionFrame } from "#dynamic/session-frame.js";
+import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type {
   AgentReasoningDefinition,
   AnthropicPromptCacheTtl,
@@ -9,6 +10,7 @@ import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HookEvent, HookEventType } from "#shared/hook-events.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SandboxSession } from "#shared/sandbox-session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { DynamicToolEntry } from "#tools/definition.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
 import { isBrandedToolEntry as isBrandedTool } from "#shared/dynamic-sentinel.js";
@@ -46,6 +48,7 @@ export const HARNESS_STAGE = {
   request: 1 << 8,
   scheduleToolCalls: 1 << 11,
   selectTools: 1 << 9,
+  steerWork: 1 << 13,
   toolResult: 1 << 10,
   tools: 1 << 7,
   turnContext: 1 << 2,
@@ -134,14 +137,17 @@ export interface HarnessModelSnapshot {
 export type HarnessToolChoice = "auto" | "none" | "required" | { readonly tool: string };
 
 /**
- * Stream timeout overrides (in milliseconds) passed to a model call.
- * Defaults to 600,000 ms (10 minutes); values must be positive finite numbers at most `2_147_483_647` ms.
+ * Timeout overrides (in milliseconds) passed to a model call.
+ * `firstChunkMs` defaults to 240,000 ms (4 minutes) and `chunkMs` defaults to 360,000 ms (6 minutes); `totalMs` has no default cap.
+ * All values must be positive finite numbers at most `2_147_483_647` ms.
  */
 export interface HarnessCallTimeout {
   /** Maximum time in milliseconds to wait for the first streamed model chunk before timing out (max `2_147_483_647`). */
   readonly firstChunkMs?: number;
   /** Maximum time in milliseconds to wait between consecutive streamed model chunks before timing out (max `2_147_483_647`). */
   readonly chunkMs?: number;
+  /** Maximum total wall-clock time in milliseconds allowed for the entire model call attempt before timing out (max `2_147_483_647`). */
+  readonly totalMs?: number;
 }
 
 /** Model call option overrides shared across harness requests and calls. */
@@ -153,6 +159,12 @@ export interface HarnessModelOptions {
   readonly toolChoice?: HarnessToolChoice;
   /** Stream timeout overrides for this model call. */
   readonly timeout?: HarnessCallTimeout;
+  /**
+   * Controls whether an empty assistant response ending with `finishReason: "stop"` is accepted as-is.
+   * Defaults to `true` for root sessions and `false` for delegated sessions.
+   * Set to `false` in a root session to throw an empty-response error and trigger recovery retries.
+   */
+  readonly allowEmptyStop?: boolean;
 }
 
 /** Declarative prompt-caching intent attached to a {@link HarnessRequest}. */
@@ -191,8 +203,10 @@ export interface HarnessTasksSnapshot {
 export interface HarnessObserverContext extends SessionFrame {
   readonly abortSignal?: AbortSignal;
   readonly input: string;
-  readonly history: readonly EveModelMessage[];
-  readonly tasks?: HarnessTasksSnapshot;
+  /** Loads the session's conversation history as normalized eve messages. */
+  getHistory(): Promise<readonly EveModelMessage[]>;
+  /** Loads a snapshot of detached background tasks for the current session, when available. */
+  getTasks(): Promise<HarnessTasksSnapshot | undefined>;
 }
 
 /** Context passed to a harness `model` stage. */
@@ -204,22 +218,26 @@ export interface HarnessModelContext extends HarnessObserverContext {
 /** Context passed to a harness `selectTools` stage. */
 export interface HarnessToolsContext extends HarnessObserverContext {
   readonly isSubagent?: boolean;
-  readonly model: HarnessModelSnapshot | undefined;
-  readonly namespaces: readonly ToolDirectoryNamespace[];
+  /** Resolves the active model snapshot for this step, when one is configured. */
+  getModel(): Promise<HarnessModelSnapshot | undefined>;
+  /** Resolves the lazy tool directory namespaces contributed by inner layers. */
+  getNamespaces(): Promise<readonly ToolDirectoryNamespace[]>;
+  /** Lists available lazy tools matching an optional directory filter. */
+  listLazy(filter?: ToolDirectoryFilter): Promise<readonly ToolDirectoryEntry[]>;
+  /** Resolves a lazy tool by name into a {@link HarnessTool} handle for direct exposure. */
   resolveLazy(name: string): Promise<HarnessTool | undefined>;
 }
 
 /** Context passed to a harness `instructions` stage. */
 export interface HarnessInstructionsContext extends HarnessObserverContext {
-  readonly model: HarnessModelSnapshot | undefined;
-  readonly tools: Readonly<Record<string, HarnessTool>>;
+  /** Resolves the active model snapshot for this step, when one is configured. */
+  getModel(): Promise<HarnessModelSnapshot | undefined>;
+  /** Resolves the effective public tools selected for this step. */
+  getTools(): Promise<Readonly<Record<string, HarnessTool>>>;
 }
 
-/** Context passed to stages that run after instructions are resolved. */
-export interface HarnessContext extends HarnessInstructionsContext {
-  readonly abortSignal?: AbortSignal;
-  readonly instructions: readonly InstructionBlock[];
-}
+/** Minimal context passed to a harness `turnContext` stage. */
+export interface HarnessTurnContext extends HarnessObserverContext {}
 
 /** Request parameters for auxiliary model calls inside a `compact` stage. */
 export interface HarnessCompactionCallRequest extends HarnessModelOptions {
@@ -258,7 +276,7 @@ export interface HarnessCompactionTuning {
 }
 
 /** Context passed to a harness `compact` stage. */
-export interface HarnessCompactContext extends HarnessContext {
+export interface HarnessCompactContext extends HarnessObserverContext {
   readonly changeId?: string;
   readonly model: HarnessModelSnapshot;
   readonly native?: HarnessNativeCompaction;
@@ -272,6 +290,12 @@ export interface HarnessCompactContext extends HarnessContext {
   readonly threshold?: number;
   readonly triggerInputTokens?: number | null;
   readonly tuning?: HarnessCompactionTuning;
+  /** Resolves the active system instruction blocks for this step. */
+  getInstructions(): Promise<readonly InstructionBlock[]>;
+  /** Resolves the exact projected conversation messages of the triggering model step, when available. */
+  getPromptMessages(): Promise<readonly EveModelMessage[] | undefined>;
+  /** Resolves the effective public tools selected for this step. */
+  getTools(): Promise<Readonly<Record<string, HarnessTool>>>;
   estimate(messages: readonly EveModelMessage[]): number;
   call(request: HarnessCompactionCallRequest): Promise<HarnessCompactionCallResult>;
   readonly abortSignal: AbortSignal;
@@ -415,16 +439,18 @@ export type HarnessAnnouncementInput =
   | ((request: HarnessRequest) => HarnessAnnouncement | undefined);
 
 /** Context passed to a harness `request` stage. */
-export interface HarnessRequestContext extends HarnessContext {
+export interface HarnessRequestContext extends HarnessObserverContext {
   readonly model: HarnessModelSnapshot;
   readonly purpose: "turn" | "compaction";
   readonly step: number;
   readonly attempt: number;
-  readonly toolDirectory: ToolDirectory;
   readonly attachments?: RequestAttachments;
+  /** Resolves the finalized tool directory for this request. */
+  getToolDirectory(): Promise<ToolDirectory>;
   announce(announcement: HarnessAnnouncementInput): void;
 }
 
+/** Metadata view of an attachment passed to a {@link RenderAttachment} callback. */
 export type AttachmentView =
   | Readonly<{
       source: "user" | "tool";
@@ -444,17 +470,35 @@ export type AttachmentView =
       canInline: boolean;
     }>;
 
+/** Lazy byte reader passed to {@link RenderAttachment}, returning `null` when the backing bytes are unavailable. */
+export type AttachmentByteReader = () => Promise<Uint8Array | null>;
+
+/** Rendering decision returned by {@link RenderAttachment} for a single attachment. */
 export type AttachmentRenderDecision =
   | { readonly kind: "note"; readonly text: string }
-  | { readonly kind: "inline"; readonly label?: string; readonly fallback: string };
+  | {
+      readonly kind: "inline";
+      readonly label?: string;
+      readonly fallback: string;
+      /** Inline bytes even when `file.canInline` is `false`, subject to the host inline byte ceiling. */
+      readonly force?: boolean;
+    };
 
-export type RenderAttachment = (file: AttachmentView) => AttachmentRenderDecision;
+/** Callback that decides how an attachment is rendered into an outgoing model request. */
+export type RenderAttachment = (
+  file: AttachmentView,
+  read: AttachmentByteReader,
+) => AttachmentRenderDecision | Promise<AttachmentRenderDecision>;
 
+/** Attachment rendering controls exposed on {@link HarnessRequestContext.attachments}. */
 export interface RequestAttachments {
+  /** Registers a renderer invoked for each attachment materialized on the outgoing model request. */
   renderWith(render: RenderAttachment): void;
 }
 
+/** File storage controls exposed on {@link HarnessToolResultContext.storage}. */
 export interface ToolOutputFileStorageControl {
+  /** Selects whether inline file parts returned by a tool are staged to the sandbox or kept inline in history. */
   setInlineFileStorage(mode: "sandbox" | "inline"): void;
 }
 
@@ -465,8 +509,12 @@ export type HarnessToolResultOutcome = "ok" | "error" | "denied";
 export interface HarnessToolResultContext extends HarnessObserverContext {
   readonly callId: string;
   readonly toolName: string;
+  /** Arguments supplied to the tool call, when available. */
+  readonly toolInput?: unknown;
   readonly authoredProjection: boolean;
   readonly outcome: HarnessToolResultOutcome;
+  /** Structured failure details recorded for a failed tool call (`outcome === "error"`). */
+  readonly error?: ErrorInfo;
   readonly storage?: ToolOutputFileStorageControl;
 }
 
@@ -507,13 +555,15 @@ export interface HarnessCallOverrides extends HarnessModelOptions {
 
 interface HarnessCallContextBase {
   readonly abortSignal?: AbortSignal;
-  readonly estimatedInputTokens?: number;
+  /** Resolves the estimated input token count for the current attempt, or `undefined` when overrides invalidated the baseline estimate. */
+  getEstimatedInputTokens(): Promise<number | undefined>;
+  /** Loads a snapshot of detached background tasks for the current session, when available. */
+  getTasks(): Promise<HarnessTasksSnapshot | undefined>;
   readonly hasEmittedOutput: boolean;
   readonly model: HarnessModelSnapshot;
   readonly request: HarnessRequest;
   readonly sessionId: string;
   readonly step: number;
-  readonly tasks?: HarnessTasksSnapshot;
   readonly turnId: string;
 }
 
@@ -551,7 +601,7 @@ export interface HarnessDefinition {
         below: Below<readonly InstructionBlock[]>,
       ) => Maybe<InstructionsInput>);
   readonly turnContext?: (
-    ctx: HarnessContext,
+    ctx: HarnessTurnContext,
     below: Below<readonly EveModelMessage[]>,
   ) => Maybe<readonly EveModelMessage[]>;
   readonly compact?: HarnessCompactionStrategy;
@@ -567,8 +617,37 @@ export interface HarnessDefinition {
     ctx: HarnessToolResultContext,
     below: Below<ToolModelOutput>,
   ) => Maybe<ToolModelOutput>;
+  readonly steerWork?: (
+    ctx: HarnessSteerWorkContext,
+    below: Below<SteerWorkDecision>,
+  ) => Maybe<SteerWorkDecision>;
   readonly next?: (ctx: HarnessNextContext, below: Below<HarnessAction>) => Maybe<HarnessAction>;
   readonly on?: HarnessOn;
+}
+
+/**
+ * Policy decision returned by a harness `steerWork` stage when a steering message arrives
+ * during in-flight foreground work: `"keep"` finishes in the foreground, `"cancel"` aborts
+ * or interrupts it, `"background"` detaches it into a background task (falling back to the
+ * work's default steering policy when detaching is unavailable), or
+ * `{ action: "background", fallback }` specifies the fallback explicitly.
+ */
+export type SteerWorkDecision =
+  | "keep"
+  | "cancel"
+  | "background"
+  | { readonly action: "background"; readonly fallback: "keep" | "cancel" };
+
+/** Context passed to a harness `steerWork` stage when a steering message arrives during foreground work. */
+export interface HarnessSteerWorkContext {
+  readonly callId: string;
+  readonly canBackground: boolean;
+  readonly elapsedMs?: number;
+  readonly incomingAuth: SessionAuthContext | null;
+  readonly isCrossPrincipal: boolean;
+  readonly kind: "resumable" | "workflow";
+  readonly toolName: string;
+  readonly workingTaskCount: number;
 }
 
 export interface InternalHarnessDefinition extends HarnessDefinition {

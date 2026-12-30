@@ -1,82 +1,90 @@
 // @linux-only: built-in extension mount; virtual paths, compiled from memory
 import { describe, expect, it } from "vitest";
 
-import { createAgentEntrySource } from "#compiler/agent-entry.js";
-import { buildAgentGraphFromSource } from "#compiler/build-agent-graph.js";
+import { buildStaticManifest } from "#compiler/build-manifest.js";
 import {
   defaultDevelopmentExtensions,
   prepareDevelopmentExtensions,
 } from "#compiler/development-extensions.js";
+import { createStaticAgentEntrySource } from "#compiler/static-agent-entry.js";
 import { createAgentSourceManifest } from "#discover/manifest.js";
-import { declared } from "#runtime/types.js";
+import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
-function manifest(appRoot = "/virtual/source-test") {
-  return createAgentSourceManifest({
-    agentId: "source-test",
-    agentRoot: `${appRoot}/agent`,
-    appRoot,
-  });
-}
+const createAppRoot = useTemporaryAppRoots();
 
 describe("development extensions", () => {
-  it("mounts the built-in self-modification extension at the root", async () => {
-    const { graph, hostMetadata } = await buildAgentGraphFromSource(manifest(process.cwd()), {
-      developmentExtensions: defaultDevelopmentExtensions(),
+  it("mounts the built-in self-modification extension through buildStaticManifest and tags its ESM import", async () => {
+    const app = await createAppRoot("eve-dev-ext-", {
+      files: {
+        "agent/agent.ts":
+          'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
+        "agent/instructions.md": "You are a helpful agent.\n",
+      },
     });
-    expect(hostMetadata.subagents).toHaveLength(1);
-    const subagent = hostMetadata.subagents[0]!;
-    expect(subagent.name).toBe("self__modify");
 
-    expect(hostMetadata.extensionMounts).toMatchObject([
+    const result = await buildStaticManifest({
+      developmentExtensions: defaultDevelopmentExtensions(),
+      startPath: app.appRoot,
+      writeToDisk: false,
+    });
+
+    expect(result.hostMetadata.subagents).toHaveLength(1);
+    const subagent = result.hostMetadata.subagents[0]!;
+    expect(subagent.name).toBe("self__modify");
+    expect(subagent.owner).toMatchObject({ mountId: "extensions/self" });
+    expect(result.hostMetadata.extensionMounts).toMatchObject([
       {
-        mountLogicalPath: "extensions/self.ts",
         mountId: "extensions/self",
+        mountLogicalPath: "extensions/self.ts",
         namespace: "self",
         packageName: "eve",
       },
     ]);
-    expect(subagent.owner).toMatchObject({ mountId: "extensions/self" });
-    const subNode = graph.nodesByNodeId.get(subagent.nodeId)!;
-    expect(subNode.agent.tools.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["edit_file", "search_models", "search_registry"]),
-    );
-    expect(declared(subNode.agent, "tool").map((tool) => tool.slug)).toContain("registry_add");
-    expect(declared(subNode.agent, "tool").map((tool) => tool.slug)).not.toContain("publish");
-    expect(declared(subNode.agent, "instructions")).toHaveLength(1);
 
-    const generated = createAgentEntrySource({
-      agentEntryPath: "/virtual/source-test/.eve/compile/agent-entry.mjs",
+    const subSlots = result.nodeSlots[subagent.nodeId]!;
+    expect(Object.keys(subSlots.tools)).toEqual(
+      expect.arrayContaining(["edit_file", "registry_add", "search_models", "search_registry"]),
+    );
+    expect(Object.keys(subSlots.tools)).not.toContain("publish");
+
+    const generated = createStaticAgentEntrySource({
+      agentEntryPath: result.paths.agentEntryPath,
       data: "inline",
-      graph,
-      hostMetadata,
+      hostMetadata: result.hostMetadata,
+      nodeSlots: result.nodeSlots,
+      staticResources: result.staticResources,
     });
     expect(generated).toContain(
       "eve/extensions/self-modification/local?eve-mount=extensions%2Fself",
     );
   });
 
-  it("does not replace an authored self-modification mount", async () => {
-    const authored = manifest();
-    authored.extensions.push({
+  it("does not replace or duplicate an authored self-modification mount", async () => {
+    const authoredByPath = createAgentSourceManifest({
+      agentId: "source-test",
+      agentRoot: "/virtual/source-test/agent",
+      appRoot: "/virtual/source-test",
+    });
+    authoredByPath.extensions.push({
       logicalPath: "extensions/self.ts",
       sourceId: "extensions/self.ts",
       sourceKind: "module",
     });
-
-    const prepared = await prepareDevelopmentExtensions({
+    const skippedByPath = await prepareDevelopmentExtensions({
       diagnostics: [],
-      manifest: authored,
-      nodeId: "root",
+      manifest: authoredByPath,
+      nodeId: "__root__",
       selection: defaultDevelopmentExtensions(),
     });
+    expect(skippedByPath.manifest.resolvedExtensions).toEqual([]);
+    expect(skippedByPath.candidates).toEqual([]);
 
-    expect(prepared.manifest.resolvedExtensions).toEqual([]);
-    expect(prepared.candidates).toEqual([]);
-  });
-
-  it("does not duplicate an authored self-modification mount under another namespace", async () => {
-    const authored = manifest();
-    authored.resolvedExtensions.push({
+    const authoredBySpecifier = createAgentSourceManifest({
+      agentId: "source-test",
+      agentRoot: "/virtual/source-test/agent",
+      appRoot: "/virtual/source-test",
+    });
+    authoredBySpecifier.resolvedExtensions.push({
       externalDependencies: [],
       manifest: createAgentSourceManifest({
         agentId: "self-modification",
@@ -89,15 +97,13 @@ describe("development extensions", () => {
       sourceRoot: "/virtual/node_modules/eve/dist/src/self-modification/extension",
       specifier: "eve/extensions/self-modification/local",
     });
-
-    const prepared = await prepareDevelopmentExtensions({
+    const skippedBySpecifier = await prepareDevelopmentExtensions({
       diagnostics: [],
-      manifest: authored,
-      nodeId: "root",
+      manifest: authoredBySpecifier,
+      nodeId: "__root__",
       selection: defaultDevelopmentExtensions(),
     });
-
-    expect(prepared.manifest.resolvedExtensions).toHaveLength(1);
-    expect(prepared.candidates).toEqual([]);
+    expect(skippedBySpecifier.manifest.resolvedExtensions).toHaveLength(1);
+    expect(skippedBySpecifier.candidates).toEqual([]);
   });
 });

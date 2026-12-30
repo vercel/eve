@@ -132,7 +132,7 @@ The response has `cache-control: no-store` and a `{ ok: false, code, error }` JS
 | `oidc(...)`          | You want eve to verify OIDC-issued tokens from an arbitrary issuer.                                                      |
 | `oauthResource(...)` | Wrap an auth policy with OAuth protected-resource metadata (see [Interactive OAuth](../channels/mcp#interactive-oauth)). |
 
-`httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison. If either credential is unset or is not a string with non-whitespace content, `httpBasic()` rejects requests and logs an error once per authenticator.
+`httpBasic(credentials, { realm })` renders `realm` on the `WWW-Authenticate: Basic` challenge (e.g. `Basic realm="agent", charset="UTF-8"`) so browsers label their login prompt. Omit `realm` to use `"eve"`. Usernames and passwords are normalized to Unicode NFC before comparison. If either credential is unset or is not a string with non-whitespace content, `httpBasic()` rejects requests and logs an error once per authenticator. `password` may also be a function, such as `() => readEnv("CALLER_TOKEN")`, read on each request, so a channel file can be evaluated without the secret. A function that throws, rejects, or returns an empty value is treated as an unset password.
 
 Exercise caution for agents that process non-public, sensitive, regulated, or production data unless you have implemented other access controls.
 

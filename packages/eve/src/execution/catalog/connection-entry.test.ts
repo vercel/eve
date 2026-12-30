@@ -16,7 +16,7 @@ import { resolveProvidedArguments } from "#connections/runtime/provided-argument
 import { resolveApprovalPolicy } from "#approval/definition.js";
 import { once } from "#tools/approval/policies.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type {
   ConnectionCallbackContext,
   ConnectionClient,
@@ -25,7 +25,7 @@ import type {
 } from "#shared/connection-types.js";
 import type { ToolSchema } from "#tools/schema.js";
 
-import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
+import { EVENT_SUBSCRIBE_ACTION } from "#execution/subscriptions/actions.js";
 
 import {
   connectionEntry,

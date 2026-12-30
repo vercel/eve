@@ -11,7 +11,7 @@ import { truncate } from "#channel/text.js";
 import { fetchMessageBestEffort } from "#channels/chat-sdk/fetch-message.js";
 import { graphemes } from "#shared/text-boundaries.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 /** The six standard iMessage tapbacks. */
 export const IMESSAGE_TAPBACKS = [

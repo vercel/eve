@@ -2,8 +2,9 @@ virtualStoreType: project
 minimumReleaseAgeStrict: true
 minimumReleaseAge: 1440
 minimumReleaseAgeExclude:
-  - "typescript@7.1.2"
-  - "@typescript/*@7.1.2"
+  # Temporary exclusion for the Nitro 3.0.26123000 upgrade; remove once this
+  # release clears the 24-hour gate (2026-12-31 19:11 UTC). Future versions remain age-gated.
+  - "nitro@3.0.26123000"
   # Explicitly requested Link SDK upgrade; remove once this release clears the
   # 24-hour gate (2026-10-03 15:14 UTC). Future versions remain age-gated.
   - "@stripe/link-sdk@0.11.0"

@@ -2,8 +2,12 @@ import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { AlsContext } from "#context/container.js";
-import { createScheduleProviderContext } from "#schedules/runtime/dispatch-occurrence.js";
-import { requireCompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
+import { ContextKey, type ContextReader } from "#context/key.js";
+import {
+  createScheduleProviderContext,
+  type ScheduleDispatchTarget,
+} from "#schedules/runtime/dispatch-occurrence.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { Runtime } from "#channel/types.js";
 import {
   activeSessionRuntime,
@@ -96,8 +100,23 @@ const NO_SCHEDULED_RUNS: Runtime = {
   getEventStream: async () => noScheduledRuns(),
   getLineStream: async () => noScheduledRuns(),
   getStreamTailIndex: async () => noScheduledRuns(),
+  getTurnState: async () => noScheduledRuns(),
   resolveContinuation: async () => noScheduledRuns(),
 };
+
+export const ScheduleDispatchTargetKey = new ContextKey<ScheduleDispatchTarget>(
+  "eve.schedules.dispatchTarget",
+);
+
+function resolveScheduleDispatchTarget(ctx: Pick<ContextReader, "get">): ScheduleDispatchTarget {
+  const direct = ctx.get(ScheduleDispatchTargetKey);
+  if (direct !== undefined) return direct;
+  const agent = ctx.get(SessionAgentKey);
+  return {
+    channels: agent?.channels?.() ?? [],
+    ...(agent?.source !== undefined && { compiledArtifactsSource: agent.source }),
+  };
+}
 
 export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
   definition: DynamicSchedulesDefinition<TPayload, StandardSchemaV1<unknown, TPayload>, TPrepared>,
@@ -131,14 +150,15 @@ export function createScheduleCollectionClient<TPayload, TPrepared = TPayload>(
     const provider = createScheduleProviderContext({
       abortSignal: callContext.abortSignal,
       application: callContext.application,
-      bundle: () => requireCompiledBundle(callContext.ctx),
+      target: () => resolveScheduleDispatchTarget(callContext.ctx),
       collection: callContext.collection,
       runtime: () => {
         const inProcess = installedInProcessRuntime();
         if (inProcess !== undefined) return inProcess;
         if (installedDurableHost() === undefined) return NO_SCHEDULED_RUNS;
         return activeSessionRuntime({
-          compiledArtifactsSource: requireCompiledBundle(callContext.ctx).compiledArtifactsSource,
+          compiledArtifactsSource: resolveScheduleDispatchTarget(callContext.ctx)
+            .compiledArtifactsSource,
         });
       },
       definition,

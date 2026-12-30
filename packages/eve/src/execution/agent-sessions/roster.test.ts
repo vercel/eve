@@ -1,9 +1,12 @@
 import { expect, it } from "vitest";
 
-import { compiledAgentRoster } from "#execution/agent-sessions/roster.js";
+import { agentConfigRoster } from "#execution/agent-sessions/roster.js";
 
 it("names the agents a call resolves to a remote agent, as its lookup finds them", () => {
-  const bundle = {
+  const source = {
+    resolveChildRuntime: () => {
+      throw new Error("unused");
+    },
     subagentRegistry: {
       subagentsByName: new Map([
         ["reviewer", { definition: { kind: "subagent", name: "reviewer" } }],
@@ -19,7 +22,7 @@ it("names the agents a call resolves to a remote agent, as its lookup finds them
     "subagents/idle": null,
   };
 
-  const roster = compiledAgentRoster(bundle as never, selections as never);
+  const roster = agentConfigRoster(source as never, selections as never);
 
   expect(roster.remoteAgentNames()).toEqual(["billing", "tenant"]);
 });

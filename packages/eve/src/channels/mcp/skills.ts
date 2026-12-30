@@ -1,7 +1,17 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 
+import {
+  type McpServer,
+  ProtocolError,
+  ProtocolErrorCode,
+  ResourceNotFoundError,
+  ResourceTemplate,
+} from "@modelcontextprotocol/server";
+import { z } from "zod";
+
 import type { AgentSkillDescription } from "#channel/agent-description.js";
+import { parseFrontmatterJson } from "#channel/mcp-skill-frontmatter.js";
 import {
   comparePaths,
   isSkillEntryFileName,
@@ -11,30 +21,20 @@ import {
   type SkillFileSource,
   SkillReadError,
 } from "#channel/skill-files.js";
-import {
-  type McpServer,
-  ProtocolError,
-  ProtocolErrorCode,
-  ResourceNotFoundError,
-} from "@modelcontextprotocol/server";
-import { z } from "zod";
-import { parseFrontmatter } from "#internal/helpers/frontmatter.js";
 import { createLogger } from "#context/logging.js";
 import {
   MCP_LIST_CACHE_HINT,
-  type McpResourceProvider,
   type McpServerFeature,
 } from "#channels/mcp/streamable-http-server.js";
 import type { JsonObject } from "#shared/json.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
+import { isSafeSkillSegment, parseSkillUri, skillFileUri } from "#shared/mcp-skill-uri.js";
 
-export const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
-
-export const MCP_SKILL_MAX_RESOURCES = 512;
-export const MCP_SKILL_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
-
-const SKILL_URI_PREFIX = "skill://";
+const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
+const MCP_SKILL_MAX_RESOURCES = 512;
+const MCP_SKILL_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 const DIRECTORY_MIME_TYPE = "inode/directory";
+const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const READ_CONCURRENCY = 8;
 
 const log = createLogger("mcp.skills");
@@ -53,7 +53,7 @@ export interface McpSkillSource {
 
 interface McpSkillEntry {
   readonly uri: string;
-  readonly frontmatter: JsonObject;
+  readonly frontmatter: JsonObject & { readonly name: string; readonly description: string };
   readonly resources: readonly {
     readonly uri: string;
     readonly digest: string;
@@ -69,24 +69,16 @@ export function createMcpSkillsFeature(source: McpSkillSource): McpServerFeature
       extensions: { [MCP_SKILLS_EXTENSION]: { directoryRead: true } },
     },
     register(server) {
-      registerSkillHandlers(server, catalog);
+      registerSkillHandlers(server, source.files, catalog);
     },
-    resources: createSkillResourceProvider(source.files, catalog),
   };
 }
 
-interface SnapshotFile {
-  readonly mimeType: string;
-  readonly size: number;
-}
-
 interface SkillSnapshot {
-  readonly name: string;
   readonly sourceName: string;
-  readonly description: string;
   readonly entry: McpSkillEntry;
   readonly document: ServedFile;
-  readonly files: ReadonlyMap<string, SnapshotFile>;
+  readonly files: ReadonlyMap<string, string>;
   readonly directories: ReadonlySet<string>;
 }
 
@@ -159,7 +151,55 @@ function createSkillCatalog({ files, skills }: McpSkillSource): SkillCatalog {
   };
 }
 
-function registerSkillHandlers(server: McpServer, catalog: SkillCatalog): void {
+function registerSkillHandlers(
+  server: McpServer,
+  files: SkillFileSource,
+  catalog: SkillCatalog,
+): void {
+  server.registerResource(
+    MCP_SKILLS_EXTENSION,
+    new ResourceTemplate("skill://{+path}", {
+      list: async () => ({
+        resources: (await catalog.served()).map((snapshot) => ({
+          uri: snapshot.entry.uri,
+          name: snapshot.entry.frontmatter.name,
+          description: snapshot.entry.frontmatter.description,
+          mimeType: "text/markdown",
+          size: snapshot.document.bytes.byteLength,
+        })),
+      }),
+    }),
+    { cacheHint: MCP_LIST_CACHE_HINT },
+    async (uri) => {
+      const parsed = parseSkillUri(uri.href);
+      const snapshot = parsed?.path === undefined ? undefined : await catalog.skill(parsed.skill);
+      const mimeType = parsed?.path === undefined ? undefined : snapshot?.files.get(parsed.path);
+      if (snapshot === undefined || parsed?.path === undefined || mimeType === undefined) {
+        throw new ResourceNotFoundError(uri.href);
+      }
+      let served: ServedFile;
+      if (parsed.path === SKILL_ENTRY_FILE_NAME) {
+        served = snapshot.document;
+      } else {
+        try {
+          served = toServedFile(await files.readFile(snapshot.sourceName, parsed.path));
+        } catch (error) {
+          if (error instanceof SkillReadError && error.code === "unknown-file") {
+            throw new ResourceNotFoundError(uri.href);
+          }
+          throw error;
+        }
+      }
+      return {
+        contents: [
+          served.text === undefined
+            ? { uri: uri.href, mimeType, blob: Buffer.from(served.bytes).toString("base64") }
+            : { uri: uri.href, mimeType, text: served.text },
+        ],
+      };
+    },
+  );
+
   const low = server.server;
 
   low.setRequestHandler(
@@ -202,56 +242,6 @@ function registerSkillHandlers(server: McpServer, catalog: SkillCatalog): void {
   );
 }
 
-function createSkillResourceProvider(
-  files: SkillFileSource,
-  catalog: SkillCatalog,
-): McpResourceProvider {
-  return {
-    readCacheHint: MCP_LIST_CACHE_HINT,
-    async list() {
-      return (await catalog.served()).map((snapshot) => ({
-        uri: snapshot.entry.uri,
-        name: snapshot.name,
-        description: snapshot.description,
-        mimeType: mimeTypeFor(SKILL_ENTRY_FILE_NAME),
-        size: snapshot.document.bytes.byteLength,
-      }));
-    },
-    async read(uri) {
-      const parsed = parseSkillUri(uri);
-      if (parsed === undefined) return undefined;
-      const snapshot = parsed.path === undefined ? undefined : await catalog.skill(parsed.skill);
-      const file = parsed.path === undefined ? undefined : snapshot?.files.get(parsed.path);
-      if (snapshot === undefined || parsed.path === undefined || file === undefined) {
-        throw new ResourceNotFoundError(uri);
-      }
-      const served =
-        parsed.path === SKILL_ENTRY_FILE_NAME
-          ? snapshot.document
-          : toServedFile(await readListedFile(files, snapshot.sourceName, parsed.path, uri));
-      return served.text === undefined
-        ? { uri, mimeType: file.mimeType, blob: Buffer.from(served.bytes).toString("base64") }
-        : { uri, mimeType: file.mimeType, text: served.text };
-    },
-  };
-}
-
-async function readListedFile(
-  files: SkillFileSource,
-  skill: string,
-  path: string,
-  uri: string,
-): Promise<Uint8Array> {
-  try {
-    return await files.readFile(skill, path);
-  } catch (error) {
-    if (error instanceof SkillReadError && error.code === "unknown-file") {
-      throw new ResourceNotFoundError(uri);
-    }
-    throw error;
-  }
-}
-
 interface ServedFile {
   readonly bytes: Uint8Array;
   readonly text?: string;
@@ -276,8 +266,8 @@ function servedPaths(
   files: readonly SkillFileEntry[],
   directories: readonly string[],
 ): Map<string, string> | string {
-  if (!isSafeSegment(skill)) return "its name is not a valid skill:// segment";
-  const unsafe = directories.find((path) => !path.split("/").every(isSafeSegment));
+  if (!isSafeSkillSegment(skill)) return "its name is not a valid skill:// segment";
+  const unsafe = directories.find((path) => !path.split("/").every(isSafeSkillSegment));
   if (unsafe !== undefined) return `its directory "${unsafe}" is not a valid skill:// path`;
   if (files.length > MCP_SKILL_MAX_RESOURCES) {
     return `it has more than ${MCP_SKILL_MAX_RESOURCES} files`;
@@ -285,7 +275,7 @@ function servedPaths(
   const paths = new Map<string, string>();
   let total = 0;
   for (const { path, size } of files) {
-    if (!path.split("/").every(isSafeSegment)) {
+    if (!path.split("/").every(isSafeSkillSegment)) {
       return `its file "${path}" is not a valid skill:// path`;
     }
     if (size > MAX_SKILL_FILE_BYTES) {
@@ -352,11 +342,11 @@ async function snapshotSkill(
     return unserved("its files as read are over the size limits");
   }
 
-  const served = new Map<string, SnapshotFile>();
+  const served = new Map<string, string>();
   const resources: McpSkillEntry["resources"][number][] = [];
   for (const [index, [path]] of entries.entries()) {
     const file = files[index]!;
-    served.set(path, { mimeType: servedMimeType(path, file), size: file.bytes.byteLength });
+    served.set(path, servedMimeType(path, file));
     resources.push({
       uri: skillFileUri(servedName, path),
       digest: `sha256:${createHash("sha256").update(file.bytes).digest("hex")}`,
@@ -364,9 +354,7 @@ async function snapshotSkill(
     });
   }
   return {
-    name: servedName,
     sourceName: skill.name,
-    description: document.description,
     document,
     entry: {
       uri: skillFileUri(servedName, SKILL_ENTRY_FILE_NAME),
@@ -380,8 +368,7 @@ async function snapshotSkill(
 
 interface EntryDocument extends ServedFile {
   readonly text: string;
-  readonly description: string;
-  readonly frontmatter: JsonObject;
+  readonly frontmatter: McpSkillEntry["frontmatter"];
 }
 
 function entryDocument(
@@ -397,12 +384,7 @@ function entryDocument(
     parsed.data.name === servedName &&
     typeof parsed.data.description === "string"
   ) {
-    return conforming({
-      bytes: raw.bytes,
-      description: parsed.data.description,
-      frontmatter: parsed.data,
-      text: raw.text,
-    });
+    return conforming(raw.bytes, raw.text, parsed.data);
   }
   const description =
     typeof parsed.data.description === "string" ? parsed.data.description : skill.description;
@@ -410,22 +392,19 @@ function entryDocument(
   const text = `---\n${renderFrontmatter({ name: servedName, description, ...rest })}---\n${parsed.content}`;
   const reparsed = parseFrontmatterJson(text);
   if (reparsed === undefined || reparsed.data.name !== servedName) return undefined;
-  return conforming({
-    bytes: new TextEncoder().encode(text),
-    description,
-    frontmatter: reparsed.data,
-    text,
-  });
+  return conforming(new TextEncoder().encode(text), text, reparsed.data);
 }
 
-const SKILL_NAME_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
-
-function conforming(entry: EntryDocument): EntryDocument | undefined {
-  const { name, description } = entry.frontmatter;
+function conforming(
+  bytes: Uint8Array,
+  text: string,
+  frontmatter: JsonObject,
+): EntryDocument | undefined {
+  const { name, description } = frontmatter;
   if (typeof name !== "string" || typeof description !== "string") return undefined;
   if (Array.from(name).length > 64 || !SKILL_NAME_PATTERN.test(name)) return undefined;
   if (description.trim().length === 0 || Array.from(description).length > 1024) return undefined;
-  return entry;
+  return { bytes, text, frontmatter: frontmatter as McpSkillEntry["frontmatter"] };
 }
 
 function renderFrontmatter(frontmatter: JsonObject): string {
@@ -437,74 +416,22 @@ function renderFrontmatter(frontmatter: JsonObject): string {
     .join("");
 }
 
-function parseFrontmatterJson(
-  text: string,
-): { readonly present: boolean; readonly data: JsonObject; readonly content: string } | undefined {
-  let data: unknown;
-  let file;
-  try {
-    file = parseFrontmatter(text);
-    data = JSON.parse(JSON.stringify(file?.data ?? {}));
-  } catch {
-    return undefined;
-  }
-  if (data === null || typeof data !== "object" || Array.isArray(data)) return undefined;
-  return { content: file?.content ?? text, data: data as JsonObject, present: file !== undefined };
-}
-
 function listDirectory(
   snapshot: SkillSnapshot,
   directory: string | undefined,
 ): { uri: string; name: string; mimeType: string }[] | undefined {
   if (directory !== undefined && !snapshot.directories.has(directory)) return undefined;
   const prefix = directory === undefined ? "" : `${directory}/`;
+  const skillName = snapshot.entry.frontmatter.name;
   const children: { uri: string; name: string; mimeType: string }[] = [];
   const add = (path: string, mimeType: string) => {
     const name = path.slice(prefix.length);
     if (!path.startsWith(prefix) || name.includes("/")) return;
-    children.push({ uri: skillFileUri(snapshot.name, path), name, mimeType });
+    children.push({ uri: skillFileUri(skillName, path), name, mimeType });
   };
-  for (const [path, file] of snapshot.files) add(path, file.mimeType);
+  for (const [path, mimeType] of snapshot.files) add(path, mimeType);
   for (const path of snapshot.directories) add(path, DIRECTORY_MIME_TYPE);
   return children.sort((left, right) => comparePaths(left.name, right.name));
-}
-
-export function parseSkillUri(
-  uri: string,
-): { readonly skill: string; readonly path?: string } | undefined {
-  if (!uri.startsWith(SKILL_URI_PREFIX)) return undefined;
-  const rest = uri.slice(SKILL_URI_PREFIX.length);
-  if (/[?#\\\s]/u.test(rest)) return undefined;
-  const segments: string[] = [];
-  for (const raw of rest.split("/")) {
-    let segment: string;
-    try {
-      segment = decodeURIComponent(raw);
-    } catch {
-      return undefined;
-    }
-    if (!isSafeSegment(segment)) return undefined;
-    segments.push(segment);
-  }
-  const [skill, ...path] = segments;
-  if (skill === undefined) return undefined;
-  return path.length === 0 ? { skill } : { skill, path: path.join("/") };
-}
-
-function isSafeSegment(segment: string): boolean {
-  return (
-    segment.length > 0 &&
-    segment !== "." &&
-    segment !== ".." &&
-    !segment.includes("/") &&
-    !segment.includes("\\") &&
-    !segment.includes("\0")
-  );
-}
-
-function skillFileUri(skill: string, path: string): string {
-  const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-  return `${SKILL_URI_PREFIX}${encodeURIComponent(skill)}/${encodedPath}`;
 }
 
 function rejectCursor(cursor: unknown): void {
@@ -543,8 +470,4 @@ function servedMimeType(path: string, file: ServedFile): string {
   const dot = name.lastIndexOf(".");
   const known = dot <= 0 ? undefined : MIME_TYPES.get(name.slice(dot + 1).toLowerCase());
   return known ?? (file.text === undefined ? "application/octet-stream" : "text/plain");
-}
-
-function mimeTypeFor(path: string): string {
-  return servedMimeType(path, { bytes: new Uint8Array() });
 }

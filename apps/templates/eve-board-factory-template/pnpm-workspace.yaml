@@ -6,8 +6,6 @@ minimumReleaseAgeExclude:
   - eve
   - "@eve/board@0.7.0"
   - "@vercel/board@0.87.1"
-  - "typescript@7.1.2"
-  - "@typescript/*@7.1.2"
 
 overrides:
   "@mongodb-js/zstd:optional": "-"

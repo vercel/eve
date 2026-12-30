@@ -1,13 +1,15 @@
 import type { Runtime } from "#channel/types.js";
+import { collectLegacyAgentNames } from "#execution/request-agent.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
+  readBundledCompiledArtifacts,
   type RuntimeCompiledArtifactsSource,
-} from "#runtime/compiled-artifacts-source.js";
-import { readBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import type { SessionAgent } from "#runtime/sessions/session-agent.js";
+} from "#execution/session/runtime-artifacts-source.js";
+import type { SessionAgent } from "#execution/session/session-agent.js";
 
 export interface DevelopmentNitroArtifactsConfig {
+  readonly agentId?: string;
   readonly appRoot: string;
   readonly inProcess?: {
     readonly getAgent: () => SessionAgent;
@@ -17,7 +19,9 @@ export interface DevelopmentNitroArtifactsConfig {
 }
 
 export interface ProductionNitroArtifactsConfig {
+  readonly agentId?: string;
   readonly kind: "production";
+  readonly legacyAgentNames?: readonly string[];
   readonly sandboxScope: string;
 }
 
@@ -28,19 +32,28 @@ export function resolveNitroCompiledArtifactsSource(
 ): RuntimeCompiledArtifactsSource {
   if (config.kind === "development") {
     if (config.inProcess !== undefined) {
-      const compiled = config.inProcess.getAgent().compiled;
-      if (compiled?.compiledArtifactsSource === undefined) {
-        throw new Error("In-process development agent is missing a compiled runtime bundle.");
-      }
-      return compiled.compiledArtifactsSource;
+      const source = config.inProcess.getAgent().source;
+      if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
+      ...(config.agentId !== undefined && { agentId: config.agentId }),
       sandboxAppRoot: config.appRoot,
     });
   }
 
-  if (readBundledCompiledArtifacts() !== null) {
-    return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope);
+  const bundled = readBundledCompiledArtifacts();
+  if (bundled !== null) {
+    const legacyAgentNames =
+      config.agentId === undefined
+        ? undefined
+        : (config.legacyAgentNames ??
+          collectLegacyAgentNames(bundled.agentConfig?.id ?? bundled.hostMetadata?.agentName));
+    return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
+      ...(config.agentId !== undefined && {
+        agentId: config.agentId,
+        ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
+      }),
+    });
   }
 
   throw new Error("eve Nitro production requires bundled artifacts.");

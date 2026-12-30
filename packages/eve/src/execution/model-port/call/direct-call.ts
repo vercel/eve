@@ -10,6 +10,7 @@ import {
   toAiSdkMessages,
 } from "#execution/model-port/message-codec.js";
 import {
+  applyConversationCacheControl,
   applyLastToolCacheBreakpoint,
   modelIdentity,
   omitPromptCaching,
@@ -52,8 +53,8 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { normalizeModelStreamError } from "./errors.js";
 import { withGatewayTraceContext } from "./model.js";
 import { modelInstructions, publicToolsFromToolSet } from "./request.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
 import {
-  extractGatewayCostUsd,
   extractTokenUsageDelta,
   gatewayModelId,
   readResponseModelId,
@@ -131,10 +132,18 @@ export async function createDirectModelCaller(
     undefined,
     nativeCompaction?.nativeFor(modelIdentity(model)),
   );
+  const rawReference = reference ?? { id: modelIdentity(model).modelId };
+  const hydratedReference =
+    config.harness.hydrateModelReference !== undefined
+      ? await config.harness.hydrateModelReference(
+          rawReference,
+          typeof which === "string" || which === undefined ? undefined : model,
+        )
+      : rawReference;
   const baseTarget = definedFields<AttemptModelTarget>({
     model,
     profile,
-    reference: reference ?? { id: modelIdentity(model).modelId },
+    reference: hydratedReference,
     renew,
     scoped,
   });
@@ -163,10 +172,12 @@ export async function createDirectModelCaller(
           ) as ToolSet);
     const initialTools = publicTools ?? publicToolsFromToolSet(strippedTools);
     const initialMessages = fromAiSdkMessages(initialAiMessages);
-    const estimatedInputTokens =
-      estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
-      estimateTokens(initialAiMessages) +
-      (strippedTools ? estimateTokens(strippedTools) : 0);
+    let cachedEstimatedInputTokens: number | undefined;
+    const getEstimatedInputTokens = async (): Promise<number | undefined> =>
+      (cachedEstimatedInputTokens ??=
+        estimateTokens(modelInstructions({ instructions: initialInstructions, profile }) ?? "") +
+        estimateTokens(initialAiMessages) +
+        (strippedTools ? estimateTokens(strippedTools) : 0));
 
     const directAttempts = modelAttempts<DirectModelResult, AttemptModelTarget>(
       async (override, meta) => {
@@ -188,8 +199,6 @@ export async function createDirectModelCaller(
           attemptNumber + 1,
           snapshotOf(active),
           initialAiMessages,
-          initialInstructions,
-          initialTools,
           EMPTY_TOOL_DIRECTORY,
           baseRequest,
           undefined,
@@ -264,6 +273,11 @@ export async function createDirectModelCaller(
           runtimeContext,
           turnId: input.telemetryTurnId,
         });
+        const foldedMessages = foldCompactionSummaryMessages(messages);
+        const requestMessages =
+          !disableProviderCaching && preparedProfile.anthropicCache !== undefined
+            ? applyConversationCacheControl(foldedMessages, preparedProfile.anthropicCache)
+            : foldedMessages;
         const stream = streamModelAttempt(
           definedFields({
             reasoning,
@@ -277,7 +291,7 @@ export async function createDirectModelCaller(
               !activeIsNative && typeof shaped.maxOutputTokens === "number"
                 ? shaped.maxOutputTokens
                 : undefined,
-            messages: foldCompactionSummaryMessages(messages),
+            messages: requestMessages,
             model: withGatewayTraceContext(
               active.model,
               active.profile,
@@ -310,7 +324,7 @@ export async function createDirectModelCaller(
           responseModelId: readResponseModelId({ providerMetadata, response }),
           text,
           usage: extractTokenUsageDelta({
-            costUsd: extractGatewayCostUsd(providerMetadata),
+            ...extractProviderCosts(providerMetadata),
             usage,
           }),
         };
@@ -326,7 +340,8 @@ export async function createDirectModelCaller(
       config.harness,
       {
         abortSignal: config.abortSignal,
-        estimatedInputTokens,
+        getEstimatedInputTokens,
+        getTasks: async () => undefined,
         hasEmittedOutput: false,
         model: snapshotOf(baseTarget),
         purpose: "compaction",
@@ -353,6 +368,7 @@ export async function createDirectModelCaller(
             config.resolveModel,
             runtime.hostPorts.auth?.modelCredentials,
             nativeCompaction,
+            config.harness.hydrateModelReference,
           );
           return {
             model: snapshotOf(active),

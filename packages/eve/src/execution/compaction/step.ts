@@ -9,11 +9,10 @@ import { assertThreshold } from "#execution/compaction/strategies/budget.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { CompactionOverflowError, DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import { harnessContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { harnessObserverContext, partsOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   chooseModel,
   hasStage,
-  modelSnapshotOf,
   once,
   runOnion,
   resolveStep,
@@ -24,9 +23,9 @@ import {
   type HarnessCompactContext,
   type HarnessCompactionCallRequest,
   type HarnessCompactionCallResult,
-  type HarnessContext,
   type HarnessModelSnapshot,
   type HarnessNativeCompaction,
+  type HarnessObserverContext,
   type HarnessTool,
   type InstructionBlock,
 } from "#shared/harness-definition.js";
@@ -43,7 +42,7 @@ import {
 } from "#harness/messages.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
-import { compactionConfig } from "#execution/compaction/config.js";
+import { compactionConfig } from "#execution/compaction/engine.js";
 import { activeTurnId } from "#harness/session-machine/view.js";
 import type { CredentialedModel, NativeCompactionPort } from "#context/core-host.js";
 import { createDirectModelCaller } from "#execution/model-port/call/direct-call.js";
@@ -76,9 +75,11 @@ export interface StrategyRun extends Pick<
   | "requested"
   | "triggerInputTokens"
 > {
-  readonly base: () => Promise<HarnessContext>;
+  readonly base: () => HarnessObserverContext;
   readonly defaultThreshold?: number;
   readonly estimateRatio: number;
+  readonly getInstructions: () => Promise<readonly InstructionBlock[]>;
+  readonly getTools: () => Promise<Readonly<Record<string, HarnessTool>>>;
   readonly summaryRatio: number;
   readonly model: Pick<
     HarnessModelSnapshot,
@@ -97,20 +98,31 @@ export interface StrategyRun extends Pick<
 
 export async function compactionContext(
   run: StrategyRun,
-  input: { readonly history: readonly HarnessModelMessage[]; readonly tokens: number },
+  input: {
+    readonly history: readonly HarnessModelMessage[];
+    readonly promptMessages?: readonly ModelMessage[];
+    readonly tokens: number;
+  },
 ): Promise<HarnessCompactContext> {
   if (run.requested && run.overflow) {
     throw new Error("A compaction is either requested or an overflow retry, never both.");
   }
   const { allowNative, isNativeEnabled, modelId, provider } = await run.identity();
-  const base = await run.base();
+  const base = run.base();
   const baseNative =
     allowNative === false ? undefined : run.nativeCompaction?.nativeFor({ modelId, provider });
   const nativeCompaction =
     baseNative === undefined || isNativeEnabled === undefined
       ? baseNative
       : { ...baseNative, isEnabled: isNativeEnabled };
-  let history: EveModelMessage[] | undefined;
+  const getHistory = once((): readonly EveModelMessage[] =>
+    cloneValue(fromAiSdkMessages(input.history)),
+  );
+  const getPromptMessages = once((): readonly EveModelMessage[] | undefined =>
+    input.promptMessages === undefined
+      ? undefined
+      : cloneValue(fromAiSdkMessages(input.promptMessages)),
+  );
   const native: HarnessNativeCompaction | undefined = nativeCompaction && {
     compact: async (options) => {
       const fraction = options?.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
@@ -128,10 +140,11 @@ export async function compactionContext(
     estimate: (messages) =>
       estimateTokens(toAiSdkMessages(messages) as HarnessModelMessage[], run.estimateRatio),
     fixedTokens: run.fixedTokens,
+    getHistory,
+    getInstructions: run.getInstructions,
+    getPromptMessages,
     ...(run.getSandbox !== undefined && { getSandbox: run.getSandbox }),
-    get history() {
-      return (history ??= cloneValue(fromAiSdkMessages(input.history)));
-    },
+    getTools: run.getTools,
     model: {
       ...run.model,
       id: modelId,
@@ -152,16 +165,100 @@ export async function compactionContext(
   return ctx;
 }
 
+function setOwnProperty(target: Record<string, unknown>, key: string, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    });
+  } else {
+    target[key] = value;
+  }
+}
+
 function cloneValue<T>(value: T): T {
   if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(cloneValue) as T;
   if (value instanceof URL) return new URL(value.href) as T;
   if (value instanceof Uint8Array) return Uint8Array.prototype.slice.call(value) as T;
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return structuredClone(value);
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, cloneValue(item)]),
-  ) as T;
+  const rootProto = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && rootProto !== Object.prototype && rootProto !== null) {
+    return structuredClone(value);
+  }
+
+  const seen = new Map<object, unknown>();
+  const rootClone: unknown = Array.isArray(value)
+    ? Array.from({ length: value.length })
+    : rootProto === null
+      ? Object.create(null)
+      : {};
+  seen.set(value as object, rootClone);
+  const stack: Array<{ readonly source: object; readonly target: object }> = [
+    { source: value as object, target: rootClone as object },
+  ];
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!;
+    if (Array.isArray(frame.source)) {
+      const targetArr = frame.target as unknown[];
+      for (let i = 0; i < frame.source.length; i += 1) {
+        const item = frame.source[i];
+        if (item === null || typeof item !== "object") {
+          targetArr[i] = item;
+        } else if (item instanceof URL) {
+          targetArr[i] = new URL(item.href);
+        } else if (item instanceof Uint8Array) {
+          targetArr[i] = Uint8Array.prototype.slice.call(item);
+        } else if (seen.has(item)) {
+          targetArr[i] = seen.get(item);
+        } else {
+          const proto = Object.getPrototypeOf(item);
+          if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) {
+            targetArr[i] = structuredClone(item);
+          } else {
+            const child: object = Array.isArray(item)
+              ? Array.from({ length: item.length })
+              : proto === null
+                ? Object.create(null)
+                : {};
+            seen.set(item, child);
+            targetArr[i] = child;
+            stack.push({ source: item, target: child });
+          }
+        }
+      }
+    } else {
+      const targetObj = frame.target as Record<string, unknown>;
+      for (const [key, item] of Object.entries(frame.source)) {
+        if (item === null || typeof item !== "object") {
+          setOwnProperty(targetObj, key, item);
+        } else if (item instanceof URL) {
+          setOwnProperty(targetObj, key, new URL(item.href));
+        } else if (item instanceof Uint8Array) {
+          setOwnProperty(targetObj, key, Uint8Array.prototype.slice.call(item));
+        } else if (seen.has(item)) {
+          setOwnProperty(targetObj, key, seen.get(item));
+        } else {
+          const proto = Object.getPrototypeOf(item);
+          if (!Array.isArray(item) && proto !== Object.prototype && proto !== null) {
+            setOwnProperty(targetObj, key, structuredClone(item));
+          } else {
+            const child: object = Array.isArray(item)
+              ? Array.from({ length: item.length })
+              : proto === null
+                ? Object.create(null)
+                : {};
+            seen.set(item, child);
+            setOwnProperty(targetObj, key, child);
+            stack.push({ source: item, target: child });
+          }
+        }
+      }
+    }
+  }
+
+  return rootClone as T;
 }
 
 interface CompactionStageSnapshot {
@@ -174,6 +271,7 @@ export const OVERFLOW_UNCOMPACTED_MESSAGE =
 
 interface HistoryBeforeCallInput {
   readonly messages: readonly HarnessModelMessage[];
+  readonly projectedPromptMessages?: readonly ModelMessage[];
   readonly promptMessages: readonly HarnessModelMessage[];
   readonly model: LanguageModel;
   readonly reference: RuntimeModelReference;
@@ -219,6 +317,7 @@ export async function historyBeforeCall(
       compaction,
       messages: input.messages,
       overflow: input.overflow === true,
+      projectedPromptMessages: input.projectedPromptMessages,
       promptMessages: prompt,
       request: input.request,
       requestEnvelopeTokens: input.requestEnvelopeTokens,
@@ -302,6 +401,7 @@ export async function decideHistory(
     readonly turnModel: () => Promise<CredentialedModel>;
     readonly turnReference: RuntimeModelReference;
     readonly turnSourceModel?: RuntimeModel;
+    readonly projectedPromptMessages?: readonly ModelMessage[];
     readonly promptMessages: readonly HarnessModelMessage[];
     readonly request?: RequestPrefix;
     readonly requested?: boolean;
@@ -479,35 +579,36 @@ export async function decideHistory(
         ? { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" }
         : { allowNative, ...modelIdentity(choice.model) };
     }
-    return allowNative
-      ? { allowNative: true, ...(await turnIdentity()) }
-      : { allowNative: false, modelId: choice!.reference.id, provider: "compaction.model" };
+    if (allowNative) return { allowNative: true, ...(await turnIdentity()) };
+    if (choice !== undefined) {
+      return { allowNative: false, modelId: choice.reference.id, provider: "compaction.model" };
+    }
+    return { allowNative: false, ...(await turnIdentity()) };
   });
   const loadSnapshot = once(async (): Promise<CompactionStageSnapshot> => {
     if (initialSnapshot !== undefined) return initialSnapshot;
     const { draft } = await resolveStep(stepSourceOf(runtime, store));
+    const [sections, table] = await Promise.all([draft.system(), draft.tools()]);
     return {
-      instructions: partsOf(await draft.system()),
-      tools: toPublicTools(await draft.tools(), store.session().rootSessionId !== undefined),
+      instructions: partsOf(sections),
+      tools: toPublicTools(table, store.session().rootSessionId !== undefined),
     };
   });
+  const getInstructions = once(async () => (await loadSnapshot()).instructions);
+  const getTools = once(async () => (await loadSnapshot()).tools);
   const defaultThreshold = agentSettings(runtime).thresholdPercent;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   const runAt = (run: DecideRun, history: readonly HarnessModelMessage[]): StrategyRun =>
     definedFields<StrategyRun>({
       abortSignal: config.abortSignal ?? new AbortController().signal,
-      base: async () => {
-        const { instructions, tools } = await loadSnapshot();
+      base: () => {
         const session = store.session();
-        return harnessContext(
+        return harnessObserverContext(
           ctx,
           definedFields({
             history,
-            instructions,
-            model: modelSnapshotOf(turnReference),
             outputSchema: session.outputSchema,
             sessionId: session.sessionId,
-            tools,
             view: store.view().projection.view,
           }),
         );
@@ -517,6 +618,8 @@ export async function decideHistory(
       defaultThreshold,
       estimateRatio: scale,
       fixedTokens,
+      getInstructions,
+      getTools,
       triggerInputTokens: change.triggerInputTokens,
       getSandbox: async (options) => {
         const access = ctx.get(SandboxKey);
@@ -541,12 +644,16 @@ export async function decideHistory(
     run: DecideRun,
     history: readonly HarnessModelMessage[],
     tokens: number,
+    promptMessages: readonly ModelMessage[],
   ): Promise<readonly EveModelMessage[] | undefined> =>
     runOnion(
       compactLayers,
       undefined,
       async (compact, _, below) =>
-        compact(await compactionContext(runAt(run, history), { history, tokens }), () => below()),
+        compact(
+          await compactionContext(runAt(run, history), { history, promptMessages, tokens }),
+          () => below(),
+        ),
       (): readonly EveModelMessage[] | undefined => undefined,
     );
   const spendUsage = () => {
@@ -583,6 +690,7 @@ export async function decideHistory(
       { call, overflow: overflow === true, requested: input.requested === true },
       before,
       input.size,
+      input.projectedPromptMessages ?? input.promptMessages,
     );
     callFailures.forEach(throwIfSessionStreamDead);
     const next = kept === undefined ? undefined : (toAiSdkMessages(kept) as HarnessModelMessage[]);
@@ -608,6 +716,7 @@ export async function decideHistory(
         },
         messages,
         estimateTokens(messages, scale) + fixedTokens,
+        messages,
       );
       if (again !== undefined && !deepEqual(toAiSdkMessages(again), messages)) {
         throw new Error(

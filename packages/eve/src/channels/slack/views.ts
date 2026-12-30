@@ -15,6 +15,7 @@ import type {
 const log = createLogger("slack.views");
 
 interface ViewDispatch {
+  readonly appId?: string;
   readonly deps: InteractionHandlerDeps;
   readonly installationTeamId: string | undefined;
   readonly waitUntil: (task: Promise<unknown>) => void;
@@ -80,6 +81,7 @@ function viewContext(fields: SlackViewEventFields, dispatch: ViewDispatch): Slac
   return {
     slack: buildSlackWorkspaceHandle({
       api: dispatch.deps.api,
+      ...(dispatch.appId !== undefined && { appId: dispatch.appId }),
       botToken: dispatch.deps.config.credentials?.botToken,
       installationTeamId: fields.installationTeamId,
       teamId: fields.teamId,

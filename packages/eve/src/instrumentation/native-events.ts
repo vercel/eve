@@ -51,6 +51,7 @@ export interface CreateInstrumentationHandleEventInput {
   readonly parentTraceContext?: InstrumentationTraceContext;
   readonly rootSessionId?: string;
   readonly scheduleId?: string;
+  readonly scheduleOccurrenceId?: string;
   readonly sessionId: string;
   readonly title?: string;
   readonly relayed?: boolean;
@@ -242,6 +243,10 @@ function instrumentationEventsOf(
           errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
+          ...(input.parentLineage === undefined &&
+            input.scheduleOccurrenceId !== undefined && {
+              scheduleOccurrenceId: input.scheduleOccurrenceId,
+            }),
           sessionId,
           ...(steps !== undefined && { steps }),
           ...(toolCalls !== undefined && { toolCalls }),

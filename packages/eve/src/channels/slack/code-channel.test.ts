@@ -112,4 +112,24 @@ describe("createSlackCodeChannel", () => {
     });
     expect(createCalls(request)).toHaveLength(0);
   });
+
+  it("partitions code-channel detection cache by appId so one app's missing_scope does not poison another app", async () => {
+    const { isSlackCodeChannel } = await import("#channels/slack/code-channel.js");
+    const failedApp = vi.fn(async (): Promise<SlackApiResponse> => ({
+      ok: false,
+      error: "missing_scope",
+    }));
+    const workingApp = vi.fn(async (): Promise<SlackApiResponse> => ({
+      ok: true,
+      channel: { properties: { record_channel: { record_type: "agent_channel" } } },
+    }));
+
+    await expect(
+      isSlackCodeChannel("C_SHARED_CODE", failedApp, { appId: "A_FAIL", teamId: "T1" }),
+    ).resolves.toBe(false);
+    await expect(
+      isSlackCodeChannel("C_SHARED_CODE", workingApp, { appId: "A_OK", teamId: "T1" }),
+    ).resolves.toBe(true);
+    expect(workingApp).toHaveBeenCalledTimes(1);
+  });
 });

@@ -5,16 +5,10 @@ const mocks = vi.hoisted(() => ({
   getVercelOidcToken: vi.fn(),
   refreshChatGptState: vi.fn(async () => ({ kind: "ready" as const })),
   loadAgentInfoData: vi.fn(async (): Promise<unknown> => ({
-    graph: {
-      root: {
-        agent: {
-          config: {
-            modelRouting: { kind: "gateway", target: "openai" },
-          },
-        },
-      },
+    agentConfig: { model: "openai/gpt-5.4" },
+    hostMetadata: {
+      nodes: { __root__: { modelRouting: { kind: "gateway", target: "openai" } } },
     },
-    hostMetadata: {},
     schedules: [],
   })),
   resolveNitroCompiledArtifactsSource: vi.fn(() => ({
@@ -49,30 +43,18 @@ const ROUTE_INPUT = {
 } as const;
 
 const GATEWAY_INFO_DATA = {
-  graph: {
-    root: {
-      agent: {
-        config: {
-          modelRouting: { kind: "gateway" as const, target: "openai" },
-        },
-      },
-    },
+  agentConfig: { model: "openai/gpt-5.4" },
+  hostMetadata: {
+    nodes: { __root__: { modelRouting: { kind: "gateway" as const, target: "openai" } } },
   },
-  hostMetadata: { nodes: {} },
   schedules: [],
 };
 
 const CHATGPT_INFO_DATA = {
-  graph: {
-    root: {
-      agent: {
-        config: {
-          modelRouting: { kind: "external" as const, provider: "codex" },
-        },
-      },
-    },
+  agentConfig: { model: "openai/gpt-5.4" },
+  hostMetadata: {
+    nodes: { __root__: { modelRouting: { kind: "external" as const, provider: "codex" } } },
   },
-  hostMetadata: { nodes: {} },
   schedules: [],
 };
 

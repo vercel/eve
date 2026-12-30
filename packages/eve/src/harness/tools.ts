@@ -1,4 +1,4 @@
-import { CoreHostKey, resolvedCoreHost, type WebSearchProviderPort } from "#context/core-host.js";
+import { resolvedCoreHost, type WebSearchProviderPort } from "#context/core-host.js";
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { ToolSet } from "ai";
@@ -17,7 +17,6 @@ import { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
 import { createLogger } from "#context/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
-import type { JsonObject } from "#shared/json.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
 const log = /*#__PURE__*/ createLogger("harness.tools");
@@ -95,21 +94,6 @@ async function normalizeToolExecuteOutput(
   options: ToolExecuteOptions,
 ): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
-  const promotion = options.ctx?.get(CoreHostKey)?.host.inspectTaskPromotion?.(output);
-  if (promotion !== undefined) {
-    try {
-      const handoff = normalizeToolJsonOutput({
-        boundary: "execute",
-        output: promotion.handoff,
-        toolCallId: options.toolCallId,
-        toolName,
-      }) as JsonObject;
-      return { ...(output as Record<string, unknown>), handoff };
-    } catch (error) {
-      await Promise.resolve(promotion.onCancel?.()).catch(() => {});
-      throw error;
-    }
-  }
   return normalizeToolJsonOutput({
     boundary: "execute",
     output,

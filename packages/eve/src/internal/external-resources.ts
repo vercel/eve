@@ -3,35 +3,54 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { isDynamicSentinel } from "#dynamic/definition.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import {
+  flattenAgentConfigExtensions,
+  resolveChannelsFromConfig,
+} from "#hosts/runtime/lower-agent-config.js";
 import {
   createExternalResourcesSnapshot,
   type ExternalResource,
   type ExternalResourcesSnapshot,
 } from "#internal/external-resources-snapshot.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
-import type { ResolvedAgent } from "#runtime/types.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 
 const CONNECT_MANIFEST_FILENAME = "vercel-connect-manifest.json";
 
 export function buildExternalResourcesSnapshot(input: {
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly generatorVersion: string;
-  readonly graph: ResolvedAgentGraphBundle;
   readonly publicRoutePrefix?: string;
 }): ExternalResourcesSnapshot {
   const resources: ExternalResource[] = [];
-  for (const node of input.graph.nodesByNodeId.values()) {
-    collectExternalResources(node.agent, resources, input.publicRoutePrefix);
-  }
+  collectExternalResources(input.agentConfig, resources, input.publicRoutePrefix);
   return createExternalResourcesSnapshot({ generatorVersion: input.generatorVersion, resources });
 }
 
 function collectExternalResources(
-  agent: Pick<ResolvedAgent, "channels" | "connections">,
+  rawConfig: RuntimeAgentDefinition,
   resources: ExternalResource[],
   publicRoutePrefix: string | undefined,
 ): void {
-  for (const connection of agent.connections) {
+  const config = flattenAgentConfigExtensions(rawConfig);
+  const agentName = config.name ?? config.id ?? "agent";
+  for (const [connectionName, entry] of Object.entries(config.connections ?? {})) {
+    const resolved = resolveConnectionValue(
+      {
+        connectionName,
+        exportName: "default",
+        logicalPath: `connections/${connectionName}.ts`,
+        sourceId: `inline:${agentName}:connection:${connectionName}`,
+        sourceKind: "module",
+      },
+      entry,
+      { kind: "application" },
+    );
+    if (resolved.kind !== "connection") continue;
+    const connection = resolved.definition;
     const credentials = connection.vercelConnect?.requirement;
     if (credentials === undefined) continue;
     if (connection.protocol === "openapi" && connection.url.length === 0) {
@@ -47,7 +66,7 @@ function collectExternalResources(
       protocol: { type: connection.protocol, url: connection.url },
     });
   }
-  for (const channel of agent.channels) {
+  for (const channel of resolveChannelsFromConfig(config.channels, agentName)) {
     const credentials = channel.vercelConnect?.requirement;
     if (credentials === undefined || channel.manifest === undefined) continue;
     resources.push({
@@ -59,12 +78,17 @@ function collectExternalResources(
       route: { path: `${publicRoutePrefix ?? ""}${channel.urlPath}` },
     });
   }
+  for (const sub of Object.values(config.subagents ?? {})) {
+    if (!isDynamicSentinel(sub) && !isRemoteAgentDefinition(sub)) {
+      collectExternalResources(sub, resources, publicRoutePrefix);
+    }
+  }
 }
 
 export async function emitConnectManifest(input: {
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly appRoot: string;
   readonly generatorVersion: string;
-  readonly graph: ResolvedAgentGraphBundle;
   readonly outputDirectory: string;
   readonly publicRoutePrefix?: string;
 }): Promise<void> {

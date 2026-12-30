@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { McpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import type { McpConnectionClient } from "#connections/runtime/mcp-client.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 
 function connection(name: string): ResolvedConnectionDefinition {
   return {

@@ -68,12 +68,17 @@ export function expectCacheReuse(
     (usageOf(0)?.inputTokens ?? 0) >= 4_096,
     "the first request is large enough for conversation caching",
   );
-  // Allow a small margin for provider token counts and 128-token cache block alignment.
+  // Allow a small margin for provider token counts and cache block alignment.
+  // OpenAI and Anthropic align on 128-token blocks; Vertex Gemini implicit
+  // caching holds back a ~2,048-token trailing window while still caching 100%
+  // of the prefix before it.
+  const isGoogleModel = process.env.EVE_E2E_MODEL?.startsWith("google/") === true;
+  const blockAlignment = isGoogleModel ? 2_112 : 128;
   const cached = (read: number, input: number) =>
-    read / input >= 0.98 || (read >= input - 128 && read <= input * 1.02);
+    read / input >= 0.98 || (read >= Math.max(1, input - blockAlignment) && read <= input * 1.02);
   const missed = (ratio: number) => ratio < 0.02;
   const matchesPrefix = (read: number, input: number) =>
-    read <= input * 1.02 && (read / input >= 0.98 || read >= input - 128);
+    read <= input * 1.02 && (read / input >= 0.98 || read >= Math.max(1, input - blockAlignment));
   const totalAllowed = allowedMisses + allowedReplicaLag;
   type CacheOutcome = "cached" | "missed" | "partial" | "replica-lag";
   const outcomes: CacheOutcome[] = [];

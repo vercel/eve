@@ -6,7 +6,7 @@ import { expect } from "vitest";
 import { z } from "zod";
 
 import { createCoreSession } from "#embed/core-session.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
@@ -149,17 +149,14 @@ export function createFailpointAgent(counters: FailpointScenarioCounters, name: 
     modelContextWindowTokens: 128_000,
     name,
     tools: {
-      durable_job: defineBuiltinDurableTool({
+      durable_job: defineResumableTool<{ readonly id: string }, { readonly token: string }>({
         description: "Runs one memoized step then sleeps.",
         inputSchema: z.object({ id: z.string() }),
-        run: async (input: { readonly id: string }, ctx) => {
-          const token = await ctx.step("compute", async () => {
-            counters.stepRuns += 1;
-            return `tok-${input.id}`;
-          });
-          counters.stepCommitted = true;
-          await ctx.sleep(1_000);
-          return { token };
+        onSteer: "keep",
+        resume: ({ token }) => ({ done: { token } }),
+        start: (input, ctx) => {
+          counters.stepRuns += 1;
+          return { state: { token: `tok-${input.id}` }, wait: { wakeAt: ctx.now() + 1_000 } };
         },
       }),
       release: defineTool({
@@ -176,12 +173,23 @@ export function createFailpointAgent(counters: FailpointScenarioCounters, name: 
 }
 
 export function createFailpointSession(input: FailpointSessionInput): FailpointSession {
+  const trackedStorage: SessionStorage = {
+    async cas(key, version, value) {
+      const ok = await input.storage.cas(key, version, value);
+      if (ok && value.includes('"token":"tok-')) input.counters.stepCommitted = true;
+      return ok;
+    },
+    ...(input.storage.close && { close: () => input.storage.close!() }),
+    delete: (key) => input.storage.delete(key),
+    get: (key) => input.storage.get(key),
+    list: (prefix) => input.storage.list(prefix),
+  };
   return createCoreSession({
     agent: createFailpointAgent(input.counters, input.agentName),
     leaseMs: 5_000,
     now: input.now,
     sessionId: input.sessionId,
-    storage: input.storage,
+    storage: trackedStorage,
   });
 }
 

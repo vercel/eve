@@ -643,7 +643,7 @@ export const codeModeLifecycleScenarios: readonly [LifecycleScenario, ...Lifecyc
         outputJson: `{
   "result": {
     "count": 14,
-    "deploy": { "skipped": true, "reason": "Tool execution was denied." },
+    "deploy": { "skipped": true, "reason": "The person asked to approve this call declined it, so it did not run." },
     "rotation": { "rotated": true },
     "note": "14 catalog items verified."
   },

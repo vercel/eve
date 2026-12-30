@@ -10,7 +10,11 @@ import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 
 import { createLogger, logError } from "#context/logging.js";
 import { reviewingResults, waitingOnTasks, withMoreCalls } from "#channels/slack/action-status.js";
-import { slackSessionTargetOf, type SlackApiResponse } from "#channels/slack/api.js";
+import {
+  slackSessionTargetOf,
+  slackSessionToken,
+  type SlackApiResponse,
+} from "#channels/slack/api.js";
 import { buildSlackAuthContext, slackUserIdForPrincipal } from "#channels/slack/auth.js";
 import {
   buildAuthCompletedText,
@@ -346,11 +350,16 @@ function slackSignInSurface(
         }
       }
       if (recipientUserId && (event.url || event.instructions)) {
-        const target = slackSessionTargetOf(channel.slack);
+        const baseTarget = slackSessionTargetOf(channel.slack);
+        const activeToken = channel.continuation?.token;
+        const target =
+          activeToken !== undefined && activeToken !== slackSessionToken(baseTarget)
+            ? { ...baseTarget, continuationToken: activeToken }
+            : baseTarget;
         const cancel =
           event.responseId === undefined &&
           target.channelId &&
-          (target.codeChannel || target.threadTs) &&
+          (target.codeChannel || target.threadTs || target.continuationToken) &&
           event.turnId
             ? { ...target, turnId: event.turnId }
             : undefined;

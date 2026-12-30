@@ -10,7 +10,7 @@ import {
   defineInteractiveAuthorization,
 } from "#public/connections/index.js";
 import { interactions } from "#public/events/index.js";
-import { createEveAuthPorts } from "#runtime/auth-ports.js";
+import { createEveAuthPorts } from "#connections/auth-ports.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession, ofType, testUser } from "#testing/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";

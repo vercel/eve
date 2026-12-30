@@ -31,8 +31,8 @@ import {
   stopSubscriptionEntry,
   SUBSCRIBE_TOOL,
   type SubscribeInput,
-} from "#runtime/subscriptions/tools.js";
-import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#runtime/types.js";
+} from "#execution/subscriptions/tools.js";
+import type { ResolvedChannelDefinition, ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
 import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import {
@@ -214,6 +214,7 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
   const flags = {
     ...(options.access === undefined && { agentApprovalIncluded: true }),
     [FRAMEWORK_TOOL]: true,
+    rootOnly: true,
     [TOOL_BRAND]: true,
   };
 
@@ -265,28 +266,32 @@ export function createSubscriptionsHarness(options: SubscriptionsHarnessOptions 
       ),
     },
     async request(ctx, below) {
-      if (ctx.purpose === "turn" && ctx.toolDirectory.has(SUBSCRIBE_TOOL)) {
-        const access = resolveAccess({
-          allowedConnections: allowedConnectionsOf(ctx.toolDirectory.namespaces),
-        });
-        if (hasAnySource(access)) {
-          ctx.announce(subscribableSourcesAnnouncement(access));
-        } else {
-          ctx.announce({
-            initial: "",
-            key: "subscriptions",
-            kind: "context.state",
-            render: () => "Available subscription sources: none.",
-            value: "",
+      if (ctx.purpose === "turn") {
+        const toolDirectory = await ctx.getToolDirectory();
+        if (toolDirectory.has(SUBSCRIBE_TOOL)) {
+          const access = resolveAccess({
+            allowedConnections: allowedConnectionsOf(toolDirectory.namespaces),
           });
+          if (hasAnySource(access)) {
+            ctx.announce(subscribableSourcesAnnouncement(access));
+          } else {
+            ctx.announce({
+              initial: "",
+              key: "subscriptions",
+              kind: "context.state",
+              render: () => "Available subscription sources: none.",
+              value: "",
+            });
+          }
         }
       }
       return await below();
     },
     async selectTools(ctx, below) {
-      const lower = { ...(await below()) };
+      const [base, namespaces] = await Promise.all([below(), ctx.getNamespaces()]);
+      const lower = { ...base };
       const access = resolveAccess({
-        allowedConnections: allowedConnectionsOf(ctx.namespaces, lower),
+        allowedConnections: allowedConnectionsOf(namespaces, lower),
         subagent: ctx.isSubagent,
       });
       if (!hasAnySource(access) && !offered.read()) {
@@ -311,7 +316,13 @@ export function createSubscriptionsSearchSource(
           allowedConnections: allowedConnectionsOf(scope.directory?.namespaces, scope.tools),
         })
       : resolveAccess();
-  const candidates: SearchCandidateCollector = async ({ ctx, directory, inScope, namespace }) => {
+  const candidates: SearchCandidateCollector = async ({
+    completeSignIn,
+    ctx,
+    directory,
+    inScope,
+    namespace,
+  }) => {
     const access = accessFor({ directory });
     const sources = subscriptionSources(access);
     const matchesNs = (name: string) =>
@@ -325,7 +336,7 @@ export function createSubscriptionsSearchSource(
         : Promise.all(
             sources.connections
               .filter((c) => matchesNs(c.connectionName))
-              .map((c) => searchConnectionEvents(access.registry!, c, ctx)),
+              .map((c) => searchConnectionEvents(access.registry!, c, ctx, completeSignIn)),
           ),
     ]);
     const list: SearchCandidate[] = [];

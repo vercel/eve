@@ -1,3 +1,4 @@
+import { isDynamicSentinel } from "#dynamic/definition.js";
 import { resolveModelEndpointStatus } from "#internal/resolve-model-endpoint-status.js";
 import { classifyModelRouting } from "#internal/classify-model-routing.js";
 import type { ConnectedModel } from "#shared/model-connection.js";
@@ -54,14 +55,15 @@ async function readLoginModel(agentRoot: string): Promise<LoginModel> {
   if (selection !== undefined)
     return { selection, external: parseModelHelper(selection) !== undefined };
   const inspection = await inspectApplication(agentRoot);
-  const config = inspection.compiledState?.graph.root.agent.config;
-  const model = config?.model;
+  const cfg = inspection.compiledState?.agentConfig;
+  const model = cfg?.model;
+  if (model === undefined || typeof model === "function" || isDynamicSentinel(model)) {
+    return { selection: undefined, external: false };
+  }
+  const routing = classifyModelRouting(model as never, cfg?.modelOptions?.providerOptions);
   return {
-    selection:
-      config?.modelRouting?.kind === "gateway" && model?.source === undefined
-        ? model?.id
-        : undefined,
-    external: config?.modelRouting?.kind === "external",
+    selection: routing.kind === "gateway" && typeof model === "string" ? model : undefined,
+    external: routing.kind === "external",
   };
 }
 

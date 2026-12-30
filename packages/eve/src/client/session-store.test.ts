@@ -23,7 +23,7 @@ import { EveError } from "#shared/eve-error.js";
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import { testTurnFacts } from "#testing/events.js";
 import { convertLegacyEvents } from "#backcompat/v26/legacy-events.js";
-import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import { createV26HistoryReader } from "#backcompat/v26/history.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import {

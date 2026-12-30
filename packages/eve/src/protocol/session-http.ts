@@ -1,4 +1,5 @@
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import type { TurnMode } from "#protocol/turn-mode.js";
 
 export const EVE_DELIVERY_ID_HEADER = "x-eve-delivery-id";
 export const EVE_SESSION_ID_HEADER = "x-eve-session-id";
@@ -94,4 +95,34 @@ export function parseTurnMetadataValue(
     };
   }
   return { ok: true, value: parsed };
+}
+
+const ndjsonEncoder = new TextEncoder();
+
+export function parseTurnPolicyField(value: unknown): TurnMode | undefined | Response {
+  if (value === undefined) return undefined;
+  if (value === "queue" || value === "steer") return value;
+  return Response.json(
+    {
+      error: "Expected 'turnPolicy' to be either 'queue' or 'steer'.",
+      ok: false,
+    },
+    { status: 400 },
+  );
+}
+
+export function parseOutputSchemaField(value: unknown): JsonObject | undefined | Response {
+  if (value === undefined) return undefined;
+  try {
+    return parseJsonObject(value);
+  } catch {
+    return Response.json(
+      { error: "Expected 'outputSchema' to be a JSON-serializable object.", ok: false },
+      { status: 400 },
+    );
+  }
+}
+
+export function emitNdjsonFrame(line: unknown): Uint8Array {
+  return ndjsonEncoder.encode(`${JSON.stringify(line)}\n`);
 }

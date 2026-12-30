@@ -75,36 +75,21 @@ function createStripUnusedRolldownRuntimeImportPlugin() {
   };
 }
 
-function createDynamicToolTransformPlugin() {
-  let transformFn;
-  return {
-    name: "eve:dynamic-tool-transform",
-    async transform(code, id) {
-      if (!id.includes("/framework-tools/")) return null;
-      if (!code.includes("defineDynamic")) return null;
-      if (!transformFn) {
-        const mod = await import("../src/internal/workflow-bundle/dynamic-tool-transform.ts");
-        transformFn = mod.transformDynamicToolExecute;
-      }
-      const result = await transformFn(id, code);
-      return result ? { code: result.code, map: null } : null;
-    },
-  };
-}
-
 function createWorkflowMetadataTransformPlugin() {
   let transformPromise;
   return {
     name: "eve:workflow-metadata-transform",
-    async transform(code, id) {
-      if (!code.includes("use workflow")) return null;
-      transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
-        (mod) => mod.applyWorkflowTransform,
-      );
-      const transformFn = await transformPromise;
-      const filename = relative(process.cwd(), id).replaceAll("\\", "/");
-      const result = await transformFn(filename, code, "metadata", id, process.cwd());
-      return result.code === code ? null : { code: result.code, map: null };
+    transform: {
+      filter: { code: "use workflow" },
+      async handler(code, id) {
+        transformPromise ??= import("../src/internal/workflow-build/workflow-builders.ts").then(
+          (mod) => mod.applyWorkflowTransform,
+        );
+        const transformFn = await transformPromise;
+        const filename = relative(process.cwd(), id).replaceAll("\\", "/");
+        const result = await transformFn(filename, code, "metadata", id, process.cwd());
+        return result.code === code ? null : { code: result.code, map: null };
+      },
     },
   };
 }
@@ -177,56 +162,56 @@ function relativeDistTarget(importer, targetAbsPath) {
 function createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier, parseAst) {
   return {
     name: "eve:pass1-vendor-collector",
-    resolveId(source, importer, options) {
-      if (importer === undefined) return null;
-      if (source.startsWith("#") && typeof importer === "string") {
-        const cleanImporter = importer.split(/[?#]/u, 1)[0];
-        const relFromSrc = relative(SRC_ABS_DIR, cleanImporter).replaceAll("\\", "/");
-        if (relFromSrc.startsWith("self-modification/")) {
-          return { id: source, external: true };
+    resolveId: {
+      filter: { id: /^(?![./\0]|node:)./ },
+      handler(source, importer, options) {
+        if (importer === undefined) return null;
+        if (source.startsWith("#")) {
+          const cleanImporter = importer.split(/[?#]/u, 1)[0];
+          const relFromSrc = relative(SRC_ABS_DIR, cleanImporter).replaceAll("\\", "/");
+          if (relFromSrc.startsWith("self-modification/")) {
+            return { id: source, external: true };
+          }
+          const targetSubpath = resolveInternalHashTarget(source);
+          if (targetSubpath !== undefined) {
+            const id = relativeDistTarget(importer, join(DIST_SRC_ABS_DIR, targetSubpath));
+            if (id !== undefined) return { id, external: true };
+          }
+          return null;
         }
-        const targetSubpath = resolveInternalHashTarget(source);
-        if (targetSubpath !== undefined) {
-          const id = relativeDistTarget(importer, join(DIST_SRC_ABS_DIR, targetSubpath));
-          if (id !== undefined) return { id, external: true };
+        if (!isBareSpecifier(source)) return null;
+        if (source === "eve" || source.startsWith("eve/")) return null;
+        const pkg = parsePackageName(source);
+        if (DIRECT_EXTERNAL_PACKAGES.has(pkg)) return null;
+        if (!VENDORED_PACKAGES.has(pkg)) {
+          throw new Error(
+            `${importer} imports "${source}" (package "${pkg}"), which is not listed in vendor.policy.mjs (dependencies, peers, or vendored).`,
+          );
         }
-        return null;
-      }
-      if (!isBareSpecifier(source)) return null;
-      if (source === "eve" || source.startsWith("eve/")) return null;
-      const pkg = parsePackageName(source);
-      if (DIRECT_EXTERNAL_PACKAGES.has(pkg)) return null;
-      if (!VENDORED_PACKAGES.has(pkg)) {
-        throw new Error(
-          `${importer ?? "eve"} imports "${source}" (package "${pkg}"), which is not listed in vendor.policy.mjs (dependencies, peers, or vendored).`,
-        );
-      }
-      if (typeof importer !== "string") {
-        throw new Error(`Cannot rewrite bare vendor import "${source}" without an importer path.`);
-      }
-      const facadeId = specifierToFacadeId(source, vendorPolicy.extraEntries);
-      const existingSpec = facadeIdToSpecifier.get(facadeId);
-      if (existingSpec !== undefined && existingSpec !== source) {
-        throw new Error(
-          `Facade ID collision "${facadeId}" between "${existingSpec}" and "${source}".`,
-        );
-      }
-      facadeIdToSpecifier.set(facadeId, source);
-      const usage = getOrCreateUsage(collectedFacades, source);
-      if (options?.kind === "dynamic-import") {
-        usage.wildcard = true;
-      }
-      const id = relativeDistTarget(importer, join(DIST_VENDOR_ABS_DIR, `${facadeId}.js`));
-      if (id === undefined) {
-        throw new Error(
-          `Unexpected importer "${importer}" outside src/ importing vendored "${source}".`,
-        );
-      }
-      return { id, external: true };
+        const facadeId = specifierToFacadeId(source, vendorPolicy.extraEntries);
+        const existingSpec = facadeIdToSpecifier.get(facadeId);
+        if (existingSpec !== undefined && existingSpec !== source) {
+          throw new Error(
+            `Facade ID collision "${facadeId}" between "${existingSpec}" and "${source}".`,
+          );
+        }
+        facadeIdToSpecifier.set(facadeId, source);
+        const usage = getOrCreateUsage(collectedFacades, source);
+        if (options?.kind === "dynamic-import") {
+          usage.wildcard = true;
+        }
+        const id = relativeDistTarget(importer, join(DIST_VENDOR_ABS_DIR, `${facadeId}.js`));
+        if (id === undefined) {
+          throw new Error(
+            `Unexpected importer "${importer}" outside src/ importing vendored "${source}".`,
+          );
+        }
+        return { id, external: true };
+      },
     },
     generateBundle(_outputOptions, bundle) {
       for (const output of Object.values(bundle)) {
-        if (output.type !== "chunk") continue;
+        if (output.type !== "chunk" || !output.code.includes("vendor/")) continue;
         const chunkPath = join(DIST_SRC_ABS_DIR, output.fileName);
         const chunkDir = dirname(chunkPath);
         const ast = parseAst(output.code, { lang: "js", sourceType: "module" }, output.fileName);
@@ -349,7 +334,6 @@ await buildWithRolldown({
     createAuthoredAssetImportPlugin({ packageRoot: PACKAGE_ROOT }),
     createPass1VendorCollectorPlugin(collectedFacades, facadeIdToSpecifier, parseAst),
     createStripUnusedRolldownRuntimeImportPlugin(),
-    createDynamicToolTransformPlugin(),
     createWorkflowMetadataTransformPlugin(),
     {
       name: "eve:track-pass1-outputs",

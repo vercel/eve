@@ -255,6 +255,7 @@ export function renderModelOutputText(output: unknown): string {
       case "error-text":
         return String(output.value);
       case "json":
+      case "error-json":
         return JSON.stringify(output.value);
       case "content":
         return renderContentParts(output.value);
@@ -275,13 +276,17 @@ function renderContentParts(parts: unknown): string {
 }
 
 function isModelOutput(value: unknown): value is {
-  readonly type: "text" | "error-text" | "json" | "content";
+  readonly type: "text" | "error-text" | "json" | "error-json" | "content";
   readonly value: unknown;
 } {
   if (typeof value !== "object" || value === null) return false;
   const type = Reflect.get(value, "type");
   return (
-    (type === "text" || type === "error-text" || type === "json" || type === "content") &&
+    (type === "text" ||
+      type === "error-text" ||
+      type === "json" ||
+      type === "error-json" ||
+      type === "content") &&
     "value" in value
   );
 }

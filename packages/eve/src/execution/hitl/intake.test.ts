@@ -24,7 +24,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
-  createBuiltinDurableDriver,
+  createResumableToolDriver,
 } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 
@@ -331,7 +331,7 @@ it("starts the continuation of an approved durable tool instead of reporting it 
   const runtime = {
     config: {
       abortSignal: undefined,
-      continuations: [createBuiltinDurableDriver({ "durable-sleep": durable.body })],
+      continuations: [createResumableToolDriver({ "durable-sleep": durable.spec })],
     } as Partial<KernelConfig> as KernelConfig,
     ctx: new ContextContainer(),
     hostPorts: resolveCoreHost({}),

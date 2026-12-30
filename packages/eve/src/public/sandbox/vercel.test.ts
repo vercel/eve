@@ -20,8 +20,10 @@ describe("VercelSandbox", () => {
   });
 
   it("accepts the Sandbox SDK's Drive and its snapshot reference as mounts", () => {
+    const ephemeralSnapshot = (drive: Drive) => drive.snapshot();
     expectTypeOf<Drive>().toExtend<VercelSandboxMount>();
-    expectTypeOf<ReturnType<Drive["snapshot"]>>().toExtend<VercelSandboxMount>();
+    expectTypeOf<ReturnType<typeof ephemeralSnapshot>>().toExtend<VercelSandboxMount>();
+    expectTypeOf<Awaited<ReturnType<Drive["snapshot"]>>>().toExtend<VercelSandboxMount>();
   });
 
   it("preserves its session capabilities through getSandbox", () => {

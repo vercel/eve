@@ -24,13 +24,14 @@ import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
+import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
 export function consumeTaskWake(
-  runtime: Pick<StepRuntime, "hostPorts">,
+  _runtime: Pick<StepRuntime, "hostPorts">,
   store: SessionStore,
 ): boolean {
   const session = store.session();
@@ -39,7 +40,7 @@ export function consumeTaskWake(
   store.setSession({ ...session, state: nextTaskHold.write(session.state, undefined) });
   if (hold.turnId !== store.position().turnId) return false;
   if (hold.woke === true) return true;
-  const working = runtime.hostPorts.host.backgroundTasks?.workingTaskIds(session) ?? [];
+  const working = holdingDetachedTaskIds(store.view().turn.detached);
   return hold.taskIds.some((taskId) => !working.includes(taskId));
 }
 
@@ -55,7 +56,7 @@ export async function settleRuntimeWork(
     }
   | undefined
 > {
-  const { config, ctx, hostPorts } = runtime;
+  const { config, ctx } = runtime;
   const pending = runtimeWait(store.session().state);
   if (pending === undefined) {
     await recordLateSpend(store, input?.delegatedUsage, new Set());
@@ -68,13 +69,7 @@ export async function settleRuntimeWork(
     results: input?.runtimeActionResults ?? [],
   });
   if (ready === undefined) return undefined;
-  const finished = hostPorts.host.backgroundTasks?.forgetFinishedRuns(
-    store.session(),
-    ready,
-    pending.event.turnId,
-  );
-  if (finished !== undefined) store.setSession(finished.session);
-  await store.apply(finishRun(store.view(), { requestIds: finished?.requestIds ?? [] }));
+  await store.apply(finishRun(store.view(), { requestIds: [] }));
   const catalog = await stepCatalog(stepSourceOf(runtime, store));
   const view = store.view();
   const rawResultCalls = new Set([
@@ -171,20 +166,21 @@ export async function prepareTurnInput(
   const note = (text: string) => createFrameworkUserMessage("context.instruction", text);
   const attachments = options.attachments ?? NOOP_ATTACHMENTS;
   const ephemeral = (clientContext ?? storedClientContext?.messages)?.map(note) ?? [];
-  const imported = await attachments.stageHistoryAttachments(
-    createImportedHistoryMessages(input?.history ?? [], session.history),
-    ctx,
-  );
+  const kind = frameworkMessageKindForStepInput(input);
+  const content = normalizeMessage(input?.message);
+  const [imported, staged] = await Promise.all([
+    attachments.stageHistoryAttachments(
+      createImportedHistoryMessages(input?.history ?? [], session.history),
+      ctx,
+    ),
+    content !== undefined && !consumedMessage
+      ? attachments.stageAttachmentsToSandbox(userContentOf(content), ctx)
+      : undefined,
+  ]);
   const messages: HarnessModelMessage[] = [
     ...imported,
     ...(input?.context ?? []).map((entry) => anchorToTurn(note(entry), turnId)),
   ];
-  const kind = frameworkMessageKindForStepInput(input);
-  const content = normalizeMessage(input?.message);
-  const staged =
-    content !== undefined && !consumedMessage
-      ? await attachments.stageAttachmentsToSandbox(userContentOf(content), ctx)
-      : undefined;
   const hasUserMessage = staged !== undefined && kind === undefined;
   if (staged !== undefined) {
     if (isContinuation(store, input)) {

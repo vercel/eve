@@ -1,4 +1,4 @@
-import type { ResolvedScheduleDefinition } from "#runtime/types.js";
+import type { ResolvedScheduleDefinition } from "#compiler/types.js";
 
 const EVE_SCHEDULE_TASK_NAME_PREFIX = "eve.schedule.";
 

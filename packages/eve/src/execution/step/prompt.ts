@@ -1,8 +1,5 @@
-import { hasStage, stepCatalog, type StepSource } from "#definitions/harness/stack.js";
-import { TaskOutputObserverKey } from "#context/keys.js";
+import type { StepSource } from "#definitions/harness/stack.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { projectModelOutput } from "#execution/tool-port/project-tool-output.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -11,7 +8,6 @@ import {
   turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { hasUnansweredToolCall } from "#execution/model-port/call/response.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
@@ -59,38 +55,6 @@ async function settleHistory(
     };
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
-  }
-  const backgroundTasks =
-    step.hostPorts?.host.backgroundTasks ?? step.config.hostPorts?.host?.backgroundTasks;
-  if (!hasUnansweredToolCall(messages) && backgroundTasks !== undefined) {
-    const observeOutput = step.ctx.get(TaskOutputObserverKey);
-    const taskContext = await backgroundTasks.appendContext({
-      messages,
-      observeOutput,
-      outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
-      ...(hasStage(step.config.harness, "toolResult") && {
-        projectOutput: async (input) =>
-          (
-            await projectModelOutput(
-              {
-                ctx: step.ctx,
-                history: messages,
-                stack: step.config.harness,
-                view: step.view?.().projection.view,
-              },
-              { ...input, withStorage: false },
-            )
-          ).output,
-      }),
-      session,
-      tools: () => stepCatalog(step),
-    });
-    session = taskContext.session;
-    messages.push(
-      ...taskContext.messages.map((message) =>
-        message.role === "user" ? anchorToTurn(message, turn.turnId) : message,
-      ),
-    );
   }
   return { messages, session, turn };
 }

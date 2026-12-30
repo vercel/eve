@@ -267,10 +267,17 @@ test("runner records agent.timeout and preserves partial usage when stream does 
           data: {
             kind: "model",
             owner: { runId: "r0" },
-            usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            usage: {
+              inputTokens: 40,
+              outputTokens: 10,
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.05,
+            },
           },
         },
       ),
+      commit({ type: "model.started", data: { runId: "r1" } }),
     ],
     {
       wireVersion: 27,
@@ -280,7 +287,12 @@ test("runner records agent.timeout and preserves partial usage when stream does 
   assert.notEqual(exitCode, 0);
   assert.equal(result.failure.type, "agent.timeout");
   assert.equal(result.reachedModel, true);
-  assert.deepEqual(result.usage, { inputTokens: 40, outputTokens: 10, cachedTokens: 0 });
+  assert.deepEqual(result.usage, {
+    inputTokens: 40,
+    outputTokens: 10,
+    cachedTokens: 0,
+    costUsd: 0.05,
+  });
 });
 
 test("unwritable answer.json logs a warning without failing a completed run", async () => {

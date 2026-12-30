@@ -1,12 +1,14 @@
 import type { LanguageModel, LanguageModelCallEndEvent, LanguageModelCallStartEvent } from "ai";
 
+import { hasNativeAsyncContext } from "#context/container.js";
 import type { CredentialedModel } from "#context/core-host.js";
 import { AgentSessionRuntimeOverridesKey, AuthKey, HistoryStateKey } from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
-import { partsOf, toPublicTools } from "#definitions/harness/context.js";
+import { partsOf, tasksSnapshotOf, toPublicTools } from "#definitions/harness/context.js";
 import {
   DefinitionFailedError,
   hasStage,
+  once,
   resolveStep,
   runCallStage,
   stepCatalogFromTable,
@@ -53,7 +55,6 @@ import {
   type Prompt,
 } from "#execution/step/prompt.js";
 import { historyCallNames } from "#harness/execute-call.js";
-import { cancelPromotedTasks } from "#harness/execute-tool.js";
 import type { GenerationSteering } from "#harness/generation-steering.js";
 import {
   messageOriginOf,
@@ -69,7 +70,7 @@ import {
   startRun as startRunFact,
 } from "#harness/session-machine/runs.js";
 import { discardAttempt } from "#harness/session-machine/transitions.js";
-import { activeTurnId, suspendedSteps } from "#harness/session-machine/view.js";
+import { activeTurnId } from "#harness/session-machine/view.js";
 import { throwIfSessionStreamDead } from "#harness/session-stream-write-error.js";
 import { throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type { StepResult } from "#harness/types.js";
@@ -101,7 +102,13 @@ import {
 import { shapeAttemptRequest } from "./attempt-request.js";
 import { executeAttemptStream } from "./attempt-stream.js";
 import { keepValidSkillReloadNotice } from "./call.js";
-import { handleModelCredentialError, resolveModel } from "./credentialed-model.js";
+import {
+  handleModelCredentialError,
+  prefetchModel,
+  resolveModel,
+  settlePrefetchedModel,
+  type PendingResolvedModel,
+} from "./credentialed-model.js";
 import { credentialErrorIn } from "./errors.js";
 import { modelCallErrorInfo, reportCompactionFailure, reportModelCallFailure } from "./failure.js";
 import { withGatewayTraceContext } from "./model.js";
@@ -114,7 +121,8 @@ import {
   type EndsTurnTools,
 } from "./tools.js";
 import { withUniqueCallIds } from "./unique-call-ids.js";
-import { extractGatewayCostUsd, modelUsageRecorder, runUsageOf } from "./usage.js";
+import { extractProviderCosts } from "#shared/provider-cost.js";
+import { modelUsageRecorder, runUsageOf } from "./usage.js";
 
 const environment = readEnv("NODE_ENV") ?? "unknown";
 const log = /*#__PURE__*/ createLogger("harness.tool-loop");
@@ -150,21 +158,52 @@ export async function runModelStep(
     (input.turn.messages.length > 0 ||
       (history.some((m) => turnAnchorOf(m) === input.turn.turnId) &&
         (store.view().turn.next?.steps ?? 0) > 0));
+  const prefetchController = new AbortController();
+  const outerAbortSignal = runtime.config.abortSignal;
+  const prefetchSignal =
+    outerAbortSignal !== undefined
+      ? AbortSignal.any([outerAbortSignal, prefetchController.signal])
+      : prefetchController.signal;
+  let prefetchedModel: Promise<PendingResolvedModel> | undefined;
+  let prefetchConsumed = false;
   let turnContext: readonly EveModelMessage[] = [];
-  const failed = await prepareModelCall(
-    runtime,
-    store,
-    prepared,
-    needsTurnContext ? (messages) => void (turnContext = messages) : undefined,
-  );
-  if (failed !== undefined) return failed;
-  const committed = commitTurnInput(prepared, turnContext);
-  store.setSession(committed.session);
-  const { prompt } = committed;
-  const overBudget = await enforceBudget(runtime, store, prompt.messages);
-  if (overBudget !== undefined) return overBudget;
+  let initialDraft: HarnessStepDraft;
+  let prompt: Prompt;
+  try {
+    const preparedCall = await prepareModelCall(
+      runtime,
+      store,
+      prepared,
+      needsTurnContext ? (messages) => void (turnContext = messages) : undefined,
+      {
+        call: {
+          currentInput: new Set(input.turn.messages),
+          historyState: runtime.ctx.get(HistoryStateKey) ?? {},
+          record: prepared.messages,
+        },
+        ...(hasNativeAsyncContext && {
+          onModelChosen: (choice) => {
+            prefetchedModel = prefetchModel(runtime, choice, prefetchSignal);
+          },
+        }),
+      },
+    );
+    if ("failed" in preparedCall) return preparedCall.failed;
+    initialDraft = preparedCall.draft;
+    const committed = commitTurnInput(prepared, turnContext);
+    store.setSession(committed.session);
+    prompt = committed.prompt;
+    const overBudget = await enforceBudget(runtime, store, prompt.messages);
+    if (overBudget !== undefined) return overBudget;
+    prefetchConsumed = true;
+  } finally {
+    if (!prefetchConsumed) prefetchController.abort();
+  }
 
-  const resolved = await resolveModel(runtime, store);
+  const resolved =
+    prefetchedModel !== undefined
+      ? await settlePrefetchedModel(runtime, store, prefetchedModel)
+      : await resolveModel(runtime, store);
   if ("failed" in resolved) return resolved.failed;
   const { model, reference, renew: renewCredential } = resolved;
   const requested = await requestRun(runtime, store, prompt);
@@ -290,13 +329,15 @@ export async function runModelStep(
   };
   const shapeRequest = hasStage(stack, "request");
 
-  const prepareMessages = async () => {
+  const prepareMessages = async (reusedDraft?: HarnessStepDraft) => {
+    cachedPrepare = undefined;
+    entryEstimatedInputTokens = undefined;
     const call = {
       currentInput: new Set(turnMessages),
       historyState: runtime.ctx.get(HistoryStateKey) ?? {},
       record: prompt.messages,
     };
-    ({ draft } = await resolveStep(stepSourceOf(runtime, store), { call }));
+    draft = reusedDraft ?? (await resolveStep(stepSourceOf(runtime, store), { call })).draft;
     const table = await draft.tools();
     const subagent = store.session().rootSessionId !== undefined;
     draftTools = toPublicTools(table, subagent);
@@ -317,7 +358,7 @@ export async function runModelStep(
       nonSystemMessages: messages.view,
     };
   };
-  const prepare = async (override: CallAttemptRequest, target: ResolvedTurnTarget) => {
+  const prepareUncached = async (override: CallAttemptRequest, target: ResolvedTurnTarget) => {
     const { active, catalog: activeCatalog, tools: activeDraftTools } = target;
     runtime.setFrameworkTools(frameworkToolNames(activeCatalog));
     const tools = await prepareModelTools({
@@ -349,6 +390,34 @@ export async function runModelStep(
     });
     return { ...native, envelopeTokens, instructions, tools };
   };
+  let cachedPrepare:
+    | {
+        readonly key: readonly unknown[];
+        readonly result: Awaited<ReturnType<typeof prepareUncached>>;
+      }
+    | undefined;
+  const prepare = async (override: CallAttemptRequest, target: ResolvedTurnTarget) => {
+    const key = [
+      target.active,
+      target.catalog,
+      target.tools,
+      override.tools,
+      override.messages,
+      override.providerOptions,
+      override.instructions,
+      override.promptCache?.mode,
+      request.nonSystemMessages,
+      initialMessages,
+      projectedMessages,
+    ];
+    if (cachedPrepare !== undefined && key.every((value, i) => value === cachedPrepare!.key[i])) {
+      runtime.setFrameworkTools(frameworkToolNames(target.catalog));
+      return cachedPrepare.result;
+    }
+    const preparedResult = await prepareUncached(override, target);
+    cachedPrepare = { key, result: preparedResult };
+    return preparedResult;
+  };
 
   let refreshCallStage: ((transition: CallRequestTransition) => void) | undefined;
   const envelopeOf = (tokens: number) =>
@@ -373,24 +442,21 @@ export async function runModelStep(
     request = { ...request, history: nextHistory, nonSystemMessages };
     initialMessages = fromAiSdkMessages(nonSystemMessages);
     draft = undefined;
+    cachedPrepare = undefined;
+    entryEstimatedInputTokens = undefined;
     refreshCallStage?.({
       next: { instructions: initialInstructions, messages: initialMessages },
       prev: { instructions: initialInstructions, messages: prevMessages },
     });
   };
-  const updateEntryTokens = () => {
+  const estimateEntryTokens = (envelope = requestEnvelopeTokens) => {
     const comp = store.session().compaction;
-    entryEstimatedInputTokens = getInputTokenCount(
-      request.history,
-      comp,
-      requestEnvelopeTokens,
-      comp.requestEnvelopeTokens,
-    );
+    return getInputTokenCount(request.history, comp, envelope, comp.requestEnvelopeTokens);
   };
 
   let result: HarnessStepResult | undefined;
   try {
-    await prepareMessages();
+    await prepareMessages(initialDraft);
     initialMessages = fromAiSdkMessages(request.nonSystemMessages);
     const attempts = modelAttempts<HarnessStepResult, ResolvedTurnTarget>(runAttempt, {
       abortSignal: runtime.config.abortSignal,
@@ -404,37 +470,45 @@ export async function runModelStep(
       modelErrors: runtime.hostPorts.provider.modelErrors,
       renew: () => activeRenew,
     });
-    const baseRequest = definedFields<HarnessRequest>({
-      instructions: initialInstructions,
-      messages: initialMessages,
-      providerOptions: reference.providerOptions as
-        | Readonly<Record<string, JsonObject>>
-        | undefined,
-      reasoning: reasoningFor(reference),
-      tools: draftTools,
-    });
+    const currentBaseRequest = (): HarnessRequest =>
+      definedFields<HarnessRequest>({
+        instructions: initialInstructions,
+        messages: initialMessages ?? [],
+        providerOptions: reference.providerOptions as
+          | Readonly<Record<string, JsonObject>>
+          | undefined,
+        reasoning: reasoningFor(reference),
+        tools: draftTools,
+      });
     const hasCompactStage = hasStage(stack, "compact");
-    if (hasStage(stack, "call")) {
-      requestEnvelopeTokens = envelopeOf(
-        (await prepare(baseRequest, baseTurnTarget())).envelopeTokens,
-      );
-      updateEntryTokens();
-    }
+    const getEstimatedInputTokens = async (): Promise<number | undefined> => {
+      if (entryEstimatedInputTokens === undefined) {
+        entryEstimatedInputTokens = estimateEntryTokens(
+          envelopeOf((await prepare(currentBaseRequest(), baseTurnTarget())).envelopeTokens),
+        );
+      }
+      return entryEstimatedInputTokens;
+    };
     const callPosition = store.position();
     result = await runCallStage<HarnessStepResult, ResolvedTurnTarget>(
       stack,
       {
         abortSignal: generation.signal,
         compact: async () => false,
-        get estimatedInputTokens() {
-          return entryEstimatedInputTokens;
-        },
+        getEstimatedInputTokens,
+        getTasks: once(() =>
+          tasksSnapshotOf(runtime.ctx, {
+            finalReplyOnly: runtime.finalReplyOnly,
+            session: store.session(),
+            view: store.view().projection.view,
+          }),
+        ),
         get hasEmittedOutput() {
           return acceptedOutput || retryBlocked !== undefined;
         },
         model: baseSnapshot,
         purpose: "turn" as const,
-        request: baseRequest,
+        request: currentBaseRequest(),
         rewriteHistory: (transform) => {
           const previous = prompt.messages;
           const rewritten = rewriteTurnHistory(previous, transform);
@@ -483,11 +557,16 @@ export async function runModelStep(
             );
             requestEnvelopeTokens = envelopeOf(preparedAttempt.envelopeTokens);
             let compacted: HarnessModelMessage[] | undefined;
+            const projectedStepMessages =
+              currentRequest !== undefined && currentRequest.messages !== initialMessages
+                ? toAiSdkMessages(currentRequest.messages)
+                : request.nonSystemMessages;
             try {
               compacted = await historyBeforeCall(runtime, store, {
                 messages: prompt.messages,
                 model: target.active.model,
                 ...(options?.overflow === true && { overflow: true as const }),
+                projectedPromptMessages: projectedStepMessages,
                 promptMessages: withClientContext(prompt),
                 reference: target.active.reference,
                 renew: target.active.renew,
@@ -513,21 +592,27 @@ export async function runModelStep(
             turnMessages = turnInput ? [...input.turn.messages, turnInput] : input.turn.messages;
             projectedMessages = projectPrompt(prompt);
             throwIfTurnAborted(runtime.config.abortSignal);
+            let compactedDraft: HarnessStepDraft | undefined;
             try {
-              await resolveStep(stepSourceOf(runtime, store), {
+              ({ draft: compactedDraft } = await resolveStep(stepSourceOf(runtime, store), {
+                call: {
+                  currentInput: new Set(turnMessages),
+                  historyState: runtime.ctx.get(HistoryStateKey) ?? {},
+                  record: prompt.messages,
+                },
                 evaluate: {
                   abortSignal: runtime.config.abortSignal,
                   conversation: validateHarnessModelMessages(withClientContext(prompt)),
                 },
                 evaluateTurnContext: false,
                 keepModel: true,
-              });
+              }));
             } catch (error) {
               failCompaction(error);
             }
-            await prepareMessages();
+            await prepareMessages(compactedDraft);
             initialMessages = fromAiSdkMessages(request.nonSystemMessages);
-            updateEntryTokens();
+            entryEstimatedInputTokens = estimateEntryTokens();
             refresh({
               next: {
                 instructions: initialInstructions,
@@ -576,19 +661,15 @@ export async function runModelStep(
         store.setSession(changeHistory(store.session(), { extend: await discard("retried") }));
       });
     }
-    const perUserModel = resolved.scoped !== undefined;
     if (compactionFailure) {
       const { error: compErr } = compactionFailure;
       return compErr instanceof CompactionOverLimitError ||
         compErr instanceof CompactionOverflowError
         ? reportCompactionFailure(store, compErr)
-        : await reportModelCallFailure(runtime, store, compErr, {
-            perUserModel: perUserModel && agentSettings(runtime).compactionModel === undefined,
-          });
+        : await reportModelCallFailure(runtime, store, compErr);
     }
     if (generation.interrupted) return await steered();
     return await reportModelCallFailure(runtime, store, error, {
-      perUserModel,
       usage: takeUnkeptUsage(),
     });
   } finally {
@@ -623,13 +704,6 @@ export async function runModelStep(
       result,
     });
   } catch (error) {
-    const promoted = result.promotedTasks ?? [];
-    if (promoted.length) {
-      const persisted = new Set(
-        suspendedSteps(store.session().state).flatMap((e) => e.tasks.map((t) => t.callId)),
-      );
-      await cancelPromotedTasks(promoted.filter((t) => !persisted.has(t.callId)));
-    }
     throwIfSessionStreamDead(error);
     throwIfTurnAborted(runtime.config.abortSignal);
     if (generation.interrupted) return await steered();
@@ -675,6 +749,7 @@ export async function runModelStep(
       toolMessages,
       effectiveToolChoice,
       effectiveTimeout,
+      effectiveAllowEmptyStop,
     ] = await shapeAttemptRequest(
       runtime,
       store,
@@ -765,7 +840,7 @@ export async function runModelStep(
               attemptInstrumentation?.onLanguageModelCallEnd(event);
               if (generation.interrupted) return;
               unkeptUsage = runUsageOf({
-                costUsd: extractGatewayCostUsd(event.providerMetadata),
+                ...extractProviderCosts(event.providerMetadata),
                 usage: event.usage,
               });
             },
@@ -825,6 +900,7 @@ export async function runModelStep(
       },
       target.snapshot,
       toolMessages,
+      effectiveAllowEmptyStop,
     );
     succeededModel = active;
     if (pendingRequest !== undefined) request = pendingRequest;

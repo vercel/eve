@@ -8,7 +8,7 @@ import { resolveDiscoveryProject } from "../../src/discover/project.js";
 import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
 import { SANDBOX_WORKSPACES_DESCRIPTOR } from "#testing/scenario-apps/sandbox-workspaces.js";
-import { materializeWorkspaceDirectory } from "../../src/runtime/workspace/seed-files.js";
+import { materializeWorkspaceDirectory } from "../../src/execution/workspace/seed-files.js";
 import { JustBashSandbox } from "../../src/sandbox/providers/just-bash.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 

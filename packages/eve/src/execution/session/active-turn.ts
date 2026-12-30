@@ -2,7 +2,13 @@ import { pendingSessionEnd } from "#definitions/continuation.js";
 import { controlDeliveryOf } from "#execution/session/control-delivery.js";
 import { settleControlDeliveryStep } from "#hosts/workflow/session/settle-control-delivery-step.js";
 import type { ControlOrigin } from "#execution/session/input-queue.js";
-import type { DeliverHookPayload, TurnCaller } from "#channel/types.js";
+import type {
+  DeliverHookPayload,
+  SubagentInteractionHookPayload,
+  TurnCaller,
+} from "#channel/types.js";
+import { childResultWakesFrom } from "#execution/agent-sessions/child-wake.js";
+import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import { mapHeldAnswersStep } from "#hosts/workflow/runtime/proxied-deliver-step.js";
 import { ingestDelivery } from "#execution/session/ingest-delivery.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
@@ -27,7 +33,12 @@ import {
 import {
   isAppliedRunMessage,
   takeLeadingAppliedRunMessages,
+  takeLeadingContinuationWakeMessages,
 } from "#execution/session/workflow-tool-run.js";
+import {
+  isContinuationWakeMessage,
+  type WorkflowToolWakeMessage,
+} from "#execution/tools/workflow/continuation-state.js";
 import type { AppliedRunMessage } from "#hosts/workflow/tools/apply-run-messages.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { openRequests, openSignIns } from "#protocol/session-projection/reader.js";
@@ -39,6 +50,7 @@ import { answersDeliveryId } from "#shared/answers-delivery-id.js";
 
 export type RuntimeEvent =
   | { readonly kind: "runtime-action-result"; readonly results: readonly RuntimeActionResult[] }
+  | { readonly kind: "subagent-interaction"; readonly payload: SubagentInteractionHookPayload }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
   | { readonly kind: "steering" }
   | { readonly kind: "timeout"; readonly callId: string }
@@ -185,18 +197,54 @@ export class ActiveTurn {
     return context === undefined ? { delivery } : { context, delivery };
   }
 
-  takeBoundaryMessages(
-    only?: (message: WorkflowToolRunMessage) => boolean,
-  ): WorkflowToolRunMessage[] {
-    const taken: WorkflowToolRunMessage[] = [];
+  private drainRuntimeResults<T>(
+    extract: (event: Exclude<RuntimeEvent, "cancelled">) => readonly T[] | T | undefined,
+  ): T[] {
+    const taken: T[] = [];
     const kept: RuntimeEvent[] = [];
     for (const event of this.runtimeResults) {
-      const message = asBoundaryMessage(event);
-      if (message === undefined || (only !== undefined && !only(message))) kept.push(event);
-      else taken.push(message);
+      if (event === "cancelled") {
+        kept.push(event);
+        continue;
+      }
+      const value = extract(event);
+      if (value === undefined) kept.push(event);
+      else if (Array.isArray(value)) taken.push(...value);
+      else taken.push(value as T);
     }
     this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
     return taken;
+  }
+
+  takeSubagentInteractions(): SubagentInteractionHookPayload[] {
+    return this.drainRuntimeResults((event) =>
+      event.kind === "subagent-interaction" ? event.payload : undefined,
+    );
+  }
+
+  takeChildResultWakes(): ContinuationWakePayload[] {
+    const taken = this.drainRuntimeResults((event) =>
+      event.kind === "runtime-action-result" ? childResultWakesFrom(event.results) : undefined,
+    );
+    const leading = this.input.inbox.takeLeading(
+      (
+        payload,
+      ): payload is Extract<SessionInboxPayload, { readonly kind: "runtime-action-result" }> =>
+        payload.kind === "runtime-action-result",
+    );
+    for (const item of leading) {
+      taken.push(...childResultWakesFrom(item.results));
+    }
+    return taken;
+  }
+
+  takeBoundaryMessages(
+    only?: (message: WorkflowToolRunMessage) => boolean,
+  ): WorkflowToolRunMessage[] {
+    return this.drainRuntimeResults((event) => {
+      const message = asBoundaryMessage(event);
+      return message === undefined || (only !== undefined && !only(message)) ? undefined : message;
+    });
   }
 
   takeAppliedRunMessages(): AppliedRunMessage[] {
@@ -214,6 +262,42 @@ export class ActiveTurn {
       this.runtimeResults.shift();
     }
     return [...taken, ...takeLeadingAppliedRunMessages(this.input.inbox, admits)];
+  }
+
+  takeContinuationWakes(): WorkflowToolWakeMessage[] {
+    const admits = runMessageBatchBudget();
+    const taken: WorkflowToolWakeMessage[] = [];
+    const kept: RuntimeEvent[] = [];
+    let blocked = false;
+    for (const event of this.runtimeResults) {
+      if (event !== "cancelled" && event.kind === "workflow") {
+        if (!blocked && isContinuationWakeMessage(event.message) && admits(event.message)) {
+          taken.push(event.message);
+          continue;
+        }
+        blocked = true;
+      }
+      kept.push(event);
+    }
+    this.runtimeResults.splice(0, this.runtimeResults.length, ...kept);
+    if (blocked) return taken;
+    return [...taken, ...takeLeadingContinuationWakeMessages(this.input.inbox, admits)];
+  }
+
+  takeLeadingContinuationWakes(admits = runMessageBatchBudget()): WorkflowToolWakeMessage[] {
+    const taken: WorkflowToolWakeMessage[] = [];
+    for (let next = this.runtimeResults[0]; next !== undefined; next = this.runtimeResults[0]) {
+      if (
+        next === "cancelled" ||
+        next.kind !== "workflow" ||
+        !isContinuationWakeMessage(next.message) ||
+        !admits(next.message)
+      )
+        return taken;
+      taken.push(next.message);
+      this.runtimeResults.shift();
+    }
+    return [...taken, ...takeLeadingContinuationWakeMessages(this.input.inbox, admits)];
   }
 
   async nextRuntimeEvent(timers: readonly Promise<string>[]): Promise<RuntimeEvent> {
@@ -296,6 +380,12 @@ export class ActiveTurn {
           results: admitted.payload.results,
         });
         return false;
+      case "subagent-interaction":
+        this.runtimeResults.push({
+          kind: "subagent-interaction",
+          payload: admitted.payload,
+        });
+        return false;
       case "workflow":
         this.runtimeResults.push({ kind: "workflow", message: admitted.message });
         return false;
@@ -375,6 +465,7 @@ export class ActiveTurn {
 
 function asBoundaryMessage(event: RuntimeEvent): WorkflowToolRunMessage | undefined {
   if (event === "cancelled" || event.kind !== "workflow") return undefined;
+  if (isContinuationWakeMessage(event.message)) return undefined;
   if (event.message.from.taskId !== undefined) return event.message;
   if (isAgentSessionMessage(event.message)) return event.message;
   return undefined;

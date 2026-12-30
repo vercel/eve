@@ -113,6 +113,19 @@ function setup(
     agent: { model: { id: modelId } },
     capabilities: { requestInput: true },
     handleEvent: eachEvent(async (event) => void recorder.record(event)),
+    hostPorts: {
+      host: {
+        workflowRuns: {
+          interrupt: async () => {},
+          send: async () => false,
+          start: async (request) => ({
+            hookToken: request.hookToken,
+            runId: `run-${request.callId}`,
+          }),
+          stop: async () => {},
+        },
+      },
+    },
     resolveModel: async () => model,
     tools: new Map(toolEntries),
   };
@@ -135,8 +148,23 @@ function setup(
 }
 
 const deployed = {
-  runtimeActionResults: [
-    { callId: "call-deploy", kind: "tool-result" as const, output: "deployed", toolName: "deploy" },
+  continuationWakes: [
+    {
+      hookToken: "eve:wf-call:ends-turn:turn_0:call-deploy",
+      payload: {
+        from: {
+          callId: "call-deploy",
+          input: {},
+          runId: "run-call-deploy",
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "deploy",
+          turnId: "turn_0",
+        },
+        kind: "outcome",
+        result: { output: "deployed", status: "completed" },
+      },
+    },
   ],
 };
 

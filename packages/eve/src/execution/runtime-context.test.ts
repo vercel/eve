@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import {
   AuthKey,
@@ -134,20 +134,11 @@ const testAuth: SessionAuthContext = {
 };
 
 function createMinimalAgent(): Parameters<typeof buildRunContext>[0]["agent"] {
-  return fromCompiledBundle({
-    compiledArtifactsSource: {},
-    graph: {
-      nodesByNodeId: new Map(),
-      root: {
-        sandboxRegistry: { sandbox: null },
-        turnAgent: { skills: [] },
-      },
-    },
-    resolvedAgent: { config: {} },
-    subagentRegistry: {},
-    toolRegistry: {},
-    turnAgent: {},
-  } as never);
+  return sessionAgentFromConfig({
+    id: "test-agent",
+    model: "openai/gpt-5.4",
+    name: "test-agent",
+  });
 }
 
 describe("buildRunContext", () => {

@@ -169,16 +169,53 @@ export interface FailureCoverage {
   }[];
   remaining: number;
 }
+/** Cross-tool failure counts grouped by error category or specific error code. */
+export interface FailureTheme {
+  theme: string;
+  failures: number;
+  tools: number;
+  principals: number;
+  topTools: string[];
+}
 /** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
 export interface TelemetryOverview {
   window: Window;
   failureCoverage?: FailureCoverage;
+  failureThemes?: FailureTheme[];
   tools: { target: string; calls: number; failures: number; delegated: number }[];
   turns: Record<string, number>;
   rejectedCalls: number;
   feedback: Record<string, number>;
   runs: Record<string, number>;
   telemetryGaps: number;
+}
+/** Durable per-finding investigation memory across cycles and base commits. */
+export interface InvestigationRecord {
+  findingId: string;
+  target: string;
+  metric: Metric;
+  createdAt?: number;
+  updatedAt?: number;
+  lastCheckedAt: number;
+  lastBase: string;
+  lastOutcome:
+    | "no-action"
+    | "rejected"
+    | "proposed"
+    | "merged"
+    | "shipped"
+    | "blocked"
+    | "rolled-back";
+  consecutiveRejections: number;
+  totalInvestigations: number;
+  lastFinding: Pick<Finding, "count" | "samples" | "principals">;
+  lastReason?: string;
+}
+/** One candidate finding triaged during the current cycle before coding or stopping. */
+export interface TriageEntry {
+  finding: Finding;
+  outcome: "no-action";
+  reason: string;
 }
 /** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
 export interface AnalysisContext {
@@ -192,6 +229,27 @@ export interface AnalysisContext {
   overview: TelemetryOverview;
   otherFindings: Finding[];
   history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+  priorInvestigation?: InvestigationRecord;
+}
+/** Aggregated, pseudonymous per-turn attribution for explicitly corrected or reported root turns. */
+export interface CorrectionAttribution {
+  turns: number;
+  sessions: number;
+  principals: number;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  outcomes: { completed: number; failed: number; cancelled: number; unknown: number };
+  revisions: { revision: string; turns: number; corrections: number; principals: number }[];
+  tools: {
+    target: string;
+    turns: number;
+    failedTurns: number;
+    principals: number;
+    totalTurns: number;
+  }[];
+  failures: { key: string; turns: number; principals: number }[];
+  transcripts: Record<string, number>;
+  targets: { target: string; turns: number }[];
+  baseline?: { turns: number; corrections: number; principals: number };
 }
 /** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
 export interface FindingEvidence {
@@ -218,6 +276,8 @@ export interface FindingEvidence {
     unrecovered: number;
     repeatedFailures?: number;
     blockedRepeats?: number;
+    selfHealedAdjusted?: number;
+    recoveredAfterHuman?: number;
   };
   /** One recurring failure family. Probes are synthetic and a candidate is never a confirmed category. */
   failureCase?: {
@@ -232,6 +292,8 @@ export interface FindingEvidence {
   revisions: { revision: string; calls: number; failures: number }[];
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
+  /** Per-turn breakdown of explicitly corrected or reported root turns, omitted on partial windows. */
+  correctionAttribution?: CorrectionAttribution;
   baseline?: { window: Window; samples: number; failures: number };
   signatures: {
     signature: string;
@@ -410,6 +472,8 @@ export interface Experiment {
   failureCoverage?: Report["failureCoverage"];
   correctionOutcomes?: Report["correctionOutcomes"];
   context?: AnalysisContext;
+  triage?: TriageEntry[];
+  queue?: { finding: Finding; evidence?: FindingEvidence }[];
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -456,6 +520,8 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  /** Earlier candidates triaged as no-action in this cycle before coding or stopping. */
+  triage?: TriageEntry[];
   /** Distinct turns with explicit negative feedback by execution outcome. Completion does not imply task success. */
   correctionOutcomes?: { completed: number; failed: number; cancelled: number; unknown: number };
   /** Failed tool calls and same-call classification changes, without individual error fingerprints. */

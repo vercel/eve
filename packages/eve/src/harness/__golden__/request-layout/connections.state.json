@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "msSbHsTGi0WsLo2TsWzNjA"
+      "shape": "gIZXCsIr8IH0zcfltBPEQM"
     },
     "eve.historyState": {
       "announcements": {
@@ -119,13 +119,13 @@
       "revision": "bundled",
       "slots": {
         "connection::notion": {
-          "digest": "leGEGAZxkBZQJkwP3bIg5R",
+          "digest": "J_IL90GS7AK_AHh2B0T1pu",
           "live": true,
           "since": 1,
           "value": [
             {
               "description": "Alice's Notion workspace.",
-              "instanceId": "connection:kM8bOXL0l6DY2Ps4I9aopykjoIG5SCLJ7WfGTOl3kc4",
+              "instanceId": "connection:SNHJMBMH2IE2J-RCHjMBfYXlHa7rX1qYevhaIFCl4DU",
               "name": "notion",
               "protocol": "mcp",
               "url": "https://mcp.notion.example/mcp"
@@ -172,17 +172,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.000462962962962963,
+          "estimateRatio": 0.00046382189239332097,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 4,
-              "requestEnvelopeTokens": 1976
+              "requestEnvelopeTokens": 1972
             }
           },
-          "requestEnvelopeTokens": 1976
+          "requestEnvelopeTokens": 1972
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {

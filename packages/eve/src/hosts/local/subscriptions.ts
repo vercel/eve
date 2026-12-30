@@ -2,24 +2,27 @@ import { randomUUID } from "node:crypto";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { createActorTimers } from "#hosts/local/actor.js";
-import { SessionAgentKey, type CompiledBundle } from "#runtime/sessions/runtime-context-keys.js";
-import { openIdempotencyKey } from "#runtime/subscriptions/keys.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
-import { resolveChannelScopes } from "#runtime/subscriptions/resolve.js";
-import { subscriptionSource } from "#runtime/subscriptions/sources/index.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import { openIdempotencyKey } from "#execution/subscriptions/keys.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
+import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
+import {
+  SubscriptionRuntimeTargetKey,
+  type SubscriptionRuntimeTarget,
+} from "#execution/subscriptions/runtime-target.js";
+import { subscriptionSource } from "#execution/subscriptions/sources/index.js";
 import {
   sourceRef,
   type OpenedSubscription,
   type SubscriptionBinding,
   type SubscriptionOccurrence,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
+import { createActorTimers } from "#hosts/local/actor.js";
 
 interface ActiveEntry {
   readonly binding: SubscriptionBinding;
-  readonly bundle: CompiledBundle;
   readonly opened: OpenedSubscription;
+  readonly target: SubscriptionRuntimeTarget;
   cancelTimer?: () => void;
 }
 
@@ -31,9 +34,15 @@ function channelKeys(entry: ActiveEntry): readonly string[] {
   return source.resolutionKey ? [entry.opened.key, source.resolutionKey] : [entry.opened.key];
 }
 
-function makeContext(binding: SubscriptionBinding, bundle: CompiledBundle): ContextContainer {
+function makeContext(
+  binding: SubscriptionBinding,
+  target: SubscriptionRuntimeTarget,
+): ContextContainer {
   const ctx = new ContextContainer();
-  ctx.setVirtualContext(SessionAgentKey, fromCompiledBundle(bundle));
+  ctx.setVirtualContext(SubscriptionRuntimeTargetKey, target);
+  if (target.sessionAgent !== undefined) {
+    ctx.setVirtualContext(SessionAgentKey, target.sessionAgent);
+  }
   ctx.setVirtualContext(AuthKey, binding.auth);
   return ctx;
 }
@@ -67,7 +76,7 @@ export function createInProcessSubscriptionOwners(): {
     occurrence: SubscriptionOccurrence,
     source: Parameters<SubscriptionOwners["emit"]>[3],
   ): Promise<void> => {
-    const ctx = makeContext(entry.binding, entry.bundle);
+    const ctx = makeContext(entry.binding, entry.target);
     await contextStorage.run(ctx, () =>
       subscriptionSource(entry.binding.source.kind).deliver({
         binding: entry.binding,
@@ -96,7 +105,7 @@ export function createInProcessSubscriptionOwners(): {
         const id = byChannelKey.get(channelKey(channelName, key))?.values().next().value;
         const entry = id && entries.get(id);
         if (!entry) return false;
-        return resolveChannelScopes(owners, entry.bundle, channelName, occurrence, source);
+        return resolveChannelScopes(owners, entry.target, channelName, occurrence, source);
       }
       const ids = new Set(
         keys.flatMap((key) => [...(byChannelKey.get(channelKey(channelName, key)) ?? [])]),
@@ -114,7 +123,7 @@ export function createInProcessSubscriptionOwners(): {
     async retire(bindingId) {
       const entry = removeEntry(bindingId);
       if (entry === undefined) return false;
-      const ctx = makeContext(entry.binding, entry.bundle);
+      const ctx = makeContext(entry.binding, entry.target);
       await contextStorage.run(ctx, () =>
         subscriptionSource(entry.binding.source.kind).close({
           binding: entry.binding,
@@ -124,10 +133,10 @@ export function createInProcessSubscriptionOwners(): {
       );
       return true;
     },
-    async start(binding, bundle) {
+    async start(binding, target) {
       const existing = entries.get(binding.id);
       if (existing !== undefined) return existing.opened;
-      const ctx = makeContext(binding, bundle);
+      const ctx = makeContext(binding, target);
       const outcome = await contextStorage.run(ctx, () =>
         subscriptionSource(binding.source.kind).open({
           binding,
@@ -138,7 +147,7 @@ export function createInProcessSubscriptionOwners(): {
       if ("error" in outcome) {
         throw Object.assign(new Error(outcome.error), { status: outcome.status });
       }
-      const entry: ActiveEntry = { binding, bundle, opened: outcome.opened };
+      const entry: ActiveEntry = { binding, opened: outcome.opened, target };
       entries.set(binding.id, entry);
       if (outcome.opened.expiresAt !== null) {
         entry.cancelTimer = timers.schedule(Date.parse(outcome.opened.expiresAt), () => {

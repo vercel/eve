@@ -14,12 +14,13 @@ import {
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { configuredModelIdOf } from "#models/options.js";
 import { createLogger } from "#context/logging.js";
 import { defaultNamespace, type MemoryScope, type MemoryTurnContext } from "#memory/index.js";
 import { steeredModelCall, turnSteeredMessage } from "#connections/runtime/identity-hold.js";
-import { compiledBundleOf, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
-import type { ResolvedMemoryDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
+import type { ResolvedMemoryDefinition } from "#compiler/types.js";
 import { trackPrincipalScope } from "#context/principal-scope.js";
 import {
   createMemoryScope,
@@ -34,7 +35,11 @@ import {
 } from "#definitions/cached-slot.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { placeAnchored } from "#definitions/messages.js";
-import { effectiveModelId, type HarnessLayer } from "#definitions/harness/stack.js";
+import {
+  effectiveModelId,
+  TurnContextEvaluatedKey,
+  type HarnessLayer,
+} from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import type { JsonValue } from "#shared/json.js";
 import { toolsLayer } from "#compiler/stack/tools.js";
@@ -122,7 +127,7 @@ export function createMemoryHarness(
   const evaluateRecallFor = async (
     container: ContextContainer,
     scopeCtx: ScopeContext,
-    history: readonly ModelMessage[],
+    loadHistory: () => Promise<readonly ModelMessage[]>,
     rawPrevious: MemoryRecallState,
   ): Promise<MemoryRecallState> => {
     const defsState = readDefinitionsState(container);
@@ -160,6 +165,7 @@ export function createMemoryHarness(
       cache.set(cacheKey, previous);
       return previous;
     }
+    const history = await loadHistory();
     const recalled = await recallOnce(memory, { ...scopeCtx, history }, cleared, options);
     const next: MemoryRecallState =
       recalled === null
@@ -189,7 +195,7 @@ export function createMemoryHarness(
             turn,
           };
     const normalized: MemoryRecallState = JSON.parse(JSON.stringify(next));
-    cache.set(cacheKey, normalized);
+    if (!scopeCtx.abortSignal.aborted) cache.set(cacheKey, normalized);
     return normalized;
   };
 
@@ -221,7 +227,7 @@ export function createMemoryHarness(
               memory,
               {
                 container,
-                history: toAiSdkMessages(ctx.history),
+                history: toAiSdkMessages(await ctx.getHistory()),
                 signal: ctx.abortSignal,
               },
               {
@@ -245,11 +251,9 @@ export function createMemoryHarness(
           detach?.();
         }
         if (captureFailed) throw captureError;
-        if (
-          compacted === undefined ||
-          compacted === ctx.history ||
-          JSON.stringify(compacted) === JSON.stringify(ctx.history)
-        ) {
+        if (compacted === undefined) return compacted;
+        const history = await ctx.getHistory();
+        if (compacted === history || JSON.stringify(compacted) === JSON.stringify(history)) {
           return compacted;
         }
         await runCapture();
@@ -266,7 +270,7 @@ export function createMemoryHarness(
             memory,
             {
               container,
-              history: toAiSdkMessages(ctx.history),
+              history: toAiSdkMessages(await ctx.getHistory()),
               signal: neverAborted,
             },
             options,
@@ -278,6 +282,10 @@ export function createMemoryHarness(
       if (ctx.purpose !== "turn") return await below();
       const container = activeContainer();
       if (container === undefined) return await below();
+      const evaluatedTurnId = container.get(TurnContextEvaluatedKey);
+      const latest = readDefinitionsState(container).latest;
+      const currentTurn = latest["turn.started"] ?? null;
+      const previous = recallState.get();
       const scopeCtx: ScopeContext = {
         abortSignal: ctx.abortSignal ?? neverAborted,
         channel: ctx.channel,
@@ -285,11 +293,47 @@ export function createMemoryHarness(
         ctx: container,
         session: ctx.session,
       };
-      const [req, current] = await Promise.all([
-        below(),
-        evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
-      ]);
-      latestEvaluated.set(container, current);
+      const turnContextSuppressed =
+        evaluatedTurnId !== undefined &&
+        evaluatedTurnId === ctx.turn?.id &&
+        previous.turn !== currentTurn;
+      let req: Awaited<ReturnType<typeof below>>;
+      let current: MemoryRecallState;
+      if (turnContextSuppressed) {
+        const [nextReq, resolved] = await Promise.all([
+          below(),
+          previous.batches.length > 0
+            ? resolveTrackedMemoryScope(memory, scopeCtx, options)
+            : Promise.resolve(null),
+        ]);
+        req = nextReq;
+        const cleared = latest["context.settled:clear"] ?? null;
+        if (
+          resolved === null ||
+          resolved.scope.key !== previous.scope ||
+          previous.cleared !== cleared
+        ) {
+          return req;
+        }
+        const compacted = append ? (latest["context.settled:compaction"] ?? null) : null;
+        current = {
+          ...(append && compacted !== null && previous.compacted !== compacted
+            ? { ...previous, batches: latestBatches(previous.batches), compacted }
+            : previous),
+          ...(resolved.callerScoped && { callerScoped: true as const }),
+        };
+      } else {
+        [req, current] = await Promise.all([
+          below(),
+          evaluateRecallFor(
+            container,
+            scopeCtx,
+            async () => toAiSdkMessages(await ctx.getHistory()),
+            previous,
+          ),
+        ]);
+        latestEvaluated.set(container, current);
+      }
       if (current.batches.length === 0) return req;
       if (current.callerScoped === true) {
         if ((ctx.session.auth.steeredBy ?? []).length > 0) return req;
@@ -330,7 +374,12 @@ export function createMemoryHarness(
       };
       const [lower, next] = await Promise.all([
         lowerPromise,
-        evaluateRecallFor(container, scopeCtx, toAiSdkMessages(ctx.history), recallState.get()),
+        evaluateRecallFor(
+          container,
+          scopeCtx,
+          async () => toAiSdkMessages(await ctx.getHistory()),
+          recallState.get(),
+        ),
       ]);
       recallState.update(() => next);
       return lower;
@@ -499,7 +548,7 @@ async function captureBeforeCompaction(
               container.get(SessionAgentKey)?.settings.compaction?.model?.id ??
               effectiveModelId(container) ??
               options?.defaultModelId ??
-              compiledBundleOf(container)?.turnAgent.model?.id ??
+              configuredModelIdOf(container.get(SessionAgentKey)?.config?.model) ??
               "unknown",
             usageInputTokens: started.usageInputTokens,
           },
@@ -651,10 +700,7 @@ async function resolveTrackedMemoryScope(
   const fallbackAppRoot =
     typeof process !== "undefined" && typeof process.cwd === "function" ? process.cwd() : "";
   const namespaceContext = {
-    appRoot:
-      options?.appRoot ??
-      compiledBundleOf(ctx.ctx)?.resolvedAgent.metadata?.appRoot ??
-      fallbackAppRoot,
+    appRoot: options?.appRoot ?? ctx.ctx.get(SessionAgentKey)?.appRoot ?? fallbackAppRoot,
     node: options?.nodeId ?? runtimeNodeId(ctx.ctx.get(SessionAgentKey) ?? {}),
     slot: memory.slot,
   };

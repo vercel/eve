@@ -1,17 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { buildDirectoryHarness, catalogFloorLayerFor } from "#compiler/stack/catalog.js";
+import { buildDirectoryHarness, catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { memory } from "#embed/core-session.js";
 import { codeModeHarness } from "#execution/code-mode/harness.js";
 import {
-  batchFingerprint,
   BUILTIN_DURABLE_CONTINUATION_KIND,
   durableChildCallId,
   durableContinuationRecoveryHooks,
-  matchesBatchFingerprint,
   readDurableState,
-} from "#execution/durable/continuation.js";
+} from "#execution/code-mode/batch.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { sessionView } from "#harness/session-machine/commit.js";
@@ -24,7 +22,6 @@ import { sessionStorageKey } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
 import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
-import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { foldReceivedEvent } from "#protocol/session-projection/fold.js";
@@ -306,30 +303,7 @@ describe("program step crash recovery", () => {
     ).toBeUndefined();
   });
 
-  it("resumes a legacy persisted kind='search' parked code-mode batch without replay mismatch", async () => {
-    const legacyRequest = {
-      id: "1",
-      input: { query: "secret" },
-      kind: "search" as const,
-    };
-    const normalizedRequest = {
-      id: "1",
-      input: { query: "secret" },
-      kind: "call" as const,
-      name: SEARCH_TOOL_NAME,
-    };
-    const legacyFp = batchFingerprint([legacyRequest]);
-    expect(legacyFp).toBe('[["1","search",{"query":"secret"}]]');
-    expect(matchesBatchFingerprint(legacyFp, [normalizedRequest])).toBe(true);
-    expect(
-      matchesBatchFingerprint(batchFingerprint([normalizedRequest]), [normalizedRequest]),
-    ).toBe(true);
-    expect(
-      matchesBatchFingerprint(legacyFp, [
-        { id: "1", input: { query: "other" }, kind: "call", name: SEARCH_TOOL_NAME },
-      ]),
-    ).toBe(false);
-
+  it("resumes a parked search() code-mode batch after approval", async () => {
     const disk = memory();
     const sessionId = "program-legacy-search-replay";
     const scripted = createScriptedModel([
@@ -367,48 +341,6 @@ describe("program step crash recovery", () => {
     const first = coreTestSession({ agent, sessionId, storage: disk });
     const parked = await first.send("Find secret billing tool.");
     expect(parked.status).toBe("parked");
-
-    const storageKey = sessionStorageKey(sessionId);
-    const saved = await disk.get(storageKey);
-    expect(saved).toBeDefined();
-    const record = JSON.parse(saved!.value) as {
-      state?: Record<
-        string,
-        {
-          batches?: {
-            work: Record<
-              string,
-              {
-                phase: {
-                  kind: string;
-                  driver?: {
-                    state?: {
-                      cursor?: {
-                        vm?: {
-                          pending?: Record<string, unknown>[];
-                        };
-                      };
-                      pendingBatch?: {
-                        fingerprint?: string;
-                      };
-                    };
-                  };
-                };
-              }
-            >;
-          }[];
-        }
-      >;
-    };
-    const driverState =
-      record.state?.[SESSION_STATE_KEYS.turnState]?.batches?.[0]?.work.program?.phase.driver?.state;
-    expect(driverState?.cursor?.vm?.pending).toHaveLength(1);
-    const pendingItem = driverState!.cursor!.vm!.pending![0]!;
-    delete pendingItem.name;
-    pendingItem.kind = "search";
-    driverState!.pendingBatch!.fingerprint = legacyFp;
-    const swapped = await disk.cas(storageKey, saved!.version, JSON.stringify(record));
-    expect(swapped.ok).toBe(true);
 
     const resumedSession = coreTestSession({ agent, sessionId, storage: disk });
     const pending = await resumedSession.pending();

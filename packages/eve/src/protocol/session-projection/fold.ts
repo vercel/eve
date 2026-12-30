@@ -680,6 +680,9 @@ function addUsage(a: Usage | undefined, b: Usage): Usage {
   if (a.costUsd !== undefined || b.costUsd !== undefined) {
     sum.costUsd = (a.costUsd ?? 0) + (b.costUsd ?? 0);
   }
+  if (a.marketCostUsd !== undefined || b.marketCostUsd !== undefined) {
+    sum.marketCostUsd = (a.marketCostUsd ?? 0) + (b.marketCostUsd ?? 0);
+  }
   return sum;
 }
 

@@ -153,6 +153,7 @@ interface AttachFilesToolInput {
 }
 
 interface SlackFileDestination {
+  readonly appId?: string;
   readonly channelId: string;
   readonly codeChannel: boolean;
   readonly postedInThread: boolean;
@@ -231,6 +232,8 @@ function resolveSlackDestination(
   if (!metadata || typeof metadata.channelId !== "string" || metadata.channelId === "") {
     return null;
   }
+  const appId =
+    typeof metadata.appId === "string" && metadata.appId !== "" ? metadata.appId : undefined;
   const teamId =
     typeof metadata.installationTeamId === "string" && metadata.installationTeamId !== ""
       ? metadata.installationTeamId
@@ -243,6 +246,7 @@ function resolveSlackDestination(
         ? metadata.replyThreadTs
         : undefined;
     return {
+      ...(appId !== undefined && { appId }),
       channelId: metadata.channelId,
       codeChannel: true,
       postedInThread: false,
@@ -254,6 +258,7 @@ function resolveSlackDestination(
     return null;
   }
   return {
+    ...(appId !== undefined && { appId }),
     channelId: metadata.channelId,
     codeChannel: false,
     postedInThread: metadata.postedInThread === true,
@@ -780,11 +785,18 @@ export async function attachSlackFiles(
     await options.beforeUpload();
   }
 
+  const tokenContext =
+    destination.appId !== undefined || destination.teamId !== undefined
+      ? {
+          ...(destination.appId !== undefined && { appId: destination.appId }),
+          ...(destination.teamId !== undefined && { teamId: destination.teamId }),
+        }
+      : undefined;
   const request = (operation: string, body: Record<string, string | number>) =>
     callSlackApi({
       ...(runtime?.api !== undefined && { api: runtime.api }),
       botToken: runtime?.credentials?.botToken,
-      ...(destination.teamId !== undefined && { context: { teamId: destination.teamId } }),
+      ...(tokenContext !== undefined && { context: tokenContext }),
       operation,
       body,
       signal: ctx.abortSignal,

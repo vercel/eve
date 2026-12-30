@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MockLanguageModelV4 } from "ai/test";
+import { defineDynamic } from "#dynamic/definition.js";
+import { defineModel } from "#models/definition.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 const mocks = vi.hoisted(() => ({
@@ -487,3 +490,36 @@ it("changes teams without recompiling an unchanged Gateway model", async () => {
   expect(mocks.change).not.toHaveBeenCalled();
   expect(withConnectionUpdate).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["defineDynamic()", defineDynamic(() => "openai/gpt-5.4")],
+  ["plain function", () => "openai/gpt-5.4"],
+  ["omitted", undefined],
+  [
+    "defineModel()",
+    defineModel({
+      auth: { getToken: async () => ({ token: "t" }) },
+      authKey: "custom",
+      create: () => new MockLanguageModelV4({ modelId: "gpt-5.4", provider: "openai.responses" }),
+      id: "openai/gpt-5.4",
+    }),
+  ],
+  [
+    "AI SDK LanguageModel",
+    new MockLanguageModelV4({ modelId: "claude-sonnet-4-5", provider: "anthropic.messages" }),
+  ],
+] as const)(
+  "handles %s in compiled agentConfig without throwing when authored source has no literal model",
+  async (_label, model) => {
+    mocks.authored.mockResolvedValue(undefined);
+    mocks.inspect.mockResolvedValue({ compiledState: { agentConfig: { model } } });
+    const fake = createFakePrompter({
+      single: (question) =>
+        question.options.some((o) => o.value === "vercel")
+          ? "vercel"
+          : (question.options[0]?.value ?? "google/gemini-helium"),
+    });
+    const result = await runModelLogin({ appRoot: "/agent", prompter: fake.prompter });
+    expect(result).toMatchObject({ kind: "ready" });
+  },
+);

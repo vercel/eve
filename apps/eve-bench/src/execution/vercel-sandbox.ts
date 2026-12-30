@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative } from "node:path";
 
 import type { HarnessSettings } from "../core/harness.ts";
 import { isEveFamily } from "../core/harness-names.ts";
+import { isMeasured } from "../core/measurement.ts";
 import { summarize, type JobResult } from "../core/result.ts";
 import { scheduleTrials } from "../core/schedule.ts";
 import { isRemoteEveSpec } from "../core/subject-eve.ts";
@@ -142,6 +143,8 @@ export interface VercelSandboxBackendOptions {
   readonly reattachDelayMs?: number;
   /** Base backoff before retrying a sandbox creation the Sandbox API rate-limited (429); tests inject 0. */
   readonly rateLimitRetryDelayMs?: number;
+  /** Maximum retries for an unmeasured trial (infra/worker crash, sandbox 404, or collect timeout); tests inject 0. */
+  readonly incompleteTrialRetries?: number;
   /** Reuse a kept template snapshot; its recorded key must equal the key computed for this job’s inputs. */
   readonly template?: { readonly snapshotId: string };
   /** Keep the job-created template snapshot and its stopped, tagged sandbox instead of deleting them when the job ends. */
@@ -272,6 +275,7 @@ interface SandboxTrial {
   phaseStartedAt?: string;
   lastOutputAt?: string;
   startedAt?: string;
+  retries?: number;
 }
 
 const MAX_STATUS_LINE = 200;
@@ -280,6 +284,7 @@ const MAX_STATUS_LINES = 5;
 const DEFAULT_SOURCE_URL = "https://github.com/vercel-labs/eve-bench.git";
 export const DEFAULT_IMAGE = "vercel/sandbox/universal:latest";
 const DEFAULT_TIMEOUT_MS = 45 * 60 * 1000;
+const DEFAULT_INCOMPLETE_TRIAL_RETRIES = 2;
 /**
  * The vCPU allocation quota ramps with sustained creation (about +500 vCPUs/min each minute), so a
  * burst on an idle team gets 429s that clear within a minute or two. Back off up to 60s per retry,
@@ -324,6 +329,7 @@ export class VercelSandboxJobBackend implements JobBackend {
   readonly #archiveDownloadWaiters: (() => void)[] = [];
   readonly #reattachDelayMs: number;
   readonly #rateLimitRetryDelayMs: number;
+  readonly #incompleteTrialRetries: number;
   readonly #env: Record<string, string | undefined>;
   readonly #createSandbox: (input: CreateSandboxInput) => Promise<SandboxHandle>;
   readonly #template?: { readonly snapshotId: string };
@@ -367,6 +373,12 @@ export class VercelSandboxJobBackend implements JobBackend {
     this.#maxTrials = options.maxTrials ?? readPositiveInteger("EVE_BENCH_SANDBOX_MAX_TRIALS", 300);
     this.#reattachDelayMs = options.reattachDelayMs ?? 5_000;
     this.#rateLimitRetryDelayMs = options.rateLimitRetryDelayMs ?? 5_000;
+    this.#incompleteTrialRetries =
+      options.incompleteTrialRetries ??
+      readNonNegativeInteger(
+        "EVE_BENCH_INCOMPLETE_TRIAL_RETRIES",
+        DEFAULT_INCOMPLETE_TRIAL_RETRIES,
+      );
     this.#maxConcurrency =
       options.maxConcurrency ?? readPositiveInteger("EVE_BENCH_SANDBOX_MAX_CONCURRENCY", 16);
     this.#slotLimit = options.maxActiveSandboxes;
@@ -670,13 +682,23 @@ export class VercelSandboxJobBackend implements JobBackend {
                 concurrency: 1,
               });
               if (result && !entry.controller.signal.aborted) {
-                completed.push(result);
                 const measured: JobResult["trials"][number] = trial.diagnostics
                   ? { ...result.trials[0]!, diagnostics: trial.diagnostics }
                   : { ...result.trials[0]! };
-                trials.push(measured);
-                entry.finished.push(finishedTrialStatus(measured, entry.harness));
-                entry.done++;
+                const retries = trial.retries ?? 0;
+                if (
+                  retries < this.#incompleteTrialRetries &&
+                  shouldRetryUnmeasuredTrial(measured)
+                ) {
+                  trial.retries = retries + 1;
+                  resetTrialForRetry(trial);
+                  queue.push(trial);
+                } else {
+                  completed.push(result);
+                  trials.push(measured);
+                  entry.finished.push(finishedTrialStatus(measured, entry.harness));
+                  entry.done++;
+                }
               }
             } catch (error) {
               if (!entry.controller.signal.aborted) {
@@ -688,16 +710,23 @@ export class VercelSandboxJobBackend implements JobBackend {
                     [...entry.active].map((active) => this.#dispose(active)),
                   );
                 } else {
-                  const incomplete = incompleteTrial(
-                    request,
-                    entry.harness,
-                    trial,
-                    truncate(message),
-                  );
-                  trials.push(incomplete);
-                  entry.finished.push(finishedTrialStatus(incomplete, entry.harness));
-                  entry.done++;
-                  entry.failed++;
+                  const retries = trial.retries ?? 0;
+                  if (retries < this.#incompleteTrialRetries) {
+                    trial.retries = retries + 1;
+                    resetTrialForRetry(trial);
+                    queue.push(trial);
+                  } else {
+                    const incomplete = incompleteTrial(
+                      request,
+                      entry.harness,
+                      trial,
+                      truncate(message),
+                    );
+                    trials.push(incomplete);
+                    entry.finished.push(finishedTrialStatus(incomplete, entry.harness));
+                    entry.done++;
+                    entry.failed++;
+                  }
                 }
               }
             } finally {
@@ -991,7 +1020,11 @@ export class VercelSandboxJobBackend implements JobBackend {
       setPhase(trial, "create trial sandbox from snapshot");
       const sandbox = await this.#create(
         {
-          name: sandboxName(`${entry.job}:${trial.task}:${trial.attempt}`),
+          name: sandboxName(
+            trial.retries
+              ? `${entry.job}:${trial.task}:${trial.attempt}:retry-${trial.retries}`
+              : `${entry.job}:${trial.task}:${trial.attempt}`,
+          ),
           source: { type: "snapshot", snapshotId: snapshot.snapshotId },
           timeout: this.#timeoutMs,
           resources: { vcpus: this.#vcpus },
@@ -1614,6 +1647,40 @@ function readPositiveInteger(name: string, fallback: number): number {
   if (!Number.isSafeInteger(parsed) || parsed <= 0)
     throw new Error(`${name} must be a positive integer`);
   return parsed;
+}
+
+function readNonNegativeInteger(name: string, fallback: number): number {
+  const value = process.env[name];
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0)
+    throw new Error(`${name} must be a non-negative integer`);
+  return parsed;
+}
+
+function shouldRetryUnmeasuredTrial(trial: JobResult["trials"][number]): boolean {
+  if (isMeasured(trial)) return false;
+  if (
+    trial.agent.status === "skipped" &&
+    trial.error?.includes("does not configure task MCP servers")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function resetTrialForRetry(trial: SandboxTrial): void {
+  trial.sandbox = undefined;
+  trial.command = undefined;
+  trial.cleanup = undefined;
+  trial.workerStarted = undefined;
+  trial.diagnostics = undefined;
+  trial.phase = undefined;
+  trial.line = undefined;
+  trial.lines = undefined;
+  trial.phaseStartedAt = undefined;
+  trial.lastOutputAt = undefined;
+  trial.startedAt = undefined;
 }
 
 /**

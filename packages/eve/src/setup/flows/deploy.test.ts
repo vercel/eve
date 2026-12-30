@@ -103,12 +103,8 @@ describe("runDeployFlow", () => {
           detectDeployment,
           inspectApplication: vi.fn(async () => ({
             compiledState: {
-              graph: {
-                root: {
-                  agent: {
-                    config: { modelRouting: { kind: "external", provider: "codex" } },
-                  },
-                },
+              agentConfig: {
+                model: { modelId: "gpt-5.4", provider: "codex" },
               },
             },
           })) as never,

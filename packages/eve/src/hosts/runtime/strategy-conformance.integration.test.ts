@@ -1,4 +1,6 @@
-import { DEFAULT_ASK_QUESTION, DEFAULT_SLEEP } from "#tools/core-default-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
+import { DEFAULT_SLEEP } from "#tools/core-default-tools.js";
+import { toInterruptibleToolModelOutput } from "#tools/schema.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -997,12 +999,55 @@ describe("runtime strategy conformance battery", () => {
           "Skipped the theme question and used dark mode as requested.",
         ]);
 
+        const pickTheme = defineResumableTool<
+          {
+            readonly options: readonly { readonly description: string; readonly label: string }[];
+            readonly question: string;
+          },
+          null,
+          | { readonly answer: string; readonly status: "answered" }
+          | { readonly status: "unavailable" }
+        >({
+          description: "Ask a strict-option question that withdraws on non-option steers.",
+          inputSchema: z.object({
+            options: z.array(z.object({ description: z.string(), label: z.string() })),
+            question: z.string(),
+          }),
+          onCancel: () => ({ interrupted: true }),
+          onSteer: "cancel",
+          resume: (_state, event) =>
+            event.kind === "answer" && !event.answer.unavailable
+              ? {
+                  done: {
+                    answer: event.answer.optionId ?? event.answer.text ?? "",
+                    status: "answered",
+                  },
+                }
+              : { done: { status: "unavailable" } },
+          start: ({ options, question }) => ({
+            state: null,
+            wait: {
+              ask: {
+                allowFreeform: false,
+                display: "select",
+                options: options.map((o) => ({
+                  description: o.description,
+                  id: o.label,
+                  label: o.label,
+                })),
+                prompt: question,
+              },
+            },
+          }),
+          toModelOutput: toInterruptibleToolModelOutput,
+        });
+
         const runtime = createAgent(
           {
             instructions: "Ask when unclear; follow user steers immediately.",
             model: scripted.model,
             modelContextWindowTokens: 128_000,
-            tools: { ask_question: DEFAULT_ASK_QUESTION },
+            tools: { ask_question: pickTheme },
           },
           { storage: fixture.createStrategy() },
         );
@@ -1106,7 +1151,7 @@ describe("runtime strategy conformance battery", () => {
       readonly createScriptedModel: typeof import("#testing/scripted-model.js").createScriptedModel;
       readonly createSimulatedWorld: typeof import("#testing/simulated-world.js").createSimulatedWorld;
       readonly createSqliteStorage: typeof import("#hosts/fenced/sqlite-storage.js").createSqliteStorage;
-      readonly defineBuiltinDurableTool: typeof import("#hosts/fenced/durable-tools.js").defineBuiltinDurableTool;
+      readonly defineResumableTool: typeof import("#hosts/fenced/durable-tools.js").defineResumableTool;
       readonly defineTool: typeof import("#tools/definition.js").defineTool;
       readonly indexedDb: typeof import("#hosts/runtime/fenced-strategy.js").indexedDb;
       readonly memory: typeof import("#hosts/runtime/fenced-strategy.js").memory;
@@ -1181,7 +1226,7 @@ describe("runtime strategy conformance battery", () => {
         createScriptedModel: scriptedMod.createScriptedModel,
         createSimulatedWorld: simWorldMod.createSimulatedWorld,
         createSqliteStorage: sqliteMod.createSqliteStorage,
-        defineBuiltinDurableTool: durableToolsMod.defineBuiltinDurableTool,
+        defineResumableTool: durableToolsMod.defineResumableTool,
         defineTool: toolMod.defineTool,
         indexedDb: fencedStratMod.indexedDb,
         memory: fencedStratMod.memory,
@@ -1312,14 +1357,15 @@ describe("runtime strategy conformance battery", () => {
             }).model,
             modelContextWindowTokens: 128_000,
             tools: {
-              bg_wait: mods.defineBuiltinDurableTool({
+              bg_wait: mods.defineResumableTool({
                 description: "Sleeps then records background resume on step 1.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(5_000);
+                onSteer: "keep",
+                resume: () => {
                   executionOrder.push("background");
-                  return { resumed: true };
+                  return { done: { resumed: true } };
                 },
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 5_000 } }),
               }),
               hold_scope: mods.defineTool({
                 description: "Holds fallback exclusive scope.",

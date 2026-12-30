@@ -891,4 +891,29 @@ describe("slackAttachFilesTool", () => {
     } as never);
     expect((bytesTool as ToolDefinition).description).toContain("at most 500 bytes");
   });
+
+  it("passes receiving appId from channel metadata into the botToken resolver during uploads", async () => {
+    const tokenContexts: Array<{ readonly appId?: string; readonly teamId?: string }> = [];
+    const { mockFetch } = createMockSlackFetch({});
+    const channel = slackChannel({
+      api: { apiBaseUrl: "https://slack-test.local/api/", fetch: mockFetch },
+      credentials: {
+        botToken: (ctx) => {
+          tokenContexts.push(ctx);
+          return `xoxb-${ctx.appId ?? "none"}`;
+        },
+      },
+    });
+    const sandbox = createFakeSandbox({ "note.txt": new TextEncoder().encode("hello") });
+    const ctx = createChannelContext(
+      channel,
+      { appId: "A_UPLOAD", channelId: "C01", installationTeamId: "T01", threadTs: "1.1" },
+      sandbox,
+    );
+
+    const result = await attachSlackFiles(ctx as never, channel, [{ path: "/workspace/note.txt" }]);
+    expect(result).toEqual({ attached: ["note.txt"], success: true });
+    expect(tokenContexts.length).toBeGreaterThan(0);
+    expect(tokenContexts.every((c) => c.appId === "A_UPLOAD" && c.teamId === "T01")).toBe(true);
+  });
 });

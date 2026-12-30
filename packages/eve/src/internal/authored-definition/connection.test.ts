@@ -42,6 +42,17 @@ describe("normalizeMcpClientConnectionDefinition", () => {
     ).toThrow('"protocolVersionDiscovery" must be a boolean.');
   });
 
+  it.each([undefined, true, false])("preserves skills %s", (value) => {
+    const result = normalizeMcpClientConnectionDefinition(validInput({ skills: value }), MSG);
+    expect(result.skills).toBe(value);
+  });
+
+  it.each([null, "true", 1, {}])("rejects a non-boolean skills: %j", (value) => {
+    expect(() =>
+      normalizeMcpClientConnectionDefinition(validInput({ skills: value }), MSG),
+    ).toThrow('"skills" must be a boolean.');
+  });
+
   it.each([undefined, 1, 30_000, 120_000])("preserves listingTimeoutMs %s", (value) => {
     const result = normalizeMcpClientConnectionDefinition(
       validInput({ listingTimeoutMs: value }),
