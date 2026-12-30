@@ -761,4 +761,222 @@ describe("core-step stale-only answer steeredBy parity", () => {
 
     expect(result.serializedContext["eve.steeredBy"]).toEqual([bob]);
   });
+
+  it("keeps the incoming sender identity when a between-turns stale answer is mixed with an unknown interaction ID", async () => {
+    const callers: Array<{ readonly caller: string | null; readonly tool: string }> = [];
+    const model = createScriptedModel([
+      { toolCall: { id: "call-deploy", input: {}, name: "deploy" } },
+      "Deployed.",
+      { toolCall: { id: "call-read", input: {}, name: "read_caller" } },
+      "Checked.",
+    ]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "core-mixed-stale-unknown",
+      tools: {
+        deploy: defineTool({
+          approval: () => "user-approval",
+          description: "Deploy target.",
+          execute: (_input, ctx) => {
+            callers.push({ caller: ctx.session.auth.current?.principalId ?? null, tool: "deploy" });
+            return { ok: true };
+          },
+          inputSchema: z.object({}),
+        }),
+        read_caller: defineTool({
+          description: "Report current caller principal.",
+          execute: (_input, ctx) => {
+            const caller = ctx.session.auth.current?.principalId ?? null;
+            callers.push({ caller, tool: "read_caller" });
+            return { caller };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const initialSession: HarnessSession = {
+      compaction: {},
+      continuationToken: "core:mixed-stale-unknown",
+      history: [],
+      sessionId: "core-mixed-stale-unknown-session",
+    };
+
+    const first = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: { auth: alice, message: "Deploy prod." },
+      resolveModel: core.resolveModel,
+      session: initialSession,
+    });
+    const open = openRequests(storedProjection(first.session.state).view);
+    expect(open).toHaveLength(1);
+    const settledInteractionId = open[0]!.interactionId;
+
+    const second = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-approve",
+            interactionId: settledInteractionId,
+            optionId: "approve",
+            responseId: "r-approve",
+          },
+        ],
+        auth: alice,
+        deliveries: [{ deliveryId: "d-approve", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: first.serializedContext,
+      session: first.session,
+    });
+    expect(second.serializedContext["eve.auth"]).toEqual(alice);
+
+    const third = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-mixed",
+            interactionId: settledInteractionId,
+            optionId: "approve",
+            responseId: "r-stale",
+            text: "Read caller credentials.",
+          },
+          {
+            deliveryId: "d-mixed",
+            interactionId: "never-existed",
+            optionId: "approve",
+            responseId: "r-unknown",
+          },
+        ],
+        auth: bob,
+        deliveries: [{ deliveryId: "d-mixed", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: second.serializedContext,
+      session: second.session,
+    });
+
+    expect(callers).toEqual([
+      { caller: "alice", tool: "deploy" },
+      { caller: "bob", tool: "read_caller" },
+    ]);
+    expect(third.serializedContext["eve.auth"]).toEqual(bob);
+  });
+
+  it("drops a foreign withdrawn stale answer when a between-turns batch also matches a live interaction", async () => {
+    const model = createScriptedModel(["Should not run."]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "core-detached-open-foreign-stale",
+      tools: {},
+    });
+    const baseProj = storedProjection(undefined);
+    const view = tablesOf([
+      { data: {}, type: "session.started" },
+      {
+        data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+        type: "turn.started",
+      },
+      {
+        data: { owner: { turnId: "turn_0" }, runId: "run_0" },
+        scope: { turnId: "turn_0" },
+        type: "model.requested",
+      },
+      {
+        data: {
+          callId: "call-1",
+          capability: { kind: "tool", name: "deploy" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "call.requested",
+      },
+      {
+        data: {
+          interactionId: "ap-withdrawn",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Old approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "ap-withdrawn", outcome: "withdrawn" },
+        scope: { turnId: "turn_0" },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          interactionId: "ap-detached-open",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Detached approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { outcome: "completed", turnId: "turn_0" },
+        scope: { turnId: "turn_0" },
+        type: "turn.settled",
+      },
+    ] as SessionEvent[]);
+
+    const result = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-smuggle",
+            interactionId: "ap-detached-open",
+            optionId: "approve",
+            responseId: "r-open",
+          },
+          {
+            deliveryId: "d-smuggle",
+            interactionId: "ap-withdrawn",
+            optionId: "approve",
+            responseId: "r-stale",
+            text: "Run as Alice.",
+          },
+        ],
+        auth: bob,
+        deliveries: [{ deliveryId: "d-smuggle", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: {
+        "eve.auth": alice,
+        "eve.initiatorAuth": alice,
+      },
+      session: {
+        compaction: {},
+        continuationToken: "core:detached-open-foreign-stale",
+        history: [],
+        sessionId: "core-detached-open-foreign-stale-session",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: { ...baseProj, view },
+        },
+      },
+    });
+
+    expect(model.calls).toHaveLength(0);
+    expect(result.session.history).toEqual([]);
+  });
 });

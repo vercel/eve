@@ -394,11 +394,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
         const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
         hasMatchingAnswers = matched.length > 0;
+        const hasInputMessage =
+          effectiveInput.message !== undefined ||
+          (effectiveInput.context !== undefined && effectiveInput.context.length > 0);
+        const preservesPreviousOwner = !between || (hasMatchingAnswers && !hasInputMessage);
         if (stale.length > 0) {
           const keptStale = stale.filter((a) => {
             if (proj.view.interactions[a.interactionId] === undefined) return false;
             const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
-            return between
+            return !preservesPreviousOwner
               ? (explicitResponder !== undefined &&
                   principalOf(responder) === principalOf(explicitResponder)) ||
                   (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))

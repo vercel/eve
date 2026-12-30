@@ -490,11 +490,21 @@ async function runSessionStepBody(
         resolved = { ...resolved, auth: delivery.auth };
       }
     }
+    const open = openRequests(storedProjection(durableSession.state).view);
+    const openIds = new Set(open.map((row) => row.interactionId));
+    const openQuestionIds = new Set(
+      open.filter((row) => row.request.kind === "question").map((row) => row.interactionId),
+    );
+    const resolvedHasMessage = resolved?.message !== undefined;
+    const hasIncomingLiveAnswers =
+      !resolvedHasMessage &&
+      (resolved?.answers ?? []).some((answer) => openIds.has(answer.interactionId));
     const answers =
       delivery?.auth === undefined
         ? undefined
         : attributeAnswers({
-            owner: startedBetweenTurns ? undefined : (previousAuth ?? null),
+            owner:
+              startedBetweenTurns && !hasIncomingLiveAnswers ? undefined : (previousAuth ?? null),
             responder: delivery.auth,
             state: durableSession.state,
             stepInput: resolved,
@@ -502,21 +512,18 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
-    const openQuestionIds = new Set(
-      openRequests(storedProjection(durableSession.state).view)
-        .filter((row) => row.request.kind === "question")
-        .map((row) => row.interactionId),
-    );
+    const retainedAnswers = resolved?.answers ?? [];
+    const hasLiveAnswers =
+      !resolvedHasMessage && retainedAnswers.some((answer) => openIds.has(answer.interactionId));
     const hasQuestionAnswers =
-      answers !== undefined &&
-      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
+      hasLiveAnswers && retainedAnswers.some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
       deliveryAuth: delivery?.auth,
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
-      hasAnswers: answers !== undefined,
+      hasAnswers: hasLiveAnswers,
       hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
@@ -524,7 +531,7 @@ async function runSessionStepBody(
       principalPolicy: delivery?.principalPolicy,
       previousAuth,
       previousSteeredBy,
-      resolvedHasMessage: resolved?.message !== undefined,
+      resolvedHasMessage,
       sessionStarted: initialEmissionState.sessionStarted,
       startedBetweenTurns,
     });
