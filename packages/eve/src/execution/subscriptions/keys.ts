@@ -39,17 +39,6 @@ export function channelEventKey(event: string, input: JsonObject, servedAgent?: 
   return digest(servedAgent === undefined ? [event, input] : [event, input, { servedAgent }]);
 }
 
-export function channelEventKeys(
-  event: string,
-  input: JsonObject,
-  source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
-): readonly string[] {
-  const primary = channelEventKey(event, input, source?.agentId);
-  return source?.agentId !== undefined && source.legacyAgentNames !== undefined
-    ? [primary, channelEventKey(event, input)]
-    : [primary];
-}
-
 export function resolutionKey(event: string, group: JsonObject, servedAgent?: string): string {
   return `resolve:${channelEventKey(event, group, servedAgent)}`;
 }

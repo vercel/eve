@@ -118,7 +118,7 @@ describe("canReachLegacyHostedRun", () => {
     );
   });
 
-  it("admits a genuinely empty pre-1.28 stream, rejects missing runtime metadata, and propagates stream read errors", async () => {
+  it("fails closed on empty pre-1.28 streams and missing runtime metadata, and propagates stream read errors", async () => {
     await withSessionLineStream("wrun_pre128_empty", [], async () => {
       await expect(
         canReachLegacyHostedRun({
@@ -126,7 +126,7 @@ describe("canReachLegacyHostedRun", () => {
           run: pre128Session,
           sessionId: "wrun_pre128_empty",
         }),
-      ).resolves.toBe(true);
+      ).resolves.toBe(false);
     });
 
     await withSessionLineStream(

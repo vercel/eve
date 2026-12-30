@@ -1,6 +1,6 @@
+import { legacyHostedChannelEventKeys } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { checkEventInput, readEventCatalog } from "#execution/subscriptions/event-definitions.js";
-import { channelEventKeys } from "#execution/subscriptions/keys.js";
 import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import type { SubscriptionRuntimeTarget } from "#execution/subscriptions/runtime-target.js";
 import type { SubscriptionOccurrence } from "#execution/subscriptions/state.js";
@@ -26,7 +26,11 @@ export async function resolveChannelScopes(
   const keys = (
     await Promise.all(
       scopes.map(async (scope) =>
-        channelEventKeys(resolveEvent, await checkEventInput(definition, scope), source),
+        legacyHostedChannelEventKeys(
+          resolveEvent,
+          await checkEventInput(definition, scope),
+          source,
+        ),
       ),
     )
   ).flat();

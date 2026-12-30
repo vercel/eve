@@ -12,6 +12,8 @@ import {
 } from "#execution/request-agent.js";
 import { inactiveCommandResult } from "#execution/session-commands.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
+import { channelEventKey, resolutionKey } from "#execution/subscriptions/keys.js";
+import type { JsonObject } from "#shared/json.js";
 import { workflowRuns, type WorkflowRunRecord } from "#hosts/runtime/workflow-host.js";
 import { readNonEmptyString } from "#shared/guards.js";
 import { isRunExpired, isRunNotFound } from "#shared/run-errors.js";
@@ -27,11 +29,32 @@ interface LegacySessionRuntime {
   readonly agentName?: string;
 }
 
-type LegacySessionRuntimeRead =
-  | { readonly kind: "runtime"; readonly runtime: LegacySessionRuntime }
-  | { readonly kind: "empty" };
-
 const legacySessionRuntimeCache = new Map<string, LegacySessionRuntime>();
+
+export function legacyHostedChannelEventKeys(
+  event: string,
+  input: JsonObject,
+  source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
+): readonly string[] {
+  const primary = channelEventKey(event, input, source?.agentId);
+  return source?.agentId !== undefined &&
+    source.legacyAgentNames !== undefined &&
+    source.legacyAgentNames.length > 0
+    ? [primary, channelEventKey(event, input)]
+    : [primary];
+}
+
+export function legacyHostedResolutionKey(
+  event: string,
+  group: JsonObject,
+  source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
+): string | undefined {
+  return source?.agentId !== undefined &&
+    source.legacyAgentNames !== undefined &&
+    source.legacyAgentNames.length > 0
+    ? resolutionKey(event, group)
+    : undefined;
+}
 
 function isPreHostedAgentVersion(version: string | undefined): boolean {
   if (version === undefined) return false;
@@ -49,9 +72,11 @@ function isPreHostedAgentRun(run: PreHostedAgentRunRecord): boolean {
   return isPreHostedAgentVersion(run.attributes?.[EVE_VERSION_ATTRIBUTE]);
 }
 
-async function readLegacySessionRuntime(rootSessionId: string): Promise<LegacySessionRuntimeRead> {
+async function readLegacySessionRuntime(
+  rootSessionId: string,
+): Promise<LegacySessionRuntime | undefined> {
   const cached = legacySessionRuntimeCache.get(rootSessionId);
-  if (cached !== undefined) return { kind: "runtime", runtime: cached };
+  if (cached !== undefined) return cached;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
@@ -60,25 +85,24 @@ async function readLegacySessionRuntime(rootSessionId: string): Promise<LegacySe
       reject(new Error(`Timed out reading legacy session "${rootSessionId}" runtime identity.`));
     }, LEGACY_RUNTIME_READ_TIMEOUT_MS);
   });
-  const read = (async (): Promise<LegacySessionRuntimeRead> => {
+  const read = (async (): Promise<LegacySessionRuntime | undefined> => {
     for await (const event of streamSessionEvents(rootSessionId, {
       follow: false,
       signal: controller.signal,
       startIndex: 0,
     })) {
-      if (event.type !== "session.started") return { kind: "runtime", runtime: {} };
+      if (event.type !== "session.started") return undefined;
       const agentId = readNonEmptyString(event.data.runtime?.agentId);
       const agentName = readNonEmptyString(event.data.runtime?.agentName);
+      if (agentId === undefined && agentName === undefined) return undefined;
       const runtime: LegacySessionRuntime = { agentId, agentName };
-      if (agentId !== undefined || agentName !== undefined) {
-        if (legacySessionRuntimeCache.size >= LEGACY_RUNTIME_CACHE_LIMIT) {
-          legacySessionRuntimeCache.clear();
-        }
-        legacySessionRuntimeCache.set(rootSessionId, runtime);
+      if (legacySessionRuntimeCache.size >= LEGACY_RUNTIME_CACHE_LIMIT) {
+        legacySessionRuntimeCache.clear();
       }
-      return { kind: "runtime", runtime };
+      legacySessionRuntimeCache.set(rootSessionId, runtime);
+      return runtime;
     }
-    return { kind: "empty" };
+    return undefined;
   })();
   read.catch(() => {});
   try {
@@ -100,12 +124,11 @@ export async function canReachLegacyHostedRun(input: {
       ? readNonEmptyString(input.run.attributes[EVE_ROOT_ATTRIBUTE])
       : input.sessionId;
   if (rootSessionId === undefined) return false;
-  const read = await readLegacySessionRuntime(rootSessionId);
-  if (read.kind === "empty") return true;
+  const runtime = await readLegacySessionRuntime(rootSessionId);
+  if (runtime === undefined) return false;
   return (
-    (read.runtime.agentId !== undefined && input.legacyAgentNames.includes(read.runtime.agentId)) ||
-    (read.runtime.agentName !== undefined &&
-      input.legacyAgentNames.includes(read.runtime.agentName))
+    (runtime.agentId !== undefined && input.legacyAgentNames.includes(runtime.agentId)) ||
+    (runtime.agentName !== undefined && input.legacyAgentNames.includes(runtime.agentName))
   );
 }
 
