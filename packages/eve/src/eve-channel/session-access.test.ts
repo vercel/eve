@@ -397,37 +397,6 @@ describe("sessions of agents served by one deployment", () => {
     expect(attached).toEqual(["session"]);
   });
 
-  it("limits mapped legacy sessions to the selected agent and authorized readers", async () => {
-    vi.stubEnv("EVE_LEGACY_SESSION_OWNERS", JSON.stringify({ session: "route:/sales" }));
-    try {
-      const attributes = {
-        [EVE_TYPE_ATTRIBUTE]: "session",
-        [EVE_VERSION_ATTRIBUTE]: "1.27.0",
-        [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }),
-      };
-      const stream = (caller: SessionAuthContext, agent = "route:/sales") =>
-        request({ auth: () => caller }, "GET", STREAM, undefined, servedBy(agent));
-      world.get.mockResolvedValue({ attributes });
-      expect((await stream(alice)).attached).toEqual(["session"]);
-      expect((await stream(bob)).response.status).toBe(404);
-      expect((await stream(alice, "route:/support")).response.status).toBe(404);
-      world.get.mockResolvedValue({
-        attributes: { ...attributes, [SESSION_AGENT_ATTRIBUTE]: "route:/support" },
-      });
-      expect((await stream(alice)).response.status).toBe(404);
-      world.get.mockResolvedValue({
-        attributes: { ...attributes, [EVE_VERSION_ATTRIBUTE]: "1.28.0" },
-      });
-      expect((await stream(alice)).response.status).toBe(404);
-      world.get.mockResolvedValue({
-        attributes: { [EVE_TYPE_ATTRIBUTE]: "session", [EVE_VERSION_ATTRIBUTE]: "1.9.0" },
-      });
-      expect((await stream(alice)).response.status).toBe(404);
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
   it("keeps a served agent out of sessions recorded before agents were tracked", async () => {
     createdBy({ auth: alice });
     const { response } = await request(

@@ -27,6 +27,7 @@ export interface HostMode {
   readonly preset: "vercel" | undefined;
   readonly publicRoutePrefix?: string;
   readonly vercelService?: boolean;
+  readonly namedMount?: boolean;
   readonly workspaceMember?: boolean;
 }
 
@@ -113,7 +114,7 @@ export function createHostSpec(
   const publicRoutePrefix = normalizePublicRoutePrefix(mode.publicRoutePrefix);
   const agentId = deriveHostedAgentId({
     agentName: hostMetadata.agentName,
-    publicRoutePrefix,
+    publicRoutePrefix: mode.namedMount || mode.workspaceMember ? publicRoutePrefix : undefined,
     workspaceMember: mode.workspaceMember,
   });
 

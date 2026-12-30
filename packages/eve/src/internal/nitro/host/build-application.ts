@@ -48,7 +48,7 @@ import type {
 import { findClosestVercelOutputDirectory } from "#shared/vercel-output-directory.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
+import { resolveEveServiceByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
@@ -105,10 +105,10 @@ async function writeOptionalApplicationBuildProfile(input: {
   }
 }
 
-async function resolveEveServicePrefixForVercelFunctionOutput(
+async function resolveEveServiceForVercelFunctionOutput(
   appRoot: string,
   agentRoot: string,
-): Promise<string | undefined> {
+): Promise<ReturnType<typeof resolveEveServiceByRoot>> {
   const appRoots = Array.from(new Set([resolve(appRoot), resolve(agentRoot)]));
   const outputDirectory = await findClosestVercelOutputDirectory(appRoot);
 
@@ -119,14 +119,14 @@ async function resolveEveServicePrefixForVercelFunctionOutput(
         JSON.parse(await readFile(configPath, "utf8")) as unknown,
         configPath,
       );
-      const servicePrefix = resolveEveServicePrefixByRoot({
+      const service = resolveEveServiceByRoot({
         appRoots,
         configRoot: await resolveVercelOutputConfigRoot(outputDirectory),
         config,
       });
 
-      if (servicePrefix !== undefined) {
-        return servicePrefix;
+      if (service !== undefined) {
+        return service;
       }
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
@@ -151,14 +151,14 @@ async function resolveEveServicePrefixForVercelFunctionOutput(
           ? currentDir
           : await resolveVercelOutputConfigRoot(dirname(configPath));
 
-        const servicePrefix = resolveEveServicePrefixByRoot({
+        const service = resolveEveServiceByRoot({
           appRoots,
           configRoot,
           config,
         });
 
-        if (servicePrefix !== undefined) {
-          return servicePrefix;
+        if (service !== undefined) {
+          return service;
         }
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
@@ -283,14 +283,15 @@ async function buildApplicationInWorkspace(
   );
   const isVercelBuild = isVercelEnvironment();
 
-  const servicePrefix = isVercelBuild
+  const service = isVercelBuild
     ? await measureBuildPhase(profiler, "vercel.service-prefix.resolve", () =>
-        resolveEveServicePrefixForVercelFunctionOutput(
+        resolveEveServiceForVercelFunctionOutput(
           preparedHost.appRoot,
           preparedHost.compileResult.project.agentRoot,
         ),
       )
     : undefined;
+  const servicePrefix = service?.prefix;
   const normalizedServicePrefix = normalizePublicRoutePrefix(servicePrefix);
   const inferredPublicRoutePrefix =
     normalizedServicePrefix === EVE_ROUTE_PREFIX ? undefined : normalizedServicePrefix;
@@ -315,6 +316,9 @@ async function buildApplicationInWorkspace(
       preset: isVercelBuild ? "vercel" : undefined,
       publicRoutePrefix,
       vercelService,
+      namedMount:
+        service?.namedMount === true ||
+        (options.vercelServiceOutput !== undefined && options.publicRoutePrefix !== undefined),
       workspaceMember: options.workspaceMember,
     },
     { buildDir: workspace.nitro.buildDir, outputDir: workspace.publication.output.stagedDir },

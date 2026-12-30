@@ -10,7 +10,6 @@ import {
   createServiceConfigRecord,
   type VercelRouteConfig,
   type VercelServiceConfig,
-  type VercelServicesCollection,
   type VercelServicesConfig,
 } from "#framework/adapters/vercel/vercel-services-config.js";
 import { parseJsonObject, type JsonValue } from "#shared/json.js";
@@ -34,27 +33,23 @@ export function resolveServicePrefix(service: VercelServiceConfig | undefined): 
 
 function parseLegacyServiceCollection(
   value: JsonValue | undefined,
-): readonly VercelServiceConfig[] | undefined {
+): [string, VercelServiceConfig][] | undefined {
   if (value === undefined) return undefined;
-  let entries: readonly JsonValue[];
+  let entries: [string, JsonValue][];
   try {
-    entries = Array.isArray(value) ? value : Object.values(parseJsonObject(value));
+    entries = Object.entries(Array.isArray(value) ? value : parseJsonObject(value));
   } catch {
     return undefined;
   }
-  return entries.flatMap((entry) => {
+  return entries.flatMap(([key, entry]) => {
     try {
-      return [parseJsonObject(entry) as VercelServiceConfig];
+      const service = parseJsonObject(entry);
+      const name = Array.isArray(value) && typeof service.name === "string" ? service.name : key;
+      return [[name, service as VercelServiceConfig]];
     } catch {
       return [];
     }
   });
-}
-
-function createServiceConfigList(
-  services: VercelServicesCollection | undefined,
-): readonly VercelServiceConfig[] | undefined {
-  return services === undefined ? undefined : Object.values(createServiceConfigRecord(services));
 }
 
 function resolveServiceRoot(configRoot: string, service: VercelServiceConfig): string | undefined {
@@ -62,30 +57,26 @@ function resolveServiceRoot(configRoot: string, service: VercelServiceConfig): s
   return typeof root === "string" && root.trim().length > 0 ? resolve(configRoot, root) : undefined;
 }
 
-function resolveServiceCollection(
-  config: VercelServicesConfig,
-): readonly VercelServiceConfig[] | undefined {
-  return (
-    parseLegacyServiceCollection(config.experimentalServices) ??
-    parseLegacyServiceCollection(config.experimentalServicesV2) ??
-    createServiceConfigList(config.services)
-  );
-}
-
-export function resolveEveServicePrefixByRoot(input: {
+export function resolveEveServiceByRoot(input: {
   readonly appRoots: readonly string[];
   readonly config: VercelServicesConfig;
   readonly configRoot: string;
-}): string | undefined {
-  for (const service of resolveServiceCollection(input.config) ?? []) {
+}): { prefix: string; namedMount: boolean } | undefined {
+  const { config } = input;
+  const services =
+    parseLegacyServiceCollection(config.experimentalServices) ??
+    parseLegacyServiceCollection(config.experimentalServicesV2) ??
+    Object.entries(createServiceConfigRecord(config.services));
+  const agents = services.filter(([, service]) => service.framework === "eve");
+  for (const [name, service] of agents) {
     const prefix = resolveServicePrefix(service);
     if (
-      service.framework === "eve" &&
       prefix !== undefined &&
       prefix !== "/" &&
       input.appRoots.includes(resolveServiceRoot(input.configRoot, service) ?? "")
     ) {
-      return prefix;
+      const namedMount = agents.length > 1 || name.startsWith("eve-");
+      return { prefix, namedMount };
     }
   }
   return undefined;

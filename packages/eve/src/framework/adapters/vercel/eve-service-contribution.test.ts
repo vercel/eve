@@ -4,13 +4,13 @@ import {
   compileEveVercelService,
   createEveServiceName,
 } from "#framework/adapters/vercel/eve-service-contribution.js";
-import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
+import { resolveEveServiceByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import { isValidVercelServiceName } from "#framework/adapters/vercel/vercel-service-name.js";
 
-describe("resolveEveServicePrefixByRoot", () => {
+describe("resolveEveServiceByRoot", () => {
   it("resolves stable and legacy services by application root", () => {
     expect(
-      resolveEveServicePrefixByRoot({
+      resolveEveServiceByRoot({
         appRoots: ["/project/agents/support"],
         config: {
           services: {
@@ -19,9 +19,9 @@ describe("resolveEveServicePrefixByRoot", () => {
         },
         configRoot: "/project",
       }),
-    ).toBe("/support");
+    ).toEqual({ prefix: "/support", namedMount: false });
     expect(
-      resolveEveServicePrefixByRoot({
+      resolveEveServiceByRoot({
         appRoots: ["/project/agent"],
         config: {
           experimentalServices: {
@@ -30,12 +30,29 @@ describe("resolveEveServicePrefixByRoot", () => {
         },
         configRoot: "/project",
       }),
-    ).toBe("/agent");
+    ).toEqual({ prefix: "/agent", namedMount: false });
+  });
+
+  it("keeps a lone named service and multiple eve services isolated", () => {
+    const sales = { framework: "eve", root: "sales", mount: "/sales" };
+    const cases: Record<string, typeof sales>[] = [
+      { "eve-sales": sales },
+      { sales, support: { framework: "eve", root: "support", mount: "/support" } },
+    ];
+    for (const services of cases) {
+      expect(
+        resolveEveServiceByRoot({
+          appRoots: ["/project/sales"],
+          config: { services },
+          configRoot: "/project",
+        }),
+      ).toEqual({ prefix: "/sales", namedMount: true });
+    }
   });
 
   it("ignores malformed legacy service collections", () => {
     expect(
-      resolveEveServicePrefixByRoot({
+      resolveEveServiceByRoot({
         appRoots: ["/project/agent"],
         config: {
           experimentalServices: null,
@@ -46,7 +63,7 @@ describe("resolveEveServicePrefixByRoot", () => {
         },
         configRoot: "/project",
       }),
-    ).toBe("/agent");
+    ).toEqual({ prefix: "/agent", namedMount: false });
   });
 });
 

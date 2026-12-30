@@ -1,4 +1,3 @@
-import { withLegacyContinuations } from "#backcompat/pre-1-28/continuations.js";
 import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
 import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
@@ -382,13 +381,7 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     resolveContinuation,
   };
-  return servedAgent === undefined
-    ? runtime
-    : withLegacyContinuations(
-        scopeRuntimeContinuations(runtime, servedAgent),
-        runtime,
-        servedAgent,
-      );
+  return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

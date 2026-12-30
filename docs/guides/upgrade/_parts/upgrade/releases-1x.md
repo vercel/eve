@@ -4,14 +4,6 @@ Read the notes for every release newer than yours. The [eve changelog](https://g
 
 On the Postgres world, run `@workflow/world-postgres`'s `bootstrap` before you deploy 1.2, 1.5, or 1.12, and before 1.8 if the database was created before 5.0.
 
-### Sessions from before 1.28
-
-From 1.28, workspace members and agents on custom public routes use separate session addresses. Standalone agents on `/` or `/eve` keep their existing addresses. For an affected agent, a reply can start a new chat instead of finding the original. The change does not delete the old chat.
-
-To reconnect selected Workflow sessions, verify which agent owned each session from your own trusted records. Set `EVE_LEGACY_SESSION_OWNERS` on the server to a JSON object such as `{"wrun_example":"route:/eve/sales"}`. Use the same mapping across the deployment. Use `route:` followed by the normalized custom public path, or `workspace:` followed by the agent name for a workspace member without a custom path. Never assign an ambiguous or shared conversation.
-
-Only unstamped sessions from stable 1.10 through 1.27 releases qualify. Existing reader and invocation permissions still apply. A current conversation at the new address takes priority. The mapping does not merge conversations, revive expired runs, or migrate channel event subscriptions. Recreate those subscriptions separately. Test a reply and a history read before switching traffic. Remove entries when access is no longer needed.
-
 ### 1.22
 
 - **Breaking (experimental):** `experimental.compaction` and the `eve/experimental/compaction` subpath are retired, and `extends: false` is replaced by `HarnessMount` (`Harness | { replace: Harness } | false`) on `defineAgent({ experimental: { harness } })`. Migrate compaction strategies such as `textCompaction()` to `eve/experimental/harness` mounted under `experimental.harness`; see [Harness](/docs/experimental/harness) ([#8027](https://github.com/vercel/eve/pull/8027), [#8056](https://github.com/vercel/eve/pull/8056)).

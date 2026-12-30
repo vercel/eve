@@ -38,15 +38,8 @@ export async function admitToSession(input: {
     );
   }
   if (members.kind === "denied") return input.unavailable();
-  const recorded = members.kind === "members" ? members : undefined;
-  if (
-    !requestMayReachSessionAgent(input.request, recorded?.agent, {
-      sessionId,
-      version: recorded?.version,
-    })
-  ) {
-    return input.unavailable();
-  }
+  const sessionAgent = members.kind === "members" ? members.agent : undefined;
+  if (!requestMayReachSessionAgent(input.request, sessionAgent)) return input.unavailable();
   if (operator) return undefined;
   if (members.kind === "legacy") return undefined;
   if (members.includes(caller)) return undefined;

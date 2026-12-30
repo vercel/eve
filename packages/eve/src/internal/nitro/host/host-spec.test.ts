@@ -315,7 +315,7 @@ describe("createHostSpec", () => {
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
   });
 
-  it("derives collision-free agentId only for workspace or prefixed multi-agent builds, never standalone vercelService", async () => {
+  it("keeps standalone custom routes unscoped and isolates named mounts and workspace members", async () => {
     const manifest = await compileAgent({}, "alpha");
 
     expect(spec(manifest, PRODUCTION).agentId).toBeUndefined();
@@ -324,11 +324,20 @@ describe("createHostSpec", () => {
     expect(spec(manifest, { preset: "vercel", workspaceMember: true }).agentId).toBe(
       "workspace:alpha",
     );
-    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" }).agentId).toBe(
-      "route:/eve/sales",
-    );
-    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales" }).agentId).toBe(
-      "route:/sales",
-    );
+    expect(
+      spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales" }).agentId,
+    ).toBeUndefined();
+    expect(
+      spec(manifest, { preset: "vercel", vercelService: true, publicRoutePrefix: "/sales" })
+        .agentId,
+    ).toBeUndefined();
+    expect(
+      spec(manifest, { preset: "vercel", namedMount: true, publicRoutePrefix: "/eve/sales" })
+        .agentId,
+    ).toBe("route:/eve/sales");
+    expect(
+      spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales", workspaceMember: true })
+        .agentId,
+    ).toBe("route:/sales");
   });
 });
