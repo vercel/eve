@@ -5,6 +5,8 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   compileBoundedRegex,
+  isValidRegexPattern,
+  MAX_COMPILED_PATTERNS,
   testBoundedRegex,
   type CompiledRegex,
   type RegexBudget,
@@ -72,6 +74,7 @@ export function createJsonSchemaValidator(
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const { applyDefaults: fill = true, failClosed = false, throwOnLimit = false } = options ?? {};
   const compiledPatterns = new Map<string, CachedPattern>();
+  const patternCompileBudget: RegexBudget = [0];
   let schemaChecked = false;
   let schemaError: string | null = null;
   let warned = false;
@@ -92,7 +95,7 @@ export function createJsonSchemaValidator(
   return (value) => {
     if (!schemaChecked) {
       schemaChecked = true;
-      schemaError = validateSchema(schema, schema, new Set(), compiledPatterns) ?? null;
+      schemaError = validateSchema(schema) ?? null;
     }
     if (schemaError !== null) return failSchema(value, schemaError);
     if (value === undefined) return { issues: [{ message: "Expected a JSON value." }] };
@@ -194,7 +197,7 @@ export function createJsonSchemaValidator(
           return;
         }
         const matchPattern = (source: string, text: string): boolean | undefined => {
-          const compiled = getCompiledPattern(source, compiledPatterns);
+          const compiled = getCompiledPattern(source, compiledPatterns, patternCompileBudget);
           if (compiled === INVALID_PATTERN) throw new Error(compiled);
           if (compiled === "unsupported") {
             if (failClosed || throwOnLimit) {
@@ -541,80 +544,84 @@ export function createJsonSchemaValidator(
   };
 }
 
-function validateSchema(
-  root: JsonObject,
-  schema: unknown,
-  seen: Set<object>,
-  compiledPatterns: Map<string, CachedPattern>,
-  resource: JsonObject = root,
-): string | undefined {
+function validateSchema(root: JsonObject): string | undefined {
   const invalid = (what: string): string => `invalid ${what}`;
-  if (typeof schema === "boolean") return undefined;
-  if (!isObject(schema)) return invalid("subschema");
-  if (seen.has(schema)) return undefined;
-  seen.add(schema);
-
-  const activeResource = schemaResourceOf(schema, resource);
-  const { $dynamicRef: dynamicRef, $ref: ref, enum: values, pattern, required, type } = schema;
-  if (ref !== undefined && resolveLocalRefWithResource(root, ref, activeResource) === undefined) {
-    return "unresolvable $ref";
-  }
-  if (
-    dynamicRef !== undefined &&
-    resolveDynamicRefWithResource(root, dynamicRef, activeResource, [root, activeResource]) ===
-      undefined
-  ) {
-    return "unresolvable $dynamicRef";
-  }
   const isJsonType = (value: unknown): boolean => isStr(value) && JSON_TYPES.has(value);
-  if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
-    return "unsupported type";
-  }
-  if (values !== undefined && !isArr(values)) return invalid("enum");
-  if (required !== undefined && !isStringArray(required)) return invalid("required");
-  if (pattern !== undefined && getCompiledPattern(pattern, compiledPatterns) === INVALID_PATTERN) {
-    return INVALID_PATTERN;
-  }
+  const seen = new Set<object>();
+  const stack: Array<readonly [schema: unknown, resource: JsonObject]> = [[root, root]];
 
-  const check = (sub: unknown): string | undefined =>
-    validateSchema(root, sub, seen, compiledPatterns, activeResource);
-  let err: string | undefined;
-  for (const key of SUBSCHEMA_KEYWORDS) if (key in schema && (err = check(schema[key]))) return err;
-  if (schema.items !== undefined) {
-    for (const sub of isArr(schema.items) ? schema.items : [schema.items]) {
-      if ((err = check(sub))) return err;
+  while (stack.length > 0) {
+    const [schema, resource] = stack.pop()!;
+    if (typeof schema === "boolean") continue;
+    if (!isObject(schema)) return invalid("subschema");
+    if (seen.has(schema)) continue;
+    seen.add(schema);
+
+    const activeResource = schemaResourceOf(schema, resource);
+    const { $dynamicRef: dynamicRef, $ref: ref, enum: values, pattern, required, type } = schema;
+    if (ref !== undefined && resolveLocalRefWithResource(root, ref, activeResource) === undefined) {
+      return "unresolvable $ref";
     }
-  }
-  for (const key of SUBSCHEMA_LIST_KEYWORDS) {
-    const list = schema[key];
-    if (list === undefined) continue;
-    if (!isArr(list)) return invalid(key);
-    for (const sub of list) if ((err = check(sub))) return err;
-  }
-  for (const key of SUBSCHEMA_MAP_KEYWORDS) {
-    const map = schema[key];
-    if (map === undefined) continue;
-    if (!isObject(map)) return invalid(key);
-    for (const [k, sub] of Object.entries(map)) {
-      if (
-        key === "patternProperties" &&
-        getCompiledPattern(k, compiledPatterns) === INVALID_PATTERN
-      ) {
-        return INVALID_PATTERN;
-      }
-      if (key === "dependencies" && isArr(sub)) {
-        if (!isStringArray(sub)) return invalid(key);
-        continue;
-      }
-      if ((err = check(sub))) return err;
+    if (
+      dynamicRef !== undefined &&
+      resolveDynamicRefWithResource(root, dynamicRef, activeResource, [root, activeResource]) ===
+        undefined
+    ) {
+      return "unresolvable $dynamicRef";
     }
-  }
-  if (
-    schema.dependentRequired !== undefined &&
-    (!isObject(schema.dependentRequired) ||
-      !Object.values(schema.dependentRequired).every(isStringArray))
-  ) {
-    return invalid("dependentRequired");
+    if (type !== undefined && !(isArr(type) ? type.every(isJsonType) : isJsonType(type))) {
+      return "unsupported type";
+    }
+    if (values !== undefined && !isArr(values)) return invalid("enum");
+    if (required !== undefined && !isStringArray(required)) return invalid("required");
+    if (pattern !== undefined && !isValidRegexPattern(pattern)) {
+      return INVALID_PATTERN;
+    }
+
+    for (const key of SUBSCHEMA_KEYWORDS) {
+      if (key in schema && typeof schema[key] !== "boolean") {
+        stack.push([schema[key], activeResource]);
+      }
+    }
+    if (schema.items !== undefined) {
+      if (isArr(schema.items)) {
+        for (const sub of schema.items) {
+          if (typeof sub !== "boolean") stack.push([sub, activeResource]);
+        }
+      } else if (typeof schema.items !== "boolean") {
+        stack.push([schema.items, activeResource]);
+      }
+    }
+    for (const key of SUBSCHEMA_LIST_KEYWORDS) {
+      const list = schema[key];
+      if (list === undefined) continue;
+      if (!isArr(list)) return invalid(key);
+      for (const sub of list) {
+        if (typeof sub !== "boolean") stack.push([sub, activeResource]);
+      }
+    }
+    for (const key of SUBSCHEMA_MAP_KEYWORDS) {
+      const map = schema[key];
+      if (map === undefined) continue;
+      if (!isObject(map)) return invalid(key);
+      for (const [k, sub] of Object.entries(map)) {
+        if (key === "patternProperties" && !isValidRegexPattern(k)) {
+          return INVALID_PATTERN;
+        }
+        if (key === "dependencies" && isArr(sub)) {
+          if (!isStringArray(sub)) return invalid(key);
+          continue;
+        }
+        if (typeof sub !== "boolean") stack.push([sub, activeResource]);
+      }
+    }
+    if (
+      schema.dependentRequired !== undefined &&
+      (!isObject(schema.dependentRequired) ||
+        !Object.values(schema.dependentRequired).every(isStringArray))
+    ) {
+      return invalid("dependentRequired");
+    }
   }
   return undefined;
 }
@@ -626,11 +633,13 @@ function isStringArray(value: unknown): value is readonly string[] {
 function getCompiledPattern(
   value: unknown,
   compiledPatterns: Map<string, CachedPattern>,
+  compileBudget: RegexBudget,
 ): CachedPattern | typeof INVALID_PATTERN {
   if (!isStr(value)) return INVALID_PATTERN;
   const existing = compiledPatterns.get(value);
   if (existing !== undefined) return existing;
-  const result = compileBoundedRegex(value);
+  if (compiledPatterns.size >= MAX_COMPILED_PATTERNS) return "limit";
+  const result = compileBoundedRegex(value, compileBudget);
   if (result === "invalid") return INVALID_PATTERN;
   compiledPatterns.set(value, result);
   return result;

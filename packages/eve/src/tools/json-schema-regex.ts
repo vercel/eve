@@ -1,5 +1,7 @@
 const MAX_PATTERN_LENGTH = 4_096;
 const MAX_NFA_STATES = 4_096;
+export const MAX_SCHEMA_NFA_STATES = 32_768;
+export const MAX_COMPILED_PATTERNS = 512;
 const MAX_REPEAT_BOUND = 65_536;
 const MAX_REGEX_DEPTH = 64;
 const MAX_REGEX_STEPS = 5_000_000;
@@ -39,7 +41,21 @@ const isWord = (cp: number): boolean =>
 
 const isWordI = (cp: number): boolean => isWord(cp) || cp === 0x017f || cp === 0x212a;
 
-export function compileBoundedRegex(source: unknown): CompileRegexResult {
+export function isValidRegexPattern(source: unknown): boolean {
+  if (typeof source !== "string") return false;
+  if (source.length > MAX_PATTERN_LENGTH) return true;
+  try {
+    new RegExp(source, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function compileBoundedRegex(
+  source: unknown,
+  stateBudget?: RegexBudget,
+): CompileRegexResult {
   if (typeof source !== "string") return "invalid";
   if (source.length > MAX_PATTERN_LENGTH) return "limit";
   try {
@@ -47,6 +63,7 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
   } catch {
     return "invalid";
   }
+  if (stateBudget !== undefined && stateBudget[0] >= MAX_SCHEMA_NFA_STATES) return "limit";
 
   const len = source.length;
   const predCache = new Map<string, CharPred>();
@@ -71,6 +88,9 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
     const states: NfaState[] = [];
     const emit = (op: number, o1: number, arg: number, aux?: CharPred | LookSpec): number => {
       if ((totalStates += 1) > MAX_NFA_STATES) throw BAIL_ERR;
+      if (stateBudget !== undefined && (stateBudget[0] += 1) > MAX_SCHEMA_NFA_STATES) {
+        throw BAIL_ERR;
+      }
       return states.push([op, o1, arg, aux]) - 1;
     };
     const patch = (exits: readonly number[], target: number): void => {
@@ -138,7 +158,12 @@ export function compileBoundedRegex(source: unknown): CompileRegexResult {
             const idx = atom[0];
             states[idx] = [OP_REPEAT, -1, min, [states[idx]![3] as CharPred, max]];
           } else {
-            if (min > MAX_NFA_STATES || (hi && max > MAX_NFA_STATES)) {
+            const extraCopies = max === Infinity ? min : max - 1;
+            if (
+              min > MAX_NFA_STATES ||
+              (hi && max > MAX_NFA_STATES) ||
+              (stateBudget !== undefined && stateBudget[0] + extraCopies > MAX_SCHEMA_NFA_STATES)
+            ) {
               throw BAIL_ERR;
             }
             let used = false;
