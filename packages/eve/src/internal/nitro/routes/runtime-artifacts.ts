@@ -47,11 +47,7 @@ export function resolveNitroCompiledArtifactsSource(
       config.agentId === undefined
         ? undefined
         : (config.legacyAgentNames ??
-          collectLegacyAgentNames(
-            bundled.agentConfig?.id,
-            bundled.agentConfig?.name,
-            bundled.hostMetadata?.agentName,
-          ));
+          collectLegacyAgentNames(bundled.agentConfig?.id ?? bundled.hostMetadata?.agentName));
     return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
       ...(config.agentId !== undefined && {
         agentId: config.agentId,

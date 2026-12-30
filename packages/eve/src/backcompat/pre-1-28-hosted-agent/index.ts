@@ -98,11 +98,8 @@ export async function canReachLegacyHostedRun(input: {
       : input.sessionId;
   if (rootSessionId === undefined) return false;
   const runtime = await readLegacySessionRuntime(rootSessionId);
-  if (runtime === undefined) return false;
-  return (
-    (runtime.agentId !== undefined && input.legacyAgentNames.includes(runtime.agentId)) ||
-    (runtime.agentName !== undefined && input.legacyAgentNames.includes(runtime.agentName))
-  );
+  const recorded = runtime?.agentId ?? runtime?.agentName;
+  return recorded !== undefined && input.legacyAgentNames.includes(recorded);
 }
 
 export async function requestMayReachLegacyHostedRun(

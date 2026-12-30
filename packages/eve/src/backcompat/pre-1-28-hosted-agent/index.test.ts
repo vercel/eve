@@ -87,29 +87,30 @@ describe("canReachLegacyHostedRun", () => {
     ).resolves.toBe(false);
   });
 
-  it("matches pre-1.28 runtime agentId or agentName and rejects another agent or empty name list", async () => {
+  it("matches pre-1.28 runtime agentId and rejects conflicting agentIds even when agentName matches", async () => {
     const sessionId = "wrun_pre128_sales_1";
     await withSessionLineStream(
       sessionId,
       [
         {
-          data: { runtime: { agentId: "sales-id", agentName: "sales", eveVersion: "1.27.0" } },
+          data: { runtime: { agentId: "sales-us", agentName: "Sales", eveVersion: "1.27.0" } },
           type: "session.started",
         },
       ],
       async () => {
         await expect(
           canReachLegacyHostedRun({
-            legacyAgentNames: ["sales-id"],
+            legacyAgentNames: ["sales-us"],
             run: pre128Session,
             sessionId,
           }),
         ).resolves.toBe(true);
         await expect(
-          canReachLegacyHostedRun({ legacyAgentNames: ["sales"], run: pre128Session, sessionId }),
-        ).resolves.toBe(true);
-        await expect(
-          canReachLegacyHostedRun({ legacyAgentNames: ["support"], run: pre128Session, sessionId }),
+          canReachLegacyHostedRun({
+            legacyAgentNames: ["sales-eu", "Sales"],
+            run: pre128Session,
+            sessionId,
+          }),
         ).resolves.toBe(false);
         await expect(
           canReachLegacyHostedRun({ legacyAgentNames: [], run: pre128Session, sessionId }),

@@ -120,7 +120,7 @@ export function createHostSpec(
   const legacyAgentNames =
     agentId === undefined
       ? undefined
-      : collectLegacyAgentNames(agentConfig.id, agentConfig.name, hostMetadata.agentName);
+      : collectLegacyAgentNames(agentConfig.id ?? hostMetadata.agentName);
 
   return {
     ...(agentId !== undefined && { agentId }),
