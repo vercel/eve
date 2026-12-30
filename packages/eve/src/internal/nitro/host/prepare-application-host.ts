@@ -50,8 +50,17 @@ export async function prepareProductionApplicationHost(
 export async function refreshProductionCompiledArtifacts(
   host: PreparedApplicationHost,
   outDir: string,
+  hosted?: {
+    readonly hostedAgentId?: string;
+    readonly hostedLegacyAgentNames?: readonly string[];
+  },
 ): Promise<void> {
-  await writeCompiledArtifactsData({ compileResult: host.compileResult, outDir });
+  await writeCompiledArtifactsData({
+    compileResult: host.compileResult,
+    hostedAgentId: hosted?.hostedAgentId,
+    hostedLegacyAgentNames: hosted?.hostedLegacyAgentNames,
+    outDir,
+  });
 }
 
 function resolveProductionWorkflowWorldTarget(): BuiltInWorkflowWorldTarget {
