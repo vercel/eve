@@ -184,7 +184,49 @@ describe("createJsonSchemaValidator", () => {
     expect(reusedValidator(value)).toEqual({ value });
   });
 
-  it("compiles regex NFAs lazily without skipping syntax checks on unused subschemas", () => {
+  it("enforces schema-wide caps deterministically independent of call history", () => {
+    const properties: Record<string, JsonObject> = {};
+    const firstHalf: Record<string, string> = {};
+    const secondHalf: Record<string, string> = {};
+    for (let i = 0; i < 600; i += 1) {
+      properties[`p${String(i)}`] = { pattern: `^v${String(i)}$`, type: "string" };
+      if (i < 300) firstHalf[`p${String(i)}`] = `v${String(i)}`;
+      else secondHalf[`p${String(i)}`] = `v${String(i)}`;
+    }
+    const schema: JsonObject = { properties, type: "object" };
+    const expected = {
+      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
+    };
+
+    expect(createJsonSchemaValidator(schema)(secondHalf)).toEqual(expected);
+    const reused = createJsonSchemaValidator(schema);
+    expect(reused(firstHalf)).toEqual(expected);
+    expect(reused(secondHalf)).toEqual(expected);
+  });
+
+  it("does not charge failed per-pattern compiles against the retained NFA state budget", () => {
+    const properties: Record<string, JsonObject> = {
+      ok: { pattern: "^[a-z]+$", type: "string" },
+    };
+    for (let i = 0; i < 10; i += 1) {
+      properties[`heavy${String(i)}`] = { pattern: `(a{2}){3000}x${String(i)}`, type: "string" };
+    }
+    const schema: JsonObject = {
+      $defs: {
+        overPerPattern: { pattern: "^(ab){1,2048}$", type: "string" },
+      },
+      properties,
+      type: "object",
+    };
+
+    const validate = createJsonSchemaValidator(schema);
+    expect(validate({ ok: "hello" })).toEqual({ value: { ok: "hello" } });
+    expect(validate({ ok: "123" })).toEqual({
+      issues: [{ message: "Invalid pattern.", path: ["ok"] }],
+    });
+  });
+
+  it("rejects schemas with excessive patterns even under unused $defs while still reporting invalid syntax", () => {
     const unusedHeavy: JsonObject = {
       $defs: {
         heavy: {
@@ -197,7 +239,9 @@ describe("createJsonSchemaValidator", () => {
       properties: { ok: { type: "boolean" } },
       type: "object",
     };
-    expect(createJsonSchemaValidator(unusedHeavy)({ ok: true })).toEqual({ value: { ok: true } });
+    expect(createJsonSchemaValidator(unusedHeavy)({ ok: true })).toEqual({
+      issues: [{ message: "Schema validation exceeded maximum complexity budget." }],
+    });
 
     const unusedInvalid: JsonObject = {
       $defs: { bad: { patternProperties: { "[unclosed": {} }, type: "object" } },

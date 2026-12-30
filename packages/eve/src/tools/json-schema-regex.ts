@@ -1,6 +1,7 @@
 const MAX_PATTERN_LENGTH = 4_096;
 const MAX_NFA_STATES = 4_096;
 export const MAX_SCHEMA_NFA_STATES = 32_768;
+const MAX_SCHEMA_COMPILE_WORK = 65_536;
 export const MAX_COMPILED_PATTERNS = 512;
 const MAX_REPEAT_BOUND = 65_536;
 const MAX_REGEX_DEPTH = 64;
@@ -28,8 +29,14 @@ type NfaProgram = readonly [start: number, startAnchored: boolean, states: reado
 type Frag = readonly [entry: number, exits: readonly number[], anchored: boolean];
 
 export type CompiledRegex = readonly [program: NfaProgram, hasLook: boolean];
-export type CompileRegexResult = CompiledRegex | "invalid" | "limit" | "unsupported";
+export type CompileRegexResult =
+  | CompiledRegex
+  | "invalid"
+  | "limit"
+  | "schema-limit"
+  | "unsupported";
 export type RegexBudget = [steps: number];
+export type RegexCompileBudget = [retainedStates: number, compileWork: number];
 
 const EMPTY_FRAG: Frag = [-1, [], false];
 
@@ -41,20 +48,9 @@ const isWord = (cp: number): boolean =>
 
 const isWordI = (cp: number): boolean => isWord(cp) || cp === 0x017f || cp === 0x212a;
 
-export function isValidRegexPattern(source: unknown): boolean {
-  if (typeof source !== "string") return false;
-  if (source.length > MAX_PATTERN_LENGTH) return true;
-  try {
-    new RegExp(source, "u");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function compileBoundedRegex(
   source: unknown,
-  stateBudget?: RegexBudget,
+  compileBudget?: RegexCompileBudget,
 ): CompileRegexResult {
   if (typeof source !== "string") return "invalid";
   if (source.length > MAX_PATTERN_LENGTH) return "limit";
@@ -63,12 +59,17 @@ export function compileBoundedRegex(
   } catch {
     return "invalid";
   }
-  if (stateBudget !== undefined && stateBudget[0] >= MAX_SCHEMA_NFA_STATES) return "limit";
+  if (
+    compileBudget !== undefined &&
+    (compileBudget[0] >= MAX_SCHEMA_NFA_STATES || compileBudget[1] >= MAX_SCHEMA_COMPILE_WORK)
+  ) {
+    return "schema-limit";
+  }
 
   const len = source.length;
   const predCache = new Map<string, CharPred>();
   const lookSpecs = new Map<string, readonly [spec: LookSpec, endPos: number]>();
-  let bail: "limit" | "unsupported" = "limit";
+  let bail: "limit" | "schema-limit" | "unsupported" = "limit";
   let totalStates = 0;
   let lookCount = 0;
   let pos = 0;
@@ -88,7 +89,8 @@ export function compileBoundedRegex(
     const states: NfaState[] = [];
     const emit = (op: number, o1: number, arg: number, aux?: CharPred | LookSpec): number => {
       if ((totalStates += 1) > MAX_NFA_STATES) throw BAIL_ERR;
-      if (stateBudget !== undefined && (stateBudget[0] += 1) > MAX_SCHEMA_NFA_STATES) {
+      if (compileBudget !== undefined && (compileBudget[1] += 1) > MAX_SCHEMA_COMPILE_WORK) {
+        bail = "schema-limit";
         throw BAIL_ERR;
       }
       return states.push([op, o1, arg, aux]) - 1;
@@ -162,8 +164,15 @@ export function compileBoundedRegex(
             if (
               min > MAX_NFA_STATES ||
               (hi && max > MAX_NFA_STATES) ||
-              (stateBudget !== undefined && stateBudget[0] + extraCopies > MAX_SCHEMA_NFA_STATES)
+              totalStates + extraCopies > MAX_NFA_STATES
             ) {
+              throw BAIL_ERR;
+            }
+            if (
+              compileBudget !== undefined &&
+              compileBudget[1] + extraCopies > MAX_SCHEMA_COMPILE_WORK
+            ) {
+              bail = "schema-limit";
               throw BAIL_ERR;
             }
             let used = false;
@@ -271,7 +280,12 @@ export function compileBoundedRegex(
   };
 
   try {
-    return [compileSub(0, 0), lookCount > 0];
+    const program = compileSub(0, 0);
+    if (compileBudget !== undefined) {
+      if (compileBudget[0] + totalStates > MAX_SCHEMA_NFA_STATES) return "schema-limit";
+      compileBudget[0] += totalStates;
+    }
+    return [program, lookCount > 0];
   } catch (error) {
     if (error === BAIL_ERR) return bail;
     throw error;

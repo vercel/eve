@@ -5,11 +5,11 @@ import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import {
   compileBoundedRegex,
-  isValidRegexPattern,
   MAX_COMPILED_PATTERNS,
   testBoundedRegex,
   type CompiledRegex,
   type RegexBudget,
+  type RegexCompileBudget,
 } from "#tools/json-schema-regex.js";
 import {
   followRefsWithResource,
@@ -60,6 +60,7 @@ const isNum = (v: unknown): v is number => typeof v === "number";
 const isStr = (v: unknown): v is string => typeof v === "string";
 
 type CachedPattern = CompiledRegex | "limit" | "unsupported";
+const SCHEMA_LIMIT = Symbol();
 
 export class JsonSchemaValidationLimitError extends Error {}
 
@@ -74,9 +75,9 @@ export function createJsonSchemaValidator(
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
   const { applyDefaults: fill = true, failClosed = false, throwOnLimit = false } = options ?? {};
   const compiledPatterns = new Map<string, CachedPattern>();
-  const patternCompileBudget: RegexBudget = [0];
   let schemaChecked = false;
   let schemaError: string | null = null;
+  let schemaLimit = false;
   let warned = false;
   const warnOnce = (reason: string): void => {
     if (!warned) {
@@ -95,7 +96,13 @@ export function createJsonSchemaValidator(
   return (value) => {
     if (!schemaChecked) {
       schemaChecked = true;
-      schemaError = validateSchema(schema) ?? null;
+      const result = validateSchema(schema, compiledPatterns);
+      if (result === SCHEMA_LIMIT) schemaLimit = true;
+      else schemaError = result ?? null;
+    }
+    if (schemaLimit) {
+      if (throwOnLimit) throw new JsonSchemaValidationLimitError(BUDGET_ERROR);
+      return { issues: [{ message: BUDGET_ERROR }] };
     }
     if (schemaError !== null) return failSchema(value, schemaError);
     if (value === undefined) return { issues: [{ message: "Expected a JSON value." }] };
@@ -197,7 +204,7 @@ export function createJsonSchemaValidator(
           return;
         }
         const matchPattern = (source: string, text: string): boolean | undefined => {
-          const compiled = getCompiledPattern(source, compiledPatterns, patternCompileBudget);
+          const compiled = getCompiledPattern(source, compiledPatterns);
           if (compiled === INVALID_PATTERN) throw new Error(compiled);
           if (compiled === "unsupported") {
             if (failClosed || throwOnLimit) {
@@ -209,7 +216,9 @@ export function createJsonSchemaValidator(
             return undefined;
           }
           const ok =
-            compiled === "limit" ? undefined : testBoundedRegex(compiled, text, regexBudget);
+            compiled === "limit" || compiled === "schema-limit"
+              ? undefined
+              : testBoundedRegex(compiled, text, regexBudget);
           if (ok === undefined) hitLimit(path, out, BUDGET_ERROR, true);
           return ok;
         };
@@ -544,9 +553,13 @@ export function createJsonSchemaValidator(
   };
 }
 
-function validateSchema(root: JsonObject): string | undefined {
+function validateSchema(
+  root: JsonObject,
+  compiledPatterns: Map<string, CachedPattern>,
+): string | typeof SCHEMA_LIMIT | undefined {
   const invalid = (what: string): string => `invalid ${what}`;
   const isJsonType = (value: unknown): boolean => isStr(value) && JSON_TYPES.has(value);
+  const compileBudget: RegexCompileBudget = [0, 0];
   const seen = new Set<object>();
   const stack: Array<readonly [schema: unknown, resource: JsonObject]> = [[root, root]];
 
@@ -574,8 +587,13 @@ function validateSchema(root: JsonObject): string | undefined {
     }
     if (values !== undefined && !isArr(values)) return invalid("enum");
     if (required !== undefined && !isStringArray(required)) return invalid("required");
-    if (pattern !== undefined && !isValidRegexPattern(pattern)) {
-      return INVALID_PATTERN;
+    if (pattern !== undefined) {
+      const compiled = getCompiledPattern(pattern, compiledPatterns, compileBudget);
+      if (compiled === INVALID_PATTERN) return INVALID_PATTERN;
+      if (compiled === "schema-limit") {
+        compiledPatterns.clear();
+        return SCHEMA_LIMIT;
+      }
     }
 
     for (const key of SUBSCHEMA_KEYWORDS) {
@@ -605,8 +623,13 @@ function validateSchema(root: JsonObject): string | undefined {
       if (map === undefined) continue;
       if (!isObject(map)) return invalid(key);
       for (const [k, sub] of Object.entries(map)) {
-        if (key === "patternProperties" && !isValidRegexPattern(k)) {
-          return INVALID_PATTERN;
+        if (key === "patternProperties") {
+          const compiled = getCompiledPattern(k, compiledPatterns, compileBudget);
+          if (compiled === INVALID_PATTERN) return INVALID_PATTERN;
+          if (compiled === "schema-limit") {
+            compiledPatterns.clear();
+            return SCHEMA_LIMIT;
+          }
         }
         if (key === "dependencies" && isArr(sub)) {
           if (!isStringArray(sub)) return invalid(key);
@@ -633,14 +656,15 @@ function isStringArray(value: unknown): value is readonly string[] {
 function getCompiledPattern(
   value: unknown,
   compiledPatterns: Map<string, CachedPattern>,
-  compileBudget: RegexBudget,
-): CachedPattern | typeof INVALID_PATTERN {
+  compileBudget?: RegexCompileBudget,
+): CachedPattern | typeof INVALID_PATTERN | "schema-limit" {
   if (!isStr(value)) return INVALID_PATTERN;
   const existing = compiledPatterns.get(value);
   if (existing !== undefined) return existing;
-  if (compiledPatterns.size >= MAX_COMPILED_PATTERNS) return "limit";
+  if (compiledPatterns.size >= MAX_COMPILED_PATTERNS) return "schema-limit";
   const result = compileBoundedRegex(value, compileBudget);
   if (result === "invalid") return INVALID_PATTERN;
+  if (result === "schema-limit") return "schema-limit";
   compiledPatterns.set(value, result);
   return result;
 }

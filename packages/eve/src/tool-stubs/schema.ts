@@ -4,7 +4,7 @@ import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import {
   compileBoundedRegex,
   MAX_COMPILED_PATTERNS,
-  type RegexBudget,
+  type RegexCompileBudget,
 } from "#tools/json-schema-regex.js";
 import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 
@@ -146,7 +146,7 @@ function findInvalidRegexPattern(
 ): { readonly location: string; readonly message: string } | undefined {
   const seen = new Set<object>();
   const compiledPatterns = new Set<string>();
-  const stateBudget: RegexBudget = [0];
+  const compileBudget: RegexCompileBudget = [0, 0];
   let visited = 0;
   const stack: Array<{
     readonly depth: number;
@@ -170,15 +170,15 @@ function findInvalidRegexPattern(
       if (!compiledPatterns.has(node.pattern)) {
         const compiled =
           compiledPatterns.size >= MAX_COMPILED_PATTERNS
-            ? "limit"
-            : compileBoundedRegex(node.pattern, stateBudget);
+            ? "schema-limit"
+            : compileBoundedRegex(node.pattern, compileBudget);
         if (typeof compiled === "string") {
           return {
             location: formatPointer([...path, "pattern"]),
             message:
               compiled === "invalid"
                 ? "Invalid regex pattern."
-                : compiled === "limit"
+                : compiled === "limit" || compiled === "schema-limit"
                   ? "Regex pattern exceeds complexity limit."
                   : "Unsupported regex pattern.",
           };
