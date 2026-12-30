@@ -13,6 +13,12 @@ describe("formatPromptMrkdwn", () => {
     ).toBe("Use <https://example.com/a_(b)?q=**literal**|issue &amp; &lt;!here&gt;>?");
   });
 
+  it("preserves bold around a bare URL alongside a labeled link", () => {
+    expect(
+      formatPromptMrkdwn("**https://status.example.com** and [guide](https://example.com)"),
+    ).toBe("*https://status.example.com* and <https://example.com|guide>");
+  });
+
   it("leaves code examples, escaped links, and non-web destinations literal", () => {
     const prompt = [
       "`[**example**](https://example.com)`",

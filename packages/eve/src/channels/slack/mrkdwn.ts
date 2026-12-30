@@ -18,12 +18,11 @@ export function formatPromptMrkdwn(prompt: string): string {
   if (!prompt.includes("](")) return markdownBoldToSlackMrkdwn(escapeSlackText(prompt));
   const opaqueSegments: string[] = [];
   const mask = (escaped: string) => `<${opaqueSegments.push(escaped) - 1}>`;
-  const maskedPrompt = rewriteSlackText(
-    prompt,
-    escapeSlackText,
-    (literal) => mask(escapeSlackText(literal)),
-    (input, start, end) => mask(formatPromptLink(input, start, end)),
-  );
+  const maskedPrompt = rewriteSlackText(prompt, escapeSlackText, {
+    literal: (text) => mask(escapeSlackText(text)),
+    link: (input, start, end) => mask(formatPromptLink(input, start, end)),
+    bareUrl: escapeSlackText,
+  });
   return markdownBoldToSlackMrkdwn(maskedPrompt).replace(
     /<(\d+)>/gu,
     (placeholder, index: string) => opaqueSegments[Number(index)] ?? placeholder,
@@ -53,8 +52,15 @@ export function truncatePromptMrkdwn(text: string, maxLength: number): string {
 function rewriteSlackText(
   input: string,
   plain: (text: string) => string,
-  literal: (text: string) => string = (text) => text,
-  link?: (input: string, start: number, end: number) => string,
+  {
+    literal = (text) => text,
+    link,
+    bareUrl = literal,
+  }: {
+    literal?: (text: string) => string;
+    link?: (input: string, start: number, end: number) => string;
+    bareUrl?: (text: string) => string;
+  } = {},
 ): string {
   const inlineCodeIndex = input.includes("`") ? buildInlineCodeIndex(input) : undefined;
   let result = "";
@@ -110,7 +116,7 @@ function rewriteSlackText(
       const urlEnd = matchBareUrl(input, index);
       if (urlEnd !== -1) {
         result += plain(input.slice(plainStart, index));
-        result += literal(input.slice(index, urlEnd));
+        result += bareUrl(input.slice(index, urlEnd));
         index = urlEnd;
         plainStart = index;
         continue;
