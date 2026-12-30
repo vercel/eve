@@ -65,6 +65,7 @@ import {
   isSessionDue,
   isSessionLeaseActive,
   activeTurnOf,
+  loadHistoryChunks,
   mergeCancelRequested,
   saveHistoryChunks,
   type ChannelBindingRecord,
@@ -1847,7 +1848,9 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       if (handle === undefined) return [];
       const { record } = await io.load(handle);
       assertAgentKey(record);
-      return record === undefined ? [] : (await hydrate(handle, record)).history;
+      if (record === undefined) return [];
+      const history = await loadHistoryChunks(handle.chunks, record.historyChunkIds);
+      return [...history, ...(record.historyTail ?? [])];
     },
 
     lines,
