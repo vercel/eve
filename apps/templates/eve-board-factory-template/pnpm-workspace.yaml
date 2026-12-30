@@ -6,6 +6,7 @@ minimumReleaseAgeExclude:
   - eve
   - "@eve/board@0.7.0"
   - "@vercel/board@0.87.1"
+  - nitro@3.0.26123000
 
 overrides:
   "@mongodb-js/zstd:optional": "-"
