@@ -760,7 +760,13 @@ describe("createStructuredOutputHarness", () => {
       expect(checked).toEqual({ issues: [{ message: expectedReason }] });
 
       const scripted = createScriptedModel([
-        { toolCall: { id: "bad-1", input: badPayload, name: "structured_reply" } },
+        ...Array.from({ length: 12 }, (_, index) => ({
+          toolCall: {
+            id: `bad-${String(index + 1)}`,
+            input: badPayload,
+            name: "structured_reply",
+          },
+        })),
         "Cannot satisfy schema.",
         "Still cannot satisfy schema.",
         "Giving up.",
@@ -777,9 +783,47 @@ describe("createStructuredOutputHarness", () => {
       expect(settled.status).toBe("idle");
       expect(settled.settledTurn?.isError).toBe(true);
       expect(settled.settledTurn?.output).not.toEqual(badPayload);
+      expect(scripted.callCount()).toBe(0);
       session.close();
     },
   );
+
+  it("stops immediately without looping on per-turn malformed outputSchema via eve__reply", async () => {
+    const badSchema = {
+      properties: {
+        channel: { enum: ["a", "b"], type: "str" },
+        openTasks: { items: { type: "string" }, type: "array" },
+      },
+      required: ["channel", "openTasks"],
+      type: "object",
+    };
+    const scripted = createScriptedModel([
+      ...Array.from({ length: 12 }, (_, index) => ({
+        toolCall: {
+          id: `reply-${String(index + 1)}`,
+          input: { channel: "a", openTasks: [] },
+          name: "eve__reply",
+        },
+      })),
+      "Cannot satisfy schema.",
+    ]);
+    const session = createCoreSession({
+      agent: {
+        model: scripted.model,
+        name: "per-turn-fail-closed",
+      },
+      storage: memory(),
+    });
+    const settled = await session.runtime.deliver(session.sessionId, {
+      message: "Return sitrep",
+      outputSchema: badSchema,
+    });
+    expect(settled.status).toBe("idle");
+    expect(settled.settledTurn?.isError).toBe(true);
+    expect(settled.settledTurn?.output).not.toEqual({ channel: "a", openTasks: [] });
+    expect(scripted.callCount()).toBe(0);
+    session.close();
+  });
 
   it("preserves valid if/then conditional and $anchor structured reply schemas", async () => {
     const conditionalSchema = {

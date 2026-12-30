@@ -61,6 +61,10 @@ type CachedPattern = CompiledRegex | "limit" | "unsupported";
 
 export class JsonSchemaValidationLimitError extends Error {}
 
+export function validateJsonSchema(schema: JsonObject): string | undefined {
+  return validateSchema(schema, schema, new Set(), new Map());
+}
+
 export function createJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
