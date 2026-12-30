@@ -23,10 +23,14 @@ export async function resolveChannelScopes(
   if (!definition || !resolver) return false;
   const { scopes, data } = await resolver.resolve(parseJsonObject(occurrence.data));
   if (!scopes.length) return false;
-  const keys = await Promise.all(
-    scopes.map(async (scope) =>
-      channelEventKey(resolveEvent, await checkEventInput(definition, scope), source?.agentId),
-    ),
+  const includeLegacyUnscoped = source?.legacyUnscoped === true && source.agentId !== undefined;
+  const validated = await Promise.all(
+    scopes.map(async (scope) => await checkEventInput(definition, scope)),
+  );
+  const keys = validated.flatMap((scope) =>
+    includeLegacyUnscoped
+      ? [channelEventKey(resolveEvent, scope, source.agentId), channelEventKey(resolveEvent, scope)]
+      : [channelEventKey(resolveEvent, scope, source?.agentId)],
   );
   return owners.emit(channelName, keys, { id, data }, source);
 }

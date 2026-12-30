@@ -4,7 +4,8 @@ import { RunExpiredError, WorkflowRunNotFoundError, WorkflowWorldError } from "@
 import type { RouteHandlerArgs } from "#channel/routes.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { registerInProcessRun } from "#execution/hosts.js";
+import { registerInProcessRun, registerSessionLineStore } from "#execution/hosts.js";
+import { linesOf } from "#protocol/session-lines.js";
 import { SESSION_AGENT_ATTRIBUTE, bindRequestToAgent } from "#execution/request-agent.js";
 import {
   SESSION_MEMBERS_ATTRIBUTE,
@@ -431,6 +432,112 @@ describe("sessions of agents served by one deployment", () => {
       servedBy(undefined),
     );
     expect(response.status).toBe(404);
+  });
+
+  it("keeps pre-1.28 unstamped sessions reachable for their hosted agent while isolating other agents and overrides", async () => {
+    const encoded = linesOf(
+      [
+        {
+          data: {
+            runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" },
+          },
+          type: "session.started",
+        },
+      ],
+      "2026-12-24T00:00:00.000Z",
+    ).map((line) => new TextEncoder().encode(`${JSON.stringify(line)}\n`));
+    const unregister = registerSessionLineStore("session", {
+      assertReadable: async () => {},
+      readable: (_id, startIndex = 0) =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            for (const chunk of encoded.slice(startIndex)) controller.enqueue(chunk);
+            controller.close();
+          },
+        }),
+      tail: async () => encoded.length - 1,
+    });
+    const hostedBy = (agent: string, agentNames: readonly string[]) => (req: Request) =>
+      bindRequestToAgent(req, agent, { legacyHosted: { agentNames } });
+    try {
+      world.get.mockResolvedValue({
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.27.0",
+          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }),
+        },
+      });
+
+      expect(
+        (
+          await request(
+            { auth: () => alice },
+            "GET",
+            STREAM,
+            undefined,
+            hostedBy("route:/eve/alpha", ["alpha"]),
+          )
+        ).attached,
+      ).toEqual(["session"]);
+      expect(
+        (
+          await request(
+            { auth: () => alice },
+            "POST",
+            EVE_SESSION_ROUTE_PATTERN,
+            MESSAGE,
+            hostedBy("route:/eve/alpha", ["alpha"]),
+          )
+        ).dispatched,
+      ).toEqual(["send"]);
+      expect(
+        (
+          await request(
+            { auth: () => bob },
+            "GET",
+            STREAM,
+            undefined,
+            hostedBy("route:/eve/alpha", ["alpha"]),
+          )
+        ).response.status,
+      ).toBe(404);
+      expect(
+        (
+          await request(
+            { auth: () => alice },
+            "GET",
+            STREAM,
+            undefined,
+            hostedBy("route:/eve/beta", ["beta"]),
+          )
+        ).response.status,
+      ).toBe(404);
+      expect(
+        (await request({ auth: () => alice }, "GET", STREAM, undefined, servedBy("ref:shared")))
+          .response.status,
+      ).toBe(404);
+
+      world.get.mockResolvedValue({
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.28.0",
+          [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute({ auth: alice }),
+        },
+      });
+      expect(
+        (
+          await request(
+            { auth: () => alice },
+            "GET",
+            STREAM,
+            undefined,
+            hostedBy("route:/eve/alpha", ["alpha"]),
+          )
+        ).response.status,
+      ).toBe(404);
+    } finally {
+      unregister();
+    }
   });
 });
 

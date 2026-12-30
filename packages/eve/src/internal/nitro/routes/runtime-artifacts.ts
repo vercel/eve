@@ -15,11 +15,13 @@ export interface DevelopmentNitroArtifactsConfig {
     readonly runtime: Runtime;
   };
   readonly kind: "development";
+  readonly legacyAgentNames?: readonly string[];
 }
 
 export interface ProductionNitroArtifactsConfig {
   readonly agentId?: string;
   readonly kind: "production";
+  readonly legacyAgentNames?: readonly string[];
   readonly sandboxScope: string;
 }
 
@@ -34,14 +36,32 @@ export function resolveNitroCompiledArtifactsSource(
       if (source !== undefined) return source;
     }
     return createDiskRuntimeCompiledArtifactsSource(config.appRoot, {
-      ...(config.agentId !== undefined && { agentId: config.agentId }),
+      ...(config.agentId !== undefined && {
+        agentId: config.agentId,
+        legacyUnscoped: true,
+        ...(config.legacyAgentNames !== undefined && {
+          legacyAgentNames: config.legacyAgentNames,
+        }),
+      }),
       sandboxAppRoot: config.appRoot,
     });
   }
 
-  if (readBundledCompiledArtifacts() !== null) {
+  const bundled = readBundledCompiledArtifacts();
+  if (bundled !== null) {
+    const legacyAgentNames =
+      config.agentId === undefined
+        ? undefined
+        : (config.legacyAgentNames ??
+          (bundled.hostMetadata?.agentName !== undefined
+            ? [bundled.hostMetadata.agentName]
+            : undefined));
     return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
-      ...(config.agentId !== undefined && { agentId: config.agentId }),
+      ...(config.agentId !== undefined && {
+        agentId: config.agentId,
+        legacyUnscoped: true,
+        ...(legacyAgentNames !== undefined && { legacyAgentNames }),
+      }),
     });
   }
 

@@ -37,9 +37,14 @@ export function createEmitChannelEventFn(
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     const source = compiledArtifactsSource?.();
     const { id, data } = occurrence;
+    const includeLegacyUnscoped = source?.legacyUnscoped === true && source.agentId !== undefined;
     const delivered = await owners.emit(
       channelName,
-      scopes.map((scope) => channelEventKey(event, scope, source?.agentId)),
+      scopes.flatMap((scope) =>
+        includeLegacyUnscoped
+          ? [channelEventKey(event, scope, source.agentId), channelEventKey(event, scope)]
+          : [channelEventKey(event, scope, source?.agentId)],
+      ),
       { id, data },
       source,
     );
@@ -50,7 +55,9 @@ export function createEmitChannelEventFn(
       if (group) {
         const queued = await owners.emit(
           channelName,
-          [resolutionKey(event, group, source?.agentId)],
+          includeLegacyUnscoped
+            ? [resolutionKey(event, group, source.agentId), resolutionKey(event, group)]
+            : [resolutionKey(event, group, source?.agentId)],
           { id, data, resolveEvent: event },
           source,
         );

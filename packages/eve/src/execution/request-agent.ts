@@ -3,7 +3,20 @@ import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-
 
 export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
-const requestAgents = new WeakMap<Request, string | undefined>();
+export interface LegacyHostedAgentFallback {
+  readonly agentNames?: readonly string[];
+}
+
+export interface BindRequestToAgentOptions {
+  readonly legacyHosted?: LegacyHostedAgentFallback;
+}
+
+interface RequestAgentBinding {
+  readonly agent: string | undefined;
+  readonly legacyHosted?: LegacyHostedAgentFallback;
+}
+
+const requestAgents = new WeakMap<Request, RequestAgentBinding>();
 
 export function deriveHostedAgentId(input: {
   readonly agentName: string;
@@ -31,19 +44,32 @@ export function servedAgentId(source: RuntimeCompiledArtifactsSource): string {
     : `ref:${source.materializationRef}`;
 }
 
-export function bindRequestToAgent(request: Request, servedAgent: string | undefined): void {
-  requestAgents.set(request, servedAgent);
+export function bindRequestToAgent(
+  request: Request,
+  servedAgent: string | undefined,
+  options?: BindRequestToAgentOptions,
+): void {
+  requestAgents.set(request, {
+    agent: servedAgent,
+    ...(options?.legacyHosted !== undefined && { legacyHosted: options.legacyHosted }),
+  });
 }
 
 export function isRequestBoundToAgent(request: Request): boolean {
   return requestAgents.has(request);
 }
 
+export function readRequestLegacyHostedFallback(
+  request: Request,
+): LegacyHostedAgentFallback | undefined {
+  return requestAgents.get(request)?.legacyHosted;
+}
+
 export function requestMayReachSessionAgent(
   request: Request,
   sessionAgent: string | undefined,
 ): boolean {
-  return !isRequestBoundToAgent(request) || requestAgents.get(request) === sessionAgent;
+  return !isRequestBoundToAgent(request) || requestAgents.get(request)?.agent === sessionAgent;
 }
 
 export function scopeContinuationToken(token: string, servedAgent: string): string {

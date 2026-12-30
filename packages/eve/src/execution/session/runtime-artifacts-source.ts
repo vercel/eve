@@ -32,6 +32,8 @@ export type RuntimeCompiledArtifactsSource =
 
 interface SourceIdentity {
   readonly agentId?: string;
+  readonly legacyAgentNames?: readonly string[];
+  readonly legacyUnscoped?: boolean;
 }
 
 export interface RuntimeMemoryCompiledArtifactsSource extends SourceIdentity {
@@ -120,10 +122,16 @@ export const EMPTY_MODEL_METADATA: ModelMetadata = {
 
 export const createBundledRuntimeCompiledArtifactsSource = (
   sandboxScope?: string,
-  options: { readonly agentId?: string } = {},
+  options: {
+    readonly agentId?: string;
+    readonly legacyAgentNames?: readonly string[];
+    readonly legacyUnscoped?: boolean;
+  } = {},
 ): RuntimeBundledCompiledArtifactsSource => ({
   kind: "bundled",
   ...(options.agentId !== undefined && { agentId: options.agentId }),
+  ...(options.legacyAgentNames !== undefined && { legacyAgentNames: options.legacyAgentNames }),
+  ...(options.legacyUnscoped === true && { legacyUnscoped: true }),
   ...(sandboxScope !== undefined && { sandboxScope }),
 });
 
@@ -131,6 +139,8 @@ export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot: string,
   options: {
     readonly agentId?: string;
+    readonly legacyAgentNames?: readonly string[];
+    readonly legacyUnscoped?: boolean;
     readonly sandboxAppRoot?: string;
     readonly sandboxScope?: string;
   } = {},
@@ -138,6 +148,8 @@ export const createDiskRuntimeCompiledArtifactsSource = (
   appRoot,
   kind: "disk",
   ...(options.agentId !== undefined && { agentId: options.agentId }),
+  ...(options.legacyAgentNames !== undefined && { legacyAgentNames: options.legacyAgentNames }),
+  ...(options.legacyUnscoped === true && { legacyUnscoped: true }),
   ...(options.sandboxAppRoot !== undefined && { sandboxAppRoot: options.sandboxAppRoot }),
   ...(options.sandboxScope !== undefined && { sandboxScope: options.sandboxScope }),
 });

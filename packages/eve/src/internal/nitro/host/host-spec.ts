@@ -49,6 +49,7 @@ export interface HostSpec {
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
+  readonly legacyAgentNames?: readonly string[];
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable;
   readonly runtime: HostRuntime;
@@ -116,6 +117,10 @@ export function createHostSpec(
     publicRoutePrefix,
     workspaceMember: mode.workspaceMember,
   });
+  const legacyAgentNames =
+    agentId === undefined
+      ? undefined
+      : collectLegacyAgentNames(agentConfig.id, agentConfig.name, hostMetadata.agentName);
 
   return {
     ...(agentId !== undefined && { agentId }),
@@ -124,6 +129,7 @@ export function createHostSpec(
     extensionMounts: hostMetadata.extensionMounts,
     extensionOverridePaths: extensionOverridePaths(hostMetadata),
     externals: createExternalsPolicy({ hostMetadata, preset }),
+    ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
     locations: {
       appRoot,
       buildDir: dirs.buildDir,
@@ -155,6 +161,15 @@ export function createHostSpec(
     websocket: routes.routes.some((route) => route.method === "WEBSOCKET"),
     ...(hostMetadata.workflowVm !== undefined && { workflowVm: hostMetadata.workflowVm }),
   };
+}
+
+function collectLegacyAgentNames(...candidates: readonly (string | undefined)[]): string[] {
+  const names = new Set<string>();
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (trimmed !== undefined && trimmed.length > 0) names.add(trimmed);
+  }
+  return [...names];
 }
 
 function hasWorkflowProgram(config: RuntimeAgentDefinition): boolean {

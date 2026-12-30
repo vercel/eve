@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { WorkflowWorldError } from "@workflow/errors";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,
@@ -97,6 +98,37 @@ describe("readOwnedInvocationRun", () => {
       await expect(readOwnedInvocationRun("wrun_owned", null, REQUEST())).resolves.toMatchObject({
         runId: "wrun_owned",
       });
+    });
+
+    it("admits a hosted build request to a pre-1.28 unstamped run while still rejecting 1.28+ unstamped runs", async () => {
+      const hosted = REQUEST();
+      bindRequestToAgent(hosted, "route:/eve/alpha", { legacyHosted: {} });
+
+      mocks.get.mockResolvedValueOnce({
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.27.0",
+          [INVOCATION_OWNER_ATTRIBUTE]: invocationOwnerKey(null),
+          [INVOCATION_TOKEN_ATTRIBUTE]: "invocation:token",
+        },
+        runId: "wrun_pre128_owned",
+      });
+      await expect(
+        readOwnedInvocationRun("wrun_pre128_owned", null, hosted),
+      ).resolves.toMatchObject({ runId: "wrun_pre128_owned" });
+
+      mocks.get.mockResolvedValueOnce({
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.28.0",
+          [INVOCATION_OWNER_ATTRIBUTE]: invocationOwnerKey(null),
+          [INVOCATION_TOKEN_ATTRIBUTE]: "invocation:token",
+        },
+        runId: "wrun_post128_owned",
+      });
+      await expect(
+        readOwnedInvocationRun("wrun_post128_owned", null, hosted),
+      ).resolves.toBeUndefined();
     });
   });
 });

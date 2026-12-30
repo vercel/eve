@@ -319,14 +319,17 @@ describe("createHostSpec", () => {
     const manifest = await compileAgent({}, "alpha");
 
     expect(spec(manifest, PRODUCTION).agentId).toBeUndefined();
+    expect(spec(manifest, PRODUCTION).legacyAgentNames).toBeUndefined();
     expect(spec(manifest, VERCEL).agentId).toBeUndefined();
     expect(spec(manifest, { preset: "vercel", vercelService: true }).agentId).toBeUndefined();
-    expect(spec(manifest, { preset: "vercel", workspaceMember: true }).agentId).toBe(
-      "workspace:alpha",
-    );
-    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" }).agentId).toBe(
-      "route:/eve/sales",
-    );
+    expect(spec(manifest, { preset: "vercel", workspaceMember: true })).toMatchObject({
+      agentId: "workspace:alpha",
+      legacyAgentNames: ["alpha"],
+    });
+    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" })).toMatchObject({
+      agentId: "route:/eve/sales",
+      legacyAgentNames: ["alpha"],
+    });
     expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales" }).agentId).toBe(
       "route:/sales",
     );
