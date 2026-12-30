@@ -1,4 +1,8 @@
 import type { Runtime } from "#channel/types.js";
+import type {
+  BundledCompiledArtifacts,
+  RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import {
   EVE_ROOT_ATTRIBUTE,
   EVE_TYPE_ATTRIBUTE,
@@ -84,6 +88,27 @@ async function readLegacySessionRuntime(
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+export function hydrateLegacyBundledSource(
+  source: RuntimeCompiledArtifactsSource,
+  bundled: Pick<BundledCompiledArtifacts, "hostedAgentId" | "hostedLegacyAgentNames"> | null,
+): RuntimeCompiledArtifactsSource {
+  if (
+    source.kind !== "bundled" ||
+    source.agentId !== undefined ||
+    bundled?.hostedAgentId === undefined
+  ) {
+    return source;
+  }
+  return {
+    ...source,
+    agentId: bundled.hostedAgentId,
+    ...(bundled.hostedLegacyAgentNames !== undefined &&
+      source.legacyAgentNames === undefined && {
+        legacyAgentNames: bundled.hostedLegacyAgentNames,
+      }),
+  };
 }
 
 export async function canReachLegacyHostedRun(input: {

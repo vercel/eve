@@ -222,8 +222,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
     throw new Error("Workflow subscription step requires compiledArtifactsSource.");
   }
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-  const resolvedSource = agent.source ?? compiledArtifactsSource;
-  const target = subscriptionTargetFromAgent(agent, resolvedSource);
+  const target = subscriptionTargetFromAgent(agent, compiledArtifactsSource);
   try {
     if ("channelName" in input) {
       await resolveChannelScopes(
@@ -231,7 +230,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
         target,
         input.channelName,
         event,
-        resolvedSource,
+        compiledArtifactsSource,
       );
       return;
     }
