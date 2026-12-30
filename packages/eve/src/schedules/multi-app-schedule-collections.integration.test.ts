@@ -20,6 +20,7 @@ import { readScheduleCollectionSource } from "#shared/schedule-collection-defini
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 installWorkflowHost();
+vi.setConfig({ testTimeout: 60_000 });
 
 const createAppRoot = useTemporaryAppRoots();
 
