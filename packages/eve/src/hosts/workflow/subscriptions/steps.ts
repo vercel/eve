@@ -18,7 +18,10 @@ import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifa
 import { subscriptionTargetFromAgent } from "#execution/subscriptions/runtime-target.js";
 import { resumeKey, resumeOwner } from "#hosts/workflow/subscriptions/hooks.js";
 import { getSubscriptionKeyIndex } from "#hosts/workflow/subscriptions/key-index.js";
-import { isOwnedLegacyHostedSession } from "#backcompat/pre-1-28-hosted-agent/index.js";
+import {
+  isOwnedLegacyHostedSession,
+  unscopeLegacySubscriptionEventId,
+} from "#backcompat/pre-1-28-hosted-agent/index.js";
 import { channelEventKey, openIdempotencyKey } from "#execution/subscriptions/keys.js";
 import { bindingContext, emitSubscriptionEvent } from "#hosts/workflow/subscriptions/owner.js";
 import { resolveChannelScopes } from "#execution/subscriptions/resolve.js";
@@ -236,6 +239,7 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
       return;
     }
     const { binding } = input;
+    let deliveryEvent = event;
     if (
       binding.source.kind === "channel" &&
       compiledArtifactsSource.agentId !== undefined &&
@@ -251,10 +255,15 @@ export async function dispatchSubscriptionStep(input: SubscriptionDeliveryInput)
       ) {
         return;
       }
+      const unscopedId = unscopeLegacySubscriptionEventId(
+        event.id,
+        compiledArtifactsSource.agentId,
+      );
+      if (unscopedId !== event.id) deliveryEvent = { ...event, id: unscopedId };
     }
     const ctx = await deserializeContext(await bindingContext(binding, target));
     await contextStorage.run(ctx, () =>
-      subscriptionSource(binding.source.kind).deliver({ ctx, binding, event }),
+      subscriptionSource(binding.source.kind).deliver({ ctx, binding, event: deliveryEvent }),
     );
   } catch (error) {
     if (!SubscriptionRetryError.is(error)) throw error;

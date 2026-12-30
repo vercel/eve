@@ -15,8 +15,8 @@ export function createEmitChannelEventFn(
   return async (event, input, occurrence) => {
     const [
       { checkEventInput, closestEventsHint, readEventCatalog },
-      { resolutionKey },
-      { legacyHostedChannelEventKeys, legacyHostedResolutionKey },
+      { channelEventKey, resolutionKey },
+      { legacyHostedChannelEventKey, legacyHostedResolutionKey, scopeLegacySubscriptionEventId },
     ] = await Promise.all([
       import("#execution/subscriptions/event-definitions.js"),
       import("#execution/subscriptions/keys.js"),
@@ -39,12 +39,25 @@ export function createEmitChannelEventFn(
       throw new Error("Subscriptions are not supported on this host. Run from a deployed agent.");
     const source = compiledArtifactsSource?.();
     const { id, data } = occurrence;
-    const delivered = await owners.emit(
+    const primaryDelivered = await owners.emit(
       channelName,
-      scopes.flatMap((scope) => legacyHostedChannelEventKeys(event, scope, source)),
+      scopes.map((scope) => channelEventKey(event, scope, source?.agentId)),
       { id, data },
       source,
     );
+    const legacyKeys = scopes
+      .map((scope) => legacyHostedChannelEventKey(event, scope, source))
+      .filter((key): key is string => key !== undefined);
+    const legacyDelivered =
+      legacyKeys.length > 0 && source?.agentId !== undefined
+        ? await owners.emit(
+            channelName,
+            legacyKeys,
+            { id: scopeLegacySubscriptionEventId(id, source.agentId), data },
+            source,
+          )
+        : false;
+    const delivered = primaryDelivered || legacyDelivered;
     const resolution = definition[SCOPE_RESOLUTION];
     if (!resolution) return delivered;
     for (const scope of scopes) {

@@ -1,3 +1,4 @@
+import { scopeLegacySubscriptionEventId } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { channelEventKey } from "#execution/subscriptions/keys.js";
 import { withSessionLineStream } from "#testing/session-line-stream.js";
@@ -674,7 +675,7 @@ it("filters pre-1.28 unscoped channel subscription deliveries to the owning host
         binding: legacyBinding,
         event: {
           data: {},
-          id: "evt_beta",
+          id: scopeLegacySubscriptionEventId("evt_shared", "route:/eve/beta"),
           origin: {
             compiledArtifactsSource: {
               agentId: "route:/eve/beta",
@@ -692,7 +693,7 @@ it("filters pre-1.28 unscoped channel subscription deliveries to the owning host
         binding: legacyBinding,
         event: {
           data: {},
-          id: "evt_alpha",
+          id: scopeLegacySubscriptionEventId("evt_shared", "route:/eve/alpha"),
           origin: {
             compiledArtifactsSource: {
               agentId: "route:/eve/alpha",
@@ -704,7 +705,11 @@ it("filters pre-1.28 unscoped channel subscription deliveries to the owning host
           },
         },
       });
-      expect(onEvent).toHaveBeenCalledOnce();
+      expect(onEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          event: expect.objectContaining({ id: "evt_shared" }),
+        }),
+      );
     },
   );
 });
