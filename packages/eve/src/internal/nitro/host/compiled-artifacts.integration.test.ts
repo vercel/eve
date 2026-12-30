@@ -266,6 +266,7 @@ describe("writeCompiledArtifactsFiles", () => {
     await writeCompiledArtifactsFiles({
       compileResult,
       defaultWorkflowWorld: "local",
+      hostedAgentId: "workspace:skills-agent",
       outDir,
     });
     await rm(app.agentRoot, { force: true, recursive: true });
@@ -282,9 +283,10 @@ describe("writeCompiledArtifactsFiles", () => {
     await expect(readFile(stagedChecklist, "utf8")).resolves.toBe(
       "# Checklist\n- Verify sources\n",
     );
-    const { agentEntryData } = JSON.parse(
+    const { agentEntryData, hostedAgentId } = JSON.parse(
       await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
     );
+    expect(hostedAgentId).toBe("workspace:skills-agent");
     const agentEntry = (await import(
       pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
     )) as {

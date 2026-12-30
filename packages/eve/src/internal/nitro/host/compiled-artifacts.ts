@@ -53,6 +53,7 @@ export interface GeneratedCompiledArtifactsFiles {
 export async function writeCompiledArtifactsFiles(input: {
   compileResult: BuildManifestResult;
   defaultWorkflowWorld: BuiltInWorkflowWorldTarget;
+  hostedAgentId?: string;
   outDir: string;
 }): Promise<GeneratedCompiledArtifactsFiles> {
   const bootstrapPath = join(input.outDir, "compiled-artifacts-bootstrap.mjs");
@@ -126,6 +127,7 @@ export async function writeCompiledArtifactsFiles(input: {
 
 export async function writeCompiledArtifactsData(input: {
   compileResult: BuildManifestResult;
+  hostedAgentId?: string;
   outDir: string;
 }): Promise<string> {
   const dataPath = join(input.outDir, "compiled-artifacts-data.json");
@@ -141,6 +143,7 @@ export async function writeCompiledArtifactsData(input: {
     dataPath,
     JSON.stringify({
       agentEntryData: createStaticAgentEntryData(input.compileResult),
+      ...(input.hostedAgentId !== undefined && { hostedAgentId: input.hostedAgentId }),
       metadata: input.compileResult.metadata,
       modelMetadata,
       sandboxPreparedArtifacts,
