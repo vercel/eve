@@ -1,5 +1,18 @@
 # @eve/self-improvement
 
+## 0.10.0
+
+Released 2026-12-30 · [Compare with 0.9.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.9.1...%40eve%2Fself-improvement%400.10.0)
+
+### Features
+
+- Add per-turn correction attribution to `FindingEvidence.correctionAttribution` so cycle analysis can see which revisions, root tools, failure signatures, transcript labels and prior-window rates align with explicitly corrected turns. ([#8336](https://github.com/vercel/eve/pull/8336))
+- Expand self-improvement cycles into an automated Sentry-style triage loop: rank up to 10 diversified findings weighted by distinct callers affected, split recurring named tool failure signatures into separate issues, surface adjusted-input self-healing, later-turn human recovery, and cross-tool failure themes, advance through queued findings in the same cycle on `no-action`, and persist per-finding investigation memory with cross-base rejection cooldowns (`2`, `4`, then `7` days unless a finding spikes). ([#8336](https://github.com/vercel/eve/pull/8336))
+
+### Dependencies
+
+- Updated eve to 1.31.0.
+
 ## 0.9.1
 
 Released 2026-12-25 · [Compare with 0.9.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.9.0...%40eve%2Fself-improvement%400.9.1)
