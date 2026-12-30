@@ -1,5 +1,26 @@
 # eve
 
+## 1.31.0
+
+Released 2026-12-30 · [Compare with 1.30.0](https://github.com/vercel/eve/compare/eve%401.30.0...eve%401.31.0)
+
+### Features
+
+- Support `agent({ models })` inside `defineDynamic()` and unify `agent()`, `agent({ models })`, and `agentRouter()` as resumable delegation tools across static exports, dynamic definitions, embedded `createAgent()` runtimes, and Workflow deployments.
+  Compatibility shims for in-flight Workflow runs started on earlier releases of `agent({ models })` and `agentRouter()` remain active during rolling upgrades and can be removed one release after this change ships. ([#8290](https://github.com/vercel/eve/pull/8290))
+- Add `renderInteractionControls` and `SlackInteractionCard.route` to `eve/channels/slack` so custom `interactionCard` layouts can embed and customize eve's approval, select, and freeform controls without traversing the default card blocks.
+  Thanks @spesnova (#8377). ([#8380](https://github.com/vercel/eve/pull/8380))
+- Mark failed or cancelled multi-turn delegated tasks as ended instead of leaving them stuck in a running state. ([#8290](https://github.com/vercel/eve/pull/8290))
+
+### Bug Fixes
+
+- Return a dedicated error when `eve__search` queries start with a reserved `eve__` built-in tool name, noting that `eve__*` names are not searchable catalog entries and pointing to direct calls or plain-word searches for any remaining terms. ([#8422](https://github.com/vercel/eve/pull/8422))
+- Defer `useEveAgent()` session attachment and resume out of synchronous Vue setup so scope disposal, `newSession()`, and `replaceSession()` cancel pending mount resumes without opening a stream. ([#8297](https://github.com/vercel/eve/pull/8297))
+- Hydrate `contextWindowTokens` and `maxOutputTokens` from compiled model metadata for harness `model` overrides, `call`-stage fallback models, direct compaction model overrides, and `defineModel()` selections. ([#8396](https://github.com/vercel/eve/pull/8396))
+- Exclude all wire provider metadata from prompt token estimates so provider-specific annotations and future opaque payloads cannot inflate estimates or trigger premature compaction. ([#8398](https://github.com/vercel/eve/pull/8398))
+- Keep active pre-1.28 sessions, invocation runs, and channel continuations reachable when upgrading workspace and custom-prefix deployments onto `eve` 1.28+ instead of terminating in-flight chats.
+  New sessions continue to use per-agent scoped identities and hooks, while hosted builds fall back to matching pre-1.28 unstamped sessions and unscoped continuation hooks verified against each session's recorded runtime agent identity so multi-agent deployments remain isolated. Experimental pre-1.28 channel event subscriptions remain scoped per agent. This compatibility shim can be removed once all pre-1.28 Workflow sessions have ended or expired. ([#8425](https://github.com/vercel/eve/pull/8425))
+
 ## 1.30.0
 
 Released 2026-12-28 · [Compare with 1.29.0](https://github.com/vercel/eve/compare/eve%401.29.0...eve%401.30.0)
