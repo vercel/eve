@@ -2,7 +2,6 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 import { z } from "zod";
 
-import { scopeLegacySubscriptionEventId } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import { channelEventKey, resolutionKey } from "./keys.js";
 import { SCOPE_RESOLUTION } from "#shared/channel-subscriptions.js";
 import { resolveChannelScopes } from "./resolve.js";
@@ -109,10 +108,6 @@ it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate sc
   const overrideSource = { agentId: "ref:served", appRoot: "/virtual", kind: "disk" as const };
   const scopedKey = channelEventKey("build.failed", { project: "web" }, "route:/eve/alpha");
   const legacyKey = channelEventKey("build.failed", { project: "web" });
-  const scopedLegacyOccurrence = {
-    data: {},
-    id: scopeLegacySubscriptionEventId("o1", "route:/eve/alpha"),
-  };
 
   await createEmitChannelEventFn(
     "ci",
@@ -120,8 +115,7 @@ it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate sc
     () => hostedSource,
   )("build.failed", { project: "web" }, occurrence);
   expect(host.emit.mock.calls).toEqual([
-    ["ci", [scopedKey], occurrence, hostedSource],
-    ["ci", [legacyKey], scopedLegacyOccurrence, hostedSource],
+    ["ci", [scopedKey, legacyKey], occurrence, hostedSource],
     [
       "ci",
       [resolutionKey("build.failed", { org: "web" }, "route:/eve/alpha")],
@@ -134,7 +128,6 @@ it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate sc
     .mockReset()
     .mockResolvedValueOnce(false)
     .mockResolvedValueOnce(false)
-    .mockResolvedValueOnce(false)
     .mockResolvedValueOnce(true);
   await expect(
     createEmitChannelEventFn(
@@ -144,7 +137,7 @@ it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate sc
     )("build.failed", { project: "web" }, occurrence),
   ).resolves.toBe(true);
   expect(host.emit).toHaveBeenNthCalledWith(
-    4,
+    3,
     "ci",
     [resolutionKey("build.failed", { org: "web" })],
     { ...occurrence, resolveEvent: "build.failed" },
@@ -162,10 +155,12 @@ it("emits scoped and legacy unscoped keys for hosted builds, avoids duplicate sc
     { data: {}, id: "o1", resolveEvent: "build.failed" },
     hostedSource,
   );
-  expect(host.emit.mock.calls).toEqual([
-    ["ci", [scopedKey], { data: {}, id: "o1" }, hostedSource],
-    ["ci", [legacyKey], scopedLegacyOccurrence, hostedSource],
-  ]);
+  expect(host.emit).toHaveBeenCalledExactlyOnceWith(
+    "ci",
+    [scopedKey, legacyKey],
+    { data: {}, id: "o1" },
+    hostedSource,
+  );
 
   host.emit.mockReset().mockResolvedValue(false);
   await createEmitChannelEventFn(

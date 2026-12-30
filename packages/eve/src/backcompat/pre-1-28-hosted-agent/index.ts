@@ -21,7 +21,6 @@ import { isRunExpired, isRunNotFound } from "#shared/run-errors.js";
 const SEMVER_PREFIX = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/;
 const LEGACY_RUNTIME_CACHE_LIMIT = 10_000;
 const LEGACY_RUNTIME_READ_TIMEOUT_MS = 5_000;
-const LEGACY_EVENT_ID_PREFIX = "eve:legacy-agent-event:";
 
 type PreHostedAgentRunRecord = Pick<WorkflowRunRecord, "attributes" | "expiredAt">;
 
@@ -43,12 +42,13 @@ function hasLegacyHostedFallback(source?: {
   );
 }
 
-export function legacyHostedChannelEventKey(
+export function legacyHostedChannelEventKeys(
   event: string,
   input: JsonObject,
   source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
-): string | undefined {
-  return hasLegacyHostedFallback(source) ? channelEventKey(event, input) : undefined;
+): readonly string[] {
+  const primary = channelEventKey(event, input, source?.agentId);
+  return hasLegacyHostedFallback(source) ? [primary, channelEventKey(event, input)] : [primary];
 }
 
 export function legacyHostedResolutionKey(
@@ -57,16 +57,6 @@ export function legacyHostedResolutionKey(
   source?: { readonly agentId?: string; readonly legacyAgentNames?: readonly string[] },
 ): string | undefined {
   return hasLegacyHostedFallback(source) ? resolutionKey(event, group) : undefined;
-}
-
-export function scopeLegacySubscriptionEventId(eventId: string, agentId: string): string {
-  const prefix = `${LEGACY_EVENT_ID_PREFIX}${encodeURIComponent(agentId)}:`;
-  return eventId.startsWith(prefix) ? eventId : `${prefix}${eventId}`;
-}
-
-export function unscopeLegacySubscriptionEventId(eventId: string, agentId: string): string {
-  const prefix = `${LEGACY_EVENT_ID_PREFIX}${encodeURIComponent(agentId)}:`;
-  return eventId.startsWith(prefix) ? eventId.slice(prefix.length) : eventId;
 }
 
 function isPreHostedAgentVersion(version: string | undefined): boolean {
