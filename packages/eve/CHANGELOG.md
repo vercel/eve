@@ -1,5 +1,24 @@
 # eve
 
+## 1.32.0
+
+Released 2026-12-30 · [Compare with 1.31.0](https://github.com/vercel/eve/compare/eve%401.31.0...eve%401.32.0)
+
+### Features
+
+- Support `defineDynamic()` tools with session-scoped `ctx.memo()` in `createAgent()` from `eve/experimental/agent/browser`. ([#8346](https://github.com/vercel/eve/pull/8346))
+- Flush pending session events in a single batch on storage adapters that implement the optional `SessionStorage.casMany()` method. ([#8344](https://github.com/vercel/eve/pull/8344))
+- Reduce storage reads for new turns with caller-supplied delivery IDs in long sessions while preserving the original results for retries. ([#8343](https://github.com/vercel/eve/pull/8343))
+- Reduce storage reads and repeated work when sessions reload long conversation histories. ([#8342](https://github.com/vercel/eve/pull/8342))
+- Lazily construct `Intl.Segmenter` in `text-boundaries` on first helper call instead of at module load time. ([#8341](https://github.com/vercel/eve/pull/8341))
+
+### Bug Fixes
+
+- Bound cumulative JSON Schema regex compilation across a schema so schemas with many repeated-group patterns fail closed with a complexity-budget error instead of exhausting memory. ([#8429](https://github.com/vercel/eve/pull/8429))
+- Allow new channel event subscriptions and resubscriptions on active pre-1.28 sessions after upgrading workspace and custom-prefix deployments onto `eve` 1.28+.
+  When a pre-1.28 session whose persisted bundle source lacks an `agentId` resumes on an upgraded hosted build, the runtime now hydrates the deployment's derived hosted agent ID (and legacy agent names for `ctx.to()` fallback) so newly created subscriptions scope to the same keys incoming channel events emit to. This hydration can be removed alongside `pre-1-28-hosted-agent/` once all pre-1.28 Workflow sessions have ended or expired. ([#8431](https://github.com/vercel/eve/pull/8431))
+- Upgrade Nitro to 3.0.26123000 so Vercel builds serve triggered queue functions privately without emitting public routes for them in `config.json`, and pick up upstream route-rule matching, task runner, and Vite watch fixes. ([#8434](https://github.com/vercel/eve/pull/8434))
+
 ## 1.31.0
 
 Released 2026-12-30 · [Compare with 1.30.0](https://github.com/vercel/eve/compare/eve%401.30.0...eve%401.31.0)
