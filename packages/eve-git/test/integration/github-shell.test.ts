@@ -494,6 +494,35 @@ test("only prompts for a verified, repository-specific SSO failure on a user com
   }
 });
 
+test("cancellation during SSO verification stops before requesting a sign-in", async (t) => {
+  const abort = new AbortController();
+  t.mock.method(globalThis, "fetch", async () => {
+    abort.abort(new Error("cancelled during verification"));
+    return new Response(null, { status: 403, headers: { "X-GitHub-SSO": "required" } });
+  });
+  await assert.rejects(
+    executeGitHubShell(
+      CLONE,
+      { ...CONFIG, principalType: "user" },
+      {
+        sessionId: "sso-abort",
+        abortSignal: abort.signal,
+        getToken: async () => ({ token: "user-token" }),
+        requireAuth() {
+          assert.fail("must not request sign-in after cancellation");
+        },
+        getSandbox: async () =>
+          fakeSandbox([], {
+            exitCode: 1,
+            stdout: "",
+            stderr: "HTTP 403: Resource protected by organization SAML enforcement.",
+          }),
+      },
+    ),
+    /cancelled during verification/u,
+  );
+});
+
 test("user tokens cannot satisfy repository allowlists with a declared target", async () => {
   for (const command of [
     "gh api repos/acme/private",
