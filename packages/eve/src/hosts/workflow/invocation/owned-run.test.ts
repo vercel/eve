@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { WorkflowWorldError } from "@workflow/errors";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
   INVOCATION_OWNER_ATTRIBUTE,
   INVOCATION_TOKEN_ATTRIBUTE,
   invocationOwnerKey,
 } from "#execution/invocation/metadata.js";
 import { SESSION_AGENT_ATTRIBUTE, bindRequestToAgent } from "#execution/request-agent.js";
+import { withSessionLineStream } from "#testing/session-line-stream.js";
 import { readOwnedInvocationRun } from "./owned-run.js";
 
 const REQUEST = () => new Request("https://example.test/");
@@ -97,6 +99,53 @@ describe("readOwnedInvocationRun", () => {
       await expect(readOwnedInvocationRun("wrun_owned", null, REQUEST())).resolves.toMatchObject({
         runId: "wrun_owned",
       });
+    });
+
+    it("admits a hosted build request to its own pre-1.28 unstamped run while rejecting other agents, overrides, and 1.28+ runs", async () => {
+      const alphaReq = REQUEST();
+      bindRequestToAgent(alphaReq, "route:/eve/alpha", ["alpha"]);
+      const betaReq = REQUEST();
+      bindRequestToAgent(betaReq, "route:/eve/beta", ["beta"]);
+      const legacyRun = {
+        attributes: {
+          [EVE_TYPE_ATTRIBUTE]: "session",
+          [EVE_VERSION_ATTRIBUTE]: "1.27.0",
+          [INVOCATION_OWNER_ATTRIBUTE]: invocationOwnerKey(null),
+          [INVOCATION_TOKEN_ATTRIBUTE]: "invocation:token",
+        },
+        runId: "wrun_pre128_owned",
+      };
+
+      await withSessionLineStream(
+        "wrun_pre128_owned",
+        [
+          {
+            data: { runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" } },
+            type: "session.started",
+          },
+        ],
+        async () => {
+          mocks.get.mockResolvedValue(legacyRun);
+          await expect(
+            readOwnedInvocationRun("wrun_pre128_owned", null, alphaReq),
+          ).resolves.toMatchObject({ runId: "wrun_pre128_owned" });
+          await expect(
+            readOwnedInvocationRun("wrun_pre128_owned", null, betaReq),
+          ).resolves.toBeUndefined();
+          await expect(
+            readOwnedInvocationRun("wrun_pre128_owned", null, boundRequest("ref:served")),
+          ).resolves.toBeUndefined();
+
+          mocks.get.mockResolvedValueOnce({
+            ...legacyRun,
+            attributes: { ...legacyRun.attributes, [EVE_VERSION_ATTRIBUTE]: "1.28.0" },
+            runId: "wrun_post128_owned",
+          });
+          await expect(
+            readOwnedInvocationRun("wrun_post128_owned", null, alphaReq),
+          ).resolves.toBeUndefined();
+        },
+      );
     });
   });
 });

@@ -1,4 +1,5 @@
 import type { Runtime } from "#channel/types.js";
+import { collectLegacyAgentNames } from "#execution/request-agent.js";
 import {
   createBundledRuntimeCompiledArtifactsSource,
   createDiskRuntimeCompiledArtifactsSource,
@@ -20,6 +21,7 @@ export interface DevelopmentNitroArtifactsConfig {
 export interface ProductionNitroArtifactsConfig {
   readonly agentId?: string;
   readonly kind: "production";
+  readonly legacyAgentNames?: readonly string[];
   readonly sandboxScope: string;
 }
 
@@ -39,9 +41,18 @@ export function resolveNitroCompiledArtifactsSource(
     });
   }
 
-  if (readBundledCompiledArtifacts() !== null) {
+  const bundled = readBundledCompiledArtifacts();
+  if (bundled !== null) {
+    const legacyAgentNames =
+      config.agentId === undefined
+        ? undefined
+        : (config.legacyAgentNames ??
+          collectLegacyAgentNames(bundled.agentConfig?.id ?? bundled.hostMetadata?.agentName));
     return createBundledRuntimeCompiledArtifactsSource(config.sandboxScope, {
-      ...(config.agentId !== undefined && { agentId: config.agentId }),
+      ...(config.agentId !== undefined && {
+        agentId: config.agentId,
+        ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
+      }),
     });
   }
 
