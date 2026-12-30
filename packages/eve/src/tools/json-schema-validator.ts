@@ -660,7 +660,7 @@ function isStringArray(value: unknown): value is readonly string[] {
 function getCompiledPattern(
   value: unknown,
   compiledPatterns: Map<string, CachedPattern>,
-  compileBudget?: RegexCompileBudget,
+  compileBudget: RegexCompileBudget,
 ): CachedPattern | typeof INVALID_PATTERN | "schema-limit" {
   if (!isStr(value)) return INVALID_PATTERN;
   const existing = compiledPatterns.get(value);
