@@ -34,7 +34,8 @@ import type {
   RuntimeContextResolver,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
 import type { AgentSpanIdGenerator } from "@vercel/agent-runs";
-import { contextStorage, type ContextContainer } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
+import type { ContextContainer } from "#context/container.js";
 import {
   createMemoryInstrumentation,
   type MemoryInstrumentation,
@@ -83,13 +84,16 @@ export interface InstrumentationRuntime {
   readonly ownsAgentSpans?: boolean;
   readonly prepareSessionTrace?: (
     event: InstrumentationSessionStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly prepareTurnTrace?: (
     event: InstrumentationTurnStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly readTurnTraceContext?: (
     sessionId: string,
     turnId: string,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceContext | undefined>;
   readonly decision?: AgentRun["decision"];
   otelSettings: OtelHarnessSettings | undefined;
@@ -131,21 +135,20 @@ export function bindInstrumentationRuntime(
   const baseHooks = runtime.hooks;
   const traceSessionId = boundSession.traceSessionId;
   const readSessionContext = () => {
-    const sessionContext = readInstrumentationSessionContext(contextStorage.getStore() ?? ctx);
+    const sessionContext = readInstrumentationSessionContext(ctx);
     return {
       ...sessionContext,
       rootSessionId: sessionContext.parent?.rootSessionId ?? boundSession.rootSessionId,
       traceSessionId,
     };
   };
-  const bindHooks = (sessionContext: ReturnType<typeof readSessionContext>) => {
-    return (
-      baseHooks.forTrace?.(
-        { agentName: boundSession.agentName, ...sessionContext.conversation },
-        { ceiling: sessionContext.forwardedTracePolicy?.ceiling },
-      ) ?? baseHooks
-    );
-  };
+  const boundRunInContext: InstrumentationContextRunner = (operation, execute, runCtx) =>
+    runtime.runInContext(operation, execute, runCtx ?? ctx);
+  const bindHooks = (sessionContext: ReturnType<typeof readSessionContext>) =>
+    baseHooks.forTrace?.(
+      { agentName: boundSession.agentName, ...sessionContext.conversation },
+      { ceiling: sessionContext.forwardedTracePolicy?.ceiling, ctx: sessionContext.context },
+    ) ?? baseHooks;
   const captureExecutionRuntime = () => {
     const otelSettings = runtime.otelSettings;
     const ownsAgentSpans = runtime.ownsAgentSpans === true;
@@ -162,6 +165,7 @@ export function bindInstrumentationRuntime(
   ) => {
     return prepareTurnTraceContext({
       ...input,
+      ctx: sessionContext.context,
       instrumentation: runtime,
       principals: sessionContext.principals,
       session: {
@@ -191,7 +195,7 @@ export function bindInstrumentationRuntime(
               traceSessionId: sessionContext.traceSessionId,
             };
           },
-          runInContext: runtime.runInContext,
+          runInContext: boundRunInContext,
           sessionId: boundSession.sessionId,
         })
       : undefined;
@@ -341,6 +345,7 @@ export function bindInstrumentationRuntime(
               createInstrumentationHandleEvent({
                 ...eventInput,
                 ...attemptSession,
+                ctx: sessionContext.context,
                 deliveryInput,
                 agentName: boundSession.agentName,
                 channelKind: conversation.channel.kind,
@@ -359,7 +364,7 @@ export function bindInstrumentationRuntime(
               const bridgeIntegration = createAiSdkHookBridge(
                 scope,
                 hooks,
-                runtime.runInContext,
+                boundRunInContext,
                 attemptInput.runtimeContext,
                 attemptInput.isFrameworkTool,
                 {
@@ -449,6 +454,7 @@ export function bindInstrumentationRuntime(
         agentName: boundSession.agentName,
         channelAudience: sessionContext.conversation.audience,
         channelKind: sessionContext.conversation.channel.kind,
+        ctx: sessionContext.context,
         environment: sessionContext.conversation.environment,
         functionId: captureExecutionRuntime().otelSettings?.functionId ?? boundSession.agentName,
         handleEvent: input.handleEvent,

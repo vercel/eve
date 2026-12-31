@@ -23,7 +23,7 @@ import { SessionIdKey } from "#context/keys.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { createLogger, logError } from "#context/logging.js";

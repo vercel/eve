@@ -246,7 +246,7 @@ export async function checkpointStart(
   if (!def || tables.calls[callId]?.status !== "requested") return;
   const c =
     approvedClearance(tables, callId) ??
-    (await decideApproval(def, { abortSignal: abortSig, callId, input })).clearance;
+    (await decideApproval(def, { abortSignal: abortSig, callId, ctx: rt.ctx, input })).clearance;
   if (c === undefined) return;
   const reg = registrationOf(def);
   const rawTaskId =
