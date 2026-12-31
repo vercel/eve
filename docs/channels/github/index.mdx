@@ -140,7 +140,7 @@ For PR-scoped commit statuses, subscribe to `status` with `owner`, `repo`, and `
 `onEvent({ auth, sessionId, event, subscription })` runs once per matching subscription per webhook delivery:
 
 - Return `describeGitHubEvent(event)` to send eve's default message, which labels the payload as untrusted GitHub data and clips raw JSON at 8,000 characters. The payload contains the raw webhook body (for example, check suite ID, head SHA, and conclusion), not expanded API details such as individual failing check runs.
-- Return any other non-empty string to send your own formatted or enriched message.
+- Return any other non-empty string to send your own formatted or enriched message, or `{ message, metadata }` to also attach structured JSON object metadata to the delivery and turn (up to 64 KiB UTF-8).
 - Return `null` to drop the event.
 - Return `{ retire: true }` to stop that subscription without waking the session. For PR-scoped statuses, eve does this automatically when it detects a merge.
 

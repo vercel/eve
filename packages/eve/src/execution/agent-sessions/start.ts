@@ -3,12 +3,15 @@ import { NonRetryableError } from "#shared/run-errors.js";
 import type { RunInput, SessionCommand } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  AgentSessionRuntimeOverrides,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
@@ -61,7 +64,7 @@ export interface AgentSessionMessage {
 export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly context: AgentSessionContext;
   readonly key: string;
-  readonly model?: AgentSessionModelSelection;
+  readonly model?: AgentSessionModelSelection | RuntimeModelReference;
   readonly name: string;
   readonly reasoning?: AgentReasoningDefinition;
   readonly toolName?: string;

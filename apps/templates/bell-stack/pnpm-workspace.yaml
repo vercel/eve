@@ -13,6 +13,7 @@ minimumReleaseAgeExclude:
   - "@ai-sdk/*"
   - "@stripe/link-integrations-eve@0.5.0"
   - "@stripe/link-sdk@3.1.0"
+  - nitro@3.0.26123000
 permissions:
   unrs-resolver:
     build: true

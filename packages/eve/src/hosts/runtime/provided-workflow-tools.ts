@@ -2,8 +2,6 @@ import {
   runWorkflowProgramExecute,
   runWorkflowProgramTask,
 } from "#hosts/workflow/dynamic-workflow/tool.js";
-import { agentModelsServeWorkflow } from "#hosts/workflow/subagents/workflow.js";
-import { runAgentRouterTask } from "#hosts/workflow/tools/agent-router-workflow.js";
 import { ASK_QUESTION_SPEC } from "#tools/core-default-tools.js";
 import type { ToolAnswer, ToolQuestion } from "#tools/definition.js";
 import type { AskQuestionInput, AskQuestionOutput } from "#tools/provided/ask-question.js";
@@ -32,8 +30,6 @@ export function toAskQuestionOutput(answer: ToolAnswer): AskQuestionOutput {
 }
 
 export const providedWorkflowTools = {
-  agentModelsServe: agentModelsServeWorkflow,
-  agentRouterTask: runAgentRouterTask,
   workflowExecute: runWorkflowProgramExecute,
   workflowTask: runWorkflowProgramTask,
 };

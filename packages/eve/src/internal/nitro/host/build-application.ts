@@ -346,7 +346,12 @@ async function buildApplicationInWorkspace(
           await prewarmAppSandboxes(prewarmInput);
         }
       });
-      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir);
+    }
+    if (compiledArtifactsSource !== undefined || spec.agentId !== undefined) {
+      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir, {
+        hostedAgentId: spec.agentId,
+        hostedLegacyAgentNames: spec.legacyAgentNames,
+      });
     }
     await buildNitroOutput(nitro, profiler, "nitro");
     if (servicePrefix !== undefined) {

@@ -60,7 +60,7 @@ function messageDigest(input: AgentSessionMessage, extra?: Record<string, unknow
     .slice(0, 16);
 }
 
-const workflowAgentSessions = agentSessionsOver({
+export const workflowAgentSessions = agentSessionsOver({
   deliveryId: (kind, sessionId, send) => {
     const base = `agent-session:${getWorkflowMetadata().workflowRunId}:${getStepMetadata().stepId}:${sessionId}:${kind}`;
     return send === undefined ? base : `${base}:${messageDigest(send)}`;

@@ -131,9 +131,21 @@ export async function drainPendingLines(
   record: SessionRecord,
 ): Promise<void> {
   const pending = record.pendingLines ?? [];
-  for (let start = 0; start < pending.length; start += DRAIN_CONCURRENCY) {
+  let remaining = pending;
+  if (typeof storage.casMany === "function" && pending.length > 1) {
+    const results = await storage.casMany(
+      pending.map(({ seq, encoded }) => ({
+        expectedVersion: null,
+        key: chunkKey(sessionId, seq),
+        value: encoded,
+      })),
+    );
+    remaining = pending.filter((_, index) => results[index]?.ok !== true);
+  }
+
+  for (let start = 0; start < remaining.length; start += DRAIN_CONCURRENCY) {
     await Promise.all(
-      pending.slice(start, start + DRAIN_CONCURRENCY).map(async ({ seq, encoded }) => {
+      remaining.slice(start, start + DRAIN_CONCURRENCY).map(async ({ seq, encoded }) => {
         const key = chunkKey(sessionId, seq);
         if ((await storage.cas(key, null, encoded)).ok) return;
         if ((await storage.get(key))?.value !== encoded) {

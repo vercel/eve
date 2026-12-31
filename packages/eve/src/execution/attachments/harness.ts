@@ -6,8 +6,8 @@ import {
   type HarnessModelSnapshot,
   type RenderAttachment,
 } from "#shared/harness-definition.js";
+import { GEMINI_MODEL_ID } from "#execution/model-port/prompt-cache.js";
 
-const GEMINI_MODEL_ID = /(?:^|\/)gemini(?:[.-]|$)/i;
 const GEMINI_DEFAULT_INLINE_MEDIA_ENCODED_BUDGET = 12 * 1024 * 1024;
 
 function base64EncodedBytes(rawBytes: number): number {

@@ -3,7 +3,6 @@ import { join } from "node:path";
 
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
-import { WEB_CHANNEL_TEMPLATES } from "#setup/scaffold/create/web-template.js";
 import { pathExists, writeTextFile } from "#setup/scaffold/files.js";
 
 export interface WebChatHostingDeps {
@@ -173,6 +172,7 @@ export async function prepareWebChatHosting(
   return async () => {
     const channelPath = join(project.agentAppRoot, "agent", "channels", "eve.ts");
     if (input.writeChannel && (input.force || !(await deps.pathExists(channelPath)))) {
+      const { WEB_CHANNEL_TEMPLATES } = await import("#setup/scaffold/create/web-template.js");
       await deps.writeTextFile(channelPath, WEB_CHANNEL_TEMPLATES.default, { force: input.force });
     }
     await deps.writeTextFile(
