@@ -63,12 +63,11 @@ import { inputContextLabel } from "./modals/question-panel.js";
 import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
-import { renderCompactTaskStrip } from "./transcript/task-activity.js";
 import {
   clampAgentIndex,
   filterAgentNodes,
   renderAgentBreadcrumb,
-  renderAgentSwitcherRows,
+  renderAgentRailRows,
   ROOT_AGENT_ID,
   type AgentTreeNode,
 } from "./composer/agent-switcher.js";
@@ -1523,40 +1522,48 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #taskPanelRows(width: number): string[] {
     if (this.#agentSwitcher !== undefined || this.#displayedAgentId() !== ROOT_AGENT_ID) return [];
     const now = Date.now();
-    const entries = [...this.#blocks.transcript.tasks];
-    const trackedNames = new Set(entries.map((entry) => entry.name));
-    for (const node of this.#agentTree) {
-      if (node.id === ROOT_AGENT_ID) continue;
-      if (node.status !== "working" && node.status !== "approval") continue;
-      if (trackedNames.has(node.name)) continue;
-      const childTools = new Map<string, Block>();
-      if (node.status === "approval") {
-        childTools.set("approval", {
-          kind: "tool",
-          title: node.activity ?? "tool",
-          status: "approval",
-          live: false,
-        });
-      }
-      entries.push({
-        callId: node.id,
-        kind: "agent",
-        name: node.name,
-        toolName: node.name,
-        input: undefined,
-        label: undefined,
-        purpose: node.activity,
-        startedAtMs: node.elapsedMs === undefined ? 0 : Math.max(1, now - node.elapsedMs),
-        childTools,
+    const activeChildren = this.#agentTree.filter(
+      (node) =>
+        node.id !== ROOT_AGENT_ID && (node.status === "working" || node.status === "approval"),
+    );
+    const activeToolTasks: AgentTreeNode[] = [];
+    for (const task of this.#blocks.transcript.tasks) {
+      if (task.kind === "agent") continue;
+      const elapsedMs = task.startedAtMs > 0 ? Math.max(0, now - task.startedAtMs) : undefined;
+      activeToolTasks.push({
+        id: task.callId,
+        name: task.name,
+        depth: 1,
+        status: "working",
+        ...(task.purpose !== undefined && { activity: task.purpose }),
+        ...(elapsedMs !== undefined && { elapsedMs }),
+        conversation: this.#agentTree[0]?.conversation ?? {
+          view: this.#view!.conversation.view,
+          messages: [],
+          agents: {},
+        },
+        readOnly: true,
       });
     }
-    if (entries.length === 0) return [];
-    return renderCompactTaskStrip(entries, {
-      width,
-      theme: this.#theme,
-      nowMs: now,
-      showAgentsHint: this.#agentTree.length > 1,
-    });
+    if (activeChildren.length === 0 && activeToolTasks.length === 0) return [];
+    const rootNode = this.#agentTree[0];
+    const passiveNodes: AgentTreeNode[] = [
+      ...(rootNode !== undefined ? [rootNode] : []),
+      ...activeChildren,
+      ...activeToolTasks,
+    ];
+    return [
+      ...renderAgentRailRows({
+        nodes: passiveNodes,
+        activeAgentId: this.#activeAgentId,
+        selecting: false,
+        showAgentsHint: this.#agentTree.length > 1,
+        width,
+        maxRows: 7,
+        theme: this.#theme,
+      }),
+      "",
+    ];
   }
 
   #footerRows(width: number): string[] {
@@ -1564,8 +1571,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const agentSwitcherRows =
       switcher === undefined
         ? undefined
-        : renderAgentSwitcherRows({
+        : renderAgentRailRows({
             nodes: filterAgentNodes(this.#agentTree, switcher.query),
+            activeAgentId: this.#activeAgentId,
+            selecting: true,
             selectedIndex: switcher.selectedIndex,
             query: switcher.query,
             ...(switcher.closeArmedId !== undefined && { closeArmedId: switcher.closeArmedId }),

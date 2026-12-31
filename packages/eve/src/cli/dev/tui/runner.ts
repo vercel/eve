@@ -788,7 +788,7 @@ export class EveTUIRunner {
 
   #pushAgentTree(snapshot: SessionStoreSnapshot): void {
     this.#agentTree = buildAgentTree(snapshot, {
-      rootName: this.#name,
+      rootName: this.#environment.agentInfo?.agent.name ?? this.#name,
       canWriteChild: this.#client !== undefined,
       readOnlyIds: this.#readOnlyChildIds,
     });

@@ -200,26 +200,67 @@ export function formatRailHeader(
   );
 }
 
-export function renderAgentSwitcherRows(input: {
+function treePrefixes(nodes: readonly AgentTreeNode[], unicode: boolean): string[] {
+  const branch = unicode ? "├ " : "|-";
+  const last = unicode ? "└ " : "`-";
+  const pipe = unicode ? "│ " : "| ";
+  const prefixes: string[] = [];
+
+  for (let i = 0; i < nodes.length; i += 1) {
+    const depth = nodes[i]!.depth;
+    if (depth === 0) {
+      prefixes.push("");
+      continue;
+    }
+    const hasSiblingAt = (level: number): boolean => {
+      for (let j = i + 1; j < nodes.length; j += 1) {
+        const nextDepth = nodes[j]!.depth;
+        if (nextDepth < level) return false;
+        if (nextDepth === level) return true;
+      }
+      return false;
+    };
+    let prefix = "";
+    for (let level = 1; level < depth; level += 1) {
+      prefix += hasSiblingAt(level) ? pipe : "  ";
+    }
+    prefix += hasSiblingAt(depth) ? branch : last;
+    prefixes.push(prefix);
+  }
+  return prefixes;
+}
+
+export function renderAgentRailRows(input: {
   readonly nodes: readonly AgentTreeNode[];
-  readonly selectedIndex: number;
-  readonly query: string;
+  readonly activeAgentId: string;
+  readonly selecting: boolean;
+  readonly selectedIndex?: number;
+  readonly query?: string;
   readonly closeArmedId?: string;
+  readonly showAgentsHint?: boolean;
   readonly width: number;
   readonly maxRows?: number;
   readonly theme: Theme;
 }): string[] {
-  const { nodes, selectedIndex, query, closeArmedId, width, theme } = input;
+  const { nodes, activeAgentId, selecting, closeArmedId, width, theme } = input;
+  const query = input.query ?? "";
   const c = theme.colors;
   const safeWidth = Math.max(1, width - 1);
   const limit = Math.max(1, input.maxRows ?? 8);
   const rule = c.dim(theme.glyph.dash.repeat(safeWidth));
-  const topRail = formatRailHeader(
-    query.length > 0 ? `Agents · ${query}` : "Agents",
-    "Enter focus · Esc back",
-    width,
-    theme,
-  );
+  const topRail = selecting
+    ? formatRailHeader(
+        query.length > 0 ? `Agents · ${query}` : "Agents",
+        "Enter focus · Esc back",
+        width,
+        theme,
+      )
+    : formatRailHeader(
+        "Agents",
+        input.showAgentsHint === true ? `${theme.glyph.arrowDown} agents` : "",
+        width,
+        theme,
+      );
   const out: string[] = [topRail];
 
   if (nodes.length === 0) {
@@ -227,29 +268,37 @@ export function renderAgentSwitcherRows(input: {
     return out;
   }
 
-  const clamped = clampAgentIndex(nodes, selectedIndex);
+  const prefixes = treePrefixes(nodes, theme.unicode);
+  const clamped = clampAgentIndex(nodes, input.selectedIndex ?? 0);
   const visibleCount = Math.min(limit, nodes.length);
-  const top = Math.max(0, Math.min(clamped - visibleCount + 1, nodes.length - visibleCount));
+  const top = selecting
+    ? Math.max(0, Math.min(clamped - visibleCount + 1, nodes.length - visibleCount))
+    : 0;
 
   for (let i = top; i < top + visibleCount; i += 1) {
     const node = nodes[i]!;
-    const selected = i === clamped;
-    const pointer = selected ? theme.glyph.pointer : " ";
-    const indent = node.depth === 0 ? "" : `${"  ".repeat(node.depth - 1)}${theme.glyph.corner} `;
-    const nameText = `${indent}${node.name}`;
-    const label = selected ? c.bold(nameText) : nameText;
+    const focused = selecting ? i === clamped : node.id === activeAgentId;
+    const prefix = c.dim(prefixes[i]!);
+    const title = truncate(node.name, Math.min(52, Math.max(12, safeWidth - 20)));
+    const styledName = focused
+      ? c.bold(title)
+      : selecting
+        ? c.dim(title)
+        : node.status === "approval"
+          ? c.yellow(title)
+          : title;
     const detail = node.activity !== undefined ? c.dim(` ${theme.glyph.dot} ${node.activity}`) : "";
     const statusText =
-      selected && closeArmedId === node.id
+      selecting && focused && closeArmedId === node.id
         ? c.yellow("Backspace again to close")
-        : formatNodeStatus(node, theme);
-    const left = `  ${pointer} ${label}${detail}`;
+        : formatNodeStatus(node, theme, focused);
+    const left = `  ${prefix}${styledName}${detail}`;
     const rightWidth = visibleLength(statusText);
     const gap = safeWidth - visibleLength(left) - rightWidth;
     if (gap >= 2) {
       out.push(clipVisible(`${left}${" ".repeat(gap)}${statusText}`, safeWidth));
     } else {
-      const compactLeft = `  ${pointer} ${label}`;
+      const compactLeft = `  ${prefix}${styledName}`;
       const compactGap = safeWidth - visibleLength(compactLeft) - rightWidth;
       out.push(
         compactGap >= 2
@@ -259,27 +308,50 @@ export function renderAgentSwitcherRows(input: {
     }
   }
 
+  const hidden = nodes.length - (top + visibleCount);
+  if (!selecting && hidden > 0) {
+    out.push(clipVisible(`  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}`, safeWidth));
+  }
+
   out.push(rule);
   return out;
 }
 
-function formatNodeStatus(node: AgentTreeNode, theme: Theme): string {
+export function renderAgentSwitcherRows(input: {
+  readonly nodes: readonly AgentTreeNode[];
+  readonly selectedIndex: number;
+  readonly query: string;
+  readonly activeAgentId?: string;
+  readonly closeArmedId?: string;
+  readonly width: number;
+  readonly maxRows?: number;
+  readonly theme: Theme;
+}): string[] {
+  return renderAgentRailRows({
+    ...input,
+    activeAgentId: input.activeAgentId ?? ROOT_AGENT_ID,
+    selecting: true,
+  });
+}
+
+function formatNodeStatus(node: AgentTreeNode, theme: Theme, emphasized = false): string {
   const c = theme.colors;
+  const style = (text: string) => (emphasized ? c.bold(text) : c.dim(text));
   switch (node.status) {
     case "approval":
       return c.yellow("approval needed");
     case "working":
-      return c.dim(
+      return style(
         node.elapsedMs !== undefined && node.elapsedMs >= 1000
           ? `working ${formatTurnDuration(Math.floor(node.elapsedMs / 1000) * 1000)}`
           : "working",
       );
     case "done":
-      return c.dim("done");
+      return style("done");
     case "error":
       return c.red("error");
     case "idle":
-      return c.dim("idle");
+      return style("idle");
   }
 }
 

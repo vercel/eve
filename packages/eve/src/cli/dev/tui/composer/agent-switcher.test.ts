@@ -180,9 +180,55 @@ describe("agent-switcher", () => {
 
     expect(rows).toEqual([
       "── Agents ─── Enter focus · Esc back ──",
-      "    main                           idle",
-      "  › └ reviewer                  working",
+      "  main                             idle",
+      "  └ reviewer                    working",
       "─".repeat(39),
+    ]);
+  });
+
+  it("connects vertical tree branches across siblings and nested children", () => {
+    const grandChild = workingConversation();
+    const first = workingConversation({
+      c2: {
+        sessionId: "c2",
+        name: "checker",
+        owner: { callId: "call_2" },
+        observation: { status: "following", conversation: grandChild, position: 1, caughtUp: true },
+      },
+    });
+    const root = emptyConversation({
+      c1: {
+        sessionId: "c1",
+        name: "reviewer",
+        owner: { callId: "call_1" },
+        observation: { status: "following", conversation: first, position: 1, caughtUp: true },
+      },
+      c3: {
+        sessionId: "c3",
+        name: "tester",
+        owner: { callId: "call_3" },
+        observation: {
+          status: "following",
+          conversation: workingConversation(),
+          position: 1,
+          caughtUp: true,
+        },
+      },
+    });
+
+    const rows = renderAgentSwitcherRows({
+      nodes: buildAgentTree(root),
+      selectedIndex: 0,
+      query: "",
+      width: 40,
+      theme: plain,
+    }).map(stripAnsi);
+
+    expect(rows.slice(1, -1)).toEqual([
+      "  main                             idle",
+      "  ├ reviewer                    working",
+      "  │ └ checker                   working",
+      "  └ tester                      working",
     ]);
   });
 
