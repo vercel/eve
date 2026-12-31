@@ -804,3 +804,75 @@ test("watch without resolve traces board.wake.grants and measures preSendMs from
     otelApi.trace.disable();
   }
 });
+
+test("multi-target fan-out resets preSendStart between deliveries so later preSendMs excludes earlier send wait", async () => {
+  const logs: LogRecord[] = [];
+  const prevLevel = process.env.EVE_LOG_LEVEL;
+  process.env.EVE_LOG_LEVEL = "debug";
+  setLogRecordSubscriber((record) => void logs.push(record));
+
+  try {
+    const { as } = await startBoard();
+    await runTool(
+      defineBoardWatchTool(settings),
+      { channel: "work", instructions: "Handle it." },
+      { callId: "w1" },
+    );
+    await as("alice", "/messages", { channel: "work", text: "Ping both targets." });
+
+    let sendIndex = 0;
+    const from = fromOf(() => ({
+      end: async () => undefined,
+      respond: async () => undefined,
+      send: async () => {
+        sendIndex += 1;
+        if (sendIndex === 1) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
+        }
+      },
+    }));
+
+    const dispatched = await drainMatches({
+      from,
+      resolve: () => [
+        { can: "all", profile: "skipped", sessionAddress: "skipped" },
+        { can: "all", profile: "alpha", sessionAddress: "alpha" },
+        { can: "all", profile: "beta", sessionAddress: "beta" },
+      ],
+      session: async ({ profile }) => {
+        if (profile === "alpha") {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+        }
+        return {
+          can: profile === "skipped" ? { other: ["read"] } : "all",
+          profile,
+        };
+      },
+      settings: settings(),
+      wait: 25,
+    });
+    assert.equal(dispatched, 1);
+
+    const dispatchedLogs = logs.filter((entry) => entry.message === "board.wake.dispatched");
+    assert.equal(dispatchedLogs.length, 2);
+    const firstPreSendMs = dispatchedLogs[0]?.fields?.preSendMs as number;
+    const firstSendMs = dispatchedLogs[0]?.fields?.sendMs as number;
+    const secondPreSendMs = dispatchedLogs[1]?.fields?.preSendMs as number;
+    assert.ok(
+      firstPreSendMs >= 50,
+      `expected first real delivery preSendMs >= 50 (preserving grant wait after skipped target), got ${String(firstPreSendMs)}`,
+    );
+    assert.ok(
+      firstSendMs >= 100,
+      `expected first delivery sendMs >= 100, got ${String(firstSendMs)}`,
+    );
+    assert.ok(
+      secondPreSendMs < 80,
+      `expected second delivery preSendMs < 80 (excluding first delivery's 120ms send wait), got ${String(secondPreSendMs)}`,
+    );
+  } finally {
+    setLogRecordSubscriber(undefined);
+    if (prevLevel === undefined) delete process.env.EVE_LOG_LEVEL;
+    else process.env.EVE_LOG_LEVEL = prevLevel;
+  }
+});

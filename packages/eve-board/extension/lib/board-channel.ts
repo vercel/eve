@@ -1082,6 +1082,7 @@ async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
       : await resolvedDeliveries(wake, wake.resolve, match, posted);
   let delivered = false;
   for (const delivery of deliveries) {
+    if (delivered) wake.preSendStart = performance.now();
     if (await deliver(wake, posted, delivery)) delivered = true;
   }
   return delivered;
