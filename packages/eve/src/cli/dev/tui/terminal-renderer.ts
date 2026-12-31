@@ -1212,7 +1212,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const height = this.#host.height();
     const displayedId = this.#pager.displayedAgentId();
 
-    if (displayedId !== ROOT_AGENT_ID || this.#pager.switcherOpen) {
+    if (displayedId !== ROOT_AGENT_ID) {
       if (!this.#host.altScreen.active) {
         this.#host.altScreen.enter({ cursor: "hidden", mouse: true });
       }

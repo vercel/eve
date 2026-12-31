@@ -81,8 +81,15 @@ export function buildAgentTree(
       const child = agent.observation.conversation;
       const childTables = sessionTables(child.view);
       if (childTables.session.status === "ended") continue;
-      seen.add(agent.sessionId);
       const childStatus = nodeStatus(child, nowMs);
+      if (
+        !agent.observation.caughtUp &&
+        childStatus.status === "idle" &&
+        child.messages.length === 0
+      ) {
+        continue;
+      }
+      seen.add(agent.sessionId);
       const activity = latestChildActivity(child) ?? firstUserPromptSummary(child);
       liveChildren.push({
         id: agent.sessionId,
