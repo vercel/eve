@@ -216,9 +216,11 @@ export function createWorkflowChildSessionsHostPort(
           const parentSessionId = session.sessionId;
           const isRootSession = (session.rootSessionId ?? parentSessionId) === parentSessionId;
           const target =
-            typeof openOptions.agent === "string"
-              ? openOptions.agent
-              : (openOptions.target ?? openOptions.agent.id ?? openOptions.agent.name ?? name);
+            openOptions.inherit === "parent"
+              ? "agent"
+              : typeof openOptions.agent === "string"
+                ? openOptions.agent
+                : (openOptions.target ?? openOptions.agent.id ?? openOptions.agent.name ?? name);
           const owner = sessionAgent(ctx);
           const roster = owner.roster(readDynamicSubagentSelections(ctx));
           const action = roster.resolveAction(env.callId, {
@@ -264,6 +266,7 @@ export function createWorkflowChildSessionsHostPort(
             }),
             ...(openOptions.reasoning !== undefined && { reasoning: openOptions.reasoning }),
             ...(openOptions.resumable === true && { resumable: true as const }),
+            ...(openOptions.sandbox !== undefined && { sandbox: openOptions.sandbox }),
             seq: 0,
             state: "pending",
             target,
@@ -342,12 +345,14 @@ export function createWorkflowChildSessionsHostPort(
               context: agentContext,
               key: rec.key,
               message,
+              ...(rec.metadata !== undefined && { metadata: rec.metadata }),
               ...(rec.model !== undefined && { model: rec.model }),
               name: rec.target,
               ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
               ...(rec.reasoning !== undefined && { reasoning: rec.reasoning }),
               replyId,
               replyTo,
+              ...(rec.sandbox !== undefined && { sandbox: rec.sandbox }),
               ...(rec.toolName !== undefined && { toolName: rec.toolName }),
             });
             address = started.address;

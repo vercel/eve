@@ -5,6 +5,7 @@ import {
   type AlsContext,
 } from "#context/container.js";
 import type { SessionAuth, SessionParent, SessionTurn } from "#context/keys.js";
+import type { JsonObject } from "#shared/json.js";
 import type { SandboxProviderRuntime } from "#sandbox/provider.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import {
@@ -28,6 +29,10 @@ export interface SandboxSelectorContext {
     readonly id: string;
     readonly parent?: SessionParent;
     readonly turn: SessionTurn;
+  };
+  /** Present when opened for a child session that passed `metadata` to `ctx.sessions.open()`. */
+  readonly child?: {
+    readonly metadata?: JsonObject;
   };
 }
 

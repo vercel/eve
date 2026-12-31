@@ -562,7 +562,11 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
       }
   );
 
+export type ChildSandboxMode = "shared" | "isolated";
+
 export interface AgentSessionRuntimeOverrides {
+  readonly childMetadata?: JsonObject;
   readonly model?: RuntimeModelReference;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly sandbox?: ChildSandboxMode;
 }

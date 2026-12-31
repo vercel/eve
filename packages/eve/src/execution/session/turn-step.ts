@@ -36,6 +36,7 @@ import {
 } from "#execution/session/step-scope/providers/sandbox.js";
 import { markSandboxRunning } from "#sandbox/state.js";
 import {
+  AgentSessionRuntimeOverridesKey,
   AuthKey,
   ScheduleIdKey,
   ScheduleInstanceKey,
@@ -386,6 +387,7 @@ async function runSessionStepBody(
     sessionSandboxIdleTimeoutMs({
       agent,
       channelState: ctx.get(ChannelKey)?.state,
+      runtimeOverrides: ctx.get(AgentSessionRuntimeOverridesKey),
       sandboxState: session.sandboxState,
       sessionId: durableSession.sessionId,
     });
