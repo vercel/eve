@@ -251,6 +251,7 @@ export function createWorkflowChildSessionsHostPort(
           const auth = sessionAuthFrom(ctx);
           const next = writeChildRecord(store, name, () => ({
             auth,
+            ...(openOptions.displayName !== undefined && { displayName: openOptions.displayName }),
             ...(resolvedTarget.kind === "remote" && {
               isRemote: true as const,
               remoteReplySeed: randomBytes(32).toString("base64url"),
@@ -386,10 +387,11 @@ export function createWorkflowChildSessionsHostPort(
                 unchangedBy(
                   openChild(
                     {
-                      name: started.address.name,
+                      name: rec.displayName ?? started.address.name,
                       owner: { callId: effectiveCallId },
                       sessionId: started.address.sessionId,
                       stream,
+                      ...(rec.displayName !== undefined && { target: started.address.name }),
                     },
                     { taskId: name, turnId },
                   ),

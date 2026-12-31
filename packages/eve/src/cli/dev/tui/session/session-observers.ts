@@ -169,7 +169,7 @@ function registryHandoffs(
   for (const agent of Object.values(conversation.agents)) {
     if (agent.observation.status === "not-followed") continue;
     const child = agent.observation.conversation;
-    if (child !== undefined) collect(child, agent.name);
+    if (child !== undefined) collect(child, agent.target ?? agent.name);
   }
   return handoffs;
 }

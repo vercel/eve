@@ -82,6 +82,7 @@ export interface ChildSessionRecord {
   readonly childMetadata?: JsonObject;
   readonly childSessionId: string;
   readonly closed?: true;
+  readonly displayName?: string;
   readonly epoch?: number;
   readonly collected?: true;
   readonly deliveryId?: string;
@@ -1099,6 +1100,7 @@ export function createChildSessionsHost<
         const onSettle = options.onSettle ?? existing?.onSettle ?? "manual";
         const resumable =
           options.resumable === true ? true : existing?.resumable === true ? true : undefined;
+        const displayName = options.displayName ?? existing?.displayName;
         const toolName = options.toolName ?? existing?.toolName;
         const reopening = existing?.closed === true;
         if (existing && !existing.closed) {
@@ -1131,6 +1133,7 @@ export function createChildSessionsHost<
           existing && !existing.closed
             ? {
                 ...existing,
+                ...(displayName !== undefined && { displayName }),
                 onSettle,
                 ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
                 relayApprovals,
@@ -1141,6 +1144,7 @@ export function createChildSessionsHost<
                 ...authOf({}, env.ctx, env.store),
                 ...(options.metadata !== undefined && { childMetadata: options.metadata }),
                 childSessionId: cid,
+                ...(displayName !== undefined && { displayName }),
                 ...(epoch !== undefined && { epoch }),
                 ...(options.model !== undefined && { model: options.model }),
                 onSettle,
@@ -1157,6 +1161,7 @@ export function createChildSessionsHost<
           liveChildRuntimes.set(rec.childSessionId, child);
         }
         const turnId = env.store?.position().turnId;
+        const emittedName = displayName ?? target;
         if (env.store && turnId) {
           const view = env.store.view().projection.view;
           if (!view.children[rec.childSessionId]) {
@@ -1164,10 +1169,11 @@ export function createChildSessionsHost<
               unchangedBy(
                 openChild(
                   {
-                    name: target,
+                    name: emittedName,
                     owner: { callId: env.callId },
                     sessionId: rec.childSessionId,
                     stream: `/eve/v1/session/${encodeURIComponent(rec.childSessionId)}/stream`,
+                    ...(displayName !== undefined && { target }),
                   },
                   { turnId },
                 ),
@@ -1186,7 +1192,7 @@ export function createChildSessionsHost<
             await env.store.apply(
               unchangedBy(
                 startChildTask(
-                  { kind: "agent", name: target, startedBy: { callId: env.callId }, taskId },
+                  { kind: "agent", name: emittedName, startedBy: { callId: env.callId }, taskId },
                   { turnId },
                 ),
                 env.store.view().turn,

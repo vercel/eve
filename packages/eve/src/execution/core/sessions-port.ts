@@ -24,6 +24,7 @@ export type ChildSettlePolicy = "deliver" | "manual";
 
 export interface OpenChildSessionOptions {
   readonly agent: CoreSubagentDefinition | string;
+  readonly displayName?: string;
   readonly metadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
   readonly onSettle?: ChildSettlePolicy;
