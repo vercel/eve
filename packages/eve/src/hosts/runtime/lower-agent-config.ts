@@ -980,8 +980,15 @@ function lowerNodeBase(
       entry,
       { kind: "application" },
     );
-    if (resolved.kind === "dynamic") dynamicConnections.push(connectionLayer(resolved.definition));
-    else staticConnections.push(resolved.definition);
+    if (resolved.kind === "dynamic") {
+      const extensionNamespace = extensionNamespaceOf(connectionName);
+      dynamicConnections.push(
+        connectionLayer({
+          ...resolved.definition,
+          ...(extensionNamespace !== undefined && { extensionNamespace }),
+        }),
+      );
+    } else staticConnections.push(resolved.definition);
   }
   let resolvedStaticSkills: readonly NamedSkillDefinition[] = [];
   const sandboxInfo =
