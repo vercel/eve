@@ -336,7 +336,6 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const metadata = b.metadata ?? a.metadata;
   const outputSchema = b.outputSchema ?? a.outputSchema;
   const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
-  const urlGrants = coalesceList(a.urlGrants, b.urlGrants);
   const result = {
     ...(deliveries && { deliveries }),
     ...(answers && { answers }),
@@ -348,7 +347,6 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
     ...(metadata !== undefined && { metadata }),
     ...(outputSchema !== undefined && { outputSchema }),
     ...(uploadPolicy !== undefined && { uploadPolicy }),
-    ...(urlGrants && { urlGrants }),
   };
   const inputText =
     normalizeMessage(a.message) === undefined
