@@ -213,6 +213,8 @@ function collectSources(
   if (Array.isArray(value)) {
     for (const entry of value) collectSources(entry, sources, depth - 1);
   } else if (isObject(value)) {
+    const error = value.error;
+    if (typeof error === "string" ? error.trim().length > 0 : Boolean(error)) return;
     if (typeof value.url === "string" && !sources.get(value.url)) {
       sources.set(value.url, typeof value.title === "string" ? value.title : undefined);
     }

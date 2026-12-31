@@ -244,7 +244,7 @@ export function createWebFetchPolicyEvaluator(
             : []),
         ]
       : ctx.messages;
-  const isSubagentSession = ctx.session.parent !== undefined;
+  const isSubagentSession = ctx.session.parent !== undefined || ctx.channel.kind === "subagent";
   const classified = sourceMessages.map((message) =>
     classifySingleMessage(message, isSubagentSession),
   );
@@ -575,7 +575,8 @@ function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
       return;
     }
     if (!isObject(node)) return;
-    if (typeof node.url === "string" && !hasTruthyErrorField(node)) addRawUrl(node.url, index);
+    if (hasTruthyErrorField(node)) return;
+    if (typeof node.url === "string") addRawUrl(node.url, index);
     for (const child of Object.values(node)) walk(child, depth - 1);
   };
   walk(value, MAX_SOURCE_WALK_DEPTH);

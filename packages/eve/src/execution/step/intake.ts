@@ -1,4 +1,5 @@
 import type { AlsContext } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { NOOP_ATTACHMENTS, type AttachmentStager } from "#context/core-host.js";
 import { ParentSessionKey, SessionCallbackKey, UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
@@ -23,7 +24,7 @@ import { finishRun, settle } from "#harness/session-machine/transitions.js";
 import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine/runs.js";
 import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
-import type { HarnessStepInput } from "#harness/types.js";
+import type { HarnessSessionBase, HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
 import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
@@ -144,6 +145,17 @@ export interface TurnInput {
   readonly message: HarnessStepInput["message"];
 }
 
+export function delegatedUserMetadata(
+  ctx: Pick<ContextReader, "get">,
+  session: Pick<HarnessSessionBase, "rootSessionId" | "sessionId">,
+): Record<string, unknown> | undefined {
+  const isDelegated =
+    ctx.get(ParentSessionKey) !== undefined ||
+    ctx.get(SessionCallbackKey) !== undefined ||
+    (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId);
+  return isDelegated ? { [MESSAGE_ORIGIN_KEY]: "delegated" } : undefined;
+}
+
 export async function prepareTurnInput(
   store: Pick<SessionStore, "position" | "session" | "view">,
   input: HarnessStepInput | undefined,
@@ -187,9 +199,7 @@ export async function prepareTurnInput(
     if (isContinuation(store, input)) {
       messages.push(anchorToTurn(note(CONTINUATION_NOTE), turnId));
     }
-    const isDelegatedSession =
-      ctx.get(ParentSessionKey) !== undefined || ctx.get(SessionCallbackKey) !== undefined;
-    const userMetadata = isDelegatedSession ? { [MESSAGE_ORIGIN_KEY]: "delegated" } : undefined;
+    const userMetadata = delegatedUserMetadata(ctx, session);
     messages.push(
       anchorToTurn(
         kind === undefined
