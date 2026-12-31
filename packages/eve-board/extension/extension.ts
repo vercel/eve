@@ -136,6 +136,8 @@ export default defineExtension({
       configurers: removedConfigurers,
       /** Stops the agent's final message from being posted as a reply in the waking thread, for agents that reply through the board tools. Typing status, approval cards and failure notices still post. Defaults to `false`. */
       omitReply: z.boolean().optional(),
+      /** Optional task label key whose trimmed value supplies the `title` preview in `tasks` default `view: "index"` instead of duplicating it in `labels`. Full labels remain in `view: "full"`. */
+      titleLabel: z.string().min(1).optional(),
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
         .string()

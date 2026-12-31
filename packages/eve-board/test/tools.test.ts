@@ -1712,6 +1712,102 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     `Expected 120 heavy-dependency hosted-ID mixed rows < 32 KB, got ${hostedBytes} bytes`,
   );
 
+  const labelTitledSummaries: BoardThreadSummary[] = hostedSummaries.map((summary, i) => ({
+    ...summary,
+    message: {
+      ...summary.message,
+      labels: {
+        ...summary.message.labels,
+        summary: `Implement feature slice #${i + 1} for compact board queue`,
+      },
+      text: largeBrief,
+    },
+  }));
+  const labelTitledPage = summarizeTaskIndexPage(
+    hostedId(119),
+    labelTitledSummaries,
+    hostedNeedStates,
+    false,
+    { titleLabel: "summary" },
+  );
+  assert.ok(!labelTitledPage.labelColumns.includes("summary"));
+  assert.ok(labelTitledPage.labelColumns.includes("origin.thread"));
+  assert.equal(String(labelTitledPage.tasks[0][3]), "Implement feature slice #1 for com…");
+  const labelTitledBytes = Buffer.byteLength(JSON.stringify(labelTitledPage), "utf8");
+  assert.ok(
+    labelTitledBytes < 32_768,
+    `Expected 120 label-titled hosted-ID mixed rows < 32 KB, got ${labelTitledBytes} bytes`,
+  );
+
+  const titledTasksTool = defineBoardTasksTool(() => ({ titleLabel: "summary" }));
+  const titledTask = await benchClient.createTask("titled/journal", {
+    labels: { role: "review", summary: "Review compact board task index design" },
+    text: "Repeated boilerplate brief prefix\nDetails",
+  });
+  const titledIndex = await run(titledTasksTool, { channel: "titled/journal" }, "idx-titled-index");
+  assert.equal(titledIndex.tasks.length, 1);
+  assert.equal(titledIndex.tasks[0][3], "Review compact board task index de…");
+  assert.deepEqual(titledIndex.labelColumns, ["role"]);
+  const titledFull = await run(
+    titledTasksTool,
+    { channel: "titled/journal", view: "full" },
+    "idx-titled-full",
+  );
+  assert.equal(titledFull.tasks[0].id, titledTask.id);
+  assert.equal(titledFull.tasks[0].labels.summary, "Review compact board task index design");
+
+  const sparseIds: string[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const tag = `tag${String(i).padStart(3, "0")}`;
+    const created = await benchClient.createTask("sparse/journal", {
+      labels: i === 119 ? { [tag]: "one", tag000: "zero" } : { [tag]: "one" },
+      text: `Sparse task ${i}`,
+    });
+    sparseIds.push(created.id);
+  }
+  const sparsePage = await run(benchTasks, { channel: "sparse/journal" }, "idx-sparse");
+  assert.equal(sparsePage.tasks.length, 120);
+  const sparseBytes = Buffer.byteLength(JSON.stringify(sparsePage), "utf8");
+  assert.ok(
+    sparseBytes < 16_384,
+    `Expected 120 disjoint-label sparse rows < 16 KB, got ${sparseBytes} bytes`,
+  );
+  const decodeLabels = (
+    cell: unknown,
+    columns: readonly string[],
+    strings: readonly string[],
+  ): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (cell === null || cell === undefined) return out;
+    const resolve = (val: unknown) => (typeof val === "number" ? strings[val]! : String(val));
+    if (Array.isArray(cell)) {
+      cell.forEach((val, idx) => {
+        if (val !== null) out[columns[idx]!] = resolve(val);
+      });
+      return out;
+    }
+    for (const [colIdx, val] of Object.entries(cell as Record<string, unknown>)) {
+      out[columns[Number(colIdx)]!] = resolve(val);
+    }
+    return out;
+  };
+  let sawSparseIndexZero = false;
+  for (let i = 0; i < 120; i += 1) {
+    const row = sparsePage.tasks[i];
+    assert.equal(row[0], sparseIds[i]);
+    const tag = `tag${String(i).padStart(3, "0")}`;
+    const decoded = decodeLabels(row[9], sparsePage.labelColumns, sparsePage.strings);
+    if (i === 119) {
+      assert.ok(!Array.isArray(row[9]) && typeof row[9] === "object" && row[9] !== null);
+      assert.ok(Object.hasOwn(row[9] as Record<string, unknown>, "0"));
+      sawSparseIndexZero = true;
+      assert.deepEqual(decoded, { [tag]: "one", tag000: "zero" });
+    } else {
+      assert.deepEqual(decoded, { [tag]: "one" });
+    }
+  }
+  assert.equal(sawSparseIndexZero, true);
+
   const truncatedPage = summarizeTaskIndexPage(
     hostedId(0),
     [hostedSummaries[0]!],

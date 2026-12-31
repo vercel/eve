@@ -299,7 +299,7 @@ export function defineBoardTasksTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      'List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Defaults to `view: "index"` with compact columnar rows (`columns`, `labelColumns`, `channels`, `actors`, `needs`, `strings`, `tasks`) omitting full briefs and truncating index `title` previews to 35 characters so representative 120-task queues typically fit under 32 KB in one call: `channel` indexes `channels`; `owner`, `for`, `holder`, and `hold[1]` index `actors`; row `needs` holds non-negative indices where `k < tasks.length` references on-page `tasks[k]` and `k >= tasks.length` references off-page `needs[k - tasks.length]` (`[id, state]`, where state is `"truncated"` if capped or `"unknown"` if inaccessible); `hold` is `[kind, waitingOnActorIdx, reason]`; `labelColumns` lists every label key present on the page (most frequent first) and `labels` is a positional tuple matching `labelColumns` whose entries are inline strings or indices into `strings` (repeated values); `replies` is `null` when 0; `createdAt`/`lastAt` are epoch milliseconds (`lastAt` omitted/`null` when equal to `createdAt`); `result` and `reason` carry truncated completion/failure/cancel notes when set; trailing `null`s are trimmed. Pass `view: "full"` for full titles, briefs, and metadata. Pass the returned `cursor` as `after` for the next page.',
+      'List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Defaults to `view: "index"` with compact columnar rows (`columns`, `labelColumns`, `channels`, `actors`, `needs`, `strings`, `tasks`) omitting full briefs and truncating index `title` previews to 35 characters so representative 120-task queues typically fit under 32 KB in one call: `channel` indexes `channels`; `owner`, `for`, `holder`, and `hold[1]` index `actors`; row `needs` holds non-negative indices where `k < tasks.length` references on-page `tasks[k]` and `k >= tasks.length` references off-page `needs[k - tasks.length]` (`[id, state]`, where state is `"truncated"` if capped or `"unknown"` if inaccessible); `hold` is `[kind, waitingOnActorIdx, reason]`; `labelColumns` lists every label key present on the page (most frequent first, excluding a configured `titleLabel` already shown in `title`) and `labels` is either a positional array matching `labelColumns` or a sparse `{ "<colIndex>": value }` object when shorter, with values as inline strings or indices into `strings` (repeated values); `replies` is `null` when 0; `createdAt`/`lastAt` are epoch milliseconds (`lastAt` omitted/`null` when equal to `createdAt`); `result` and `reason` carry truncated completion/failure/cancel notes when set; trailing `null`s are trimmed. Pass `view: "full"` for full titles, briefs, and metadata. Pass the returned `cursor` as `after` for the next page.',
     inputSchema: z.object({
       board: boardOption,
       channel: z
@@ -354,7 +354,9 @@ export function defineBoardTasksTool(settings: Settings) {
         return { cursor: page.cursor, tasks: page.tasks.map(summarizeTask) };
       }
       const { states, truncated } = await resolveNeedStates(client, page.tasks);
-      return summarizeTaskIndexPage(page.cursor, page.tasks, states, truncated);
+      return summarizeTaskIndexPage(page.cursor, page.tasks, states, truncated, {
+        titleLabel: settings().titleLabel,
+      });
     },
   });
 }

@@ -62,7 +62,13 @@ function truncate(text: string, limit: number): string {
   return `${text.slice(0, limit - 1)}…`;
 }
 
-function titleOf(message: BoardMessage): string {
+function titleOf(message: BoardMessage, titleLabel?: string): string {
+  if (titleLabel !== undefined && Object.hasOwn(message.labels, titleLabel)) {
+    const labeled = message.labels[titleLabel]?.trim();
+    if (labeled !== undefined && labeled.length > 0) {
+      return truncate(labeled, TASK_INDEX_TITLE_LIMIT);
+    }
+  }
   if (message.deleted) return "(deleted)";
   const firstLine = message.text
     .split(/\r?\n/u)
@@ -121,7 +127,14 @@ export type TaskIndexHold = readonly [
   reason: string,
 ];
 export type TaskIndexLabelValue = string | number | null;
+export type TaskIndexLabelsCell =
+  | readonly TaskIndexLabelValue[]
+  | Readonly<Record<string, string | number>>;
 export type TaskIndexRow = readonly unknown[];
+
+export interface TaskIndexOptions {
+  readonly titleLabel?: string;
+}
 
 export interface TaskIndexPage {
   readonly actors: readonly string[];
@@ -153,7 +166,9 @@ export function summarizeTaskIndexPage(
   summaries: readonly BoardThreadSummary[],
   needStates: ReadonlyMap<string, string>,
   truncatedNeeds: boolean,
+  options?: TaskIndexOptions,
 ): TaskIndexPage {
+  const titleLabel = options?.titleLabel;
   const channelTable = new Map<string, number>();
   const actorTable = new Map<string, number>();
   const stringTable = new Map<string, number>();
@@ -175,10 +190,13 @@ export function summarizeTaskIndexPage(
   };
   const labelKeyCounts = new Map<string, number>();
   const labelValueCounts = new Map<string, number>();
+  const isOmittedLabel = (key: string, value: string, taskState: string | undefined): boolean =>
+    (key === "board.task" && taskState !== undefined && value === taskState) ||
+    (titleLabel !== undefined && key === titleLabel && value.trim().length > 0);
   for (const summary of summaries) {
     const taskState = summary.message.task?.state;
     for (const [key, value] of Object.entries(summary.message.labels)) {
-      if (key === "board.task" && taskState !== undefined && value === taskState) continue;
+      if (isOmittedLabel(key, value, taskState)) continue;
       labelKeyCounts.set(key, (labelKeyCounts.get(key) ?? 0) + 1);
       labelValueCounts.set(value, (labelValueCounts.get(value) ?? 0) + 1);
     }
@@ -188,18 +206,36 @@ export function summarizeTaskIndexPage(
       countB !== countA ? countB - countA : keyA < keyB ? -1 : keyA > keyB ? 1 : 0,
     )
     .map(([key]) => key);
-  const encodeLabel = (value: string | undefined): TaskIndexLabelValue => {
-    if (value === undefined) return null;
-    return (labelValueCounts.get(value) ?? 0) >= 2 ? intern(stringTable, value) : value;
+  const encodeLabelValue = (value: string): string | number =>
+    (labelValueCounts.get(value) ?? 0) >= 2 ? intern(stringTable, value) : value;
+  const encodeRowLabels = (
+    labels: Readonly<Record<string, string>>,
+    taskState: string | undefined,
+  ): TaskIndexLabelsCell | null => {
+    const dense: TaskIndexLabelValue[] = [];
+    const sparse: Record<string, string | number> = {};
+    let count = 0;
+    for (let colIdx = 0; colIdx < labelColumns.length; colIdx += 1) {
+      const key = labelColumns[colIdx]!;
+      const raw = Object.hasOwn(labels, key) ? labels[key] : undefined;
+      if (raw === undefined || isOmittedLabel(key, raw, taskState)) {
+        dense.push(null);
+        continue;
+      }
+      const encoded = encodeLabelValue(raw);
+      dense.push(encoded);
+      sparse[String(colIdx)] = encoded;
+      count += 1;
+    }
+    if (count === 0) return null;
+    while (dense.length > 0 && dense[dense.length - 1] === null) dense.pop();
+    return JSON.stringify(dense).length <= JSON.stringify(sparse).length ? dense : sparse;
   };
   const tasks: TaskIndexRow[] = summaries.map((summary) => {
     const { message } = summary;
     const task = message.task;
     const hold = parseHold(task?.blocked ?? null);
-    const labelTuple: TaskIndexLabelValue[] = labelColumns.map((key) =>
-      encodeLabel(Object.hasOwn(message.labels, key) ? message.labels[key] : undefined),
-    );
-    while (labelTuple.length > 0 && labelTuple[labelTuple.length - 1] === null) labelTuple.pop();
+    const encodedLabels = encodeRowLabels(message.labels, task?.state);
     const createdAt = epochMs(message.createdAt);
     const lastAt = epochMs(summary.last?.createdAt ?? message.createdAt);
     const needIndices = (task?.needs ?? []).map((id) => internNeed(id));
@@ -207,7 +243,7 @@ export function summarizeTaskIndexPage(
       message.id,
       intern(channelTable, message.channel),
       task?.state ?? null,
-      titleOf(message),
+      titleOf(message, titleLabel),
       task?.owner ? intern(actorTable, task.owner) : null,
       task?.for ? intern(actorTable, task.for) : null,
       task?.claim?.actor ? intern(actorTable, task.claim.actor) : null,
@@ -219,7 +255,7 @@ export function summarizeTaskIndexPage(
             hold.reason,
           ] satisfies TaskIndexHold)
         : null,
-      labelTuple.length > 0 ? labelTuple : null,
+      encodedLabels,
       summary.replies > 0 ? summary.replies : null,
       createdAt,
       lastAt !== createdAt ? lastAt : null,
