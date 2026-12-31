@@ -26,10 +26,10 @@ const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
-const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked"]);
-const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block)_task$/u;
+const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked", "released"]);
+const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block|release)_task$/u;
 
-export type WatchSettlementKind = "completed" | "failed" | "blocked";
+export type WatchSettlementKind = "completed" | "failed" | "blocked" | "released";
 
 export interface BoardTaskSettlementToolMeta {
   readonly settlesWatchClaim: true;
@@ -239,6 +239,7 @@ export async function settleClaim(
   client: BoardClient,
   claim: BoardClaim,
   settlement: BoardSettlement,
+  profile?: string | null,
 ): Promise<{ readonly claimLost?: boolean; readonly errorId?: string; readonly problem?: string }> {
   const held = client.held(claim);
   const verb =
@@ -249,8 +250,12 @@ export async function settleClaim(
     try {
       if (settlement.settled === "completed") await held.complete(settlement.result);
       else if (settlement.settled === "failed") await held.fail(settlement.reason ?? "Failed.");
-      else if (settlement.settled === "released") await held.release();
-      else await held.block(settlement.reason ?? "Needs a person.", { kind: settlement.kind });
+      else if (settlement.settled === "released") {
+        if (profile != null) {
+          await client.label(claim.taskId, { set: { [releasedByLabel(profile)]: "1" } });
+        }
+        await held.release();
+      } else await held.block(settlement.reason ?? "Needs a person.", { kind: settlement.kind });
       return {};
     } catch (error) {
       if (boardErrorCode(error) === "claim_lost") {
