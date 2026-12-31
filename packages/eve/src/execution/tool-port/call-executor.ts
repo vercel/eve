@@ -1,4 +1,4 @@
-import { registrationOf } from "#execution/core/tool-registration.js";
+import { isAgentDelegationBuiltin, registrationOf } from "#execution/core/tool-registration.js";
 import {
   attachStepToolProvenance,
   StepToolProvenanceKey,
@@ -277,6 +277,7 @@ export async function executeToolCall(
       abortSignal: input.abortSignal,
       approvalMemory: input.approvalMemory,
       callId,
+      ctx: input.ctx,
       input: args,
       recheck: approval === "recheck",
       toolDirectory: input.toolDirectory,
@@ -310,11 +311,13 @@ export async function executeToolCall(
     if (target?.kind === "unsupported") {
       return await deniedOutcome(target.message, { failure: target.message });
     }
+    const reg = definition.registration;
     const canStartInline =
+      !isAgentDelegationBuiltin(reg) &&
       target?.kind === "continuation" &&
       target.driver.startInline !== undefined &&
       (target.continuation.onSteer !== "keep" ||
-        (definition.registration?.kind === "durable" && definition.registration.detaches === true));
+        (reg?.kind === "durable" && reg.detaches === true));
     if (!canStartInline && (target?.kind !== "inline" || !isRunnableTool(definition))) {
       return {
         clearance: resolved,

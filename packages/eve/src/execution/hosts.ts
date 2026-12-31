@@ -121,17 +121,13 @@ export function installedDurableHost(): DurableHost | undefined {
   return hosts().durable;
 }
 
-const IN_PROCESS_SUBSCRIPTIONS_SYMBOL = Symbol.for("eve.in-process-subscriptions");
-
 export function registerInProcessSubscriptions(owners: SubscriptionOwners): () => void {
   const registry = hosts();
   const previous = registry.subscriptions;
   registry.subscriptions = owners;
-  (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = owners;
   return () => {
     if (registry.subscriptions === owners) {
       registry.subscriptions = previous;
-      (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = previous;
     }
   };
 }

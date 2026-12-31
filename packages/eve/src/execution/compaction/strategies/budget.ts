@@ -13,7 +13,7 @@ export function assertThreshold(fraction: number): void {
   }
 }
 
-export interface CompactionBudget {
+export interface CompactionWindow {
   readonly target: number;
   readonly threshold: number;
 }
@@ -32,7 +32,7 @@ export function budgetAt(
   window: number | undefined,
   fraction: number,
   maxTokens?: number,
-): CompactionBudget {
+): CompactionWindow {
   const threshold = thresholdTokens(window, fraction, maxTokens);
   const windowTarget = Math.floor((window ?? UNKNOWN_WINDOW_THRESHOLD) * TARGET_SHARE);
   const thresholdTarget =
@@ -45,7 +45,7 @@ export function budgetAt(
   };
 }
 
-export function budgetAgainstWindow(window: number): CompactionBudget {
+export function budgetAgainstWindow(window: number): CompactionWindow {
   return { target: Math.floor(window * TARGET_SHARE), threshold: window };
 }
 
@@ -69,13 +69,13 @@ export function assertFixedPartFits(input: {
 }
 
 export function historyBudget(
-  budget: CompactionBudget,
+  budget: CompactionWindow,
   input: {
     readonly estimateRatio: number;
     readonly fixedTokens: number;
     readonly summaryRatio: number;
   },
-): CompactionBudget {
+): CompactionWindow {
   const fixedProviderTokens = input.fixedTokens * input.estimateRatio;
   assertFixedPartFits({
     fixedTokens: fixedProviderTokens,

@@ -2,7 +2,7 @@ import { channelOf } from "#definitions/frame.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ModelMessage } from "ai";
 
-import { activeAlsContext, ContextContainer } from "#context/container.js";
+import { activeAlsContext, isContextContainer, type ContextContainer } from "#context/container.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import type { ContextReader } from "#context/key.js";
 import type { SessionFrame } from "#dynamic/definition.js";
@@ -42,7 +42,7 @@ import {
 } from "#definitions/harness/stack.js";
 import { createFrameworkUserMessage, type HarnessModelMessage } from "#harness/messages.js";
 import type { JsonValue } from "#shared/json.js";
-import { toolsLayer } from "#compiler/stack/tools.js";
+import { toolsLayer } from "#runtime-stack/tools.js";
 import type { MemoryToolsContext } from "#memory/index.js";
 import { isBrandedToolEntry } from "#tools/dynamic.js";
 import { recordMemoryToolStore } from "#instrumentation/tracing/eve/agent-memory-instrumentation.js";
@@ -105,7 +105,7 @@ function stepCacheFor(container: ContextContainer): Map<string, MemoryRecallStat
 
 function activeContainer(): ContextContainer | undefined {
   const store = activeAlsContext();
-  return store instanceof ContextContainer ? store : undefined;
+  return isContextContainer(store) ? store : undefined;
 }
 
 function principalKeyOf(principal: SessionAuthContext | null | undefined): string {

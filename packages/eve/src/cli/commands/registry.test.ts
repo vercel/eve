@@ -71,7 +71,7 @@ vi.mock("./registry-client.js", async (importOriginal) => ({
   searchRegistries,
 }));
 
-vi.mock("#setup/scaffold/index.js", () => ({ isEveProject }));
+vi.mock("#setup/scaffold/create/project-meta.js", () => ({ isEveProject }));
 vi.mock("#internal/project-context.js", () => ({ resolveEveProjectContext }));
 vi.mock("./registry-pnpm-build-policy-flow.js", () => ({ prepareDeclaredPnpmBuildPolicy }));
 vi.mock("#setup/scaffold/workspace-root.js", () => ({ applyPackageManagerWorkspaceConfiguration }));

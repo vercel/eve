@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { trace as vendoredTrace } from "@opentelemetry/api";
 import { registerOTel } from "@vercel/otel";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { traceChannelRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
 

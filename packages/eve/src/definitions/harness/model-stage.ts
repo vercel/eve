@@ -1,6 +1,6 @@
 import type { LanguageModel } from "ai";
 
-import { ContextContainer } from "#context/container.js";
+import { isContextContainer, type ContextContainer } from "#context/container.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import {
   AgentSessionRuntimeOverridesKey,
@@ -8,19 +8,22 @@ import {
   DynamicSubagentAgentConfigKey,
   LiveCacheScopeKey,
   SessionIdKey,
-  type LiveDynamicModelSelection,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { runInReadOnlyState, runOutsideReadOnlyState } from "#context/read-only-state.js";
 import { mergeProviderOptionsShallow } from "#definitions/harness/call-stage.js";
+import { observerCtxFor } from "#definitions/harness/context.js";
 import {
   EMPTY_TOOLS,
-  observerCtxFor,
   once,
   runOnion,
   type HarnessStack,
+  type HydrateModelReference,
   type InternalLayerRun,
-} from "#definitions/harness/stack.js";
+  type ModelChoice,
+  type ResolvedModelChoice,
+  type ResolveHarnessModel,
+} from "#definitions/harness/stack-model.js";
 import { digestOf } from "#definitions/memo-version.js";
 import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import { isDefinedModel } from "#models/definition.js";
@@ -42,11 +45,7 @@ type KeptModel = {
   readonly reference: AD.RuntimeModelReference | null;
 };
 
-export type ModelChoice = LiveDynamicModelSelection;
-export type ResolvedModelChoice = { readonly choice: ModelChoice; readonly live?: ModelChoice };
-export type ResolveHarnessModel = (
-  result: AD.PublicAgentDynamicModelResult,
-) => ResolvedModelChoice | Promise<ResolvedModelChoice>;
+export type { HydrateModelReference, ModelChoice, ResolvedModelChoice, ResolveHarnessModel };
 export const ChosenModelKey = /*#__PURE__*/ new ContextKey<{
   readonly reference: AD.RuntimeModelReference;
 }>("eve.model");
@@ -240,6 +239,15 @@ function resolveCoreModel(result: AD.PublicAgentDynamicModelResult): ResolvedMod
   throw new Error("Harness model must return a model ID, language model, or options for one.");
 }
 
+async function hydrateChoice(
+  choice: ModelChoice | undefined,
+  hydrate: HydrateModelReference | undefined,
+): Promise<ModelChoice | undefined> {
+  if (choice === undefined || hydrate === undefined) return choice;
+  const reference = await hydrate(choice.reference, choice.model);
+  return reference === choice.reference ? choice : { ...choice, reference };
+}
+
 async function layerModel(
   id: string,
   label: string,
@@ -247,6 +255,7 @@ async function layerModel(
   model: NonNullable<HarnessDefinition["model"]>,
   below: () => Promise<ModelChoice | undefined>,
   resolveModel: ResolveHarnessModel,
+  hydrate: HydrateModelReference | undefined,
 ): Promise<ModelChoice | undefined> {
   const { purpose = "turn", turnLiveModel, turnModel } = run.where.model ?? {};
   const loadBelow = once(below);
@@ -271,12 +280,11 @@ async function layerModel(
       purpose === "compaction" && turnModel
         ? definedFields({ model: turnLiveModel, reference: turnModel })
         : undefined;
-    const belowResult = once(
-      async () => (
-        (called = true),
-        modelResultOf((under = await runOutsideReadOnlyState(() => loadBelow())) ?? fallback)
-      ),
-    );
+    const belowResult = once(async () => {
+      called = true;
+      under = await hydrateChoice(await runOutsideReadOnlyState(() => loadBelow()), hydrate);
+      return modelResultOf(under ?? fallback);
+    });
     const chosen = await runInReadOnlyState(
       () => model(definedFields({ ...observerCtxFor(run), purpose, turnModel }), belowResult),
       "model",
@@ -296,10 +304,11 @@ async function layerModel(
       } else {
         ({ choice, live } = await resolveModel(chosen));
       }
+      choice = await hydrateChoice(choice, hydrate);
       if (purpose === "compaction" && choice) {
         choice = { ...choice, reference: { ...choice.reference, sourceField: "compaction.model" } };
-        if (live !== undefined) live = choice;
       }
+      if (live !== undefined && choice !== undefined) live = choice;
     }
     if (purpose === "turn" && !run.where.signal?.aborted) {
       (run.container as ContextContainer).set(ModelCacheKey, {
@@ -336,7 +345,7 @@ export async function chooseModel(
   ctx: ContextAccessor,
   input: Pick<InternalLayerRun, "container" | "mode" | "where">,
 ): Promise<ModelChoice | undefined> {
-  if (ctx instanceof ContextContainer) invalidateHarnessCaches(ctx, stack);
+  if (isContextContainer(ctx)) invalidateHarnessCaches(ctx, stack);
   const fns = stack.layers.flatMap((l) => {
     if (l.resolveModel) return [l.resolveModel];
     const m = l.definition?.model;
@@ -350,26 +359,30 @@ export async function chooseModel(
               m,
               below,
               l.resolveHarnessModel ?? resolveCoreModel,
+              stack.hydrateModelReference,
             ),
         ]
       : [];
   });
-  const choice = await runOnion<(typeof fns)[number], undefined, ModelChoice | undefined>(
-    fns,
-    undefined,
-    (fn, _, below) =>
-      fn(
-        {
-          ...input,
-          getModel: async () => undefined,
-          getTools: async () => ({}),
-          model: undefined,
-          system: [],
-          tools: EMPTY_TOOLS,
-        },
-        () => below(),
-      ),
-    () => undefined,
+  const choice = await hydrateChoice(
+    await runOnion<(typeof fns)[number], undefined, ModelChoice | undefined>(
+      fns,
+      undefined,
+      (fn, _, below) =>
+        fn(
+          {
+            ...input,
+            getModel: async () => undefined,
+            getTools: async () => ({}),
+            model: undefined,
+            system: [],
+            tools: EMPTY_TOOLS,
+          },
+          () => below(),
+        ),
+      () => undefined,
+    ),
+    stack.hydrateModelReference,
   );
   if (choice && (input.where.model?.purpose ?? "turn") === "turn" && !input.where.signal?.aborted)
     ctx.set(ChosenModelKey, { reference: choice.reference });

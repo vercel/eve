@@ -106,7 +106,12 @@ test("npm and pnpm pack only the current release without changing the repository
       stdio: "pipe",
     },
   );
+  const skill = await readFile("skills/eve/SKILL.md", "utf8");
   for (const tarball of [pnpmTarball, npmTarball, reportTarball]) {
+    assert.equal(
+      execFileSync("tar", ["-xOf", tarball, "package/skills/eve/SKILL.md"], { encoding: "utf8" }),
+      skill,
+    );
     const files = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" });
     assert.match(files, /^package\/CHANGELOG\.md$/mu);
     assert.doesNotMatch(files, /package\/dist\/CHANGELOG\.md/u);

@@ -10,12 +10,14 @@ import {
   stackOf,
   type HarnessLayer,
   type HarnessStack,
+  type HydrateModelReference,
   type ToolEntry,
 } from "#definitions/harness/stack.js";
 import { HitlHandlersRequiredError } from "#execution/core/hitl-error.js";
 import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import type { HarnessToolMap, KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessToolMap } from "#harness/types.js";
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type {
   AgentModelOptionsDefinition,
@@ -87,6 +89,7 @@ export interface CoreSubagentDefinition extends CoreAgentInput {
 export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
+  readonly description?: string;
   readonly nodeId?: string;
   readonly approval?: Approval;
   readonly model?: string | LanguageModel;
@@ -106,6 +109,7 @@ export interface CoreAgentInput {
   readonly harness?: HarnessMount;
   readonly preLayers?: readonly HarnessLayer[];
   readonly postLayers?: readonly HarnessLayer[];
+  readonly hydrateModelReference?: HydrateModelReference;
   readonly resolveModel?: KernelConfig["resolveModel"];
   readonly eagerToolExecution?: boolean;
   readonly reasoning?: AgentReasoningDefinition;
@@ -150,6 +154,7 @@ export function assembleCoreAgent(
     compaction,
     eagerToolExecution,
     harness: inputHarness,
+    hydrateModelReference,
     instructions,
     limits,
     model,
@@ -271,6 +276,7 @@ export function assembleCoreAgent(
   const stack: HarnessStack = {
     activeStages,
     ...(defaults?.hitl !== undefined && { hitl: defaults.hitl }),
+    ...(hydrateModelReference !== undefined && { hydrateModelReference }),
     layers: [
       ...preLayers,
       ...(approval && defaults?.approvalLayer ? [defaults.approvalLayer(approval)] : []),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
-import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
+import { createRuntimeDirectoryHarness } from "#runtime-stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { memory } from "#embed/core-session.js";
 import { fromAiSdkMessages } from "#execution/model-port/message-codec.js";

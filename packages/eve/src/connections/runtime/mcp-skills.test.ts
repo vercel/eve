@@ -9,7 +9,7 @@ import {
   createMcpStreamableHttpServer,
   defineMcpTool,
 } from "#channels/mcp/streamable-http-server.js";
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import type { ResolvedConnectionDefinition } from "#shared/resolved-connection.js";

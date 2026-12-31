@@ -498,6 +498,7 @@ export type HitlFreeformModalMetadata = SlackSessionTarget & {
   readonly messageTs: string;
   readonly requestId: string;
   readonly responseUrl?: string;
+  readonly routed?: boolean;
 };
 
 export function buildFreeformModalView(input: {

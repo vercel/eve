@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ContextContainer, contextStorage } from "#context/container.js";
+import { ContextContainer } from "#context/container.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
 import { prepareTurnTraceContext } from "#instrumentation/prepare-trace-context.js";
 
@@ -74,17 +74,16 @@ describe("prepareTurnTraceContext", () => {
       traceId: "1".repeat(32),
     };
 
-    await contextStorage.run(context, () =>
-      prepareTurnTraceContext({
-        instrumentation: {
-          prepareSessionTrace: async () => seed,
-        },
-        session: { rootSessionId: "session-1", sessionId: "session-1" },
-        sequence: 0,
-        sessionStarted: false,
-        turnId: "turn-1",
-      }),
-    );
+    await prepareTurnTraceContext({
+      ctx: context,
+      instrumentation: {
+        prepareSessionTrace: async () => seed,
+      },
+      session: { rootSessionId: "session-1", sessionId: "session-1" },
+      sequence: 0,
+      sessionStarted: false,
+      turnId: "turn-1",
+    });
 
     expect(context.get(SessionTraceSeedKey)).toEqual(seed);
   });

@@ -220,12 +220,20 @@ test("an attempt from before agent.started delegation measures nothing", () => {
       meta: { ...e.meta, id: `child:${e.meta.id}` },
     })),
   });
-  const { "overhead.slack_new_thread_ms": slack, ...metrics } =
-    deriveAttemptMetrics(artifact).metrics;
-  // The Slack new-thread time is the eval's log, not the session capture.
+  const allMetrics = deriveAttemptMetrics(artifact).metrics;
+  const { "overhead.slack_new_thread_ms": slack, ...rest } = allMetrics;
+  // The Slack new-thread time and harness phase durations come from eval logs, not the session capture.
   assert.equal(slack.reason, "no-slack-new-thread");
+  const sessionMetrics = {};
+  for (const [key, value] of Object.entries(rest)) {
+    if (key.startsWith("harness.phase_ms.")) {
+      assert.equal(value.reason, "no-production-stress-phases");
+    } else {
+      sessionMetrics[key] = value;
+    }
+  }
   assert.deepEqual(
-    new Set(Object.values(metrics).map((m) => m.reason)),
+    new Set(Object.values(sessionMetrics).map((m) => m.reason)),
     new Set(["legacy-delegation-events"]),
     "never a measured zero fan-out or child turns counted as root turns",
   );
@@ -756,4 +764,65 @@ test("a session created with its first message times that turn from the create r
   assert.deepEqual(metrics["overhead.first_output_ms"].samples, [turn.firstOutputOverheadMs + 30]);
   assert.deepEqual(metrics["session.create_ms"].samples, [message.acceptedAt - startedAt]);
   assert.equal(metrics["session.not_ready_ms"].reason, "no-message-sends");
+});
+
+test("derives per-turn harness phase durations from agent-production-stress schema v2 logs", () => {
+  const artifact = synthetic([]);
+  artifact.result.logs = [
+    `EVE_WORKFLOW_STRESS_METRIC=${JSON.stringify({
+      fixture: "agent-production-stress",
+      schemaVersion: 2,
+      scenario: "dynamic-catalog-scale",
+      samples: [
+        {
+          turnNumber: 1,
+          kind: "cold",
+          durationMs: 120,
+          phases: { model: 2, tools: 18, instructions: 10, turnContext: 3, request: 4, call: 15 },
+        },
+        {
+          turnNumber: 2,
+          kind: "warm",
+          durationMs: 60,
+          phases: { model: 1, tools: 6, instructions: 4, turnContext: 2, request: 2, call: 10 },
+        },
+      ],
+    })}`,
+  ];
+  const { metrics } = deriveAttemptMetrics(artifact);
+  assert.deepEqual(metrics["harness.phase_ms.tools"], {
+    status: "measured",
+    value: 12,
+    count: 2,
+    samples: [18, 6],
+  });
+  assert.deepEqual(metrics["harness.phase_ms.turn_context"], {
+    status: "measured",
+    value: 2.5,
+    count: 2,
+    samples: [3, 2],
+  });
+  assert.equal(metrics["harness.phase_ms.compact"].status, "not-applicable");
+  assert.equal(metrics["harness.phase_ms.compact"].reason, "phase-not-measured");
+
+  // Schema v1 (agent-workflow-stress) carries no phase breakdown and reads as not-applicable.
+  const v1 = synthetic([]);
+  v1.result.logs = [
+    `EVE_WORKFLOW_STRESS_METRIC=${JSON.stringify({
+      fixture: "agent-workflow-stress",
+      schemaVersion: 1,
+      scenario: "sequential",
+      samples: [10, 20],
+    })}`,
+  ];
+  const v1Metrics = deriveAttemptMetrics(v1).metrics;
+  assert.equal(v1Metrics["harness.phase_ms.tools"].status, "not-applicable");
+
+  // Malformed log reads as unavailable rather than silently omitted.
+  const bad = synthetic([]);
+  bad.result.logs = ["EVE_WORKFLOW_STRESS_METRIC={not-json"];
+  assert.equal(
+    deriveAttemptMetrics(bad).metrics["harness.phase_ms.tools"].reason,
+    "invalid-production-stress-log",
+  );
 });

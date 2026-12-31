@@ -1,33 +1,23 @@
-import type { Delivery } from "#shared/delivery.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { AppDataMap } from "#protocol/session-projection/public-view.js";
 import { onMount } from "svelte";
 import { createSubscriber } from "svelte/reactivity";
-import type { MessageContent } from "#shared/message-content.js";
 
-import {
-  attachSessionStore,
-  detachSessionStore,
-  SessionStore,
-  type ReplaceSessionOptions,
-  type SessionStoreCallbacks,
-  type SessionStoreInit,
-  type SessionStoreSnapshot,
-  type SessionStoreStatus,
-  type PrepareSend,
-} from "#client/session-store.js";
-import { resolveEveAgentBaseUrl } from "#client/agent-base-url.js";
-import type { ClientSession } from "#client/session.js";
+import type { SessionStoreSnapshot } from "#client/session-store.js";
+import type { ClientSessionState } from "#client/types.js";
 import type {
-  ClientAuth,
-  ClientCredentialsPolicy,
-  ClientRedirectPolicy,
-  HeadersValue,
-  RespondTurnOptions,
-  SendTurnOptions,
+  EveAgentBindingOptions,
+  EveAgentCommands,
+  EveAgentSnapshot,
+  EveAgentStatus,
+  PrepareSend,
+  ReplaceSessionOptions,
   SessionSnapshot,
-  ClientSessionState,
-} from "#client/types.js";
+} from "#client/frameworks/shared/options.js";
+import {
+  createEveAgentController,
+  type EveAgentController,
+} from "#client/frameworks/shared/controller.js";
 
 export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
 
@@ -44,7 +34,7 @@ export type { PrepareSend, ReplaceSessionOptions, SessionSnapshot };
  * After `followWhile` closes the stream, `status` reflects the last observed view, not the
  * current server state.
  */
-export type UseEveAgentStatus = SessionStoreStatus;
+export type UseEveAgentStatus = EveAgentStatus;
 
 /**
  * Immutable point-in-time view of an eve agent session: the conversation (`messages`,
@@ -52,8 +42,7 @@ export type UseEveAgentStatus = SessionStoreStatus;
  * `session` cursor, and `status`.
  * `useEveAgent` passes this snapshot to the `onFinish` callback.
  */
-export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> =
-  SessionStoreSnapshot<TData>;
+export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> = EveAgentSnapshot<TData>;
 
 /**
  * Reactive return value from `useEveAgent`.
@@ -62,12 +51,7 @@ export type UseEveAgentSnapshot<TData extends AppDataMap = AppDataMap> =
  * template, `$derived`, or `$effect` and Svelte will update when eve streams
  * new events.
  */
-export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
-  /**
-   * Request durable cancellation of the active turn while continuing to receive its events.
-   * Offer it while `activeTurn(view)` returns a turn, including one waiting on a person.
-   */
-  readonly cancel: () => Promise<Delivery>;
+export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> extends EveAgentCommands {
   /** Rendered messages, local answers, native lifecycle tables, and followed agents. */
   readonly messages: SessionStoreSnapshot<TData>["messages"];
   readonly agents: SessionStoreSnapshot["agents"];
@@ -76,36 +60,6 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
   readonly view: SessionStoreSnapshot["view"];
   /** Raw server events received during this session (authoritative stream). */
   readonly events: readonly SessionStreamEvent[];
-  /** Follow a same-session delivery receipt until settlement. */
-  readonly follow: (receipt: Pick<Delivery, "sessionId" | "deliveryId">) => void;
-  /** Resolves at the durable tail; subsequent following obeys `followWhile`. */
-  readonly resume: () => Promise<void>;
-  /** Create the session without starting its first turn. */
-  readonly prewarm: () => Promise<void>;
-  /** Clear all state and start a new session. */
-  readonly newSession: () => void;
-  /**
-   * Atomically replaces the bound session in place without remounting the component.
-   * Stops any local stream, hydrates `snapshot`, and optionally resumes from its cursor.
-   */
-  readonly replaceSession: (
-    snapshot: SessionSnapshot,
-    options?: ReplaceSessionOptions,
-  ) => Promise<void>;
-  /** Retires the server-side session; call newSession() to prepare a fresh conversation. */
-  readonly end: () => Promise<Delivery>;
-  readonly clear: () => Promise<Delivery>;
-  readonly compact: () => Promise<Delivery>;
-  /** Submits a message and resolves on acceptance, not execution. */
-  readonly send: <TOutput = unknown>(
-    message: MessageContent,
-    options?: SendTurnOptions<TOutput>,
-  ) => Promise<Delivery<TOutput>>;
-  /** Submits answers and resolves on acceptance, not execution. */
-  readonly respond: <TOutput = unknown>(
-    answers: Parameters<ClientSession["respond"]>[0],
-    options?: RespondTurnOptions<TOutput>,
-  ) => Promise<Delivery<TOutput>>;
   /** Current session identity and stream cursor. */
   readonly session: ClientSessionState | undefined;
   /**
@@ -125,84 +79,21 @@ export interface UseEveAgentReturn<TData extends AppDataMap = AppDataMap> {
  */
 export interface UseEveAgentOptions<
   TData extends AppDataMap = AppDataMap,
-> extends SessionStoreCallbacks<TData> {
-  /**
-   * Selects a named route on the current origin. The host must mount it,
-   * for example from an `agents/` workspace.
-   * `agent: "support"` targets `/eve/support/v1/...`. Do not combine with `baseUrl`.
-   */
-  readonly agent?: string;
-  /**
-   * Credentials for the auto-created session. Pass function values to refresh
-   * per request. Ignored when `session` is supplied.
-   */
-  readonly auth?: ClientAuth;
-  /**
-   * Custom headers for the auto-created session. Pass a function to resolve
-   * fresh values per request. Ignored when `session` is supplied.
-   */
-  readonly headers?: HeadersValue;
-  /** Fetch credentials mode for agent requests, including stream reconnects. */
-  readonly credentials?: ClientCredentialsPolicy;
-  /** Redirect policy for agent requests, including stream reconnects. Defaults to `"error"`. */
-  readonly redirect?: ClientRedirectPolicy;
-  /** Stable operation identifier for idempotent session creation on authenticated requests. */
-  readonly operationId?: string;
-  /**
-   * Base URL for eve client requests. Do not combine with `agent`. Empty targets same-origin eve routes
-   * such as `/eve/v1/...`; a same-origin prefix like `/api` routes through an
-   * app-owned proxy; an absolute origin hits an eve server directly.
-   *
-   * @default ""
-   */
-  readonly baseUrl?: string;
-  /**
-   * Custom fetch implementation for HTTP requests and streams. Defaults to
-   * `globalThis.fetch`. Ignored when `session` is supplied.
-   */
-  readonly fetch?: typeof fetch;
-  /** Ordered prefix of the session stream used to rehydrate projected state. */
-  readonly initialEvents?: readonly SessionStreamEvent[];
-  /** Seed session identity and stream cursor for resuming a prior conversation. */
-  readonly initialSession?: ClientSessionState;
-  /**
-   * Project submitted user messages before eve confirms them with a
-   * `delivery.consumed` fact. Such a message shows in `messages` only;
-   * `events` stays the authoritative eve stream.
-   *
-   * @default true
-   */
-  readonly optimistic?: boolean;
-  /** Recursively observe recorded children, or select relationships with a predicate, within store safety limits. @default false */
-  readonly followAgents?: SessionStoreInit["followAgents"];
-  /** Keep following while the committed view matches; local obligations take priority. @default () => true */
-  readonly followWhile?: (view: SessionStoreSnapshot["view"]) => boolean;
-  /** Create a session or prepare its existing idle owner on mount and after `newSession()`. @default false */
-  readonly prewarm?: boolean;
-  /** Replay the attached durable session after mount. Requires `initialSession` or `session`. */
-  readonly resume?: boolean;
-  /**
-   * Pre-built client session to bind to. When omitted, the binding creates its
-   * own session from `auth`, `headers`, and `baseUrl`.
-   */
-  readonly session?: ClientSession;
-}
+> extends EveAgentBindingOptions<TData> {}
 
 class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAgentReturn<TData> {
   #snapshot: SessionStoreSnapshot<TData>;
-  readonly #store: SessionStore<TData>;
-  readonly #onCancelMountResume: () => void;
+  readonly #controller: EveAgentController<TData>;
   readonly #subscribe: () => void;
 
-  constructor(store: SessionStore<TData>, onCancelMountResume: () => void) {
-    this.#store = store;
-    this.#onCancelMountResume = onCancelMountResume;
-    this.#snapshot = store.snapshot;
+  constructor(controller: EveAgentController<TData>) {
+    this.#controller = controller;
+    this.#snapshot = controller.snapshot();
     this.#subscribe = createSubscriber((update) => {
       if (!("window" in globalThis)) return;
 
-      const unsubscribe = store.subscribe(() => {
-        this.#snapshot = store.snapshot;
+      const unsubscribe = controller.subscribe(() => {
+        this.#snapshot = controller.snapshot();
         update();
       });
 
@@ -216,6 +107,7 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
     this.#subscribe();
     return this.#snapshot.messages;
   }
+
   get agents(): SessionStoreSnapshot["agents"] {
     this.#subscribe();
     return this.#snapshot.agents;
@@ -246,49 +138,49 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
     return this.#snapshot.status;
   }
 
-  follow = (receipt: Pick<Delivery, "sessionId" | "deliveryId">): void => {
-    this.#store.follow(receipt);
-  };
+  get cancel(): EveAgentCommands["cancel"] {
+    return this.#controller.commands.cancel;
+  }
 
-  cancel = (): Promise<Delivery> => {
-    return this.#store.cancel();
-  };
+  get follow(): EveAgentCommands["follow"] {
+    return this.#controller.commands.follow;
+  }
 
-  newSession = (): void => {
-    this.#onCancelMountResume();
-    this.#store.newSession();
-  };
-  replaceSession = (snapshot: SessionSnapshot, options?: ReplaceSessionOptions): Promise<void> => {
-    const previous = this.#store.snapshot;
-    const result = this.#store.replaceSession(snapshot, options);
-    if (this.#store.snapshot !== previous) this.#onCancelMountResume();
-    return result;
-  };
-  end = (): Promise<Delivery> => this.#store.end();
-  clear = (): Promise<Delivery> => this.#store.clear();
-  compact = (): Promise<Delivery> => this.#store.compact();
+  get resume(): EveAgentCommands["resume"] {
+    return this.#controller.commands.resume;
+  }
 
-  prewarm = (): Promise<void> => {
-    return this.#store.prewarm();
-  };
+  get prewarm(): EveAgentCommands["prewarm"] {
+    return this.#controller.commands.prewarm;
+  }
 
-  resume = (): Promise<void> => {
-    return this.#store.resume();
-  };
+  get newSession(): EveAgentCommands["newSession"] {
+    return this.#controller.commands.newSession;
+  }
 
-  respond = <TOutput = unknown>(
-    answers: Parameters<ClientSession["respond"]>[0],
-    options?: RespondTurnOptions<TOutput>,
-  ): Promise<Delivery<TOutput>> => {
-    return this.#store.send({ ...options, answers });
-  };
+  get replaceSession(): EveAgentCommands["replaceSession"] {
+    return this.#controller.commands.replaceSession;
+  }
 
-  send = <TOutput = unknown>(
-    message: MessageContent,
-    options?: SendTurnOptions<TOutput>,
-  ): Promise<Delivery<TOutput>> => {
-    return this.#store.send({ ...options, message });
-  };
+  get end(): EveAgentCommands["end"] {
+    return this.#controller.commands.end;
+  }
+
+  get clear(): EveAgentCommands["clear"] {
+    return this.#controller.commands.clear;
+  }
+
+  get compact(): EveAgentCommands["compact"] {
+    return this.#controller.commands.compact;
+  }
+
+  get send(): EveAgentCommands["send"] {
+    return this.#controller.commands.send;
+  }
+
+  get respond(): EveAgentCommands["respond"] {
+    return this.#controller.commands.respond;
+  }
 }
 
 /**
@@ -302,43 +194,14 @@ class SvelteEveAgent<TData extends AppDataMap = AppDataMap> implements UseEveAge
 export function useEveAgent<TData extends AppDataMap = AppDataMap>(
   options: UseEveAgentOptions<TData> = {},
 ): UseEveAgentReturn<TData> {
-  if (options.resume && options.initialSession === undefined && options.session === undefined) {
-    throw new Error("useEveAgent({ resume: true }) requires initialSession or session.");
-  }
-  const store = new SessionStore<TData>({
-    auth: options.auth,
-    credentials: options.credentials,
-    headers: options.headers,
-    redirect: options.redirect,
-    operationId: options.operationId,
-    baseUrl: resolveEveAgentBaseUrl({ agent: options.agent, baseUrl: options.baseUrl }),
-    fetch: options.fetch,
-    initialEvents: options.initialEvents,
-    initialSession: options.initialSession,
-    optimistic: options.optimistic,
-    followAgents: options.followAgents,
-    followWhile: (view) => options.followWhile?.(view) ?? true,
-    prewarm: options.prewarm,
-    session: options.session,
-  });
-
-  store.setCallbacks({
-    onData: options.onData,
-    onError: options.onError,
-    onEvent: options.onEvent,
-    onFinish: options.onFinish,
-    onSessionChange: options.onSessionChange,
-    prepareSend: options.prepareSend,
-  });
-  let mountResumeCancelled = false;
-  if ("window" in globalThis)
+  const controller = createEveAgentController<TData>(options, { prewarmInStore: true });
+  if ("window" in globalThis) {
     onMount(() => {
-      attachSessionStore(store);
-      if (options.resume && !mountResumeCancelled) void store.resume().catch(() => {});
-      return () => detachSessionStore(store);
+      controller.start();
+      if (options.resume) void controller.resumeOnMount().catch(() => {});
+      return () => controller.stop();
     });
+  }
 
-  return new SvelteEveAgent<TData>(store, () => {
-    mountResumeCancelled = true;
-  });
+  return new SvelteEveAgent<TData>(controller);
 }

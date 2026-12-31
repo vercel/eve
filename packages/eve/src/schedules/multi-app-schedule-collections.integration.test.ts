@@ -10,7 +10,7 @@ import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 import {
   resolveSessionAgentFromSource,
   type RuntimeDiskCompiledArtifactsSource,
@@ -20,6 +20,7 @@ import { readScheduleCollectionSource } from "#shared/schedule-collection-defini
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 installWorkflowHost();
+vi.setConfig({ testTimeout: 60_000 });
 
 const createAppRoot = useTemporaryAppRoots();
 

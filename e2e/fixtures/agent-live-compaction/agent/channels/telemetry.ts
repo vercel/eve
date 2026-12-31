@@ -1,12 +1,3 @@
-import { defineChannel, GET } from "eve/channels";
+import { createCalibrationTelemetryChannel } from "@eve-e2e/config";
 
-import { readSessionTelemetry } from "../lib/telemetry";
-
-export default defineChannel({
-  routes: [
-    GET("/fixture-telemetry", async (request) => {
-      const sessionId = new URL(request.url).searchParams.get("sessionId") ?? "";
-      return Response.json(readSessionTelemetry(sessionId));
-    }),
-  ],
-});
+export default createCalibrationTelemetryChannel();

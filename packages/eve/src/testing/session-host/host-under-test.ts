@@ -45,6 +45,8 @@ export const workflowHost: SessionHostKind = {
   make: makeWorkflowHost,
 };
 
+const WORKFLOW_STREAM_NAME = Symbol.for("WORKFLOW_STREAM_NAME");
+
 async function makeWorkflowHost(setup: HostSetup = {}): Promise<HostUnderTest> {
   const testWorld = currentTestWorld();
   const failed = { writes: 0 };
@@ -57,13 +59,20 @@ async function makeWorkflowHost(setup: HostSetup = {}): Promise<HostUnderTest> {
       forgetRunnableOwnerRun(runId);
     }
   };
-  if (setup.specVersion !== undefined) {
-    vi.stubEnv("WORKFLOW_SPEC_VERSION", setup.specVersion);
-    await restart();
+  let runtime: ReturnType<typeof createWorkflowRuntime>;
+  try {
+    if (setup.specVersion !== undefined) {
+      vi.stubEnv("WORKFLOW_SPEC_VERSION", setup.specVersion);
+      await restart();
+    }
+    runtime = createWorkflowRuntime({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+    });
+  } catch (error) {
+    faults?.restore();
+    if (setup.specVersion !== undefined) vi.unstubAllEnvs();
+    throw error;
   }
-  const runtime = createWorkflowRuntime({
-    compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-  });
   return {
     name: "workflow",
     runtime,
@@ -117,22 +126,29 @@ function workflowFaults(
   const create = world.events.create.bind(world.events);
   let failingWrites = plan.failFirstWrites ?? 0;
   let failNextWrite = false;
-  const getWriter = WritableStream.prototype.getWriter;
-  const writerSpy = vi.spyOn(WritableStream.prototype, "getWriter").mockImplementation(function (
-    this: WritableStream<Uint8Array>,
-  ) {
-    const writer = getWriter.call(this);
-    const write = writer.write.bind(writer);
-    writer.write = async (chunk) => {
-      if (failNextWrite) {
-        failNextWrite = false;
-        failed.writes += 1;
-        throw new Error("The session stream is unavailable");
-      }
-      return await write(chunk);
-    };
-    return writer;
-  });
+  const writerSpy =
+    failingWrites > 0
+      ? (() => {
+          const getWriter = WritableStream.prototype.getWriter;
+          return vi.spyOn(WritableStream.prototype, "getWriter").mockImplementation(function (
+            this: WritableStream<Uint8Array>,
+          ) {
+            const writer = getWriter.call(this);
+            const streamName = Reflect.get(this, WORKFLOW_STREAM_NAME);
+            if (typeof streamName !== "string" || !streamName.endsWith("_user")) return writer;
+            const write = writer.write.bind(writer);
+            writer.write = async (chunk) => {
+              if (failNextWrite) {
+                failNextWrite = false;
+                failed.writes += 1;
+                throw new Error("The session stream is unavailable");
+              }
+              return await write(chunk);
+            };
+            return writer;
+          });
+        })()
+      : undefined;
   const eventSpy = vi.spyOn(world.events, "create").mockImplementation(async (...args) => {
     const [runId, event] = args as [string, AnyEventRequest];
     const stepName =
@@ -157,7 +173,7 @@ function workflowFaults(
   return {
     restore() {
       eventSpy.mockRestore();
-      writerSpy.mockRestore();
+      writerSpy?.mockRestore();
       world.events.createBatch = createBatch;
     },
   };

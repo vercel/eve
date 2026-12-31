@@ -11,7 +11,7 @@
   "dependencies": {
     "@solidjs/web": "2.0.1",
     "eve": "workspace:*",
-    "nitro": "3.0.26122300",
+    "nitro": "3.0.26123000",
     "solid-js": "2.0.1",
     "zod": "catalog:"
   },

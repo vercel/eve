@@ -7,7 +7,7 @@ import { resolveApprovalPolicy } from "#approval/definition.js";
 import { scheduleCollectionTools } from "#schedules/tools/collection.js";
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { defineDynamicSchedules, schedules as scheduleClient } from "#public/schedules/index.js";
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";

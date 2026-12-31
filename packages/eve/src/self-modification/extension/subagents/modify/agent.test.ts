@@ -10,9 +10,9 @@ import {
   buildAgentStack,
   parentModelLayerFor,
   staticModelLayer,
-} from "#compiler/stack/compiled-stack.js";
+} from "#runtime-stack/compiled-stack.js";
 import { readDynamicSubagentSelections, subagentLayerFor } from "#execution/subagents/layer.js";
-import { staticToolsLayer } from "#compiler/stack/tools.js";
+import { staticToolsLayer } from "#runtime-stack/tools.js";
 import { resolveStep } from "#definitions/harness/stack.js";
 import { dynamicEvaluate } from "#dynamic/definition.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";

@@ -12,7 +12,7 @@ function agentTool(name: string): HarnessToolDefinition {
       handling: {
         kind: "dispatch",
         target: {
-          kind: name === "agent" ? "self-agent-call" : "subagent-call",
+          kind: "subagent-call",
           nodeId: "node_1",
           subagentName: name,
         },

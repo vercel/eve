@@ -1,4 +1,4 @@
-import { isEveProject } from "#setup/scaffold/index.js";
+import { isEveProject } from "#setup/scaffold/create/project-meta.js";
 import { runDeployFlow, type DeployFlowDeps } from "#setup/flows/deploy.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
 

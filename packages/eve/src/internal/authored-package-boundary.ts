@@ -133,6 +133,35 @@ export function createGenerationPackageBoundaryPlugin(input: {
         return proxyEdge;
       }
 
+      if (isNativeNodeAddonPath(source) && (!input.portable || isPackageImport(source))) {
+        const resolved = await this.resolve(source, importer, {
+          kind: options.kind,
+          skipSelf: true,
+        });
+        const resolvedId =
+          resolved !== null && typeof resolved.id === "string" && !resolved.id.startsWith("\0")
+            ? resolved.id
+            : undefined;
+        if (
+          resolvedId !== undefined &&
+          input.hostBundle !== undefined &&
+          isNodeModulesPath(resolvedId)
+        ) {
+          const packageRoot = installedPackageRoot(resolvedId);
+          if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        }
+        const useResolvedPath =
+          resolvedId !== undefined &&
+          !input.portable &&
+          (!isPackageImport(source) || input.resolveExternalPaths === true);
+        return {
+          external: true,
+          id: useResolvedPath
+            ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
+            : source,
+        };
+      }
+
       if (!isPackageImport(source)) {
         if (input.portable && typeof importer === "string" && source.startsWith(".")) {
           const cleanImporter = stripPathQuery(importer);
@@ -214,19 +243,24 @@ export function createGenerationPackageBoundaryPlugin(input: {
         resolved !== null &&
         typeof resolved.id === "string" &&
         !resolved.id.startsWith("\0") &&
-        isNodeModulesPath(resolved.id) &&
-        !isFrameworkPackagePath(resolved.id) &&
-        canHostBundleInstalledPackage(
-          resolved.id,
-          input.hostBundle.tracedDependencies,
-          dependencyClosures,
-        )
+        (isNativeNodeAddonPath(resolved.id) ||
+          (isNodeModulesPath(resolved.id) &&
+            !isFrameworkPackagePath(resolved.id) &&
+            canHostBundleInstalledPackage(
+              resolved.id,
+              input.hostBundle.tracedDependencies,
+              dependencyClosures,
+            )))
       ) {
-        const packageRoot = installedPackageRoot(resolved.id);
-        if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        if (isNodeModulesPath(resolved.id)) {
+          const packageRoot = installedPackageRoot(resolved.id);
+          if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        }
         return {
           external: true,
-          id: input.portable ? source : normalizeEsmImportSpecifier(resolved.id),
+          id: input.portable
+            ? source
+            : toExternalModuleId(normalizeEsmImportSpecifier(resolved.id), options.kind),
         };
       }
 
@@ -247,18 +281,34 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
     ...new Set([canonicalPackageRoot, ...(input.ownedPackageRoots ?? []).map(toCanonicalPath)]),
   ];
   const commonJsByFilePath = new Map<string, boolean>();
-  const packageTypeByDirectory = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
     buildStart() {
       commonJsByFilePath.clear();
-      packageTypeByDirectory.clear();
     },
     async resolveId(source, importer, options) {
       const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
       if (proxyEdge !== undefined) {
         return proxyEdge;
+      }
+
+      if (isNativeNodeAddonPath(source)) {
+        const resolved = await this.resolve(source, importer, {
+          kind: options.kind,
+          skipSelf: true,
+        });
+        const resolvedId =
+          resolved !== null && typeof resolved.id === "string" && !resolved.id.startsWith("\0")
+            ? toExistingCanonicalPath(resolved.id)
+            : undefined;
+        return {
+          external: true,
+          id:
+            resolvedId === undefined
+              ? source
+              : toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind),
+        };
       }
 
       if (!isPackageImport(source)) {
@@ -329,6 +379,18 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
           );
         }
 
+        if (isNativeNodeAddonPath(resolved.id)) {
+          return {
+            external: true,
+            id: isNodeModulesPath(resolved.id)
+              ? source
+              : toExternalModuleId(
+                  normalizeEsmImportSpecifier(toExistingCanonicalPath(resolved.id)),
+                  options.kind,
+                ),
+          };
+        }
+
         return isNodeModulesPath(resolved.id)
           ? await resolveExternalWithCommonJsInterop(
               source,
@@ -349,18 +411,31 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       }
 
       const canonicalResolvedId = toExistingCanonicalPath(resolved.id);
+      if (isNativeNodeAddonPath(canonicalResolvedId)) {
+        return {
+          external: true,
+          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
+        };
+      }
+
       if (
         isNodeModulesPath(canonicalResolvedId) &&
         !isFrameworkPackagePath(canonicalResolvedId) &&
         !canonicalOwnedPackageRoots.some((root) =>
           isOwnedByPackageRoot(canonicalResolvedId, root),
         ) &&
-        isInstalledEsmModule(canonicalResolvedId, packageTypeByDirectory)
+        isInstalledJavaScriptModule(canonicalResolvedId)
       ) {
-        return {
-          external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
-        };
+        const externalId = toExternalModuleId(
+          normalizeEsmImportSpecifier(canonicalResolvedId),
+          options.kind,
+        );
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          canonicalResolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
       return undefined;
@@ -640,19 +715,13 @@ function isOwnedByPackageRoot(canonicalPath: string, canonicalPackageRoot: strin
   );
 }
 
-function isInstalledEsmModule(
-  filePath: string,
-  packageTypeByDirectory: Map<string, boolean>,
-): boolean {
-  if (filePath.endsWith(".mjs")) return true;
-  if (!filePath.endsWith(".js")) return false;
-  const packageScope = nearestPackageRoot(filePath);
-  if (packageScope === undefined) return false;
-  const cached = packageTypeByDirectory.get(packageScope);
-  if (cached !== undefined) return cached;
-  const isModule = readPackageJson(packageScope)?.type === "module";
-  packageTypeByDirectory.set(packageScope, isModule);
-  return isModule;
+function isInstalledJavaScriptModule(filePath: string): boolean {
+  const extension = extname(stripPathQuery(filePath)).toLowerCase();
+  return extension === ".js" || extension === ".mjs" || extension === ".cjs";
+}
+
+export function isNativeNodeAddonPath(filePath: string): boolean {
+  return extname(stripPathQuery(filePath)).toLowerCase() === ".node";
 }
 
 function toExternalModuleId(id: string, kind: string): string {

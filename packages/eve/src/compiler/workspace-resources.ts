@@ -3,7 +3,10 @@ import { cp, lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "no
 import { dirname, isAbsolute, join, posix as pathPosix, relative } from "node:path";
 
 import { normalizeLogicalPath } from "#discover/filesystem.js";
-import { normalizeSkillPackage, type MaterializableSkillPackage } from "#sandbox/skill-package.js";
+import {
+  normalizeSkillPackage,
+  type MaterializableSkillPackage,
+} from "#agent-config/skill-package.js";
 import {
   deriveResourceRootEntries,
   type HostBuildMetadata,

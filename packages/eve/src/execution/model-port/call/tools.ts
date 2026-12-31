@@ -1,5 +1,11 @@
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
-import type { ToolCallRepairFunction, ToolSet } from "ai";
+import {
+  wrapLanguageModel,
+  type JSONSchema7,
+  type LanguageModel,
+  type ToolCallRepairFunction,
+  type ToolSet,
+} from "ai";
 
 import type { WebSearchProviderPort } from "#context/core-host.js";
 import type { StepCatalog } from "#shared/step-catalog.js";
@@ -7,13 +13,77 @@ import { isNoSuchToolError } from "#execution/tool-port/tool-call-input-errors.j
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import {
   applyLastToolCacheBreakpoint,
+  GEMINI_MODEL_ID,
+  modelIdentity,
+  resolveBaseModelProfile,
   type ModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { buildToolSetWithProviderTools } from "#harness/tools.js";
 import type { HarnessTool } from "#shared/harness-definition.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
+import { resolveLocalRef, schemaResourceOf } from "#tools/json-schema-refs.js";
 import { toModelSchema } from "#tools/schema.js";
+import { resolveDefaultLanguageModel } from "./model.js";
+
+export function withGeminiToolSchemas(model: LanguageModel): LanguageModel {
+  if (!GEMINI_MODEL_ID.test(modelIdentity(model).modelId)) return model;
+  const { provider } = resolveBaseModelProfile(model);
+  if (provider !== "google" && provider !== "vertex") return model;
+  const target = resolveDefaultLanguageModel(model);
+  if (!target) return model;
+  return wrapLanguageModel({
+    model: target,
+    middleware: {
+      async transformParams({ params }) {
+        return {
+          ...params,
+          tools: params.tools?.map((tool) =>
+            tool.type === "function"
+              ? { ...tool, inputSchema: geminiInputSchema(tool.inputSchema) }
+              : tool,
+          ),
+        };
+      },
+    },
+  });
+}
+
+const geminiSchemas = new WeakMap<JSONSchema7, JSONSchema7>();
+
+function geminiInputSchema(schema: JSONSchema7): JSONSchema7 {
+  const cached = geminiSchemas.get(schema);
+  if (cached) return cached;
+  const root = parseJsonObject(schema);
+  function visit(node: unknown, resource: JsonObject, ancestors: readonly unknown[] = []) {
+    if (!isObject(node)) return;
+    const scope = schemaResourceOf(node, resource);
+    const path = [...ancestors, node];
+    const extra = node.additionalProperties;
+    if (
+      isObject(extra) &&
+      typeof extra.$ref === "string" &&
+      extra.$ref.startsWith("#") &&
+      path.includes(resolveLocalRef(schemaResourceOf(extra, scope), extra.$ref))
+    ) {
+      delete extra.$ref;
+      if (!Object.keys(extra).length) delete node.additionalProperties;
+    }
+    visit(extra, scope, path);
+    visit(node.items, scope);
+    for (const key of ["anyOf", "oneOf", "allOf"]) {
+      const variants = node[key];
+      if (Array.isArray(variants)) for (const variant of variants) visit(variant, scope, path);
+    }
+    for (const key of ["definitions", "$defs", "properties"]) {
+      const children = node[key];
+      if (isObject(children)) for (const child of Object.values(children)) visit(child, scope);
+    }
+  }
+  visit(root, root);
+  geminiSchemas.set(schema, root as JSONSchema7);
+  return root as JSONSchema7;
+}
 
 export async function prepareModelTools(input: {
   readonly applyCacheBreakpoint?: boolean;

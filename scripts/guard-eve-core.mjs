@@ -180,7 +180,6 @@ const EXCLUDED_CORE_FILES = new Set([
   "execution/compaction/anthropic.ts",
   "execution/compaction/native-record.ts",
   "execution/compaction/openai.ts",
-  "execution/compaction/strategies/default.ts",
   "execution/compaction/strategies/native.ts",
   "execution/compaction/strategies/reference.ts",
   "execution/model-port/builtin-provider-tools.ts",
@@ -222,6 +221,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/attachments/sandbox-refs.ts",
   "shared/authorization-callback-url.ts",
   "shared/bundle-format.ts",
+  "shared/github-tooling.ts",
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",
@@ -491,7 +491,7 @@ const BARE_CORE_TARGET = path.join(SRC, "embed/bare-core-agent.ts");
 const BARE_CORE_MAX_MIN_BYTES = 50 * 1024;
 const BARE_CORE_BANNED = [
   "default-harness",
-  "compaction-harness",
+  "compaction/strategies/default",
   "continuation-harness",
   "default-policies",
   "default-tools",
