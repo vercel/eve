@@ -801,6 +801,7 @@ export class EveTUIRunner {
     const emit = () => {
       if (this.#disposed || this.#focusedChild?.id !== agentId) return;
       const snapshot = store.snapshot;
+      if (snapshot.status === "resuming") return;
       if (snapshot.events.length === 0 && snapshot.error !== undefined) return;
       const data = tuiSessionData(snapshot);
       this.#renderer.setFocusedChildView?.(
