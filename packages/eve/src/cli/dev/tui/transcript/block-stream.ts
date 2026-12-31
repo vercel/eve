@@ -308,10 +308,15 @@ export class BlockStream {
       this.rebuildCommitted(width, isHiddenLog, renderBlock);
     }
     this.#committedWidth = width;
-    this.#pendingCommittedRows.length = 0;
-    const { liveTail } = this.#settleAndRender(width, isHiddenLog, renderBlock, {
+    let previous = this.#lastCommitted;
+    const liveTail: string[] = [];
+    for (const { display: block } of groupToolBlocksForDisplay(this.#blocks, {
       logCoalescing: "runs",
-    });
+    })) {
+      if (isHiddenLog(block)) continue;
+      liveTail.push(...renderBlock(block, width, previous));
+      previous = previousBlockOf(block);
+    }
     return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
   }
 
