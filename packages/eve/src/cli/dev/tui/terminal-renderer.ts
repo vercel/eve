@@ -135,6 +135,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #blocks = new BlockStream();
   readonly #childBlocks = new BlockStream();
   #renderedChildId?: string;
+  #focusedChildView?: { readonly id: string; readonly view: AgentTUIConversationView };
+  #onAgentFocusChange?: (agentId: string) => void;
   #agentTree: readonly AgentTreeNode[] = [];
   #activeAgentId = ROOT_AGENT_ID;
   readonly #cancellingAgents = new Set<string>();
@@ -645,6 +647,22 @@ export class TerminalRenderer implements AgentTUIRenderer {
     });
   }
 
+  onAgentFocusChange(listener: (agentId: string) => void): void {
+    this.#onAgentFocusChange = listener;
+  }
+
+  setFocusedChildView(agentId: string, view: AgentTUIConversationView | undefined): void {
+    if (view === undefined) {
+      if (this.#focusedChildView?.id === agentId) this.#focusedChildView = undefined;
+      return;
+    }
+    this.#focusedChildView = { id: agentId, view };
+    if (this.#activeAgentId === agentId) {
+      this.#syncActivityTicker();
+      this.#paint();
+    }
+  }
+
   setAgentTree(nodes: readonly AgentTreeNode[]): void {
     this.#agentTree = nodes;
     for (const id of this.#cancellingAgents) {
@@ -657,6 +675,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       !nodes.some((node) => node.id === this.#activeAgentId)
     ) {
       this.#activeAgentId = ROOT_AGENT_ID;
+      this.#focusedChildView = undefined;
+      this.#onAgentFocusChange?.(ROOT_AGENT_ID);
     }
     if (this.#agentSwitcher !== undefined) {
       const filtered = filterAgentNodes(nodes, this.#agentSwitcher.query);
@@ -665,6 +685,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#agentSwitcher.selectedIndex,
       );
     }
+    this.#syncActivityTicker();
     this.#paint();
   }
 
@@ -809,8 +830,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #resetAgentViewState(): void {
     this.#childBlocks.reset();
     this.#renderedChildId = undefined;
+    this.#focusedChildView = undefined;
     this.#agentTree = [];
-    this.#activeAgentId = ROOT_AGENT_ID;
+    if (this.#activeAgentId !== ROOT_AGENT_ID) {
+      this.#activeAgentId = ROOT_AGENT_ID;
+      this.#onAgentFocusChange?.(ROOT_AGENT_ID);
+    }
     this.#cancellingAgents.clear();
     this.#agentSwitcher = undefined;
     this.#scrollByAgent.clear();
@@ -822,7 +847,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const content = stripTerminalControls(text);
     if (content.trim().length === 0) return;
     this.#start();
-    this.#pushBlock({ kind: "notice", body: content, live: false });
+    const target = this.#activeAgentId === ROOT_AGENT_ID ? this.#blocks : this.#childBlocks;
+    target.push({ kind: "notice", body: content, live: false }, (block) =>
+      this.#beforePushBlock(block),
+    );
     this.#paint();
   }
 
@@ -894,7 +922,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
       summary: `${cleanTitle}: ${cleanBody}`,
       detail: cleanBody,
     });
-    this.#pushBlock({ kind: "error", title: cleanTitle, body: cleanBody, live: false });
+    const target = this.#activeAgentId === ROOT_AGENT_ID ? this.#blocks : this.#childBlocks;
+    target.push({ kind: "error", title: cleanTitle, body: cleanBody, live: false }, (block) =>
+      this.#beforePushBlock(block),
+    );
     this.#settledStatus = { state: "error", msg: cleanBody || cleanTitle };
     this.#syncProgramStatus();
     this.#paint();
@@ -1018,7 +1049,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #hasLiveSessionActivity(): boolean {
-    return this.#view?.working === true || this.#blocks.transcript.tasks.length > 0;
+    return (
+      this.#view?.working === true ||
+      this.#blocks.transcript.tasks.length > 0 ||
+      this.#focusedChildView?.view.working === true ||
+      this.#agentTree.some((node) => node.id !== ROOT_AGENT_ID && node.status === "working")
+    );
   }
 
   #stopTicker(): void {
@@ -1304,27 +1340,33 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #displayedTranscriptRows(width: number): string[] {
     const displayedId = this.#displayedAgentId();
     if (displayedId !== ROOT_AGENT_ID) {
+      const liveView =
+        this.#focusedChildView?.id === displayedId ? this.#focusedChildView.view : undefined;
       const node = this.#agentTree.find((candidate) => candidate.id === displayedId);
-      if (node !== undefined) {
+      if (liveView !== undefined || node !== undefined) {
         if (this.#renderedChildId !== displayedId) {
           this.#childBlocks.reset();
           this.#renderedChildId = displayedId;
         }
-        const data = tuiSessionData(node.conversation);
-        const failures = data.failures.map(({ error, turnId }) => {
-          const item: { message: string; turnId?: string } = { message: error.message };
-          if (turnId !== undefined) item.turnId = turnId;
-          return item;
-        });
-        this.#childBlocks.applyConversation(
-          {
-            conversation: node.conversation,
-            data,
-            failures,
-            working: node.status === "working",
-          },
-          this.#transcriptOptions(),
-        );
+        if (liveView !== undefined) {
+          this.#childBlocks.applyConversation(liveView, this.#transcriptOptions());
+        } else if (node !== undefined) {
+          const data = tuiSessionData(node.conversation);
+          const failures = data.failures.map(({ error, turnId }) => {
+            const item: { message: string; turnId?: string } = { message: error.message };
+            if (turnId !== undefined) item.turnId = turnId;
+            return item;
+          });
+          this.#childBlocks.applyConversation(
+            {
+              conversation: node.conversation,
+              data,
+              failures,
+              working: node.status === "working",
+            },
+            this.#transcriptOptions(),
+          );
+        }
         return this.#childBlocks.renderAllRows({
           width,
           headerRows: [],
@@ -1380,6 +1422,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#draftByAgent.set(this.#activeAgentId, this.#draft);
     }
     this.#activeAgentId = targetId;
+    if (this.#focusedChildView?.id !== targetId) this.#focusedChildView = undefined;
+    this.#onAgentFocusChange?.(targetId);
     this.#viewport.setAnchor(this.#scrollByAgent.get(targetId));
     const restored = this.#draftByAgent.get(targetId) ?? EMPTY_LINE;
     this.#draft = restored;

@@ -143,6 +143,8 @@ export type AgentTUIRenderer = {
   readInput?(options?: AgentTUISessionOptions): Promise<AgentTUIInput | undefined>;
   renderConversation?(view: AgentTUIConversationView): void;
   setAgentTree?(nodes: readonly AgentTreeNode[]): void;
+  setFocusedChildView?(agentId: string, view: AgentTUIConversationView | undefined): void;
+  onAgentFocusChange?(listener: (agentId: string) => void): void;
   openAgentSwitcher?(): void;
   renderError?(title: string, message: string): void;
   setSessionId?(sessionId: string): void;

@@ -181,6 +181,11 @@ export class EveTUIRunner {
   readonly #readOnlyChildIds = new Set<string>();
   readonly #closedChildIds = new Set<string>();
   #agentTree: readonly AgentTreeNode[] = [];
+  #focusedChild?: {
+    readonly id: string;
+    readonly store: SessionStore;
+    readonly unsubscribe: () => void;
+  };
   #renderedResuming = false;
   #resumeTask?: Promise<void>;
   #inputController?: AbortController;
@@ -303,6 +308,7 @@ export class EveTUIRunner {
     if (this.#lifecycle?.signal.aborted === true) onStop();
     else this.#lifecycle?.signal.addEventListener("abort", onStop, { once: true });
     const unsubscribe = this.#store.subscribe(() => this.#renderSnapshot());
+    this.#renderer.onAgentFocusChange?.((agentId) => this.#focusChildSession(agentId));
     attachSessionStore(this.#store);
     try {
       await this.#run();
@@ -311,6 +317,7 @@ export class EveTUIRunner {
     } finally {
       this.#lifecycle?.signal.removeEventListener("abort", onStop);
       this.#disposed = true;
+      this.#disposeFocusedChild();
       this.#inputController?.abort();
       unsubscribe();
       detachSessionStore(this.#store);
@@ -764,27 +771,72 @@ export class EveTUIRunner {
     return input;
   }
 
+  #focusChildSession(agentId: string): void {
+    if (this.#focusedChild?.id === agentId) return;
+    this.#disposeFocusedChild();
+    if (agentId === ROOT_AGENT_ID || this.#client === undefined || this.#disposed) return;
+    const store = new SessionStore({
+      client: this.#client,
+      initialSession: { sessionId: agentId, streamIndex: 0 },
+    });
+    const emit = () => {
+      if (this.#disposed || this.#focusedChild?.id !== agentId) return;
+      const snapshot = store.snapshot;
+      const data = tuiSessionData(snapshot);
+      this.#renderer.setFocusedChildView?.(
+        agentId,
+        conversationView(
+          snapshot,
+          data,
+          this.#appRoot === undefined ? undefined : localFailureHint,
+        ),
+      );
+    };
+    const unsubscribe = store.subscribe(emit);
+    this.#focusedChild = { id: agentId, store, unsubscribe };
+    attachSessionStore(store);
+    void store.resume().catch(() => {});
+  }
+
+  #disposeFocusedChild(): void {
+    const focused = this.#focusedChild;
+    if (focused === undefined) return;
+    this.#focusedChild = undefined;
+    focused.unsubscribe();
+    detachSessionStore(focused.store);
+    this.#renderer.setFocusedChildView?.(focused.id, undefined);
+  }
+
   #submitChildMessage(agentId: string, message: string): void {
     const client = this.#client;
     if (client === undefined) return;
     const node = this.#agentTree.find((candidate) => candidate.id === agentId);
-    const turnPolicy = node?.status === "working" ? "steer" : "queue";
-    void client.sessions
-      .attach(agentId)
-      .send(message, { turnPolicy })
-      .catch((error: unknown) => {
-        if (this.#disposed || isAbortError(error)) return;
-        if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
-          this.#readOnlyChildIds.add(agentId);
-          this.#pushAgentTree(this.#store.snapshot);
-          this.#renderer.restoreDraft?.(message, { notice: false });
-          this.#renderer.renderNotice?.(
-            `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
-          );
-          return;
-        }
-        this.#renderSendError("Error", error);
-      });
+    const focusedStore = this.#focusedChild?.id === agentId ? this.#focusedChild.store : undefined;
+    const turnPolicy =
+      focusedStore !== undefined
+        ? hasOpenTurn(focusedStore.snapshot)
+          ? "steer"
+          : "queue"
+        : node?.status === "working"
+          ? "steer"
+          : "queue";
+    const sendPromise =
+      focusedStore !== undefined
+        ? focusedStore.send({ message, turnPolicy })
+        : client.sessions.attach(agentId).send(message, { turnPolicy });
+    void sendPromise.catch((error: unknown) => {
+      if (this.#disposed || isAbortError(error)) return;
+      if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
+        this.#readOnlyChildIds.add(agentId);
+        this.#pushAgentTree(this.#store.snapshot);
+        this.#renderer.restoreDraft?.(message, { notice: false });
+        this.#renderer.renderNotice?.(
+          `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
+        );
+        return;
+      }
+      this.#renderSendError("Error", error);
+    });
   }
 
   #pushAgentTree(snapshot: SessionStoreSnapshot): void {
@@ -898,6 +950,7 @@ export class EveTUIRunner {
   }
 
   #clearRunnerState(): void {
+    this.#disposeFocusedChild();
     this.#readOnlyChildIds.clear();
     this.#closedChildIds.clear();
     this.#agentTree = [];
@@ -908,6 +961,7 @@ export class EveTUIRunner {
   #closeChildSession(agentId: string): void {
     const client = this.#client;
     if (client === undefined || agentId === ROOT_AGENT_ID) return;
+    if (this.#focusedChild?.id === agentId) this.#disposeFocusedChild();
     this.#closedChildIds.add(agentId);
     this.#pushAgentTree(this.#store.snapshot);
     void client.sessions
@@ -923,12 +977,15 @@ export class EveTUIRunner {
 
   #cancelTurn(agentId?: string): void {
     if (agentId !== undefined && agentId !== ROOT_AGENT_ID && this.#client !== undefined) {
-      void this.#client.sessions
-        .attach(agentId)
-        .cancel()
-        .catch((error: unknown) => {
-          this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
-        });
+      const focusedStore =
+        this.#focusedChild?.id === agentId ? this.#focusedChild.store : undefined;
+      const cancelPromise =
+        focusedStore !== undefined
+          ? focusedStore.cancel()
+          : this.#client.sessions.attach(agentId).cancel();
+      void cancelPromise.catch((error: unknown) => {
+        this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
+      });
       return;
     }
     this.#cancelRequested = true;
