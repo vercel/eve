@@ -13,6 +13,7 @@ import type { ChannelAudienceProjector } from "#channel/audience.js";
 import type { ChannelSpaceProjector } from "#channel/space.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
@@ -470,7 +471,16 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
           : { ...payload, answerText }) as ChannelDelivery<TState>,
         adapterCtx as TCtx & ChannelContext,
       );
-      const delivered = defaultDeliverResult(replacement ?? payload);
+      const delivered = defaultDeliverResult(
+        replacement === undefined
+          ? payload
+          : {
+              ...replacement,
+              metadata:
+                (replacement as { readonly metadata?: JsonObject }).metadata ??
+                (payload.metadata as JsonObject | undefined),
+            },
+      );
       if (delivered === undefined) return undefined;
       return attachClientContext(
         attachInputText(delivered, replacement?.answerText ?? answerText),
