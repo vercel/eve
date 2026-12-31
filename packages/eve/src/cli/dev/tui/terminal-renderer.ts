@@ -1631,7 +1631,25 @@ export class TerminalRenderer implements AgentTUIRenderer {
             width,
             theme: this.#theme,
           });
+    const displayedId = this.#displayedAgentId();
+    const viewingChild = displayedId !== ROOT_AGENT_ID;
     const activeNode = this.#activeAgentNode();
+    const displayedNode = viewingChild
+      ? this.#agentTree.find((node) => node.id === displayedId)
+      : undefined;
+    const childView: AgentTUIConversationView | undefined = !viewingChild
+      ? undefined
+      : this.#focusedChildView?.id === displayedId
+        ? this.#focusedChildView.view
+        : displayedNode === undefined
+          ? undefined
+          : {
+              conversation: displayedNode.conversation,
+              data: tuiSessionData(displayedNode.conversation),
+              failures: [],
+              working: displayedNode.status === "working",
+            };
+    const activeView = viewingChild ? childView : this.#view;
     const rootName = this.#agentTree[0]?.name ?? "main";
     const agentBreadcrumb =
       activeNode === undefined
@@ -1640,7 +1658,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             rootName,
             agentName: activeNode.name,
             readOnly: activeNode.readOnly,
-            working: activeNode.status === "working",
+            working: activeView?.working === true || activeNode.status === "working",
             width,
             theme: this.#theme,
           });
@@ -1657,12 +1675,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
       startupPhase: this.#startupPhase,
       startupStartedAt: this.#startupStartedAt,
       hasStartupEditor: this.#startupEditor !== undefined,
-      view: this.#view,
-      tasks: this.#blocks.transcript.tasks,
+      view: activeView,
+      tasks: viewingChild ? this.#childBlocks.transcript.tasks : this.#blocks.transcript.tasks,
       taskPanelRows: (w) => this.#taskPanelRows(w),
       startupQueue: this.#startupQueue,
       flowlessStatus: this.#flowlessStatus,
-      cancelRequested: this.#cancelRequested,
+      cancelRequested: viewingChild
+        ? this.#cancellingAgents.has(displayedId)
+        : this.#cancelRequested,
       inputActive: this.#inputActive,
       inputText: this.#inputText,
       inputCursor: this.#inputCursor,
@@ -1670,13 +1690,17 @@ export class TerminalRenderer implements AgentTUIRenderer {
       caretVisible: this.#host.caretVisible,
       exitArmed: this.#exitArmed,
       promptPlaceholderActive: this.#promptPlaceholderActive,
-      hasUserMessage: this.#hasUserMessage,
+      hasUserMessage: viewingChild ? true : this.#hasUserMessage,
       initialPromptPlaceholder: this.#initialPromptPlaceholder,
-      inlineHint: this.#typeahead.inlineHint(),
-      typeaheadRows: this.#typeahead.drawerRows(this.#inputText, this.#theme, width),
+      inlineHint: viewingChild ? undefined : this.#typeahead.inlineHint(),
+      typeaheadRows: viewingChild
+        ? []
+        : this.#typeahead.drawerRows(this.#inputText, this.#theme, width),
       turnClock: this.#turnClock,
-      usage: this.#usage(),
-      lastTurnStats: this.#lastTurnStats,
+      usage: viewingChild
+        ? (activeView?.data.usage ?? { inputTokens: 0, outputTokens: 0 })
+        : this.#usage(),
+      lastTurnStats: viewingChild ? undefined : this.#lastTurnStats,
       assistantResponseStats: this.#assistantResponseStats,
       devBuildStatus: this.#logCapture.visibleDevBuildStatus,
       logLevelHintActive: this.#logCapture.logLevelHintActive,
