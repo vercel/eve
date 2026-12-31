@@ -12,9 +12,13 @@ vi.mock("#hosts/runtime/workflow-host.js", () => ({
 import { ContextContainer } from "#context/container.js";
 import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
 import {
+  childResultHookToken,
+  latchUnclaimedWorkflowChildWakes,
+  readWorkflowChildSessionsState,
   WORKFLOW_CHILD_SESSIONS_SLOT,
   type WorkflowChildSessionRecord,
 } from "#execution/agent-sessions/child-wake.js";
+import { ContinuationWakesKey } from "#execution/core/continuation-driver.js";
 import type { SessionStore } from "#execution/core/step-session.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -145,5 +149,173 @@ describe("createWorkflowChildSessionsHostPort remote reply bindings", () => {
     ).rejects.toThrow("stream unavailable");
 
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe("Workflow child session status, ready, and onSettle='deliver' latching", () => {
+  it("latches pending childResultHookToken wakes in status() and returns settled events from ready()", async () => {
+    const workingRec: WorkflowChildSessionRecord = {
+      activeCallId: "call-child-1",
+      activeReplyId: "child:reviewer:1",
+      address: {
+        continuationToken: "tok-child",
+        kind: "local",
+        name: "agent",
+        nodeId: "root",
+        sessionId: "wrun_child_1",
+      },
+      key: "wrun_parent:reviewer:call-child-1",
+      onSettle: "manual",
+      resumable: true,
+      seq: 1,
+      state: "working",
+      target: "agent",
+    };
+    const store = createTestStore(workingRec);
+    store.setSession({
+      ...store.session(),
+      state: WORKFLOW_CHILD_SESSIONS_SLOT.write(undefined, { reviewer: workingRec }),
+    });
+    const runtimeCtx = new ContextContainer();
+    runtimeCtx.setVirtualContext(ContinuationWakesKey, [
+      {
+        hookToken: childResultHookToken("call-child-1"),
+        payload: {
+          callId: "call-child-1",
+          kind: "subagent-result",
+          output: "Looks good!",
+          replyId: "child:reviewer:1",
+          subagentName: "agent",
+          usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 42, outputTokens: 11 },
+        },
+      },
+    ]);
+    const runtime = { ctx: runtimeCtx } as never;
+    const hostPort = createWorkflowChildSessionsHostPort({
+      agentSessions: {
+        cancelTurn: vi.fn(),
+        end: vi.fn(),
+        open: vi.fn(),
+        send: vi.fn(),
+        stopLate: vi.fn(),
+      },
+      ctx: new ContextContainer(),
+    });
+    const port = hostPort.createPort({ callId: "call-status", runtime, store });
+
+    const statuses = await port.status("reviewer");
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0]).toMatchObject({
+      childSessionId: "wrun_child_1",
+      name: "reviewer",
+      output: "Looks good!",
+      state: "idle",
+      target: "agent",
+      usage: { inputTokens: 42, outputTokens: 11 },
+    });
+
+    const readyEvents = await port.ready();
+    expect(readyEvents).toHaveLength(1);
+    expect(readyEvents[0]).toMatchObject({
+      childSessionId: "wrun_child_1",
+      kind: "settled",
+      name: "reviewer",
+      output: "Looks good!",
+      target: "agent",
+      usage: { inputTokens: 42, outputTokens: 11 },
+    });
+  });
+
+  it("settles unclaimed onSettle='deliver' wakes into deterministic parent reports and preserves claimed wakes", () => {
+    const deliverRec: WorkflowChildSessionRecord = {
+      activeCallId: "call-deliver",
+      activeReplyId: "child:workerA:1",
+      address: {
+        continuationToken: "tok-a",
+        kind: "local",
+        name: "agent",
+        nodeId: "root",
+        sessionId: "wrun_child_a",
+      },
+      key: "wrun_parent:workerA:call-deliver",
+      onSettle: "deliver",
+      resumable: true,
+      seq: 1,
+      state: "working",
+      target: "agent",
+    };
+    const manualRec: WorkflowChildSessionRecord = {
+      ...deliverRec,
+      activeCallId: "call-manual",
+      activeReplyId: "child:workerB:1",
+      address: { ...deliverRec.address!, sessionId: "wrun_child_b" },
+      key: "wrun_parent:workerB:call-manual",
+      onSettle: "manual",
+    };
+    const session: HarnessSession = {
+      compaction: {},
+      continuationToken: "wrun_parent",
+      history: [],
+      sessionId: "wrun_parent",
+      state: WORKFLOW_CHILD_SESSIONS_SLOT.write(undefined, {
+        workerA: deliverRec,
+        workerB: manualRec,
+      }),
+    };
+
+    const wakes = [
+      {
+        hookToken: childResultHookToken("call-deliver"),
+        payload: {
+          callId: "call-deliver",
+          kind: "subagent-result",
+          output: "Worker A finished.",
+          replyId: "child:workerA:1",
+          subagentName: "agent",
+          usage: { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 30, outputTokens: 8 },
+        },
+      },
+      {
+        hookToken: childResultHookToken("call-manual"),
+        payload: {
+          callId: "call-manual",
+          kind: "subagent-result",
+          output: "Worker B finished.",
+          replyId: "child:workerB:1",
+          subagentName: "agent",
+        },
+      },
+      {
+        hookToken: "unrelated:hook",
+        payload: { ok: true },
+      },
+    ];
+
+    const latched = latchUnclaimedWorkflowChildWakes(session, wakes);
+    expect(latched.changed).toBe(true);
+    expect(latched.remainingWakes).toEqual([
+      { hookToken: "unrelated:hook", payload: { ok: true } },
+    ]);
+    expect(latched.deliveredReports).toHaveLength(1);
+    expect(latched.deliveredReports[0]).toMatchObject({
+      callId: "call-deliver",
+      childSessionId: "wrun_child_a",
+      deliveryId: "child-settle:call-deliver:1",
+      name: "workerA",
+      settled: {
+        kind: "settled",
+        output: "Worker A finished.",
+        state: "idle",
+        usage: { inputTokens: 30, outputTokens: 8 },
+      },
+    });
+    expect(latched.deliveredReports[0]!.text).toContain("<subagent_report");
+    expect(latched.deliveredReports[0]!.text).toContain("Worker A finished.");
+
+    const updated = readWorkflowChildSessionsState(latched.session.state);
+    expect(updated.workerA?.state).toBe("idle");
+    expect(updated.workerA?.output).toBe("Worker A finished.");
+    expect(updated.workerA?.pendingResult).toBeUndefined();
+    expect(updated.workerB?.pendingResult).toBeDefined();
   });
 });

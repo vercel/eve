@@ -5,6 +5,7 @@ import type { SessionAuth } from "#context/session-context.js";
 import { sessionAgent } from "#definitions/agent.js";
 import {
   childResultHookToken,
+  parseWorkflowChildResult,
   readChildResultPayload,
   readWorkflowChildSessionsState,
   withdrawChildSessionInteractions,
@@ -44,7 +45,6 @@ import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { isPositiveTokenUsage } from "#shared/token-usage-math.js";
 
 export interface WorkflowChildSessionsHostOptions {
   readonly agentSessions: RunAgentSessions;
@@ -81,29 +81,43 @@ function deriveRemoteReplySecret(
     .digest("base64url");
 }
 
-function errorMessageOf(value: unknown, fallback: string): string {
-  if (typeof value === "string" && value.length > 0) return value;
-  if (isObject(value) && typeof value.message === "string" && value.message.length > 0) {
-    return value.message;
-  }
-  return fallback;
-}
-
 function statusFromRecord(name: string, rec: WorkflowChildSessionRecord): ChildSessionStatus {
   const childSessionId = rec.address?.sessionId ?? "";
+  if (rec.closed === true) {
+    return {
+      childSessionId,
+      ...(rec.metadata !== undefined && { metadata: rec.metadata }),
+      name,
+      ...(rec.resumable === true && { resumable: true }),
+      state: "closed",
+      target: rec.target,
+      ...(rec.toolName !== undefined && { toolName: rec.toolName }),
+    };
+  }
+  const pending =
+    rec.pendingResult !== undefined ? parseWorkflowChildResult(rec, rec.pendingResult) : undefined;
+  if (pending !== undefined) {
+    return {
+      childSessionId,
+      ...(pending.error !== undefined && { error: pending.error }),
+      ...(rec.metadata !== undefined && { metadata: rec.metadata }),
+      name,
+      ...(pending.kind === "settled" && { output: pending.output }),
+      ...(rec.resumable === true && { resumable: true }),
+      state: pending.state,
+      target: rec.target,
+      ...(rec.toolName !== undefined && { toolName: rec.toolName }),
+      ...(pending.usage !== undefined && { usage: pending.usage }),
+    };
+  }
   const state: ChildSessionStatus["state"] =
-    rec.closed === true
-      ? "closed"
-      : rec.cancelled === true
-        ? "cancelled"
-        : rec.state === "pending"
-          ? "idle"
-          : rec.state;
+    rec.cancelled === true ? "cancelled" : rec.state === "pending" ? "idle" : rec.state;
   return {
     childSessionId,
     ...(rec.error !== undefined && { error: rec.error }),
     ...(rec.metadata !== undefined && { metadata: rec.metadata }),
     name,
+    ...(rec.output !== undefined && { output: rec.output }),
     ...(rec.resumable === true && { resumable: true }),
     state,
     target: rec.target,
@@ -249,6 +263,7 @@ export function createWorkflowChildSessionsHostPort(
             key: `${parentSessionId}:${name}:${env.callId}`,
             ...(openOptions.metadata !== undefined && { metadata: openOptions.metadata }),
             ...(openOptions.model !== undefined && { model: openOptions.model }),
+            ...(openOptions.onSettle !== undefined && { onSettle: openOptions.onSettle }),
             ...(openOptions.outputSchema !== undefined && {
               outputSchema: openOptions.outputSchema,
             }),
@@ -432,6 +447,7 @@ export function createWorkflowChildSessionsHostPort(
             cancelled: undefined,
             ...(context !== undefined && { context }),
             error: undefined,
+            output: undefined,
             pendingResult: undefined,
             ...(remoteReplySeed !== undefined && { remoteReplySeed }),
             ...(remoteReplyToken !== undefined && { remoteReplyToken }),
@@ -493,6 +509,9 @@ export function createWorkflowChildSessionsHostPort(
 
         async status(name) {
           const store = requireStore();
+          if (env.runtime !== undefined) {
+            latchIncomingChildWakes(env.runtime, store);
+          }
           const map = readWorkflowChildSessionsState(store.session().state);
           if (name !== undefined) {
             const rec = map[name];
@@ -511,8 +530,32 @@ export function createWorkflowChildSessionsHostPort(
           return out;
         },
 
-        async ready() {
-          return [];
+        async ready(names) {
+          const store = requireStore();
+          if (env.runtime !== undefined) {
+            latchIncomingChildWakes(env.runtime, store);
+          }
+          const map = readWorkflowChildSessionsState(store.session().state);
+          const entries =
+            names !== undefined
+              ? names.flatMap((n) => (map[n] !== undefined ? [[n, map[n]!] as const] : []))
+              : Object.entries(map);
+          const events: ChildSessionEvent[] = [];
+          for (const [name, rec] of entries) {
+            if (rec.closed === true || rec.pendingResult === undefined) continue;
+            const settled = parseWorkflowChildResult(rec, rec.pendingResult);
+            if (settled === undefined) continue;
+            events.push({
+              childSessionId: rec.address?.sessionId ?? "",
+              ...(settled.error !== undefined && { error: settled.error }),
+              kind: settled.kind,
+              name,
+              ...(settled.kind === "settled" && { output: settled.output }),
+              target: rec.target,
+              ...(settled.usage !== undefined && { usage: settled.usage }),
+            });
+          }
+          return events;
         },
 
         async approve() {
@@ -567,43 +610,18 @@ export function createWorkflowChildSessionsHostPort(
       if (readyPayloads.length > 0) {
         const childEvents: ChildSessionEvent[] = [];
         for (const { name, payload, rec } of readyPayloads) {
-          const result = readChildResultPayload(payload);
-          if (result === undefined) continue;
-          const usage = result.usage ?? result.outcome?.usageDelta;
-          if (isPositiveTokenUsage(usage)) {
-            await store.apply(recordDelegatedUsage(store.view(), callId, usage));
+          const settled = parseWorkflowChildResult(rec, payload);
+          if (settled === undefined) continue;
+          if (settled.usage !== undefined) {
+            await store.apply(recordDelegatedUsage(store.view(), callId, settled.usage));
           }
           await withdrawChildInteractions(store, rec.address?.sessionId);
           const childSessionId = rec.address?.sessionId ?? "";
-          const outcomeResult = result.outcome?.result;
-          const settled =
-            outcomeResult?.kind === "cancelled"
-              ? {
-                  cancelled: true as const,
-                  error: errorMessageOf(result.output, "The agent invocation was cancelled."),
-                  kind: "cancelled" as const,
-                  state: "cancelled" as const,
-                }
-              : outcomeResult?.kind === "failed" || result.isError === true
-                ? {
-                    error: errorMessageOf(
-                      outcomeResult?.kind === "failed" ? outcomeResult.error : result.output,
-                      "Subagent failed.",
-                    ),
-                    kind: "failed" as const,
-                    state: "failed" as const,
-                  }
-                : {
-                    kind: "settled" as const,
-                    output: ((outcomeResult?.kind === "succeeded"
-                      ? outcomeResult.output
-                      : result.output) ?? "") as JsonValue,
-                    state: rec.resumable === true ? ("idle" as const) : ("completed" as const),
-                  };
           writeChildRecord(store, name, (cur) => ({
             ...(cur ?? rec),
             ...(settled.cancelled === true && { cancelled: true }),
             error: settled.error,
+            output: settled.output,
             pendingResult: undefined,
             state: settled.state,
           }));
@@ -614,7 +632,7 @@ export function createWorkflowChildSessionsHostPort(
             name,
             ...(settled.kind === "settled" && { output: settled.output }),
             target: rec.target,
-            ...(isPositiveTokenUsage(usage) && { usage }),
+            ...(settled.usage !== undefined && { usage: settled.usage }),
           });
         }
         return { event: { childEvents, kind: "child" }, kind: "event" };
