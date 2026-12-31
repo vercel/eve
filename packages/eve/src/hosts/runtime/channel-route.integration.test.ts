@@ -10,7 +10,7 @@ import { z } from "zod";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { createChannelHandler, createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import { memory, storage } from "#hosts/runtime/fenced-strategy.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
@@ -1948,6 +1948,164 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
       expect(secondRequestText).toContain("follow up");
     } finally {
       fetchSpy.mockRestore();
+      await rt.close();
+    }
+  });
+
+  it("preserves channel-seeded pendingHistory on direct agent.session(id).send() calls", async () => {
+    const prompts: string[] = [];
+    const seededChannel = defineChannel({
+      routes: [
+        POST("/seed", async (_request, { from }) => {
+          const created = await from("seed-direct-1").create({
+            auth: null,
+            history: [
+              { id: "h1", role: "user", text: "Alice set the launch codename to kestrel." },
+              { id: "h2", role: "assistant", text: "Noted, codename is kestrel." },
+            ],
+          });
+          return Response.json({ sessionId: created.session.id });
+        }),
+      ],
+    });
+    const rt = createAgent(
+      {
+        instructions: "Answer concisely.",
+        model: createScriptedModel((options) => {
+          prompts.push(JSON.stringify(options.prompt));
+          return `reply-${prompts.length}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { channels: { seeded: seededChannel }, storage: memory() },
+    );
+    try {
+      const handler = createChannelHandler(rt, "seeded");
+      const res = await handler(new Request("https://app.test/seed", { method: "POST" }));
+      const { sessionId } = (await res.json()) as { readonly sessionId: string };
+      const first = await (await rt.session(sessionId).send("What is the codename?")).result();
+      expect(first.status).toBe("completed");
+      expect(prompts[0]).toContain("kestrel");
+      const second = await (await rt.session(sessionId).send("Confirm again.")).result();
+      expect(second.status).toBe("completed");
+      expect(prompts[1]).toContain("kestrel");
+      expect(prompts[1]?.match(/Alice set the launch codename to kestrel\./g)).toHaveLength(1);
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("forwards turn-local clientContext through embedded channel runtime deliveries", async () => {
+    const prompts: string[] = [];
+    const rt = createAgent(
+      {
+        instructions: "Answer concisely.",
+        model: createScriptedModel((options) => {
+          prompts.push(JSON.stringify(options.prompt));
+          return `reply-${prompts.length}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: memory() },
+    );
+    try {
+      const embedded = createEmbeddedRuntime(rt);
+      const { attachClientContext } = await import("#shared/client-context.js");
+      const created = await embedded.createSession({
+        adapter: { kind: "test-client-context" },
+        auth: null,
+        input: attachClientContext({ message: "First turn" }, ["ctx-token-first"]),
+      });
+      for await (const event of created.events) {
+        if (event.type === "turn.settled") break;
+      }
+      expect(prompts[0]).toContain("ctx-token-first");
+      const second = await embedded.dispatchSession({
+        command: {
+          auth: null,
+          kind: "send",
+          payload: attachClientContext({ message: "Second turn" }, ["ctx-token-second"]),
+        },
+        sessionId: created.sessionId,
+      });
+      expect(second.status).toBe("accepted");
+      await (await rt.session(created.sessionId).send("Third turn")).result();
+      expect(prompts[1]).toContain("ctx-token-second");
+      expect(prompts[1]).not.toContain("ctx-token-first");
+    } finally {
+      await rt.close();
+    }
+  });
+
+  it("expires zero-retention sessions only after final slice commit and drain on async storage", async () => {
+    const inner = createMemoryStorage();
+    const delay = () => new Promise<void>((resolve) => setTimeout(resolve, 10));
+    const asyncStorage: typeof inner = {
+      cas: async (...args) => {
+        await delay();
+        return inner.cas(...args);
+      },
+      delete: async (...args) => {
+        await delay();
+        return inner.delete(...args);
+      },
+      get: async (...args) => {
+        await delay();
+        return inner.get(...args);
+      },
+      list: async (...args) => {
+        await delay();
+        return inner.list(...args);
+      },
+    };
+    const rt = createAgent(
+      {
+        experimental: { workflow: { retention: 0 } },
+        instructions: "Answer briefly.",
+        model: createScriptedModel(["Done."]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: storage(asyncStorage) },
+    );
+    try {
+      const embedded = createEmbeddedRuntime(rt);
+      const created = await embedded.createSession({
+        adapter: { kind: "test-retention" },
+        auth: null,
+        input: { message: "Hello" },
+      });
+      const events: string[] = [];
+      for await (const event of created.events) {
+        events.push(event.type);
+        if (event.type === "turn.settled") break;
+      }
+      expect(events).toContain("turn.settled");
+
+      const endResult = await embedded.dispatchSession({
+        command: { deliveryId: "reset-1", kind: "reset", reason: "done" },
+        sessionId: created.sessionId,
+      });
+      expect(endResult.status).toBe("reset");
+
+      await expect
+        .poll(
+          async () => {
+            try {
+              await embedded.getLineStream(created.sessionId, { follow: false, startIndex: 0 });
+              return "readable";
+            } catch (error) {
+              return error instanceof Error ? error.name : String(error);
+            }
+          },
+          { timeout: 3000 },
+        )
+        .toBe("StreamExpiredError");
+
+      await expect
+        .poll(() => inner.list(`lines:${created.sessionId}/`), { timeout: 3000 })
+        .toEqual([]);
+      expect(await inner.list(`chunk:${created.sessionId}/`)).toEqual([]);
+    } finally {
       await rt.close();
     }
   });

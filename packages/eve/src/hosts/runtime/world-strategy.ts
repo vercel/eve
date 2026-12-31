@@ -1,5 +1,6 @@
+import { STUB_CONTEXT_KEY } from "#context/key-names.js";
+import { withPendingHistory } from "#execution/session/pending-history.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
-import { createImportedHistoryMessages } from "#harness/messages.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
@@ -42,6 +43,8 @@ import {
   deliverRuntimeAuthorizationCallback,
   deliverRuntimeStepInput,
   hasRuntimePendingSignIn,
+  importRuntimePendingHistory,
+  runRuntimeControl,
 } from "./strategy-shared.js";
 import type { RuntimeAgentInput, SessionStrategy } from "./types.js";
 
@@ -256,6 +259,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           capabilities: init.capabilities,
           ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
           handoverReserveMs: options.handoverReserveMs,
+          importPendingHistory: importRuntimePendingHistory,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
           onShutdown: options.onShutdown,
@@ -426,9 +430,61 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             streamEvents: openEventStream,
             track: inflight.track,
           }),
+        runControl: (sessionId, control) =>
+          runRuntimeControl({
+            control,
+            openStream: openEventStream,
+            runtimeFor: cache.runtimeFor,
+            sessionId,
+            startIndexForControl: async (id, rt) => (await rt.getRecord(id))?.nextLineSeq ?? 0,
+            track: inflight.track,
+          }),
         readRecord,
-        async seedHistory(sessionId, history, channel) {
-          const imported = history.length > 0 ? createImportedHistoryMessages(history) : [];
+        async patchChannelState(sessionId, patch) {
+          const { io } = await ensureWorld();
+          const handle = await io.open(sessionId, false);
+          if (handle === undefined) return;
+          await io.cas(handle, (existing) => {
+            if (existing === undefined || existing.linesClosed === true) {
+              return { kind: "done", result: undefined };
+            }
+            const currentChannel = existing.channel;
+            if (currentChannel !== undefined && currentChannel.channelKey !== patch.channelKey) {
+              return { kind: "done", result: undefined };
+            }
+            const nextChannel =
+              patch.statePatch !== undefined
+                ? {
+                    auth: currentChannel?.auth ?? null,
+                    channelKey: patch.channelKey,
+                    ...(patch.continuationToken !== undefined
+                      ? { continuationToken: patch.continuationToken }
+                      : currentChannel?.continuationToken !== undefined
+                        ? { continuationToken: currentChannel.continuationToken }
+                        : {}),
+                    dispatchedSeq: currentChannel?.dispatchedSeq ?? (existing.nextLineSeq ?? 0) - 1,
+                    state: { ...currentChannel?.state, ...patch.statePatch },
+                    ...(currentChannel?.turnId !== undefined && { turnId: currentChannel.turnId }),
+                  }
+                : currentChannel;
+            const nextUserState =
+              patch.userStatePatch !== undefined
+                ? { ...existing.userState, ...patch.userStatePatch }
+                : existing.userState;
+            return {
+              kind: "write",
+              record: {
+                ...existing,
+                ...(nextChannel !== undefined && { channel: nextChannel }),
+                ...(nextUserState !== undefined && { userState: nextUserState }),
+                updatedAt: init.now(),
+              },
+              result: undefined,
+            };
+          });
+        },
+        async seedHistory(sessionId, history, channel, toolStubs) {
+          const pendingState = withPendingHistory(undefined, history);
           const { io } = await ensureWorld();
           const handle = (await io.open(sessionId, true))!;
           const outcome = await io.cas(handle, (existing) =>
@@ -439,7 +495,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
                     ...(channel !== undefined && { channel }),
-                    ...(imported.length > 0 && { historyTail: imported }),
+                    ...(toolStubs !== undefined && {
+                      harnessState: { [STUB_CONTEXT_KEY]: toolStubs },
+                    }),
+                    ...(pendingState !== undefined && { state: pendingState }),
                   },
                   result: true,
                 },

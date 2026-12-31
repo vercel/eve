@@ -1,14 +1,22 @@
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
 import type { CoreControl, CoreSnapshot, CoreStop } from "#execution/core/core-step.js";
+import { coalesceTurnInputs } from "#harness/messages.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput, SettledTurn, StepOutcome } from "#harness/types.js";
-import type { PrincipalAuth } from "#kernel/principal.js";
+import { canCoalesceFollowup } from "#kernel/admission.js";
+import {
+  ANONYMOUS_PRINCIPAL,
+  continueTurnAuth,
+  principalOf,
+  type PrincipalAuth,
+} from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import { activeTurnIdOf, latestTurnIdOf } from "#protocol/session-projection.js";
 import { openInteractions } from "#protocol/session-projection/selectors.js";
 import type { PendingContinuationDelivery } from "#shared/continuation.js";
+import type { JsonObject } from "#shared/json.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { definedFields } from "#shared/objects.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -17,6 +25,7 @@ import {
   activeTurnOf,
   cancelMatchesTurn,
   canAdmitDuringActiveTurn,
+  deliveryDedupeKeysOf,
   deliveryIdOf,
   deriveSessionStatus,
   hasActiveCancel,
@@ -26,7 +35,6 @@ import {
   toPendingDelivery,
   type ChannelDeliveryMeta,
   type PendingDelivery,
-  type SessionAuthRecord,
   splitSessionContext,
   type SessionRecord,
 } from "./session-record.js";
@@ -77,8 +85,10 @@ export function cancelIntentMatchesTurn(intent: CancelIntent, turnId: string | u
 }
 
 export interface BaseLocalSession<TResult extends ActorDeliverResult = ActorDeliverResult> {
+  activeControl?: CoreControl;
   activeTurnAuth?: PrincipalAuth | null;
   activeTurnId?: string;
+  cancelDeliveryId?: string;
   claims: number;
   driving: number;
   fence?: number;
@@ -107,9 +117,11 @@ export interface ActorDriveState<
 
 export interface ActorSlicePlan {
   readonly control: CoreControl | undefined;
+  readonly preSteered?: true;
   readonly steps: number;
   readonly stop: CoreStop | undefined;
   readonly takenId: string | undefined;
+  readonly takenIds: readonly string[];
   readonly turnId: string | undefined;
 }
 
@@ -127,7 +139,6 @@ export const textPartsOf = (message: HarnessStepInput["message"]): UserPart[] =>
 
 function continuationToStepInput(
   continuation: PendingContinuationDelivery,
-  recordAuth: SessionAuthRecord | undefined,
 ): PendingDelivery | undefined {
   if (continuation.payloads.length === 0) return undefined;
   const rawMessages = continuation.payloads
@@ -151,11 +162,31 @@ function continuationToStepInput(
     continuation.deliveryMetadata?.[0]?.deliveryId ??
     `continue_${crypto.randomUUID()}`;
   const auth: SessionAuthContext | null =
-    continuation.auth !== undefined ? continuation.auth : (recordAuth?.current ?? null);
+    continuation.auth !== undefined ? continuation.auth : null;
+  const metaList = continuation.deliveryMetadata;
+  const deliveries =
+    metaList !== undefined && metaList.length > 0
+      ? metaList.map((meta, index) => {
+          const payload =
+            (meta.payloadIndex !== undefined
+              ? continuation.payloads[meta.payloadIndex]
+              : undefined) ?? continuation.payloads[index];
+          const source = definedFields({
+            channel: meta.channelKind ?? "runtime",
+            channelName: meta.channelName,
+            hook: meta.hook,
+          });
+          return {
+            deliveryId: meta.deliveryId ?? deliveryId,
+            parts: textPartsOf(payload?.message),
+            source,
+          };
+        })
+      : [{ deliveryId, parts: textPartsOf(message) }];
   return definedFields({
     auth,
     context: contexts.length ? contexts : undefined,
-    deliveries: [{ deliveryId, parts: textPartsOf(message) }],
+    deliveries,
     deliveryId,
     message,
     principalPolicy: continuation.principalPolicy,
@@ -164,14 +195,21 @@ function continuationToStepInput(
   });
 }
 
-export function addressDeliveryInput(input: HarnessStepInput, channelMeta?: ChannelDeliveryMeta) {
+export function addressDeliveryInput(
+  input: HarnessStepInput,
+  channelMeta?: ChannelDeliveryMeta,
+  idempotencyKey?: string,
+  userStatePatch?: JsonObject,
+) {
   const deliveryId = deliveryIdOf(input) ?? `d_${crypto.randomUUID()}`;
   const base = toPendingDelivery(input);
   const addressed: PendingDelivery = {
-    ...(base.deliveries !== undefined && base.deliveries.length > 0
+    ...(base.deliveries !== undefined
       ? base
       : { ...base, deliveries: [{ deliveryId, parts: textPartsOf(input.message) }] }),
     ...(channelMeta !== undefined && { channelMeta }),
+    ...(idempotencyKey !== undefined && { idempotencyKey }),
+    ...(userStatePatch !== undefined && { userStatePatch }),
     deliveryId,
   };
   return { addressed, deliveryId };
@@ -306,7 +344,10 @@ export function observeMailboxForSlice(
   const { fence, knownInputs, local } = state;
   if (local.fence !== fence || local.slice === undefined) return;
   const latestCancel = cancelIntentOf(latest.cancelRequested);
-  if (cancelIntentMatchesTurn(latestCancel, local.activeTurnId)) {
+  if (
+    local.activeControl === undefined &&
+    cancelIntentMatchesTurn(latestCancel, local.activeTurnId)
+  ) {
     local.cancelling = latestCancel;
     local.slice.abort();
   } else if (
@@ -319,6 +360,12 @@ export function observeMailboxForSlice(
   ) {
     local.steering?.abort();
   }
+}
+
+function isNonAbortingControl(control: CoreControl | undefined): boolean {
+  const kind =
+    control === undefined ? undefined : typeof control === "string" ? control : control.kind;
+  return kind === "compact" || kind === "cancel-ignored";
 }
 
 export function planActorSlice<TResult extends ActorDeliverResult>(
@@ -335,13 +382,13 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
       : undefined;
   const control: CoreControl | undefined =
     state.activeControl?.control ??
-    (hookEnd !== undefined ? { kind: "end", reason: `hook:${hookEnd.hook}` } : undefined);
+    (hookEnd !== undefined ? { hook: hookEnd.hook, kind: "end" } : undefined);
   const turnId = activeTurnOf(session.state);
   local.activeTurnId = turnId;
   const counted = record.turnSteps;
   const steps = counted !== undefined && counted.turnId === turnId ? counted.steps : 0;
   if (
-    (control !== undefined && control !== "compact") ||
+    (control !== undefined && !isNonAbortingControl(control)) ||
     (local.cancelling.kind === "turn" && local.cancelling.turnId !== turnId)
   ) {
     local.cancelling = NO_CANCEL;
@@ -367,16 +414,134 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     }
   }
   let taken: PendingDelivery | undefined;
+  let hasQueuedSamePrincipalSteer = false;
+  const takenIds: string[] = [];
   if (control === undefined) {
     if (stop === undefined) {
-      taken =
-        turnId === undefined
-          ? record.pendingInputs[0]
-          : record.pendingInputs.find((entry) =>
-              canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
-            );
+      if (turnId === undefined) {
+        const first = record.pendingInputs[0];
+        if (first !== undefined) {
+          let current: PendingDelivery = first;
+          const firstId = deliveryIdOf(first);
+          if (firstId !== undefined) takenIds.push(firstId);
+          const canBatchStart = (entry: PendingDelivery): boolean =>
+            hasTurnPayload(entry) &&
+            !entry.deliveries?.some((d) => d.reply === true) &&
+            entry.answers === undefined &&
+            entry.authorizationCallbacks === undefined &&
+            entry.continuationWakes === undefined &&
+            entry.outputSchema === undefined &&
+            entry.toolStubs === undefined;
+          if (canBatchStart(first)) {
+            const firstPrincipal = principalOf(first.auth);
+            if (firstPrincipal !== ANONYMOUS_PRINCIPAL) {
+              let batchedThrough = 0;
+              for (let i = 1; i < record.pendingInputs.length; i++) {
+                const next = record.pendingInputs[i]!;
+                if (
+                  !canBatchStart(next) ||
+                  current.channelMeta?.channelKey !== next.channelMeta?.channelKey ||
+                  !canCoalesceFollowup(current.auth, undefined, {
+                    auth: next.auth,
+                    preserveAuthAttributes: next.preserveAuthAttributes,
+                    reply: next.deliveries?.some((d) => d.reply === true) ? true : undefined,
+                  })
+                ) {
+                  break;
+                }
+                const preserve =
+                  current.preserveAuthAttributes !== undefined &&
+                  next.preserveAuthAttributes !== undefined
+                    ? [
+                        ...new Set([
+                          ...current.preserveAuthAttributes,
+                          ...next.preserveAuthAttributes,
+                        ]),
+                      ]
+                    : (next.preserveAuthAttributes ?? current.preserveAuthAttributes);
+                const nextAuth = continueTurnAuth(current.auth, next.auth, undefined, preserve);
+                const merged = coalesceTurnInputs(current, next);
+                const { inputText: _staleInputText, ...currentWithoutInputText } = current;
+                const preservedInputText =
+                  current.message !== undefined && next.message !== undefined
+                    ? undefined
+                    : current.message !== undefined
+                      ? current.inputText
+                      : next.inputText;
+                const mergedClientContext =
+                  current.clientContext !== undefined && next.clientContext !== undefined
+                    ? [...current.clientContext, ...next.clientContext]
+                    : (next.clientContext ?? current.clientContext);
+                let mergedChannelMeta = next.channelMeta ?? current.channelMeta;
+                if (current.channelMeta !== undefined && next.channelMeta !== undefined) {
+                  const continuationToken =
+                    next.channelMeta.continuationToken ?? current.channelMeta.continuationToken;
+                  const statePatch =
+                    current.channelMeta.statePatch !== undefined ||
+                    next.channelMeta.statePatch !== undefined
+                      ? { ...current.channelMeta.statePatch, ...next.channelMeta.statePatch }
+                      : undefined;
+                  const userStatePatch =
+                    current.channelMeta.userStatePatch !== undefined ||
+                    next.channelMeta.userStatePatch !== undefined
+                      ? {
+                          ...current.channelMeta.userStatePatch,
+                          ...next.channelMeta.userStatePatch,
+                        }
+                      : undefined;
+                  mergedChannelMeta = {
+                    channelKey: current.channelMeta.channelKey,
+                    ...(continuationToken !== undefined && { continuationToken }),
+                    ...(statePatch !== undefined && { statePatch }),
+                    ...(userStatePatch !== undefined && { userStatePatch }),
+                  };
+                }
+                const mergedUserStatePatch =
+                  current.userStatePatch !== undefined || next.userStatePatch !== undefined
+                    ? { ...current.userStatePatch, ...next.userStatePatch }
+                    : undefined;
+                current = {
+                  ...currentWithoutInputText,
+                  ...merged,
+                  ...(mergedChannelMeta !== undefined && { channelMeta: mergedChannelMeta }),
+                  ...(mergedUserStatePatch !== undefined && {
+                    userStatePatch: mergedUserStatePatch,
+                  }),
+                  ...(preservedInputText !== undefined && { inputText: preservedInputText }),
+                  ...(mergedClientContext !== undefined && { clientContext: mergedClientContext }),
+                  ...(nextAuth !== undefined && { auth: nextAuth }),
+                  ...(preserve !== undefined && { preserveAuthAttributes: preserve }),
+                };
+                const nextId = deliveryIdOf(next);
+                if (nextId !== undefined) takenIds.push(nextId);
+                batchedThrough = i;
+              }
+              for (let i = batchedThrough + 1; i < record.pendingInputs.length; i++) {
+                const queued = record.pendingInputs[i]!;
+                if (
+                  canBatchStart(queued) &&
+                  queued.turnPolicy !== "queue" &&
+                  principalOf(queued.auth) === firstPrincipal
+                ) {
+                  hasQueuedSamePrincipalSteer = true;
+                  break;
+                }
+              }
+            }
+          }
+          taken = current;
+        }
+      } else {
+        taken = record.pendingInputs.find((entry) =>
+          canAdmitDuringActiveTurn(record.state, entry, local.activeTurnAuth, record.auth),
+        );
+        const id = deliveryIdOf(taken);
+        if (id !== undefined) takenIds.push(id);
+      }
     } else if (stop === "cancel" && turnId === undefined) {
       taken = record.pendingInputs[0];
+      const id = deliveryIdOf(taken);
+      if (id !== undefined) takenIds.push(id);
     }
   }
   state.taken = taken;
@@ -386,9 +551,17 @@ export function planActorSlice<TResult extends ActorDeliverResult>(
     local.activeTurnAuth = record.auth.current;
   }
   const takenId = deliveryIdOf(state.taken);
-  if (takenId !== undefined) state.takenIds.add(takenId);
+  for (const id of takenIds) state.takenIds.add(id);
   state.knownInputs = new Set(record.pendingInputs.map(deliveryIdOf));
-  return { control, steps, stop, takenId, turnId };
+  return {
+    control,
+    ...(hasQueuedSamePrincipalSteer && { preSteered: true as const }),
+    steps,
+    stop,
+    takenId,
+    takenIds,
+    turnId,
+  };
 }
 
 export function collectSliceAbortSignal(
@@ -397,6 +570,8 @@ export function collectSliceAbortSignal(
   leaseLostSignal: AbortSignal,
   claimSignal?: AbortSignal,
 ): AbortSignal {
+  const takenSet = new Set(plan.takenIds);
+  if (plan.takenId !== undefined) takenSet.add(plan.takenId);
   return AbortSignal.any(
     [
       state.local.slice?.signal,
@@ -404,7 +579,7 @@ export function collectSliceAbortSignal(
       claimSignal,
       state.activeControl?.signal,
       ...[...state.local.waiters].flatMap(([id, waiters]) =>
-        id === plan.takenId || (plan.turnId !== undefined && state.turnOf.get(id) === plan.turnId)
+        takenSet.has(id) || (plan.turnId !== undefined && state.turnOf.get(id) === plan.turnId)
           ? [...waiters].map((waiter) => waiter.signal)
           : [],
       ),
@@ -417,9 +592,17 @@ export function withoutTakenDelivery(
   taken: PendingDelivery | undefined,
 ): readonly PendingDelivery[] {
   if (taken === undefined) return pending;
-  const id = deliveryIdOf(taken);
-  const index = id === undefined ? 0 : pending.findIndex((entry) => deliveryIdOf(entry) === id);
-  return index < 0 ? pending : [...pending.slice(0, index), ...pending.slice(index + 1)];
+  const ids = new Set<string>();
+  const primary = deliveryIdOf(taken);
+  if (primary !== undefined) ids.add(primary);
+  for (const d of taken.deliveries ?? []) {
+    ids.add(d.deliveryId);
+  }
+  if (ids.size === 0) return pending.slice(1);
+  return pending.filter((entry) => {
+    const id = deliveryIdOf(entry);
+    return id === undefined || !ids.has(id);
+  });
 }
 
 interface ActorCommit {
@@ -481,12 +664,27 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
   const context = splitSessionContext(snapshot.serializedContext);
   const projection = storedProjection(session.state);
   const ended = projection.view.session.status === "ended";
-  const id = deliveryIdOf(taken);
+  const takenDeliveryIds: string[] = [];
+  const pushKey = (key: string | undefined) => {
+    if (key !== undefined && !takenDeliveryIds.includes(key)) takenDeliveryIds.push(key);
+  };
+  const takenIdSet = new Set<string>();
+  const primaryTakenId = deliveryIdOf(taken);
+  if (primaryTakenId !== undefined) takenIdSet.add(primaryTakenId);
+  for (const entry of taken?.deliveries ?? []) takenIdSet.add(entry.deliveryId);
+  for (const key of deliveryDedupeKeysOf(taken)) pushKey(key);
+  for (const pending of latest.pendingInputs) {
+    const id = deliveryIdOf(pending);
+    if (id !== undefined && takenIdSet.has(id)) {
+      for (const key of deliveryDedupeKeysOf(pending)) pushKey(key);
+    }
+  }
+  for (const entry of taken?.deliveries ?? []) pushKey(entry.deliveryId);
   let pendingInputs = ended ? [] : withoutTakenDelivery(latest.pendingInputs, taken);
   const deliveredIds =
-    id === undefined
+    takenDeliveryIds.length === 0
       ? latest.deliveredIds
-      : [...(latest.deliveredIds ?? []), id].slice(-DELIVERED_ID_LIMIT);
+      : [...(latest.deliveredIds ?? []), ...takenDeliveryIds].slice(-DELIVERED_ID_LIMIT);
   const activeTurn = activeTurnIdOf(projection);
   const hookEnd = !ended ? context.reactions?.sessionEnd : undefined;
   if (!ended && hookEnd === undefined && activeTurn === undefined && pendingInputs.length === 0) {
@@ -499,7 +697,7 @@ export function projectActorCheckpoint(latest: SessionRecord, commit: ActorCommi
       const key = continuation.idempotencyKey;
       const alreadyDelivered = key !== undefined && (deliveredIds ?? []).includes(key);
       if (!alreadyDelivered) {
-        const nextInput = continuationToStepInput(continuation, context.auth);
+        const nextInput = continuationToStepInput(continuation);
         if (nextInput !== undefined) {
           pendingInputs = [...pendingInputs, nextInput];
         }
@@ -567,11 +765,12 @@ export function resolveCompletedSliceMeta(
   const after = storedProjection(sessionState);
   const afterTurnId = activeTurnIdOf(after);
   const latestTurnId = after.view.session.latestTurnId;
-  const takenTurnId =
-    plan.takenId === undefined
-      ? undefined
-      : (after.view.deliveries[plan.takenId]?.turnId ?? afterTurnId ?? latestTurnId);
-  if (takenTurnId !== undefined) state.turnOf.set(plan.takenId!, takenTurnId);
+  const resolvedTakenIds =
+    plan.takenIds.length > 0 ? plan.takenIds : plan.takenId !== undefined ? [plan.takenId] : [];
+  for (const id of resolvedTakenIds) {
+    const idTurnId = after.view.deliveries[id]?.turnId ?? afterTurnId ?? latestTurnId;
+    if (idTurnId !== undefined) state.turnOf.set(id, idTurnId);
+  }
   const turnSteps =
     afterTurnId === undefined
       ? undefined
@@ -697,30 +896,82 @@ export function createActorControls<
   acquireForControl: (sessionId: string) => Promise<TClaim>,
   acquireForCancel: (sessionId: string, turnId?: string) => Promise<TClaim | undefined>,
   drive: (sessionId: string, claim: TClaim, local: TLocal) => Promise<ActorDeliverResult>,
+  acquireExisting?: (sessionId: string) => Promise<TClaim | undefined>,
 ) {
+  const runControlInClaim = async (
+    local: TLocal,
+    sessionId: string,
+    control: CoreControl,
+    options?: { readonly abortSignal?: AbortSignal; readonly existingOnly?: boolean },
+  ): Promise<ActorDeliverResult | undefined> => {
+    const enqueue = (): Promise<ActorDeliverResult> =>
+      new Promise<ActorDeliverResult>((resolve, reject) => {
+        local.controls.push({ control, reject, resolve, signal: options?.abortSignal });
+      });
+    if (local.driving > 0) {
+      const pending = enqueue();
+      if (!isNonAbortingControl(control)) {
+        local.cancelling = CANCEL_ANY;
+        local.slice?.abort();
+      }
+      return await pending;
+    }
+    const claim =
+      options?.existingOnly === true
+        ? await acquireExisting?.(sessionId)
+        : await acquireForControl(sessionId);
+    if (claim === undefined) return undefined;
+    if (!claim.acquired) return reportUnacquiredClaim(claim, now());
+    const pending = enqueue();
+    drive(sessionId, claim, local).catch(() => undefined);
+    return await pending;
+  };
   return {
     cancel: (
       sessionId: string,
-      options?: { readonly turnId?: string | null; readonly onMatch?: () => void },
+      options?: {
+        readonly deliveryId?: string;
+        readonly turnId?: string | null;
+        readonly onMatch?: () => void;
+      },
     ): Promise<ActorDeliverResult | undefined> =>
       claimed(sessionId, async (local) => {
+        const settleIgnored = () => {
+          if (options?.deliveryId === undefined) return Promise.resolve(undefined);
+          const control: CoreControl = {
+            deliveryId: options.deliveryId,
+            kind: "cancel-ignored",
+          };
+          if (local.driving > 0) {
+            local.controls.push({
+              control,
+              reject: () => undefined,
+              resolve: () => undefined,
+            });
+            return Promise.resolve(undefined);
+          }
+          return runControlInClaim(local, sessionId, control, { existingOnly: true });
+        };
         const turnId = options?.turnId;
-        if (turnId === null || turnId === "") return undefined;
+        if (turnId === null || turnId === "") return await settleIgnored();
         if (local.driving > 0) {
-          if (turnId !== undefined && local.activeTurnId !== turnId) return undefined;
+          if (local.activeControl !== undefined) return await settleIgnored();
+          if (turnId !== undefined && local.activeTurnId !== turnId) return await settleIgnored();
           local.cancelling = cancelIntentOf(turnId ?? true);
+          local.cancelDeliveryId = options?.deliveryId;
           local.slice?.abort();
           options?.onMatch?.();
           return undefined;
         }
         const claim = await acquireForCancel(sessionId, turnId);
-        if (claim === undefined) return undefined;
+        if (claim === undefined) return await settleIgnored();
         if (!claim.acquired) {
           if (!claim.ended && (turnId === undefined || turnId === activeTurnOf(claim.record.state)))
             options?.onMatch?.();
           return buildActorReport(claim.record, false, now());
         }
         local.cancelling = cancelIntentOf(turnId ?? true);
+        local.cancelDeliveryId = options?.deliveryId;
         options?.onMatch?.();
         return await drive(sessionId, claim, local);
       }),
@@ -751,24 +1002,9 @@ export function createActorControls<
       control: CoreControl,
       options?: { readonly abortSignal?: AbortSignal },
     ): Promise<ActorDeliverResult> =>
-      claimed(sessionId, async (local) => {
-        const enqueue = (): Promise<ActorDeliverResult> =>
-          new Promise<ActorDeliverResult>((resolve, reject) => {
-            local.controls.push({ control, reject, resolve, signal: options?.abortSignal });
-          });
-        if (local.driving > 0) {
-          const pending = enqueue();
-          if (control !== "compact") {
-            local.cancelling = CANCEL_ANY;
-            local.slice?.abort();
-          }
-          return await pending;
-        }
-        const claim = await acquireForControl(sessionId);
-        if (!claim.acquired) return reportUnacquiredClaim(claim, now());
-        const pending = enqueue();
-        drive(sessionId, claim, local).catch(() => undefined);
-        return await pending;
-      }),
+      claimed(
+        sessionId,
+        async (local) => (await runControlInClaim(local, sessionId, control, options))!,
+      ),
   };
 }

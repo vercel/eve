@@ -92,6 +92,7 @@
       "additionalProperties": false,
       "properties": {
         "deliveryId": { "type": "string", "minLength": 1 },
+        "idempotencyKey": { "type": "string", "minLength": 1 },
         "message": {
           "oneOf": [{ "type": "string" }, { "type": "array" }]
         },
@@ -122,6 +123,8 @@
           "type": "array",
           "items": { "$ref": "#/$defs/SessionAuthContextV1" }
         },
+        "toolStubs": { "type": "object" },
+        "typedAnswers": { "const": false },
         "preserveAuthAttributes": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
@@ -130,7 +133,8 @@
         "turnPolicy": { "enum": ["steer", "queue"] },
         "metadata": { "type": "object" },
         "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
-        "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" }
+        "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" },
+        "userStatePatch": { "type": "object" }
       }
     },
     "ChannelDeliveryMetaV1": {
@@ -140,7 +144,8 @@
       "properties": {
         "channelKey": { "type": "string", "minLength": 1 },
         "continuationToken": { "type": "string" },
-        "statePatch": { "type": "object" }
+        "statePatch": { "type": "object" },
+        "userStatePatch": { "type": "object" }
       }
     },
     "ChannelBindingRecordV1": {

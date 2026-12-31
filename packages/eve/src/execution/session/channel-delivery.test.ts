@@ -1,37 +1,29 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { ResponseSegment } from "#client/session-utils.js";
 import { type Channel, defineChannel, POST } from "#definitions/authoring/channel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
-import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { defineTool } from "#tools/definition.js";
 
 const platformCall = () => new Promise((resolve) => setTimeout(resolve, 30));
 
-const routes = [POST("/messages", async () => new Response(null, { status: 204 }))];
+const routes = [
+  POST("/messages", async (req, { from }) => {
+    const { message, token } = (await req.json()) as { message: string; token: string };
+    await (await from(token).send(message, { auth: null })).result();
+    return new Response(null, { status: 204 });
+  }),
+];
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
-
-async function nextTurn(reader: ReadableStreamDefaultReader<SessionStreamEvent>) {
-  const segment = new ResponseSegment();
-  const events: SessionStreamEvent[] = [];
-  for (let next = await reader.read(); !next.done; next = await reader.read()) {
-    events.push(next.value);
-    if (segment.observe(next.value)) return events;
-  }
-  throw new Error("Session stream closed before turn settled.");
-}
 
 async function converse(input: {
   readonly name: string;
@@ -41,53 +33,44 @@ async function converse(input: {
   readonly respond?: Parameters<typeof mockModel>[0];
   readonly followUps?: readonly string[];
 }): Promise<void> {
-  const agent = await createAgent({
-    appRoot: "/virtual/eve-memory-app",
-    channels: { chat: input.channel },
-    defaultTools: false,
-    experimental: { workflow: { modelCallsPerStep: 4 } },
-    ...(input.hooks !== undefined && { hooks: input.hooks }),
-    limits: { sessionTimeoutMs: false },
-    model: defineDynamic(() => ({
-      model: mockModel(input.respond ?? "Hi Alice."),
-      modelContextWindowTokens: 200_000,
-    })),
-    name: input.name,
-    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
-    ...(input.tools !== undefined && { tools: input.tools }),
-  });
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+  const agent = createAgent(
+    {
+      defaultTools: false,
+      ...(input.hooks !== undefined && { hooks: input.hooks as never }),
+      limits: { sessionTimeoutMs: false },
+      model: defineDynamic(() => ({
+        model: mockModel(input.respond ?? "Hi Alice."),
+        modelContextWindowTokens: 200_000,
+      })),
+      name: input.name,
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+      ...(input.tools !== undefined && { tools: input.tools as never }),
+    },
+    { channels: { chat: input.channel } },
+  );
+  const handle = createChannelHandler(agent, "chat");
+  const token = `channel:chat:${input.name}`;
+  const send = async (message: string) => {
+    const pending: Promise<unknown>[] = [];
+    await handle(
+      new Request("https://agent.example.com/messages", {
+        body: JSON.stringify({ message, token }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+      { waitUntil: (promise) => void pending.push(promise) },
+    );
+    while (pending.length > 0) {
+      await Promise.all(pending.splice(0));
+    }
+  };
   try {
-    const token = `channel:chat:${input.name}`;
-    const handle = await runtime.createSession({
-      adapter: { kind: "channel:chat", state: {} },
-      auth: null,
-      channelName: "chat",
-      continuationToken: token,
-      input: { message: "Alice: hello" },
-    });
-    const reader = handle.events.getReader();
-    try {
-      await nextTurn(reader);
-      for (const message of input.followUps ?? []) {
-        await runtime.dispatchContinuation({
-          command: {
-            delivery: createChannelDeliveryMetadata({
-              channelKind: "channel:chat",
-              channelName: "chat",
-            }),
-            kind: "send",
-            payload: { message },
-          },
-          continuationToken: token,
-        });
-        await nextTurn(reader);
-      }
-    } finally {
-      reader.releaseLock();
+    await send("Alice: hello");
+    for (const message of input.followUps ?? []) {
+      await send(message);
     }
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
 }
 

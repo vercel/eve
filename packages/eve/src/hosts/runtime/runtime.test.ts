@@ -13,7 +13,7 @@ import {
   type IndexedDbTransaction,
 } from "#hosts/runtime/indexeddb-storage.js";
 import { toCoreAgentInput, type RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { createAgent } from "#hosts/runtime/create-runtime.js";
+import { createAgent, createRuntimeWithInit } from "#hosts/runtime/create-runtime.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
   createStorageStrategy,
@@ -1813,4 +1813,96 @@ describe("eve/experimental/agent (browser-safe core)", () => {
       }
     },
   );
+
+  it("closes backend-private liveness, pubsub, and private storage in non-owning child runtimes while keeping shared storage open", async () => {
+    let livenessClosed = 0;
+    let pubsubClosed = 0;
+    let privateStorageClosed = 0;
+    let strategyOnCloseCalls = 0;
+    const sharedClosed = { count: 0 };
+
+    const privateStrategy = createStorageStrategy(
+      "private-test",
+      () => {
+        const inner = createMemoryStorage();
+        return {
+          ...inner,
+          close: () => {
+            privateStorageClosed += 1;
+          },
+        };
+      },
+      {
+        createOwnerLiveness: () => ({
+          close: () => {
+            livenessClosed += 1;
+          },
+          isOwnerAlive: async () => true,
+          ownerId: "owner-1",
+        }),
+        createPubSub: () => ({
+          close: async () => {
+            pubsubClosed += 1;
+          },
+          publish: async () => undefined,
+          subscribe: () => () => undefined,
+        }),
+        onClose: () => {
+          strategyOnCloseCalls += 1;
+        },
+      },
+    );
+
+    const rootPrivate = createAgent(
+      { model: createScriptedModel(["ok"]).model },
+      { storage: privateStrategy },
+    );
+    const childPrivate = createRuntimeWithInit(
+      { model: createScriptedModel(["ok"]).model },
+      { storage: privateStrategy },
+      { nonOwning: true },
+    );
+    await childPrivate.close();
+    expect(livenessClosed).toBe(1);
+    expect(pubsubClosed).toBe(1);
+    expect(privateStorageClosed).toBe(1);
+    expect(strategyOnCloseCalls).toBe(0);
+    await rootPrivate.close();
+    expect(livenessClosed).toBe(2);
+    expect(pubsubClosed).toBe(2);
+    expect(privateStorageClosed).toBe(2);
+    expect(strategyOnCloseCalls).toBe(1);
+
+    const sharedAdapter: SessionStorage = {
+      ...createMemoryStorage(),
+      close: () => {
+        sharedClosed.count += 1;
+      },
+    };
+    let sharedPubSubClosed = 0;
+    const sharedStrategy = storageStrategy(sharedAdapter, {
+      pubsub: {
+        close: () => {
+          sharedPubSubClosed += 1;
+        },
+        publish: () => undefined,
+        subscribe: () => () => undefined,
+      },
+    });
+    const rootShared = createAgent(
+      { model: createScriptedModel(["ok"]).model },
+      { storage: sharedStrategy },
+    );
+    const childShared = createRuntimeWithInit(
+      { model: createScriptedModel(["ok"]).model },
+      { storage: sharedStrategy },
+      { nonOwning: true },
+    );
+    await childShared.close();
+    expect(sharedClosed.count).toBe(0);
+    expect(sharedPubSubClosed).toBe(0);
+    await rootShared.close();
+    expect(sharedClosed.count).toBe(1);
+    expect(sharedPubSubClosed).toBe(1);
+  });
 });

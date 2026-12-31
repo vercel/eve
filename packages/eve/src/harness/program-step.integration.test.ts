@@ -9,7 +9,9 @@ import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { registerCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import { stampedWorkflowBody } from "#testing/workflow-fixtures/stamped-workflow-body.js";
@@ -28,7 +30,10 @@ import { defineMcpClientConnection } from "#definitions/authoring/connections/mc
 import { defineOpenAPIConnection } from "#definitions/authoring/connections/openapi.js";
 import agentTool from "#public/tools/agent.js";
 import { workflow } from "#public/tools/workflow.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import type { WorkflowBody } from "#tools/workflow-body.js";
@@ -139,15 +144,18 @@ async function withProgramSession<T>(
     },
   });
   return await test.run(async () => {
-    const runtime = createLocalRuntime({
+    for (const { body, workflowId } of input.workflows ?? []) {
+      registerCodeWorkflow(workflowId, body);
+    }
+    const agent = await resolveSessionAgentFromSource({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     });
-    for (const { body, workflowId } of input.workflows ?? [])
-      runtime.registerWorkflow(workflowId, body);
+    const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
+    const runtime = createEmbeddedRuntime(embedded);
     try {
       return await run({ alice: address(runtime, "alice-program"), results, runtime });
     } finally {
-      await runtime.dispose();
+      await embedded.close();
     }
   });
 }
@@ -388,9 +396,11 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
     });
 
     await test.run(async () => {
-      const runtime = createLocalRuntime({
+      const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
+      const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-program");
         const first = await alice.send("Turn one without workflow.", { auth: null });
@@ -410,7 +420,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
         ]);
         expect(await violations(runtime, second.sessionId)).toEqual([]);
       } finally {
-        await runtime.dispose();
+        await embedded.close();
       }
     });
   });
@@ -484,10 +494,12 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
     });
 
     await test.run(async () => {
-      const runtime = createLocalRuntime({
+      registerCodeWorkflow(workflowBody.workflowId, workflowBody.body);
+      const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
+      const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-execute");
         const first = await alice.send("Turn one without workflow.", { auth: null });
@@ -508,7 +520,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
         });
         expect(await violations(runtime, second.sessionId)).toEqual([]);
       } finally {
-        await runtime.dispose();
+        await embedded.close();
       }
     });
   });
@@ -576,10 +588,12 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
     });
 
     await test.run(async () => {
-      const runtime = createLocalRuntime({
+      registerCodeWorkflow(workflowBody.workflowId, workflowBody.body);
+      const agent = await resolveSessionAgentFromSource({
         compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
       });
-      runtime.registerWorkflow(workflowBody.workflowId, workflowBody.body);
+      const embedded = createServerAgent(agent.config!, {}, { workflowRuns: true });
+      const runtime = createEmbeddedRuntime(embedded);
       try {
         const alice = address(runtime, "alice-dynamic-task");
         const first = await alice.send("Turn one without task workflow.", { auth: null });
@@ -599,7 +613,7 @@ describe("workflow({ mode: 'execute', tools: true }) connection and workflow-too
         expect(eventData(events, "task.started")).toHaveLength(1);
         expect(await violations(runtime, second.sessionId)).toEqual([]);
       } finally {
-        await runtime.dispose();
+        await embedded.close();
       }
     });
   });

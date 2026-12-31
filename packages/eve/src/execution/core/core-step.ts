@@ -4,18 +4,26 @@ import {
   isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
-import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
+import { ContextKey, resolveKey } from "#context/key.js";
+import {
+  BUNDLE_CONTEXT_KEY_NAME,
+  CHANNEL_CONTEXT_KEY_NAME,
+  SESSION_AGENT_CONTEXT_KEY_NAME,
+} from "#context/key-names.js";
 import {
   AgentIdentityKey,
   AuthKey,
   CapabilitiesKey,
+  ChannelInstrumentationKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
+  ParentSessionKey,
   PendingDataPublicationsKey,
+  SessionCallbackKey,
   SessionIdKey,
   SessionKey,
   SteeredByKey,
+  ToolStubsKey,
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
@@ -72,10 +80,11 @@ import {
   saveSessionProjection,
 } from "#harness/session-machine/current.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
-import { admitDeliveries, endSession } from "#harness/session-machine/deliveries.js";
+import { admitDeliveries, endSession, settleControl } from "#harness/session-machine/deliveries.js";
 import { changeHistory } from "#harness/session-machine/history.js";
 import {
   cancel,
+  controlled,
   controlDeliveryFor,
   fail,
   interruptStartedCalls,
@@ -154,7 +163,17 @@ export function stripResponderSteerInput(input: HarnessStepInput): HarnessStepIn
 
 export type CoreStop = "cancel" | { readonly code: string; readonly message: string };
 
-export type CoreControl = "clear" | "compact" | { readonly kind: "end"; readonly reason?: string };
+export type CoreControl =
+  | "clear"
+  | "compact"
+  | { readonly deliveryId?: string; readonly kind: "clear" | "compact" }
+  | { readonly deliveryId: string; readonly kind: "cancel-ignored" }
+  | {
+      readonly deliveryId?: string;
+      readonly hook?: string;
+      readonly kind: "end";
+      readonly reason?: string;
+    };
 
 export interface CoreSnapshot {
   readonly activeUploadPolicy?: UploadPolicy;
@@ -165,6 +184,7 @@ export interface CoreSnapshot {
 
 export interface CoreStepInput {
   readonly agentIdentity?: AgentIdentity;
+  readonly cancelDeliveryId?: () => string | undefined;
   readonly harness: HarnessStack;
   readonly hitl?: HitlExecutionHandlers;
   readonly cacheScope?: string;
@@ -192,6 +212,7 @@ export interface CoreStepInput {
   readonly now?: () => number;
   readonly maxSteps?: number;
   readonly priority?: "foreground" | "background";
+  readonly seedContext?: (ctx: ContextContainer) => void;
 }
 
 export interface CoreStepResult extends CoreSnapshot {
@@ -234,7 +255,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
   const stepLifecycle = resolvedHostPorts.host.stepLifecycle;
   const execute = async (): Promise<CoreStepResult> => {
     const stack = input.harness;
-    const ctx = await hydrateCoreContext(input.serializedContext, stepLifecycle?.seedContext);
+    const ctx = await hydrateCoreContext(input.serializedContext, (container) => {
+      stepLifecycle?.seedContext?.(container);
+      input.seedContext?.(container);
+    });
     ctx.setVirtualContext(CoreHostKey, resolvedHostPorts);
     ctx.set(SessionIdKey, input.session.sessionId);
     if (input.agentIdentity !== undefined) {
@@ -280,7 +304,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const ends = events.some(
           (event) => event.type === "turn.settled" || event.type === "session.ended",
         );
-        const canCancel = !ends && input.control === undefined;
+        const canCancel = !ends && !cancelled && input.control === undefined;
         await stepLifecycle.onPublish({
           abortSignal: effectiveAbortSignal,
           cancelTurn: canCancel
@@ -477,6 +501,9 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (steered.length === 0) ctx.delete(SteeredByKey);
         else ctx.set(SteeredByKey, steered);
       }
+      if (effectiveInput?.toolStubs !== undefined) {
+        ctx.set(ToolStubsKey, effectiveInput.toolStubs as never);
+      }
       const activeTurn = activeTurnId(position);
       const turnMetadata =
         proj.view.turns[activeTurn]?.metadata ?? (between ? effectiveInput?.metadata : undefined);
@@ -554,8 +581,42 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           ]);
         }
       }
-      const activeKernelConfig: KernelConfig =
-        signInCompletions === undefined ? kernelConfig : { ...kernelConfig, signInCompletions };
+      const resolvedIdentity = ctx.get(AgentIdentityKey) ?? input.agentIdentity;
+      const runtimeIdentity =
+        resolvedIdentity !== undefined
+          ? {
+              agentId: resolvedIdentity.id,
+              ...(resolvedIdentity.name !== undefined && { agentName: resolvedIdentity.name }),
+              eveVersion: "",
+            }
+          : undefined;
+      const wrappedPublish = lifecycleScope?.wrapHandleEvent?.(publish);
+      const publishDirect: (
+        publication: SessionPublication,
+        messages?: readonly import("ai").ModelMessage[],
+      ) => Promise<void> =
+        wrappedPublish !== undefined
+          ? async (publication, messages) => {
+              await wrappedPublish(publication, messages);
+            }
+          : publish;
+      const channelKey = resolveKey(CHANNEL_CONTEXT_KEY_NAME) as
+        | ContextKey<{ readonly kind?: string }>
+        | undefined;
+      const typedAnswers =
+        effectiveInput?.typedAnswers !== false &&
+        ctx.get(ParentSessionKey) === undefined &&
+        ctx.get(SessionCallbackKey) === undefined &&
+        (channelKey === undefined || ctx.get(channelKey)?.kind !== "subagent");
+      const activeKernelConfig: KernelConfig = {
+        ...kernelConfig,
+        ...(lifecycleScope?.instrumentation !== undefined && {
+          instrumentation: lifecycleScope.instrumentation,
+        }),
+        ...(runtimeIdentity !== undefined && { runtimeIdentity }),
+        ...(signInCompletions !== undefined && { signInCompletions }),
+        typedAnswers,
+      };
       const activeStep = createKernel(activeKernelConfig);
 
       const runBody = async (): Promise<void> => {
@@ -576,9 +637,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             })(from)
           ).session;
         };
+        const controlKind =
+          control === undefined ? undefined : typeof control === "string" ? control : control.kind;
         const recovery =
-          stop === undefined && (control === undefined || control === "compact")
-            ? await settleInterruptedCalls(ctx, session, publish, continuations)
+          stop === undefined &&
+          (controlKind === undefined ||
+            controlKind === "compact" ||
+            controlKind === "cancel-ignored")
+            ? await settleInterruptedCalls(ctx, session, publishDirect, continuations)
             : { exhausted: false, session };
         session = recovery.session;
         const setSlice = (outcome: StepOutcome, next: HarnessSession, stepsRun = 0) => {
@@ -588,6 +654,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           from: HarnessSession,
           cause: { readonly hook: string } | { readonly policy: string } | undefined,
           stepsRun: number,
+          deliveryId?: string,
         ) => {
           const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
@@ -599,13 +666,15 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 unchangedBy(
                   endSession(
                     projection,
-                    cause !== undefined
-                      ? { cause, outcome: "completed" }
-                      : { control: controlDeliveryFor(view), outcome: "completed" },
+                    deliveryId !== undefined
+                      ? { control: { deliveryId }, outcome: "completed" }
+                      : cause !== undefined
+                        ? { cause, outcome: "completed" }
+                        : { control: controlDeliveryFor(view), outcome: "completed" },
                   ),
                   { batches: [], remembered: view.turn.remembered },
                 ),
-                publish,
+                publishDirect,
               );
           setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
@@ -614,16 +683,63 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             setSlice({ kind: "ended", output: undefined }, session);
             return;
           }
-          if (typeof control === "object") {
-            const { reason } = control;
+          if (typeof control === "object" && control.kind === "end") {
+            const { deliveryId, hook, reason } = control;
             await endNow(
               session,
-              reason !== undefined && reason.length > 0 ? { policy: reason } : undefined,
+              hook !== undefined
+                ? { hook }
+                : reason !== undefined && reason.length > 0
+                  ? { policy: reason }
+                  : undefined,
               0,
+              deliveryId,
             );
             return;
           }
-          let current = control === "clear" ? await cancelContinuations(session) : session;
+          if (typeof control === "object" && control.kind === "cancel-ignored") {
+            let current = session;
+            if (!turnPosition(currentProjection(ctx)).sessionStarted) {
+              current = await applyTransition(
+                current,
+                unchangedBy(
+                  admitDeliveries([], { start: {} }),
+                  sessionView(currentProjection(ctx), current.state).turn,
+                ),
+                publishDirect,
+              );
+            }
+            const controlled = await createKernel({
+              ...activeKernelConfig,
+              control: async (runtime, store) => {
+                await store.apply(
+                  unchangedBy(
+                    settleControl({
+                      control: { deliveryId: control.deliveryId },
+                      outcome: "ignored",
+                      source: "cancel",
+                    }),
+                    store.view().turn,
+                  ),
+                );
+                const wait = waitOf(runtime, store);
+                return {
+                  outcome:
+                    wait.kind === "idle"
+                      ? { kind: "idle" }
+                      : wait.kind === "runnable"
+                        ? { kind: "continue" }
+                        : { kind: "waiting", wakeAt: wait.wakeAt },
+                  session: store.session(),
+                };
+              },
+            })(current);
+            setSlice(controlled.outcome, controlled.session);
+            return;
+          }
+          const controlDeliveryId = typeof control === "object" ? control.deliveryId : undefined;
+          const isClear = controlKind === "clear";
+          let current = isClear ? await cancelContinuations(session) : session;
           if (!turnPosition(currentProjection(ctx)).sessionStarted) {
             current = await applyTransition(
               current,
@@ -631,39 +747,52 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                 admitDeliveries([], { start: {} }),
                 sessionView(currentProjection(ctx), current.state).turn,
               ),
-              publish,
+              publishDirect,
             );
           }
           const controlled = await createKernel({
             ...activeKernelConfig,
-            control:
-              control === "clear"
-                ? clearSession
-                : async (runtime, store) => {
-                    const compacted = await compactHistory(runtime, store);
-                    if (compacted.outcome.kind !== "idle") return compacted;
-                    const wait = waitOf(runtime, store);
-                    return wait.kind === "idle"
-                      ? compacted
-                      : {
-                          outcome:
-                            wait.kind === "runnable"
-                              ? { kind: "continue" }
-                              : { kind: "waiting", wakeAt: wait.wakeAt },
-                          session: compacted.session,
-                        };
-                  },
+            ...(controlDeliveryId !== undefined && {
+              controlDelivery: { deliveryId: controlDeliveryId },
+            }),
+            control: isClear
+              ? clearSession
+              : async (runtime, store) => {
+                  const compacted = await compactHistory(runtime, store);
+                  if (compacted.outcome.kind !== "idle") return compacted;
+                  const wait = waitOf(runtime, store);
+                  return wait.kind === "idle"
+                    ? compacted
+                    : {
+                        outcome:
+                          wait.kind === "runnable"
+                            ? { kind: "continue" }
+                            : { kind: "waiting", wakeAt: wait.wakeAt },
+                        session: compacted.session,
+                      };
+                },
           })(current);
           setSlice(controlled.outcome, controlled.session);
+          const controlEnd = isEnded() ? undefined : lifecycleScope?.requestedEnd?.();
+          if (controlEnd !== undefined) {
+            await endNow(controlled.session, { hook: controlEnd.hook }, 0);
+          }
           return;
         }
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
           const current = stop === "cancel" ? await cancelContinuations(from) : from;
           const view = sessionView(currentProjection(ctx), current.state);
+          const cancelId = stop === "cancel" ? input.cancelDeliveryId?.() : undefined;
           const stopped = await applyTransition(
             current,
-            stop === "cancel" ? cancel(view) : fail(view, stop),
-            publish,
+            stop === "cancel"
+              ? controlled(
+                  cancelId !== undefined ? { deliveryId: cancelId } : undefined,
+                  "cancel",
+                  (cause) => cancel(view, { cause }),
+                )
+              : fail(view, stop),
+            publishDirect,
           );
           const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
           slice = {
@@ -681,6 +810,24 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             (d) => projection.view.deliveries[d.deliveryId] === undefined,
           );
           if (fresh.length > 0) {
+            const admissionAuth = effectiveInput.auth;
+            const defaultPrincipal =
+              admissionAuth !== undefined && admissionAuth !== null
+                ? {
+                    authenticator: admissionAuth.authenticator,
+                    id: admissionAuth.principalId,
+                    ...(admissionAuth.issuer !== undefined && { issuer: admissionAuth.issuer }),
+                    type: admissionAuth.principalType,
+                  }
+                : undefined;
+            const channelInfo = ctx.get(ChannelInstrumentationKey);
+            const defaultSource =
+              channelInfo !== undefined
+                ? {
+                    channel: channelInfo.kind,
+                    channelName: channelInfo.channelType ?? channelInfo.kind,
+                  }
+                : undefined;
             try {
               session = await applyTransition(
                 session,
@@ -688,6 +835,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   admitDeliveries(
                     fresh.map((d) => ({
                       deliveryId: d.deliveryId,
+                      ...((d.principal ?? defaultPrincipal) !== undefined && {
+                        principal: d.principal ?? defaultPrincipal,
+                      }),
+                      ...(d.reply === true && { reply: true }),
+                      ...((d.source ?? defaultSource) !== undefined && {
+                        source: d.source ?? defaultSource,
+                      }),
                       ...(ignoredDroppedAnswerDelivery && {
                         ignored: { reason: "unknown-or-unauthorized-response" },
                       }),
@@ -696,12 +850,31 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                   ),
                   sessionView(projection, session.state).turn,
                 ),
-                publish,
+                publishDirect,
               );
             } catch (error) {
               if (!isTurnCancellation(error)) throw error;
               cancelled = true;
+              if (
+                isBetweenTurns(currentProjection(ctx)) &&
+                (effectiveInput.message !== undefined || effectiveInput.context !== undefined)
+              ) {
+                session = await applyTransition(
+                  session,
+                  receive(sessionView(currentProjection(ctx), session.state), {
+                    deliveries: effectiveInput.deliveries.map((d) => ({
+                      deliveryId: d.deliveryId,
+                      parts: [],
+                    })),
+                  }),
+                  publishDirect,
+                );
+              }
               await stopWith("cancel", session);
+              const cancelledEnd = isEnded() ? undefined : lifecycleScope?.requestedEnd?.();
+              if (cancelledEnd !== undefined) {
+                await endNow(slice.session, { hook: cancelledEnd.hook }, slice.stepsRun);
+              }
               return;
             }
           }
@@ -727,7 +900,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     })),
                   }),
               }),
-              publish,
+              publishDirect,
             );
           }
         }

@@ -55,6 +55,7 @@ import {
   assertChannelBindingMatch,
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
+  deliveryDedupeKeysOf,
   deliveryIdOf,
   hasActiveCancel,
   hasAdmittablePendingInput,
@@ -125,11 +126,13 @@ export interface WorldActorConfig
 export interface WorldDriveOptions {
   readonly abortSignal?: AbortSignal;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly idempotencyKey?: string;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
   readonly deadlineAt?: number;
   readonly cutoffAt?: number;
   readonly cutoffSignal?: AbortSignal;
   readonly detached?: boolean;
+  readonly userStatePatch?: import("#shared/json.js").JsonObject;
 }
 
 export interface WorldDriveLimits {
@@ -470,6 +473,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
     if (handle === undefined) return undefined;
     const id = deliveryIdOf(input);
+    const dedupeKeys = deliveryDedupeKeysOf(input);
     let posted = alreadyPosted;
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
       const outcome = await io.cas<Claim | "post" | undefined>(handle, async (existing) => {
@@ -487,8 +491,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         const current = existing ?? initialRecord(sessionId, ts);
         const active = isSessionLeaseActive(current, ts);
         const queued =
-          id !== undefined && current.pendingInputs.some((pending) => deliveryIdOf(pending) === id);
-        const delivered = id !== undefined && current.deliveredIds?.includes(id) === true;
+          dedupeKeys.length > 0 &&
+          current.pendingInputs.some((pending) =>
+            deliveryDedupeKeysOf(pending).some((key) => dedupeKeys.includes(key)),
+          );
+        const delivered =
+          dedupeKeys.length > 0 &&
+          dedupeKeys.some((key) => current.deliveredIds?.includes(key) === true);
         if (delivered || (!posted && queued && active)) {
           return done({
             acquired: false,
@@ -570,6 +579,23 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     return claimOf(handle, outcome)!;
   }
 
+  async function acquireExistingForControl(sessionId: string): Promise<Claim | undefined> {
+    const handle = await io.open(sessionId, false);
+    if (handle === undefined) return undefined;
+    const outcome = await io.cas<Claim | undefined>(handle, (existing) => {
+      if (existing === undefined) return done(undefined);
+      assertAgentKey(existing);
+      if (isSessionEnded(existing)) {
+        return done({ acquired: false, ended: true, record: existing });
+      }
+      const ts = now();
+      if (isSessionLeaseActive(existing, ts)) return done({ acquired: false, record: existing });
+      const record = leaseFor(handle, existing, ts);
+      return { kind: "write", record, result: { acquired: true, record, ...takeoverOf(existing) } };
+    });
+    return claimOf(handle, outcome);
+  }
+
   const report = (record: WorldSessionRecord, queuedOnly: boolean, outcome?: ActorOutcome) =>
     buildActorReport(record, queuedOnly, now(), outcome);
 
@@ -580,6 +606,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     acquireForControl,
     (id, turnId) => acquireOrEnqueue(id, undefined, turnId ?? true),
     (id, claim, local) => driveInRequest(id, claim, local, driveOptions(undefined, now())),
+    acquireExistingForControl,
   );
 
   const wakeInput = (
@@ -1594,15 +1621,26 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     sessionId: string,
     input: HarnessStepInput,
     options: WorldDriveOptions | undefined,
-    accept: (accepted: WorldDeliverResult, nextLineSeq?: number, duplicate?: boolean) => void = (
-      _accepted,
-      nextLineSeq,
-      duplicate,
-    ) => options?.onAccepted?.({ ...(duplicate !== undefined && { duplicate }), nextLineSeq }),
+    accept: (
+      accepted: WorldDeliverResult,
+      nextLineSeq?: number,
+      duplicate?: boolean,
+      duplicateWithDifferentId?: true,
+    ) => void = (_accepted, nextLineSeq, duplicate, duplicateWithDifferentId) =>
+      options?.onAccepted?.({
+        ...(duplicate !== undefined && { duplicate }),
+        ...(duplicateWithDifferentId === true && { duplicateWithDifferentId: true as const }),
+        nextLineSeq,
+      }),
   ): Promise<WorldDeliverResult> {
     return claimed(sessionId, async (local) => {
       const startedAt = now();
-      const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
+      const { addressed, deliveryId } = addressDeliveryInput(
+        input,
+        options?.channelMeta,
+        options?.idempotencyKey,
+        options?.userStatePatch,
+      );
       const { leave, outcome, waiter } = registerDeliveryWaiter(
         local,
         deliveryId,
@@ -1743,10 +1781,24 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         if (claim.acquired && claim.takeover !== true) {
           io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
+        const keys = deliveryDedupeKeysOf(addressed);
+        const sameIdKnown =
+          claim.record.deliveredIds?.includes(deliveryId) === true ||
+          claim.record.pendingInputs.some((entry) => deliveryIdOf(entry) === deliveryId);
+        const duplicateWithDifferentId =
+          claim.ended !== true &&
+          !sameIdKnown &&
+          (claim.duplicate === true ||
+            claim.record.pendingInputs.some((entry) =>
+              deliveryDedupeKeysOf(entry).some((key) => keys.includes(key)),
+            ));
         accept(
           report(claim.record, !claim.acquired, { deliveryId }),
           claim.record.nextLineSeq,
-          claim.duplicate ?? (claim.acquired && !posted ? false : undefined),
+          duplicateWithDifferentId
+            ? true
+            : (claim.duplicate ?? (claim.acquired && !posted ? false : undefined)),
+          duplicateWithDifferentId ? true : undefined,
         );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
@@ -1785,8 +1837,21 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     input: HarnessStepInput,
     options: WorldDriveOptions,
   ): Promise<WorldDeliverResult> {
-    const { abortSignal, channelMeta, detached: _detached, onAccepted, ...limits } = options;
-    const { addressed, deliveryId } = addressDeliveryInput(input, channelMeta);
+    const {
+      abortSignal,
+      channelMeta,
+      detached: _detached,
+      idempotencyKey,
+      onAccepted,
+      userStatePatch,
+      ...limits
+    } = options;
+    const { addressed, deliveryId } = addressDeliveryInput(
+      input,
+      channelMeta,
+      idempotencyKey,
+      userStatePatch,
+    );
     return new Promise<WorldDeliverResult>((resolve, reject) => {
       let answered = false;
       const answer = (settle: () => void) => {
@@ -1798,10 +1863,19 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       const aborted = () => answer(() => reject(abortSignal!.reason));
       if (abortSignal?.aborted === true) return aborted();
       abortSignal?.addEventListener("abort", aborted, { once: true });
-      const turn = deliverAttached(sessionId, addressed, limits, (accepted, nextLineSeq) => {
-        onAccepted?.({ nextLineSeq });
-        answer(() => resolve(accepted));
-      }).then(
+      const turn = deliverAttached(
+        sessionId,
+        addressed,
+        limits,
+        (accepted, nextLineSeq, duplicate, duplicateWithDifferentId) => {
+          onAccepted?.({
+            ...(duplicate !== undefined && { duplicate }),
+            ...(duplicateWithDifferentId === true && { duplicateWithDifferentId: true as const }),
+            nextLineSeq,
+          });
+          answer(() => resolve(accepted));
+        },
+      ).then(
         async (result) => {
           answer(() => resolve(result));
           await config.onDetachedSettled?.(result);
@@ -1819,14 +1893,30 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
   const self: WorldActorRuntime = {
     cancel: controls.cancel,
-    clear: (sessionId) => controls.runControl(sessionId, "clear"),
-    compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    clear: (sessionId, deliveryId) =>
+      controls.runControl(
+        sessionId,
+        deliveryId !== undefined ? { deliveryId, kind: "clear" } : "clear",
+      ),
+    compact: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { deliveryId: options.deliveryId, kind: "compact" }
+          : "compact",
+        options,
+      ),
     driveLimits: (sessionId) => getLocal(sessionId)?.limits,
     deliver: (sessionId, input, options) =>
       options?.detached === true
         ? deliverDetached(sessionId, input, options)
         : deliverAttached(sessionId, input, options),
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, deliveryId) =>
+      controls.runControl(sessionId, {
+        ...(deliveryId !== undefined && { deliveryId }),
+        kind: "end",
+        reason,
+      }),
 
     getRecord: readRecord,
     getTurnState: async (sessionId) =>

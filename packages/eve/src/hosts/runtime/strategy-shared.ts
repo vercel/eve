@@ -1,6 +1,15 @@
+import {
+  readPendingHistory,
+  toImportedHistoryMessages,
+} from "#execution/session/pending-history.js";
+import { attachClientContext } from "#shared/client-context.js";
 import { pickTurnDeliveryFields } from "#shared/delivery.js";
 import { readHitlState } from "#harness/hitl/index.js";
-import type { AuthorizationCallbackInput } from "#harness/types.js";
+import type {
+  AuthorizationCallbackInput,
+  HarnessSession,
+  HarnessStepInput,
+} from "#harness/types.js";
 import type { ActorAccepted, FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
@@ -10,6 +19,7 @@ import { sha256HexAsync } from "#shared/sha256.js";
 import {
   buildSnapshot,
   createControlDelivery,
+  createIgnoredDelivery,
   createTrackedDelivery,
   userPartsOf,
 } from "./delivery.js";
@@ -28,6 +38,32 @@ export interface StrategyPendingEntry {
 
 export interface StrategyActorRuntime extends FencedActorRuntime {
   pending(sessionId: string): Promise<readonly StrategyPendingEntry[]>;
+}
+
+export function importRuntimePendingHistory(
+  state: HarnessSession["state"],
+  input: HarnessStepInput,
+): HarnessStepInput {
+  const pending = readPendingHistory(state);
+  if (pending.length === 0) return input;
+  const importedPending = toImportedHistoryMessages(pending);
+  const nextHistory = [...pending, ...(input.history ?? [])];
+  const deliveries =
+    input.deliveries !== undefined && input.deliveries.length > 0
+      ? input.deliveries.map((entry, index) =>
+          index === 0
+            ? {
+                ...entry,
+                history: [...importedPending, ...(entry.history ?? [])],
+              }
+            : entry,
+        )
+      : input.deliveries;
+  return {
+    ...input,
+    ...(deliveries !== undefined && { deliveries }),
+    history: nextHistory,
+  };
 }
 
 export function agentIdentity(agent: RuntimeAgentInput | undefined): {
@@ -204,18 +240,24 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       targetRuntime
         .deliver(
           targetSessionId,
-          {
-            answers: mappedAnswers,
-            auth: input.auth ?? null,
-            deliveries: [{ deliveryId, parts: [] }],
-            ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
-            ...(input.preserveAuthAttributes !== undefined && {
-              preserveAuthAttributes: input.preserveAuthAttributes,
-            }),
-          },
+          attachClientContext(
+            {
+              answers: mappedAnswers,
+              auth: input.auth ?? null,
+              deliveries: [{ deliveryId, parts: [] }],
+              ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
+              ...(input.preserveAuthAttributes !== undefined && {
+                preserveAuthAttributes: input.preserveAuthAttributes,
+              }),
+            },
+            input.clientContext,
+          ),
           {
             ...(targetSessionId === sessionId &&
               input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
+            ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+            ...(targetSessionId === sessionId &&
+              input.userStatePatch !== undefined && { userStatePatch: input.userStatePatch }),
             onAccepted(info) {
               acceptedInfo = info;
               resolveAccepted();
@@ -231,6 +273,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       input.waitUntil,
     );
     await awaitAcceptance(accepted, drivePromise, input.signal);
+    if (acceptedInfo?.duplicateWithDifferentId === true) {
+      return createIgnoredDelivery(targetSessionId, deliveryId);
+    }
     const startIndex = acceptedStartIndex(input.deliveryId, acceptedInfo) ?? 0;
     return createTrackedDelivery({
       deliveryId,
@@ -240,31 +285,44 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       startIndex,
     });
   }
-  const stepPayload = attachInputText(
-    {
-      ...(input.auth !== undefined && { auth: input.auth }),
-      ...(input.context !== undefined && input.context.length > 0 && { context: input.context }),
-      deliveries: [
-        {
-          deliveryId,
-          parts: input.message !== undefined ? userPartsOf(input.message) : [],
-        },
-      ],
-      ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
-      ...(input.message !== undefined && { message: input.message }),
-      ...pickTurnDeliveryFields(input),
-      ...(input.preserveAuthAttributes !== undefined && {
-        preserveAuthAttributes: input.preserveAuthAttributes,
-      }),
-      ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-      ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
-    },
-    input.inputText,
+  const stepPayload = attachClientContext(
+    attachInputText(
+      {
+        ...(input.auth !== undefined && { auth: input.auth }),
+        ...(input.context !== undefined && input.context.length > 0 && { context: input.context }),
+        deliveries: [
+          {
+            deliveryId,
+            ...(input.history !== undefined &&
+              input.history.length > 0 && { history: toImportedHistoryMessages(input.history) }),
+            parts: input.message !== undefined ? userPartsOf(input.message) : [],
+            ...(input.reply === true && { reply: true as const }),
+          },
+        ],
+        ...(input.history !== undefined && input.history.length > 0 && { history: input.history }),
+        ...(input.initiator !== undefined && { initiator: input.initiator }),
+        ...(input.message !== undefined && { message: input.message }),
+        ...pickTurnDeliveryFields(input),
+        ...(input.preserveAuthAttributes !== undefined && {
+          preserveAuthAttributes: input.preserveAuthAttributes,
+        }),
+        ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
+        ...(input.steeredBy !== undefined &&
+          input.steeredBy.length > 0 && { steeredBy: input.steeredBy }),
+        ...(input.toolStubs !== undefined && { toolStubs: input.toolStubs as never }),
+        ...(input.typedAnswers === false && { typedAnswers: false as const }),
+        ...(input.uploadPolicy !== undefined && { uploadPolicy: input.uploadPolicy }),
+      },
+      input.inputText,
+    ),
+    input.clientContext,
   );
   const drivePromise = track(
     rt
       .deliver(sessionId, stepPayload, {
         ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
+        ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+        ...(input.userStatePatch !== undefined && { userStatePatch: input.userStatePatch }),
         onAccepted(info) {
           acceptedInfo = info;
           resolveAccepted();
@@ -279,6 +337,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
     input.waitUntil,
   );
   await awaitAcceptance(accepted, drivePromise, input.signal);
+  if (acceptedInfo?.duplicateWithDifferentId === true) {
+    return createIgnoredDelivery(sessionId, deliveryId);
+  }
   const startIndex = acceptedStartIndex(input.deliveryId, acceptedInfo) ?? 0;
   return createTrackedDelivery({
     deliveryId,
@@ -329,7 +390,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     signal: AbortSignal | undefined,
     waitUntil: ((p: Promise<unknown>) => void) | undefined,
     sessionEnded: boolean,
-    exec: (rt: TRuntime) => Promise<void>,
+    exec: (rt: TRuntime, deliveryId: string) => Promise<void>,
   ) => {
     assertNotAborted(signal);
     const deliveryId = `d_${crypto.randomUUID()}`;
@@ -339,7 +400,7 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
     assertNotAborted(signal);
     const run = track(
       (async () => {
-        await exec(rt);
+        await exec(rt, deliveryId);
         return { sessionEnded };
       })(),
       waitUntil,
@@ -350,9 +411,10 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
   return {
     agent: readerOf,
     cancel: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, false, async (rt) => {
+      runControl(opts?.signal, opts?.waitUntil, false, async (rt, deliveryId) => {
         let matched = false;
         await rt.cancel(sessionId, {
+          deliveryId,
           onMatch: () => {
             matched = true;
           },
@@ -367,10 +429,10 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
         rt.compact(sessionId).then(() => {}),
       ),
     end: (opts) =>
-      runControl(opts?.signal, opts?.waitUntil, true, async (rt) => {
+      runControl(opts?.signal, opts?.waitUntil, true, async (rt, deliveryId) => {
         try {
           await beforeEnd?.(rt, sessionId);
-          await rt.end(sessionId);
+          await rt.end(sessionId, undefined, deliveryId);
         } finally {
           afterEnd?.(sessionId);
         }
@@ -520,6 +582,61 @@ export function createStrategySessionHandle<TRuntime extends StrategyActorRuntim
   };
 }
 
+export async function runRuntimeControl<TRuntime extends StrategyActorRuntime>(deps: {
+  readonly afterCancel?: (rt: TRuntime, sessionId: string) => Promise<unknown>;
+  readonly control: {
+    readonly deliveryId?: string;
+    readonly kind: "cancel" | "clear" | "compact";
+    readonly turnId?: string | null;
+    readonly waitUntil?: (promise: Promise<unknown>) => void;
+  };
+  readonly openStream: (
+    sessionId: string,
+    options?: SessionStreamOptions,
+  ) => AsyncIterable<SessionStreamEvent>;
+  readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
+  readonly sessionId: string;
+  readonly startIndexForControl: (sessionId: string, rt: TRuntime) => Promise<number>;
+  readonly track: <T>(promise: Promise<T>, waitUntil?: (p: Promise<unknown>) => void) => Promise<T>;
+}): Promise<Delivery> {
+  const { afterCancel, control, openStream, runtimeFor, sessionId, startIndexForControl, track } =
+    deps;
+  const deliveryId = control.deliveryId ?? `d_${crypto.randomUUID()}`;
+  const rt = await runtimeFor(sessionId);
+  const startIndex = await startIndexForControl(sessionId, rt);
+  const run = track(
+    (async () => {
+      if (control.kind === "cancel") {
+        let matched = false;
+        await rt.cancel(sessionId, {
+          deliveryId,
+          onMatch: () => {
+            matched = true;
+          },
+          ...(control.turnId !== undefined && { turnId: control.turnId }),
+        });
+        if (matched) await afterCancel?.(rt, sessionId);
+      } else if (control.kind === "clear") {
+        await rt.clear(sessionId, control.deliveryId);
+      } else {
+        await rt.compact(
+          sessionId,
+          control.deliveryId !== undefined ? { deliveryId: control.deliveryId } : undefined,
+        );
+      }
+      return { sessionEnded: false };
+    })(),
+    control.waitUntil,
+  );
+  return createControlDelivery({
+    deliveryId,
+    openStream: (streamOptions) => openStream(sessionId, streamOptions),
+    run,
+    sessionId,
+    startIndex,
+  });
+}
+
 export async function deliverRuntimeAuthorizationCallback<
   TRuntime extends FencedActorRuntime,
 >(deps: {
@@ -554,18 +671,26 @@ export async function deliverRuntimeAuthorizationCallback<
 }
 
 export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntime>(deps: {
+  readonly actorName?: string;
   readonly attemptId: string;
   readonly connectionName: string;
-  readonly readRecord?: (sessionId: string) => Promise<{ readonly state?: unknown } | undefined>;
+  readonly readRecord?: (
+    sessionId: string,
+  ) => Promise<{ readonly actorName?: string; readonly state?: unknown } | undefined>;
   readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
   readonly sessionId: string;
 }): Promise<boolean> {
-  const { attemptId, connectionName, readRecord, runtimeFor, sessionId } = deps;
+  const { actorName, attemptId, connectionName, readRecord, runtimeFor, sessionId } = deps;
   const record =
     readRecord !== undefined
       ? await readRecord(sessionId)
       : await (await runtimeFor(sessionId)).getRecord(sessionId);
-  if (record?.state === undefined) return false;
+  if (
+    record?.state === undefined ||
+    (actorName !== undefined && record.actorName !== undefined && record.actorName !== actorName)
+  ) {
+    return false;
+  }
   const { signIns } = readHitlState(record.state as Parameters<typeof readHitlState>[0]);
   for (const challenge of signIns) {
     if (

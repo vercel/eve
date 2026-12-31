@@ -6,7 +6,7 @@ import { Client } from "#client/index.js";
 import { defineChannel, POST, WS } from "#definitions/authoring/channel.js";
 import { createAgent } from "#embed/create-agent.js";
 import { installedDurableHost, installedInProcessRuntime } from "#execution/hosts.js";
-import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
+import { runWithInProcessWorkflowHost } from "#hosts/workflow/tools/in-process-shim.js";
 import { createWebhook } from "#hosts/workflow/runtime/index.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { sessions } from "#public/server/index.js";

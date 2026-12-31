@@ -40,18 +40,26 @@ export interface RuntimeStepDeliveryInput {
   readonly answers?: Parameters<RuntimeSessionHandle["respond"]>[0];
   readonly auth?: SessionAuthContext | null;
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly clientContext?: readonly string[];
   readonly context?: readonly string[];
   readonly deliveryId?: string;
   readonly history?: readonly SessionHistoryMessage[];
+  readonly idempotencyKey?: string;
+  readonly initiator?: SessionAuthContext | null;
   readonly inputText?: string;
   readonly message?: MessageContent;
   readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
+  readonly reply?: true;
   readonly signal?: AbortSignal;
+  readonly steeredBy?: readonly SessionAuthContext[];
+  readonly toolStubs?: import("#tool-stubs/types.js").StubScope;
   readonly turnPolicy?: TurnMode;
+  readonly typedAnswers?: false;
   readonly uploadPolicy?: UploadPolicy;
+  readonly userStatePatch?: JsonObject;
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
@@ -63,9 +71,12 @@ export interface StrategyInit {
   readonly capabilities: SessionCapabilities;
   readonly channelHost?: ActorChannelHost;
   readonly channels?: RuntimeChannelRegistry;
+  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
+  readonly nonOwning?: boolean;
   readonly now: () => number;
   readonly hostPorts?: HostPorts;
   readonly resolveModel?: AgentOptions["resolveModel"];
+  readonly shouldExpireOnEnd?: (sessionId: string) => boolean;
   readonly toCoreAgent?: (
     agent: RuntimeAgentInput,
     name?: string,
@@ -99,6 +110,33 @@ export interface RuntimeBackend {
     callback: AuthorizationCallbackInput,
     options?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
   ): Promise<void>;
+  deliverContinuationWake?(
+    sessionId: string,
+    wake: import("#kernel/continuation.js").ContinuationWakePayload,
+  ): Promise<void>;
+  emitData?(
+    sessionId: string,
+    data: import("#protocol/session-events/families/data.js").DataEmittedData,
+  ): Promise<boolean>;
+  endSession?(
+    sessionId: string,
+    options?: {
+      readonly deliveryId?: string;
+      readonly reason?: string;
+      readonly waitUntil?: (promise: Promise<unknown>) => void;
+    },
+  ): Promise<Delivery>;
+  assertStreamReadable?(sessionId: string): Promise<void>;
+  expireSession?(sessionId: string): Promise<void>;
+  runControl?(
+    sessionId: string,
+    control: {
+      readonly deliveryId?: string;
+      readonly kind: "cancel" | "clear" | "compact";
+      readonly turnId?: string | null;
+      readonly waitUntil?: (promise: Promise<unknown>) => void;
+    },
+  ): Promise<Delivery>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   readRecord(
     sessionId: string,
@@ -108,6 +146,7 @@ export interface RuntimeBackend {
         | "auth"
         | "channel"
         | "deliveredIds"
+        | "harnessState"
         | "hasRunnableWork"
         | "leaseExpiresAt"
         | "linesClosed"
@@ -125,7 +164,17 @@ export interface RuntimeBackend {
     sessionId: string,
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
+    toolStubs?: import("#tool-stubs/types.js").StubScope,
   ): Promise<boolean>;
+  patchChannelState?(
+    sessionId: string,
+    patch: {
+      readonly channelKey: string;
+      readonly continuationToken?: string;
+      readonly statePatch?: import("#shared/json.js").JsonObject;
+      readonly userStatePatch?: import("#shared/json.js").JsonObject;
+    },
+  ): Promise<void>;
   hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;

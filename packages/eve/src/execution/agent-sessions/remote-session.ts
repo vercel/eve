@@ -89,8 +89,8 @@ export async function startRemoteSession(
   return child.deliveryId === undefined ? { address } : { address, deliveryId: child.deliveryId };
 }
 
-function holdForwardedCaller(
-  remote: ResolvedRuntimeRemoteAgentNode,
+export function holdForwardedCaller(
+  remote: Pick<ResolvedRuntimeRemoteAgentNode, "forwardPrincipal">,
   steeredBy: SessionAuth["steeredBy"],
   agentName: string,
 ): void {

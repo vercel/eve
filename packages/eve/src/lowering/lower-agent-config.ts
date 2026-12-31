@@ -943,6 +943,7 @@ function createServerLoweringHooks(
       const def = flattenAgentConfigExtensions(rawDef);
       const isolatedSandboxAppRoot =
         options.sandboxAppRoot ??
+        options.appRoot ??
         join(
           tmpdir(),
           `eve-inline-sandbox-${name.replace(/[^a-zA-Z0-9._-]+/g, "_")}-${runtimeInstanceId}`,
@@ -1019,7 +1020,10 @@ function createServerLoweringHooks(
         }
         const isPortableBuiltin =
           isObject(entry) && Reflect.get(entry, PORTABLE_BUILTIN_TOOL) !== undefined;
-        if (!isPortableBuiltin && (workflowRuns || durableWorkflow)) {
+        if (
+          !isPortableBuiltin &&
+          (workflowRuns || durableWorkflow || isWorkflowToolDefinition(entry))
+        ) {
           if (
             isObject(entry) &&
             !isWorkflowToolDefinition(entry) &&
@@ -1369,7 +1373,7 @@ function sandboxFilesRootForNode(
   return agentRoot === undefined ? undefined : join(agentRoot, "sandbox");
 }
 
-function buildDynamicSubagentDefinition(
+export function buildDynamicSubagentDefinition(
   parentDef: AgentDefinition,
   childName: string,
   dynamicConfig: DynamicSubagentAgentConfig,

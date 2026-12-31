@@ -5,8 +5,12 @@ import { createCoreAgent } from "#embed/core-agent.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
-import { createFencedActorRuntime, type FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { planActorSlice, projectActorCheckpoint } from "#hosts/fenced/actor-shared.js";
+import {
+  createFencedActorRuntime,
+  type ActorAccepted,
+  type FencedActorRuntime,
+} from "#hosts/fenced/fenced-actor.js";
 import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
@@ -2098,5 +2102,123 @@ describe("FencedActor + chunked SessionRecord", () => {
       await first.catch(() => undefined);
       vi.useRealTimers();
     }
+  });
+
+  it("marks a retry with a new deliveryId and matching idempotencyKey as duplicateWithDifferentId after lease expiry", async () => {
+    const storage = createMemoryStorage();
+    const sessionId = "sess-expired-dedupe";
+    const initial = createInitialSessionRecord(sessionId, 1_000);
+    await storage.cas(
+      `session:${sessionId}`,
+      null,
+      JSON.stringify({
+        ...initial,
+        fence: 1,
+        leaseExpiresAt: 1_500,
+        ownerId: "crashed-owner",
+        pendingInputs: [
+          {
+            deliveries: [{ deliveryId: "del-orig", parts: [{ kind: "text", text: "Hello" }] }],
+            deliveryId: "del-orig",
+            idempotencyKey: "idem-k",
+            message: "Hello",
+          },
+        ],
+      }),
+    );
+    const core = createCoreAgent({
+      model: createScriptedModel(["Done"]).model,
+      modelContextWindowTokens: 128_000,
+      name: "expired-dedupe",
+    });
+    const actor = createFencedActorRuntime({
+      ...core,
+      leaseMs: 300,
+      now: () => 5_000,
+      ownerId: "owner-recovery",
+      storage,
+    });
+    let accepted: ActorAccepted | undefined;
+    const result = await actor.deliver(
+      sessionId,
+      {
+        deliveries: [{ deliveryId: "del-retry", parts: [{ kind: "text", text: "Hello" }] }],
+        message: "Hello",
+      },
+      {
+        idempotencyKey: "idem-k",
+        onAccepted(info) {
+          accepted = info;
+        },
+      },
+    );
+    expect(accepted?.duplicate).toBe(true);
+    expect(accepted?.duplicateWithDifferentId).toBe(true);
+    expect(result.exit?.kind).toBe("settled");
+    const rec = await actor.getRecord(sessionId);
+    expect(rec?.deliveredIds).toContain("del-orig");
+    expect(rec?.deliveredIds).toContain("idem-k");
+  });
+
+  it("preserves every coalesced delivery's idempotencyKey in deliveredIds on checkpoint", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      issuer: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const record: SessionRecord = {
+      ...createInitialSessionRecord("sess-coalesce-idem", 1_000),
+      pendingInputs: [
+        {
+          auth: alice,
+          channelMeta: { channelKey: "chat" },
+          deliveries: [{ deliveryId: "d1", parts: [{ kind: "text", text: "one" }] }],
+          deliveryId: "d1",
+          idempotencyKey: "k1",
+          message: "one",
+        },
+        {
+          auth: alice,
+          channelMeta: { channelKey: "chat" },
+          deliveries: [{ deliveryId: "d2", parts: [{ kind: "text", text: "two" }] }],
+          deliveryId: "d2",
+          idempotencyKey: "k2",
+          message: "two",
+        },
+      ],
+    };
+    const session = { ...record, history: [] };
+    const state = {
+      controls: [],
+      fence: 1,
+      knownInputs: new Set<string | undefined>(),
+      local: {
+        cancelling: { kind: "none" as const },
+        controls: [],
+        driving: 1,
+        tail: Promise.resolve(),
+        waiters: new Map(),
+      },
+      record,
+      settledOf: new Map(),
+      taken: undefined as SessionRecord["pendingInputs"][number] | undefined,
+      takenIds: new Set<string>(),
+      turnOf: new Map<string, string>(),
+    };
+    planActorSlice(state, session, 10);
+    const next = projectActorCheckpoint(record, {
+      hasControls: false,
+      historyChunkIds: [],
+      leaseMs: 1_000,
+      now: 1_100,
+      ownerId: "owner-1",
+      runnable: false,
+      snapshot: { serializedContext: {}, session },
+      taken: state.taken,
+    });
+    expect(next.pendingInputs).toEqual([]);
+    expect(next.deliveredIds).toEqual(expect.arrayContaining(["d1", "k1", "d2", "k2"]));
   });
 });

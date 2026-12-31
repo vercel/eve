@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { ResponseSegment } from "#client/session-utils.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent as createEmbeddedAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -58,7 +58,8 @@ describe("delegated agent approval answers", () => {
       },
     });
     const childContinuationToken = "subagent:parent-session:call-1";
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
+    const embedded = createEmbeddedAgent(agent.config!);
+    const runtime = createEmbeddedRuntime(embedded);
     try {
       const child = await runtime.createSession({
         adapter: {
@@ -114,7 +115,7 @@ describe("delegated agent approval answers", () => {
         reader.releaseLock();
       }
     } finally {
-      await runtime.dispose();
+      await embedded.close();
     }
   });
 });
