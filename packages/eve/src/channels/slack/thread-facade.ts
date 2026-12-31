@@ -2,6 +2,8 @@ import type { Interaction } from "#channel/interaction-prompts.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import {
   buildSlackBinding,
+  slackCodeChannelContinuationToken,
+  slackContinuationToken,
   slackSessionToken,
   type SlackUnfurlOptions,
 } from "#channels/slack/api.js";
@@ -327,8 +329,16 @@ function parseFreeformModalMetadata(raw: unknown): HitlFreeformModalMetadata | n
     return null;
   }
   const codeChannel = parsed.codeChannel === true;
-  const threadTs = readNonEmptyString(parsed.threadTs);
+  const threadTs = typeof parsed.threadTs === "string" ? parsed.threadTs : undefined;
   if (!codeChannel && threadTs === undefined) return null;
+  if (
+    !codeChannel &&
+    threadTs!.length === 0 &&
+    parsed.routed !== true &&
+    continuationToken === slackContinuationToken({ channelId, threadTs: "" })
+  ) {
+    return null;
+  }
   const baseTarget: SlackHitlRoute = codeChannel
     ? { channelId, codeChannel: true }
     : { channelId, threadTs: threadTs! };
@@ -484,11 +494,28 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
       userName: readNonEmptyString(user.username) ?? readNonEmptyString(user.name),
     });
 
+    const defaultToken =
+      metadata.codeChannel === true
+        ? slackCodeChannelContinuationToken(metadata.channelId)
+        : slackContinuationToken({
+            channelId: metadata.channelId,
+            threadTs: metadata.threadTs,
+          });
+    const hasCustomToken = metadata.continuationToken !== defaultToken;
     const routeTarget: SlackHitlRoute =
       metadata.codeChannel === true
-        ? { channelId: metadata.channelId, codeChannel: true }
-        : { channelId: metadata.channelId, threadTs: metadata.threadTs };
+        ? {
+            channelId: metadata.channelId,
+            codeChannel: true,
+            ...(hasCustomToken && { continuationToken: metadata.continuationToken }),
+          }
+        : {
+            channelId: metadata.channelId,
+            threadTs: metadata.threadTs,
+            ...(hasCustomToken && { continuationToken: metadata.continuationToken }),
+          };
     const isRouted =
+      hasCustomToken ||
       metadata.routed === true ||
       metadata.codeChannel === true ||
       (metadata.messageChannelId !== undefined &&

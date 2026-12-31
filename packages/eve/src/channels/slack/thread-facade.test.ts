@@ -928,4 +928,151 @@ describe("createSlackThreadFacade", () => {
       }),
     ).toBeNull();
   });
+
+  it("preserves custom continuationToken and accepts threadless custom routes on freeform submissions", async () => {
+    const customRoute = {
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+      continuationToken: "C123:1700000000.000001:speaker:U999",
+    };
+    const threadedFake = createFakeSlackFetch();
+    const threadedFacade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+      teamId: "T123",
+      api: { fetch: threadedFake.fetch },
+    });
+
+    const freeformQuestion = makeInteraction({
+      prompt: "Provide speaker note",
+      options: undefined,
+    });
+    await threadedFacade.deliver({
+      text: "Answer privately.",
+      ephemeralUserId: "U999",
+      interactions: [freeformQuestion],
+      route: customRoute,
+    });
+
+    const threadedPost = threadedFake.calls.find((call) => call.method === "chat.postEphemeral");
+    const customActionId = /"action_id":"(eve_input_freeform:[^"]+)"/u.exec(
+      String(threadedPost?.body.blocks),
+    )?.[1];
+    expect(customActionId).toBeDefined();
+
+    const threadedClick = threadedFacade.parseAction({
+      type: "block_actions",
+      trigger_id: "trig_custom",
+      team: { id: "T123" },
+      user: { id: "U999", username: "bob" },
+      container: {
+        type: "message",
+        message_ts: "1700000000.000300",
+        channel_id: "C123",
+        thread_ts: "1700000000.000001",
+        is_ephemeral: true,
+      },
+      actions: [{ action_id: customActionId, type: "button", value: "req_1" }],
+    });
+    expect(threadedClick?.kind).toBe("freeform");
+    if (threadedClick?.kind !== "freeform") throw new Error("expected freeform");
+    expect(threadedClick.route).toEqual(customRoute);
+
+    const threadedSubmit = threadedFacade.parseAction({
+      type: "view_submission",
+      team: { id: "T123" },
+      user: { id: "U999", username: "bob" },
+      view: {
+        callback_id: HITL_FREEFORM_MODAL_CALLBACK_ID,
+        private_metadata: threadedClick.view.private_metadata,
+        state: {
+          values: {
+            [HITL_FREEFORM_MODAL_BLOCK_ID]: {
+              [HITL_FREEFORM_MODAL_ACTION_ID]: { value: "custom token answer" },
+            },
+          },
+        },
+      },
+    });
+    expect(threadedSubmit?.kind).toBe("answer");
+    if (threadedSubmit?.kind !== "answer") throw new Error("expected answer");
+    expect(threadedSubmit.answer.response).toEqual({
+      interactionId: "req_1",
+      text: "custom token answer",
+    });
+    expect(threadedSubmit.answer.route).toEqual(customRoute);
+
+    const threadlessRoute = {
+      channelId: "D123",
+      threadTs: "",
+      continuationToken: "custom:threadless",
+    };
+    const dmFake = createFakeSlackFetch();
+    const dmFacade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "D123",
+      threadTs: "",
+      teamId: "T123",
+      api: { fetch: dmFake.fetch },
+    });
+
+    await dmFacade.deliver({
+      text: "DM prompt",
+      ephemeralUserId: "U_ALICE",
+      interactions: [freeformQuestion],
+      route: threadlessRoute,
+    });
+
+    const dmPost = dmFake.calls.find((call) => call.method === "chat.postEphemeral");
+    const dmActionId = /"action_id":"(eve_input_freeform:[^"]+)"/u.exec(
+      String(dmPost?.body.blocks),
+    )?.[1];
+    expect(dmActionId).toBeDefined();
+
+    const dmClick = dmFacade.parseAction({
+      type: "block_actions",
+      trigger_id: "trig_dm",
+      team: { id: "T123" },
+      user: { id: "U_ALICE", username: "alice" },
+      container: {
+        type: "message",
+        message_ts: "1700000000.000400",
+        channel_id: "D123",
+        is_ephemeral: true,
+      },
+      actions: [{ action_id: dmActionId, type: "button", value: "req_1" }],
+    });
+    expect(dmClick?.kind).toBe("freeform");
+    if (dmClick?.kind !== "freeform") throw new Error("expected freeform");
+    expect(dmClick.route).toEqual(threadlessRoute);
+
+    const dmSubmit = dmFacade.parseAction({
+      type: "view_submission",
+      team: { id: "T123" },
+      user: { id: "U_ALICE", username: "alice" },
+      view: {
+        callback_id: HITL_FREEFORM_MODAL_CALLBACK_ID,
+        private_metadata: dmClick.view.private_metadata,
+        state: {
+          values: {
+            [HITL_FREEFORM_MODAL_BLOCK_ID]: {
+              [HITL_FREEFORM_MODAL_ACTION_ID]: { value: "threadless answer" },
+            },
+          },
+        },
+      },
+    });
+    expect(dmSubmit?.kind).toBe("answer");
+    if (dmSubmit?.kind !== "answer") throw new Error("expected answer");
+    expect(dmSubmit.answer.response).toEqual({
+      interactionId: "req_1",
+      text: "threadless answer",
+    });
+    expect(dmSubmit.answer.route).toEqual(threadlessRoute);
+    expect(dmSubmit.auth?.attributes).toMatchObject({
+      channel_id: "D123",
+      user_id: "U_ALICE",
+    });
+  });
 });
