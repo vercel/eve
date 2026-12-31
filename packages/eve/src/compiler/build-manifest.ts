@@ -176,6 +176,7 @@ interface ParentScanScope {
   readonly agentName?: string;
   readonly bindings: Readonly<Record<string, CompiledModuleBinding>>;
   readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
+  readonly externalDependencies?: readonly string[];
   readonly liveLoaders?: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
   readonly mountId?: string;
   readonly mounts: ReadonlyMap<string, ExtensionCompileMount>;
@@ -473,8 +474,9 @@ async function scanAgentManifest(input: {
           })
         : undefined;
     const manifest = devExt?.manifest ?? rawManifest;
+    const inheritedExternals = parent?.externalDependencies ?? [];
     const projected = projectAgentSources({
-      externalDependencies: [],
+      externalDependencies: inheritedExternals,
       ...(parent !== undefined && {
         ...definedFields({ extensionScope: parent.extensionScope, mountId: parent.mountId }),
         layer: parent.owner.kind === "extension" ? "extension-package" : "application",
@@ -511,18 +513,43 @@ async function scanAgentManifest(input: {
       devExt !== undefined || parent?.liveLoaders !== undefined
         ? new Map([...(parent?.liveLoaders ?? []), ...(devExt?.liveLoaders ?? [])])
         : undefined;
-    const loadNamespace = createCompiledBindingNamespaceLoader({
+    const extensionMounts = compileExtensionMounts(manifest, composed, nodePath);
+    allMounts.push(...extensionMounts);
+
+    const mergeBindingsExternals = (extraExternals: readonly string[]) => {
+      if (extraExternals.length === 0) return;
+      for (const [id, binding] of Object.entries(bindings)) {
+        if (binding.backing.kind !== "filesystem") continue;
+        bindings[id] = {
+          ...binding,
+          backing: {
+            ...binding.backing,
+            externalDependencies: [
+              ...new Set([...binding.backing.externalDependencies, ...extraExternals]),
+            ],
+          },
+        };
+      }
+    };
+
+    const nodeExternals = new Set<string>([
+      ...inheritedExternals,
+      ...extensionMounts.flatMap((m) => m.externalDependencies),
+    ]);
+    mergeBindingsExternals([...nodeExternals]);
+
+    const loaderOptions = {
       appRoot: input.appRoot,
       ...(input.cacheBust !== undefined && { evaluationId: input.cacheBust }),
-      graph: moduleGraph,
       ...(liveLoaders !== undefined && { liveLoaders }),
       mounts,
       mountSourceId: (b) => mountSourceIds.get(resolveExtensionBindingMountId(b) ?? ""),
       resolveBinding: (id) => bindings[id] ?? parent?.bindings[id],
+    } satisfies Parameters<typeof createCompiledBindingNamespaceLoader>[0];
+    const loadNamespace = createCompiledBindingNamespaceLoader({
+      ...loaderOptions,
+      graph: moduleGraph,
     });
-    const extensionMounts = compileExtensionMounts(manifest, composed, nodePath);
-    allMounts.push(...extensionMounts);
-    extensionMounts.forEach((m) => m.externalDependencies.forEach((d) => allExternals.add(d)));
 
     const markStatic = (sourceId: string, value: unknown) => {
       staticResources[staticResourceKey(nodeId, sourceId)] = value;
@@ -544,7 +571,12 @@ async function scanAgentManifest(input: {
     let configSourceId: string | undefined;
     let sandboxSourceId: string | undefined;
 
-    for (const item of selected) {
+    const orderedSelected = [
+      ...selected.filter((item) => item.kind === "config"),
+      ...selected.filter((item) => item.kind !== "config"),
+    ];
+
+    for (const item of orderedSelected) {
       if (item.candidate.backing.kind === "resource") {
         if (item.kind === "instructions" && item.source.sourceKind === "markdown") {
           markStatic(item.source.sourceId, item.source.definition);
@@ -601,7 +633,10 @@ async function scanAgentManifest(input: {
         }
         continue;
       }
-      const ns = await loadNamespace(item.source.sourceId);
+      const ns =
+        item.kind === "config" && isRoot
+          ? await createCompiledBindingNamespaceLoader(loaderOptions)(item.source.sourceId)
+          : await loadNamespace(item.source.sourceId);
       const resolvedNs =
         item.kind === "channel" && typeof ns.default === "function"
           ? { ...ns, default: await (ns.default as () => Promise<unknown>)() }
@@ -610,13 +645,14 @@ async function scanAgentManifest(input: {
       const slug = slugOf(item.source.logicalPath);
       if (item.kind === "config") {
         configSourceId = item.source.sourceId;
-        (
+        const configExternals =
           (
             ns.default as
               | { readonly build?: { readonly externalDependencies?: readonly string[] } }
               | undefined
-          )?.build?.externalDependencies ?? []
-        ).forEach((d) => allExternals.add(d));
+          )?.build?.externalDependencies ?? [];
+        for (const d of configExternals) nodeExternals.add(d);
+        mergeBindingsExternals(configExternals);
         if (
           typeof ns.default === "object" &&
           ns.default !== null &&
@@ -734,6 +770,9 @@ async function scanAgentManifest(input: {
     for (const [slug, sourceId] of Object.entries(tools))
       if (!(slug in orderedTools)) orderedTools[slug] = sourceId;
 
+    const effectiveNodeExternals = [...nodeExternals];
+    for (const d of effectiveNodeExternals) allExternals.add(d);
+
     const subSlots: Record<
       string,
       | { readonly kind: "node"; readonly nodeId: string }
@@ -745,7 +784,7 @@ async function scanAgentManifest(input: {
       if (sub.source.entryPath !== sub.source.rootPath) {
         const b: CompiledModuleBinding = {
           backing: {
-            externalDependencies: [],
+            externalDependencies: effectiveNodeExternals,
             kind: "filesystem",
             sourcePath: sub.source.entryPath,
           },
@@ -793,6 +832,7 @@ async function scanAgentManifest(input: {
           {
             agentName: sub.source.subagentId,
             bindings: { ...parent?.bindings, ...bindings },
+            externalDependencies: effectiveNodeExternals,
             ...definedFields({
               extensionScope: sub.extensionScope,
               liveLoaders,
@@ -880,7 +920,7 @@ async function scanAgentManifest(input: {
         sources: descriptorById,
       }),
       extensionMounts,
-      externalDependencies: [...allExternals],
+      externalDependencies: effectiveNodeExternals,
       remoteAgents,
       sandboxProviderName: extractSandboxProviderName(cfg.sandbox),
       sandboxRevisionHash,
@@ -1100,6 +1140,7 @@ export async function loadDirectoryOrMountedExtensionSpec(input: {
 }): Promise<InlineExtensionSpec> {
   const { appRoot, namespace, parentModel, sourceRoot, stampedRoot, target } = input;
   return await runWithInProcessCompile(async () => {
+    let extensionExternals: readonly string[] = [];
     if (
       stampedRoot !== undefined ||
       existsSync(join(sourceRoot, EXTENSION_COMPATIBILITY_MANIFEST_FILENAME))
@@ -1112,6 +1153,7 @@ export async function loadDirectoryOrMountedExtensionSpec(input: {
       });
       const err = validated.diagnostics.find((d) => d.severity === "error");
       if (err !== undefined) throw new Error(err.message);
+      extensionExternals = validated.externalDependencies;
     }
     const discovered = await discoverAgent({
       agentRoot: sourceRoot,
@@ -1143,6 +1185,7 @@ export async function loadDirectoryOrMountedExtensionSpec(input: {
         initialParent: {
           bindings: {},
           extensionScope: { namespace, sourceRoot },
+          externalDependencies: extensionExternals,
           mountId,
           mounts: new Map([
             [mountId, { ...(entry !== undefined && { entry }), mountId, sourceRoot }],
