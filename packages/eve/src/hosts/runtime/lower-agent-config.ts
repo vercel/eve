@@ -966,6 +966,7 @@ function lowerNodeBase(
   sandboxAppRoot: string,
   parentSandbox?: ParentSandboxRef,
   sandboxRevisionHash?: string,
+  sandboxFilesRoot?: string,
 ) {
   const channels = resolveChannelsFromConfig(def.channels, agentName);
   const staticConnections: ResolvedConnectionDefinition[] = [];
@@ -995,6 +996,7 @@ function lowerNodeBase(
           parentSandbox,
           def.workspaceSpec?.sourcePaths,
           sandboxRevisionHash,
+          sandboxFilesRoot,
         );
   const skillsInfo = normalizeInlineSkills(
     def.skills,
@@ -1451,18 +1453,33 @@ export interface SessionAgentFromConfigOptions {
   readonly sandboxAppRoot?: string;
 }
 
+function hostNodeMetadataFor(
+  hostMetadata: HostBuildMetadata | undefined,
+  nodeId: string,
+): HostBuildMetadata["nodes"][string] | undefined {
+  if (hostMetadata === undefined) return undefined;
+  const direct = hostMetadata.nodes[nodeId];
+  if (direct !== undefined) return direct;
+  const canonical = canonicalSubagentNodeId(nodeId);
+  for (const [metaId, meta] of Object.entries(hostMetadata.nodes)) {
+    if (canonicalSubagentNodeId(metaId) === canonical) return meta;
+  }
+  return undefined;
+}
+
 function sandboxRevisionHashForNode(
   hostMetadata: HostBuildMetadata | undefined,
   nodeId: string,
 ): string | undefined {
-  if (hostMetadata === undefined) return undefined;
-  const direct = hostMetadata.nodes[nodeId];
-  if (direct !== undefined) return direct.sandboxRevisionHash;
-  const canonical = canonicalSubagentNodeId(nodeId);
-  for (const [metaId, meta] of Object.entries(hostMetadata.nodes)) {
-    if (canonicalSubagentNodeId(metaId) === canonical) return meta.sandboxRevisionHash;
-  }
-  return undefined;
+  return hostNodeMetadataFor(hostMetadata, nodeId)?.sandboxRevisionHash;
+}
+
+function sandboxFilesRootForNode(
+  hostMetadata: HostBuildMetadata | undefined,
+  nodeId: string,
+): string | undefined {
+  const agentRoot = hostNodeMetadataFor(hostMetadata, nodeId)?.agentRoot;
+  return agentRoot === undefined ? undefined : join(agentRoot, "sandbox");
 }
 
 function buildDynamicSubagentDefinition(
@@ -1627,6 +1644,7 @@ export function sessionAgentFromConfig(
           inherited,
           undefined,
           sandboxRevisionHashForNode(options.hostMetadata, cursorNodeId),
+          sandboxFilesRootForNode(options.hostMetadata, cursorNodeId),
         );
         inherited = { nodeId: cursorNodeId, prepare: info.prepare, registry: info.registry };
       }
@@ -1645,6 +1663,7 @@ export function sessionAgentFromConfig(
     sandboxAppRoot,
     parentSandbox,
     sandboxRevisionHashForNode(options.hostMetadata, resolvedNodeId),
+    sandboxFilesRootForNode(options.hostMetadata, resolvedNodeId),
   );
   const adapters = createRuntimeAdapterRegistry({ channels: base.channels });
   const rosterTools = collectAgentModelRosterTools(def, def.name ?? name);
