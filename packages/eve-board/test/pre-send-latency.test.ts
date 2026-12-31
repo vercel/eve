@@ -821,6 +821,8 @@ test("multi-target fan-out resets preSendStart between deliveries so later preSe
     await as("alice", "/messages", { channel: "work", text: "Ping both targets." });
 
     let sendIndex = 0;
+    let firstSendEndedAt = 0;
+    let secondSendStartedAt = 0;
     const from = fromOf(() => ({
       end: async () => undefined,
       respond: async () => undefined,
@@ -828,6 +830,9 @@ test("multi-target fan-out resets preSendStart between deliveries so later preSe
         sendIndex += 1;
         if (sendIndex === 1) {
           await new Promise((resolve) => setTimeout(resolve, 120));
+          firstSendEndedAt = performance.now();
+        } else if (sendIndex === 2) {
+          secondSendStartedAt = performance.now();
         }
       },
     }));
@@ -858,6 +863,7 @@ test("multi-target fan-out resets preSendStart between deliveries so later preSe
     const firstPreSendMs = dispatchedLogs[0]?.fields?.preSendMs as number;
     const firstSendMs = dispatchedLogs[0]?.fields?.sendMs as number;
     const secondPreSendMs = dispatchedLogs[1]?.fields?.preSendMs as number;
+    const maxSecondPreSendMs = Math.ceil(secondSendStartedAt - firstSendEndedAt) + 2;
     assert.ok(
       firstPreSendMs >= 50,
       `expected first real delivery preSendMs >= 50 (preserving grant wait after skipped target), got ${String(firstPreSendMs)}`,
@@ -867,8 +873,8 @@ test("multi-target fan-out resets preSendStart between deliveries so later preSe
       `expected first delivery sendMs >= 100, got ${String(firstSendMs)}`,
     );
     assert.ok(
-      secondPreSendMs < 80,
-      `expected second delivery preSendMs < 80 (excluding first delivery's 120ms send wait), got ${String(secondPreSendMs)}`,
+      secondPreSendMs <= maxSecondPreSendMs,
+      `expected second delivery preSendMs (${String(secondPreSendMs)}) <= elapsed time after first send (${String(maxSecondPreSendMs)}ms, excluding first delivery's ${String(firstSendMs)}ms send wait)`,
     );
   } finally {
     setLogRecordSubscriber(undefined);
