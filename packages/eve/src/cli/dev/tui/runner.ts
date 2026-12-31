@@ -1,5 +1,5 @@
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
-import type { ConversationState } from "#client/conversation-state.js";
+import type { ConversationState, FollowAgents } from "#client/conversation-state.js";
 import type { AgentInfoResult, Client } from "#client/index.js";
 import { ClientError } from "#client/client-error.js";
 import {
@@ -18,6 +18,7 @@ import {
   failure,
   turn as readTurn,
 } from "#protocol/session-projection/public-view.js";
+import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { probeAgentInfo } from "#services/dev-client/agent-info-probe.js";
 import type { DevelopmentCredentialGate } from "#services/dev-client/credential-gate.js";
 import { inspectApplication } from "#services/inspect-application.js";
@@ -238,16 +239,30 @@ export class EveTUIRunner {
       isStartupActive: () => this.#startupActive,
     });
 
+    const followAgents: FollowAgents = (child) => {
+      if (this.#store === undefined) return true;
+      const snapshot = this.#store.snapshot;
+      if (snapshot.status === "resuming") return false;
+      const tables = sessionTables(snapshot.view);
+      if ("taskId" in child.owner && tables.tasks[child.owner.taskId]?.status === "ended") {
+        return false;
+      }
+      if ("callId" in child.owner && tables.calls[child.owner.callId]?.closedAt !== undefined) {
+        return false;
+      }
+      return true;
+    };
+
     this.#store =
       options.session !== undefined || options.createSession !== undefined
         ? createSessionHandleStore({
             createSession: options.createSession,
-            followAgents: true,
+            followAgents,
             session: options.session,
           })
         : new SessionStore({
             client: options.client,
-            followAgents: true,
+            followAgents,
             ...(options.initialSessionId !== undefined && {
               initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
             }),
