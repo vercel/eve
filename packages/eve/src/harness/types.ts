@@ -24,6 +24,7 @@ import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -105,6 +106,7 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly turnPolicy?: "steer" | "queue";
   readonly uploadPolicy?: UploadPolicy;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export interface SettledTurn {

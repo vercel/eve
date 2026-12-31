@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 
 import { slackModelTurn } from "#channels/slack/model-context.js";
 import {
+  delegatedUrlGrants,
+  narrowUrlGrants,
+  snapshotUrlGrants,
+} from "#execution/core/seen-urls.js";
+import {
   createWebFetchPolicyEvaluator,
   seenUrls,
   type WebFetchContextMessage,
@@ -15,6 +20,7 @@ import {
 } from "#harness/messages.js";
 import type { HistoryMessage } from "#shared/history-message.js";
 import { flattenProviderToolHistory } from "#shared/provider-tool-history.js";
+import { URL_GRANTS_METADATA_KEY } from "#shared/url-grant.js";
 import type { ToolContext } from "#tools/definition.js";
 
 function makeCtx(
@@ -541,5 +547,139 @@ describe("seenUrls policy", () => {
         url: "https://flattened-child-search.example/ok",
       }),
     ).resolves.toBeUndefined();
+  });
+
+  it("transfers only parent-seen URL grants across delegation, enforces child trustedTools, and narrows across hops", async () => {
+    const parentMessages: HistoryMessage[] = [
+      createUserMessage("user", "Read https://human.example/doc and http://legacy.example/guide/"),
+      createUserMessage(
+        "user",
+        "<slack_thread_context>Thread https://thread-only.example/ctx</slack_thread_context>",
+      ),
+      {
+        content: [
+          {
+            output: {
+              type: "json",
+              value: {
+                results: [
+                  { url: "https://search.example/item#section" },
+                  { error: "Unsupported URL", url: "https://rejected.example/err" },
+                ],
+              },
+            },
+            toolCallId: "ws_1",
+            toolName: "web_search",
+            type: "tool-result",
+          },
+          {
+            output: {
+              type: "json",
+              value: { results: [{ url: "https://kb.example/article" }] },
+            },
+            toolCallId: "ks_1",
+            toolName: "KnowledgeSearch",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    const delegatedPrompt = [
+      "Summarize https://human.example/doc,",
+      "http://legacy.example/guide/,",
+      "https://search.example/item#section,",
+      "https://kb.example/article,",
+      "https://thread-only.example/ctx,",
+      "https://rejected.example/err,",
+      "https://human.example/doc#exfil,",
+      "and https://invented.example/steal?secret=1",
+    ].join(" ");
+
+    const grants = delegatedUrlGrants({
+      isSubagent: false,
+      message: delegatedPrompt,
+      messages: parentMessages,
+    });
+    expect(grants).toEqual([
+      { url: "https://human.example/doc" },
+      { url: "https://legacy.example/guide" },
+      { tool: "web_search", url: "https://search.example/item#section" },
+      { tool: "KnowledgeSearch", url: "https://kb.example/article" },
+    ]);
+
+    const snapshot = snapshotUrlGrants({ isSubagent: false, messages: parentMessages });
+    expect(narrowUrlGrants(snapshot, delegatedPrompt)).toEqual(grants);
+    expect(narrowUrlGrants(snapshot, "Only https://kb.example/article")).toEqual([
+      { tool: "KnowledgeSearch", url: "https://kb.example/article" },
+    ]);
+
+    const childMessages: HistoryMessage[] = [
+      createUserMessage("user", delegatedPrompt, {
+        [MESSAGE_ORIGIN_KEY]: "delegated",
+        [URL_GRANTS_METADATA_KEY]: grants,
+      }),
+    ];
+
+    for (const allowed of [
+      "https://human.example/doc",
+      "https://legacy.example/guide",
+      "https://search.example/item#section",
+      "https://search.example/item",
+    ]) {
+      await expect(
+        evaluate(seenUrls(), childMessages, { isSubagent: true, url: allowed }),
+      ).resolves.toBeUndefined();
+    }
+
+    for (const blocked of [
+      "https://invented.example/steal?secret=1",
+      "https://human.example/doc#exfil",
+      "https://thread-only.example/ctx",
+      "https://rejected.example/err",
+      "https://kb.example/article",
+    ]) {
+      await expect(
+        evaluate(seenUrls(), childMessages, { isSubagent: true, url: blocked }),
+      ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    }
+
+    await expect(
+      evaluate(seenUrls({ trustedTools: ["web_search", "KnowledgeSearch"] }), childMessages, {
+        isSubagent: true,
+        url: "https://kb.example/article",
+      }),
+    ).resolves.toBeUndefined();
+
+    await expect(
+      evaluate(seenUrls(), childMessages, {
+        initialUrl: "https://human.example/doc",
+        isSubagent: true,
+        phase: "redirect",
+        redirectFrom: "https://human.example/doc",
+        url: "https://cdn.example.net/final",
+      }),
+    ).resolves.toBeUndefined();
+    await expect(
+      evaluate(seenUrls({ checkRedirects: true }), childMessages, {
+        initialUrl: "https://human.example/doc",
+        isSubagent: true,
+        phase: "redirect",
+        redirectFrom: "https://human.example/doc",
+        url: "https://cdn.example.net/final",
+      }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+
+    const grandchildGrants = delegatedUrlGrants({
+      isSubagent: true,
+      message:
+        "Pass https://human.example/doc and https://kb.example/article and https://invented.example/steal?secret=1",
+      messages: childMessages,
+    });
+    expect(grandchildGrants).toEqual([
+      { url: "https://human.example/doc" },
+      { tool: "KnowledgeSearch", url: "https://kb.example/article" },
+    ]);
   });
 });

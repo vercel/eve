@@ -13,9 +13,15 @@ import {
   ChannelInstrumentationKey,
   ContinuationTokenKey,
   LocalDevRequestKey,
+  ParentSessionKey,
+  SessionCallbackKey,
   TraceRootKey,
   type LocalDevRequestProvenance,
 } from "#context/keys.js";
+import { snapshotUrlGrants } from "#execution/core/seen-urls.js";
+import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import type { HarnessSession } from "#harness/types.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
 import { resolveTraceRootSessionId } from "#context/trace-root.js";
 import { readDynamicSubagentSelections } from "#execution/subagents/layer.js";
@@ -52,6 +58,7 @@ export interface AgentSessionLineage {
   readonly traceRoot?: SessionTraceRoot;
   readonly sandbox: AgentSessionSandbox;
   readonly trace: AgentChildTraceDispatch;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export interface AgentSessionSandbox {
@@ -78,6 +85,7 @@ export interface AgentSessionCallerDispatch {
   readonly serializedContext: Record<string, unknown>;
   readonly session: HarnessSessionBase;
   readonly traceRoot?: SessionTraceRoot;
+  readonly urlGrants?: readonly UrlGrant[];
   readonly workflowAgents: Readonly<Record<string, WorkflowAgentMetadata>>;
 }
 
@@ -119,6 +127,18 @@ export function captureAgentSessionContextFromContainer(input: {
   const adapter = ctx.require(ChannelKey);
   const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(adapter.state, session);
   const serializedContext = serializeContext(ctx);
+  const liveHistory =
+    ctx.get(LiveStepScopeKey)?.store.session().history ??
+    (session as Partial<HarnessSession>).history ??
+    [];
+  const urlGrants = snapshotUrlGrants({
+    ctx,
+    isSubagent:
+      ctx.get(ParentSessionKey) !== undefined ||
+      ctx.get(SessionCallbackKey) !== undefined ||
+      (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId),
+    messages: liveHistory,
+  });
   return captureAgentSessionContext(
     {
       batch: { event: { sequence, stepIndex: 0, turnId } },
@@ -133,6 +153,7 @@ export function captureAgentSessionContextFromContainer(input: {
       serializedContext,
       session,
       traceRoot: childTraceRoot(ctx, session.sessionId),
+      ...(urlGrants.length > 0 && { urlGrants }),
       workflowAgents: owner.delegates(ctx),
     },
     callId,
@@ -172,5 +193,7 @@ export function captureAgentSessionContext(
       sessionId: session.sessionId,
       turnId: batch.event.turnId,
     }),
+    ...(caller.urlGrants !== undefined &&
+      caller.urlGrants.length > 0 && { urlGrants: caller.urlGrants }),
   };
 }

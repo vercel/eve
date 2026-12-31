@@ -5,6 +5,7 @@ import type {
   TurnCaller,
 } from "#channel/types.js";
 import { continueTurnAuth, principalOf } from "#kernel/principal.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 interface DeliverLike {
   readonly auth?: SessionAuthContext | null;
@@ -14,6 +15,7 @@ interface DeliverLike {
   readonly payloads: readonly DeliverPayload[];
   readonly preserveAuthAttributes?: readonly string[];
   readonly steeredBy?: readonly SessionAuthContext[];
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): T {
@@ -27,6 +29,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
   let caller = first.caller;
   let preserveAuthAttributes = first.preserveAuthAttributes;
   let steeredBy = first.steeredBy;
+  const urlGrants: UrlGrant[] = [...(first.urlGrants ?? [])];
   const payloads = [...first.payloads];
   const deliveryMetadata = [...(first.deliveryMetadata ?? [])];
 
@@ -48,6 +51,7 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
       caller = item.caller;
     }
     steeredBy = item.steeredBy;
+    if (item.urlGrants !== undefined) urlGrants.push(...item.urlGrants);
     payloads.push(...item.payloads);
     deliveryMetadata.push(
       ...(item.deliveryMetadata ?? []).map((entry) => ({
@@ -69,6 +73,8 @@ export function coalesceDeliveries<T extends DeliverLike>(items: readonly T[]): 
   else writable.preserveAuthAttributes = preserveAuthAttributes;
   if (steeredBy === undefined) delete writable.steeredBy;
   else writable.steeredBy = steeredBy;
+  if (urlGrants.length === 0) delete writable.urlGrants;
+  else writable.urlGrants = urlGrants;
   return merged;
 }
 

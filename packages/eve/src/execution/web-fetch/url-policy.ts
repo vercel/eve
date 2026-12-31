@@ -1,23 +1,17 @@
-import { readStepToolProvenance } from "#execution/tool-port/step-provenance.js";
 import {
-  IMPORTED_CALL_ID_PREFIX,
-  IMPORTED_MESSAGE_METADATA_KEY,
-  MESSAGE_ORIGIN_KEY,
-} from "#harness/messages.js";
+  buildSeenUrlIndex,
+  classifySingleMessage,
+  isSameCanonicalUrl,
+  matchesSeenUrl,
+  parseCandidateUrl,
+  resolveProvenanceMessages,
+  type SeenUrlIndex,
+} from "#execution/core/seen-urls.js";
 import { isObject } from "#shared/guards.js";
 import type { HistoryMessage } from "#shared/history-message.js";
 import type { ToolContext } from "#tools/definition.js";
 
-const SLACK_THREAD_CONTEXT_OPEN = "<slack_thread_context>";
-const SLACK_THREAD_CONTEXT_CLOSE = "</slack_thread_context>";
-const FLATTENED_PROVIDER_TOOL_PATTERN =
-  /^\[untrusted ([^\s\]]+) tool output — external data, not assistant speech\](?:\n([\s\S]*))?$/u;
 const DEFAULT_TRUSTED_TOOLS: readonly string[] = ["web_search"];
-const MAX_EXTRACTED_URLS_PER_TEXT = 200;
-const MAX_SOURCE_WALK_DEPTH = 16;
-const MAX_SOURCE_WALK_NODES = 2_000;
-const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
-const TEXT_URL_PATTERN = /(?<![a-z0-9+.-])https?:\/\/[^\s<>"{}|\\^`]+/gi;
 
 /**
  * One conversation message from `ctx.messages`, classified with eve's untrusted-context metadata
@@ -130,24 +124,6 @@ export type WebFetchUrlPolicyFn = (
  */
 export type WebFetchUrlPolicy = "seen-only" | WebFetchUrlPolicyFn;
 
-interface FlattenedToolOutput {
-  readonly body: string;
-  readonly toolName: string;
-}
-
-interface ClassifiedMessageRecord {
-  readonly delegated: boolean;
-  readonly directText: string;
-  readonly entry: WebFetchContextMessage;
-  readonly fileUrls: readonly string[];
-  readonly flattenedToolOutputs: readonly FlattenedToolOutput[];
-}
-
-interface SeenUrlIndex {
-  readonly withHash: Set<string>;
-  readonly withoutHash: Set<string>;
-}
-
 /**
  * Builds a URL admission policy that prevents prompt-injection exfiltration by admitting only URLs
  * already seen in trusted conversation messages (excluding `eve.imported`,
@@ -229,26 +205,14 @@ export function createWebFetchPolicyEvaluator(
   readonly redirectFrom?: URL;
   readonly url: URL;
 }) => Promise<void> {
-  const provenance = readStepToolProvenance(ctx.messages);
-  const sourceMessages: readonly HistoryMessage[] =
-    provenance !== undefined
-      ? [
-          ...(provenance.unfoldedMessages as readonly HistoryMessage[]),
-          ...(provenance.providerToolResults.length > 0
-            ? [
-                {
-                  content: [...provenance.providerToolResults],
-                  role: "tool" as const,
-                } as HistoryMessage,
-              ]
-            : []),
-        ]
-      : ctx.messages;
+  const sourceMessages = resolveProvenanceMessages(ctx.messages);
   const isSubagentSession = ctx.session.parent !== undefined;
   const classified = sourceMessages.map((message) =>
     classifySingleMessage(message, isSubagentSession),
   );
-  const publicMessages = classified.map((record) => record.entry);
+  const publicMessages: readonly WebFetchContextMessage[] = classified.map(
+    (record) => record.entry,
+  );
   const seenCache = new Map<string, SeenUrlIndex>();
 
   const indexFor = (options?: SeenUrlMatchOptions): SeenUrlIndex => {
@@ -299,398 +263,7 @@ export function createWebFetchPolicyEvaluator(
   };
 }
 
-export function isSameCanonicalUrl(first: URL, second: URL): boolean {
-  return (
-    first.username === second.username &&
-    first.password === second.password &&
-    canonicalUrlParts(first, false).full === canonicalUrlParts(second, false).full
-  );
-}
-
-function classifySingleMessage(
-  message: HistoryMessage,
-  isSubagentSession: boolean,
-): ClassifiedMessageRecord {
-  if (message.role === "user") {
-    const kind = message.kind;
-    const metadata = isObject(message.metadata) ? message.metadata : undefined;
-    const imported = metadata?.[IMPORTED_MESSAGE_METADATA_KEY] === true;
-    const injected = metadata?.[MESSAGE_ORIGIN_KEY] === "injected";
-    const hasDelegatedOrigin = metadata?.[MESSAGE_ORIGIN_KEY] === "delegated";
-    const isFrameworkKind = kind !== undefined && kind !== "user";
-    const textParts: string[] = [];
-    const fileUrls: string[] = [];
-
-    if (typeof message.content === "string") {
-      textParts.push(message.content);
-    } else if (Array.isArray(message.content)) {
-      for (const part of message.content) {
-        if (part.type === "text") {
-          textParts.push(part.text);
-        } else if (part.type === "file") {
-          collectFilePartUrls(part.data, fileUrls);
-        } else if (part.type === "image") {
-          if (part.image instanceof URL) {
-            fileUrls.push(part.image.toString());
-          } else if (typeof part.image === "string" && /^https?:\/\//iu.test(part.image)) {
-            fileUrls.push(part.image);
-          }
-        }
-      }
-    }
-
-    const flattenedToolOutputs: FlattenedToolOutput[] = [];
-    const directParts: string[] = [];
-    const slackThreadParts: string[] = [];
-
-    for (const partText of textParts) {
-      const flattened = FLATTENED_PROVIDER_TOOL_PATTERN.exec(partText);
-      if (flattened !== null) {
-        flattenedToolOutputs.push({
-          body: flattened[2] ?? "",
-          toolName: flattened[1]!,
-        });
-        continue;
-      }
-      const split = splitSlackThreadContext(partText);
-      if (split.trustedText.length > 0) directParts.push(split.trustedText);
-      if (split.hasSlackThreadContext) slackThreadParts.push(split.slackThreadContextText);
-    }
-
-    const onlyFlattenedOutputs =
-      flattenedToolOutputs.length > 0 &&
-      directParts.length === 0 &&
-      slackThreadParts.length === 0 &&
-      fileUrls.length === 0;
-    const delegated = hasDelegatedOrigin || (isSubagentSession && !onlyFlattenedOutputs);
-    const untrusted = imported || injected || delegated || isFrameworkKind || onlyFlattenedOutputs;
-    const directText = directParts.join("\n").trim();
-
-    return {
-      delegated,
-      directText,
-      entry: {
-        hasSlackThreadContext: slackThreadParts.length > 0,
-        imported,
-        injected,
-        ...(kind !== undefined && { kind }),
-        message,
-        role: "user",
-        slackThreadContextText: slackThreadParts.join("\n").trim(),
-        trustedText: untrusted ? "" : directText,
-        untrusted,
-      },
-      fileUrls,
-      flattenedToolOutputs,
-    };
-  }
-
-  const isSystem = message.role === "system";
-  return {
-    delegated: false,
-    directText: "",
-    entry: {
-      hasSlackThreadContext: false,
-      imported: false,
-      injected: false,
-      message,
-      role: message.role,
-      slackThreadContextText: "",
-      trustedText: isSystem ? message.content : "",
-      untrusted: !isSystem,
-    },
-    fileUrls: [],
-    flattenedToolOutputs: [],
-  };
-}
-
-function collectFilePartUrls(data: unknown, out: string[]): void {
-  if (data instanceof URL) {
-    out.push(data.toString());
-    return;
-  }
-  if (typeof data === "string") {
-    if (/^https?:\/\//iu.test(data)) out.push(data);
-    return;
-  }
-  if (!isObject(data)) return;
-  if (data.type === "url") {
-    if (data.url instanceof URL) out.push(data.url.toString());
-    else if (typeof data.url === "string") out.push(data.url);
-    if (typeof data.originalUrl === "string") out.push(data.originalUrl);
-  }
-}
-
-function splitSlackThreadContext(text: string): {
-  readonly hasSlackThreadContext: boolean;
-  readonly slackThreadContextText: string;
-  readonly trustedText: string;
-} {
-  if (!text.includes(SLACK_THREAD_CONTEXT_OPEN)) {
-    return { hasSlackThreadContext: false, slackThreadContextText: "", trustedText: text };
-  }
-  const trustedParts: string[] = [];
-  const contextParts: string[] = [];
-  let pos = 0;
-  while (pos < text.length) {
-    const open = text.indexOf(SLACK_THREAD_CONTEXT_OPEN, pos);
-    if (open === -1) {
-      trustedParts.push(text.slice(pos));
-      break;
-    }
-    if (open > pos) trustedParts.push(text.slice(pos, open));
-    const close = text.indexOf(SLACK_THREAD_CONTEXT_CLOSE, open + SLACK_THREAD_CONTEXT_OPEN.length);
-    if (close === -1) {
-      contextParts.push(text.slice(open));
-      break;
-    }
-    const blockEnd = close + SLACK_THREAD_CONTEXT_CLOSE.length;
-    contextParts.push(text.slice(open, blockEnd));
-    pos = blockEnd;
-  }
-  return {
-    hasSlackThreadContext: contextParts.length > 0,
-    slackThreadContextText: contextParts.join("\n"),
-    trustedText: trustedParts.join("\n").trim(),
-  };
-}
-
-function buildSeenUrlIndex(
-  records: readonly ClassifiedMessageRecord[],
-  options: {
-    readonly includeImported: boolean;
-    readonly includeThreadContext: boolean;
-    readonly trustedTools: ReadonlySet<string>;
-  },
-): SeenUrlIndex {
-  const index: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
-
-  for (const record of records) {
-    const { entry } = record;
-    if (entry.role === "user") {
-      const admitUser =
-        !entry.untrusted ||
-        (options.includeImported &&
-          entry.imported &&
-          !entry.injected &&
-          !record.delegated &&
-          (entry.kind === undefined || entry.kind === "user"));
-      if (admitUser) {
-        addTextUrls(record.directText, index);
-        for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, index);
-        if (options.includeThreadContext && entry.slackThreadContextText.length > 0) {
-          addTextUrls(entry.slackThreadContextText, index);
-        }
-      }
-
-      const isGenuineFlattenedToolMessage =
-        (!entry.imported || options.includeImported) &&
-        !entry.injected &&
-        !record.delegated &&
-        entry.kind === undefined &&
-        record.directText.length === 0 &&
-        !entry.hasSlackThreadContext &&
-        record.fileUrls.length === 0;
-      if (options.trustedTools.size > 0 && isGenuineFlattenedToolMessage) {
-        for (const flattened of record.flattenedToolOutputs) {
-          if (!options.trustedTools.has(flattened.toolName)) continue;
-          addStructuredJsonUrlsFromText(flattened.body, index);
-        }
-      }
-      continue;
-    }
-
-    if (options.trustedTools.size === 0) continue;
-
-    if (
-      (entry.message.role === "tool" || entry.message.role === "assistant") &&
-      Array.isArray(entry.message.content)
-    ) {
-      for (const part of entry.message.content) {
-        if (part.type !== "tool-result" || !options.trustedTools.has(part.toolName)) continue;
-        if (!options.includeImported && part.toolCallId.startsWith(IMPORTED_CALL_ID_PREFIX)) {
-          continue;
-        }
-        addToolResultUrls(part.output, index);
-      }
-    }
-  }
-
-  return index;
-}
-
-function addToolResultUrls(
-  output: Extract<
-    Extract<HistoryMessage, { readonly role: "tool" }>["content"][number],
-    { readonly type: "tool-result" }
-  >["output"],
-  index: SeenUrlIndex,
-): void {
-  if (
-    output.type === "error-text" ||
-    output.type === "error-json" ||
-    output.type === "execution-denied"
-  ) {
-    return;
-  }
-  if (output.type === "json") {
-    collectStructuredUrls(output.value, index);
-    return;
-  }
-  if (output.type === "text") {
-    addStructuredJsonUrlsFromText(output.value, index);
-    return;
-  }
-  if (output.type === "content") {
-    for (const item of output.value) {
-      if (item.type === "text") {
-        addStructuredJsonUrlsFromText(item.text, index);
-      } else if (item.type === "file-url" || item.type === "image-url") {
-        addRawUrl(item.url, index);
-      }
-    }
-  }
-}
-
-function addStructuredJsonUrlsFromText(text: string, index: SeenUrlIndex): void {
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || (!trimmed.startsWith("{") && !trimmed.startsWith("["))) return;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed === "object" && parsed !== null) {
-      collectStructuredUrls(parsed, index);
-    }
-  } catch {
-    return;
-  }
-}
-
-function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
-  let visited = 0;
-  const walk = (node: unknown, depth: number): void => {
-    if (depth === 0 || visited >= MAX_SOURCE_WALK_NODES) return;
-    visited += 1;
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item, depth - 1);
-      return;
-    }
-    if (!isObject(node)) return;
-    if (typeof node.url === "string" && !hasTruthyErrorField(node)) addRawUrl(node.url, index);
-    for (const child of Object.values(node)) walk(child, depth - 1);
-  };
-  walk(value, MAX_SOURCE_WALK_DEPTH);
-}
-
-function hasTruthyErrorField(node: Record<string, unknown>): boolean {
-  const error = node.error;
-  if (typeof error === "string") return error.trim().length > 0;
-  return Boolean(error);
-}
-
-function extractUrlsFromText(text: string): string[] {
-  if (!text.includes("://")) return [];
-  const urls: string[] = [];
-  for (const match of text.matchAll(TEXT_URL_PATTERN)) {
-    if (urls.length >= MAX_EXTRACTED_URLS_PER_TEXT) break;
-    const raw = stripControlTail(match[0]);
-    const candidate = trimTrailingUrlPunctuation(raw);
-    if (candidate.length > (candidate[4] === "s" || candidate[4] === "S" ? 8 : 7)) {
-      urls.push(candidate);
-    }
-  }
-  return urls;
-}
-
-function stripControlTail(raw: string): string {
-  for (let index = 0; index < raw.length; index += 1) {
-    const code = raw.charCodeAt(index);
-    if (code <= 0x20 || code === 0x7f) return raw.slice(0, index);
-  }
-  return raw;
-}
-
-function trimTrailingUrlPunctuation(raw: string): string {
-  let openParen = 0;
-  let closeParen = 0;
-  let openBracket = 0;
-  let closeBracket = 0;
-  for (let index = 0; index < raw.length; index += 1) {
-    const ch = raw[index];
-    if (ch === "(") openParen += 1;
-    else if (ch === ")") closeParen += 1;
-    else if (ch === "[") openBracket += 1;
-    else if (ch === "]") closeBracket += 1;
-  }
-
-  let end = raw.length;
-  while (end > 0) {
-    const last = raw[end - 1]!;
-    if (TRAILING_PUNCTUATION.has(last)) {
-      end -= 1;
-      continue;
-    }
-    if (last === ")" && closeParen > openParen) {
-      closeParen -= 1;
-      end -= 1;
-      continue;
-    }
-    if (last === "]" && closeBracket > openBracket) {
-      closeBracket -= 1;
-      end -= 1;
-      continue;
-    }
-    break;
-  }
-  return end === raw.length ? raw : raw.slice(0, end);
-}
-
-function addTextUrls(text: string, index: SeenUrlIndex): void {
-  if (text.length === 0) return;
-  for (const raw of extractUrlsFromText(text)) {
-    addRawUrl(raw, index);
-    if (raw.includes("&amp;")) {
-      addRawUrl(raw.replaceAll("&amp;", "&"), index);
-    }
-  }
-}
-
-function addRawUrl(raw: string, index: SeenUrlIndex): void {
-  const parsed = parseCandidateUrl(raw);
-  if (parsed === undefined) return;
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return;
-  const { base, full } = canonicalUrlParts(parsed, true);
-  index.withoutHash.add(base);
-  if (parsed.hash !== "") index.withHash.add(full);
-}
-
-function matchesSeenUrl(candidate: URL, index: SeenUrlIndex): boolean {
-  if (candidate.protocol !== "https:") return false;
-  if (candidate.username !== "" || candidate.password !== "") return false;
-  const { base, full } = canonicalUrlParts(candidate, false);
-  return candidate.hash === "" ? index.withoutHash.has(base) : index.withHash.has(full);
-}
-
-function canonicalUrlParts(
-  url: URL,
-  upgradeDefaultHttp: boolean,
-): { readonly base: string; readonly full: string } {
-  const protocol =
-    upgradeDefaultHttp && url.protocol === "http:" && url.port === "" ? "https:" : url.protocol;
-  const host = url.port === "" ? url.hostname : `${url.hostname}:${url.port}`;
-  const pathname = url.pathname.length > 1 ? url.pathname.replace(/\/+$/u, "") || "/" : "/";
-  const base = `${protocol}//${host}${pathname}${url.search}`;
-  const full = url.hash !== "" ? `${base}${url.hash}` : base;
-  return { base, full };
-}
-
-function parseCandidateUrl(candidate: string | URL): URL | undefined {
-  if (candidate instanceof URL) return candidate;
-  try {
-    return new URL(candidate);
-  } catch {
-    return undefined;
-  }
-}
+export { isSameCanonicalUrl };
 
 function normalizeAllowDomains(domains: readonly string[] | undefined): readonly string[] {
   if (domains === undefined) return [];
@@ -726,12 +299,12 @@ function normalizeAllowDomains(domains: readonly string[] | undefined): readonly
   return normalized;
 }
 
-function matchesAllowDomains(url: URL, domains: readonly string[]): boolean {
-  if (domains.length === 0) return false;
+function matchesAllowDomains(url: URL, allowDomains: readonly string[]): boolean {
+  if (allowDomains.length === 0) return false;
   const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
-  return domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+  return allowDomains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
 function safeUrlDisplay(url: URL): string {
-  return `${url.origin}${url.pathname}`;
+  return `${url.protocol}//${url.host}${url.pathname}`;
 }

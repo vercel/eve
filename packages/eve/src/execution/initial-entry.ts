@@ -118,5 +118,8 @@ export async function prepareInitialEntry(
   }
   if (sessionTimeoutMs !== undefined) entry.sessionTimeoutMs = sessionTimeoutMs;
   if (retention !== undefined) entry.retention = retention;
+  if (input.urlGrants !== undefined && input.urlGrants.length > 0) {
+    entry.urlGrants = input.urlGrants;
+  }
   return { agent, entry, input, serializedContext };
 }
