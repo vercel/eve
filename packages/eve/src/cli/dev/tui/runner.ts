@@ -180,7 +180,7 @@ export class EveTUIRunner {
   #cancelRequested = false;
   readonly #readOnlyChildIds = new Set<string>();
   #agentTree: readonly AgentTreeNode[] = [];
-  #resumeRenderTimer?: ReturnType<typeof setTimeout>;
+  #renderedResuming = false;
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -312,10 +312,6 @@ export class EveTUIRunner {
     } finally {
       this.#lifecycle?.signal.removeEventListener("abort", onStop);
       this.#disposed = true;
-      if (this.#resumeRenderTimer !== undefined) {
-        clearTimeout(this.#resumeRenderTimer);
-        this.#resumeRenderTimer = undefined;
-      }
       this.#inputController?.abort();
       unsubscribe();
       detachSessionStore(this.#store);
@@ -524,7 +520,7 @@ export class EveTUIRunner {
           follow: false,
           reconnect: false,
           signal: this.#lifecycle?.signal,
-          startIndex: 0,
+          startIndex: -1,
         })) {
           break;
         }
@@ -794,19 +790,13 @@ export class EveTUIRunner {
   #renderSnapshot(): void {
     const snapshot = this.#store.snapshot;
     if (snapshot.status === "resuming") {
-      if (this.#resumeRenderTimer === undefined) {
-        this.#resumeRenderTimer = setTimeout(() => {
-          this.#resumeRenderTimer = undefined;
-          if (!this.#disposed) this.#flushSnapshot(this.#store.snapshot);
-        }, 50);
-        this.#resumeRenderTimer.unref?.();
+      if (!this.#renderedResuming) {
+        this.#renderedResuming = true;
+        this.#flushSnapshot(snapshot);
       }
       return;
     }
-    if (this.#resumeRenderTimer !== undefined) {
-      clearTimeout(this.#resumeRenderTimer);
-      this.#resumeRenderTimer = undefined;
-    }
+    this.#renderedResuming = false;
     this.#flushSnapshot(snapshot);
   }
 

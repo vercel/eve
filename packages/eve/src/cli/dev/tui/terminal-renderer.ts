@@ -690,6 +690,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   renderConversation(view: AgentTUIConversationView): void {
     const wasWorking = this.#view?.working === true;
+    const wasResuming = this.#view?.resuming === true;
     this.#view = view;
     if (view.conversation.messages.some((message) => message.role === "user")) {
       this.#hasUserMessage = true;
@@ -699,11 +700,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
     );
     if (view.working && !wasWorking) {
       this.#settledStatus = undefined;
-      if (!this.#turnClock.armed) this.#turnClock.arm(view.data.usage);
+      if (view.resuming !== true && !this.#turnClock.armed) this.#turnClock.arm(view.data.usage);
     } else if (!view.working && wasWorking) {
       const cancelled = this.#cancelRequested;
       this.#cancelRequested = false;
-      if (cancelled) {
+      if (wasResuming || cancelled) {
         this.#settledStatus = undefined;
       } else {
         const latestTurnId = view.data.view.session.latestTurnId;
@@ -720,7 +721,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#settledStatus = { state: "done" };
         }
       }
-      if (this.#inputActive) this.#commitTurnStats();
+      if (!wasResuming && this.#inputActive) this.#commitTurnStats();
     }
     this.#syncActivityTicker();
     this.#syncProgramStatus();

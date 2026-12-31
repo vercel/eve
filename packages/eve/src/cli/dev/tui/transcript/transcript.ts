@@ -122,6 +122,8 @@ export class ConversationTranscript {
   project(view: AgentTUIConversationView, options: TranscriptOptions): Block[] {
     const { conversation, working } = view;
     const now = Date.now();
+    const knownTaskCalls = new Set<string>();
+    for (const record of this.#tasks.values()) knownTaskCalls.add(record.callId);
     const blocks: Block[] = [];
     const taskCalls = taskCallsById(conversation);
     const { toolLabels: labels, withdrawn } = view.data;
@@ -224,6 +226,22 @@ export class ConversationTranscript {
     const placed = this.#placeBlocks(blocks);
     const arrivals = this.#taskActivity(view, taskCalls, options, now);
     for (const block of arrivals) {
+      const endMatch = block.id?.match(/^task:(.+):end$/u);
+      const startId =
+        endMatch === null || endMatch === undefined ? undefined : `task:${endMatch[1]}:start`;
+      const startIndex =
+        startId !== undefined && !knownTaskCalls.has(endMatch![1]!)
+          ? placed.findIndex((candidate) => candidate.id === startId)
+          : -1;
+      if (startIndex !== -1) {
+        const after = placed
+          .slice(Math.max(0, startIndex + 1 - PLACEMENT_ANCHORS), startIndex + 1)
+          .map((candidate) => candidate.id!);
+        this.#placed.push({ block, after });
+        this.#placedIds.add(block.id!);
+        placed.splice(startIndex + 1, 0, block);
+        continue;
+      }
       const after = placed.slice(-PLACEMENT_ANCHORS).map((candidate) => candidate.id!);
       this.#placed.push({ block, after });
       this.#placedIds.add(block.id!);
