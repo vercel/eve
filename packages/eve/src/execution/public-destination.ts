@@ -1,4 +1,4 @@
-import { lookup } from "node:dns";
+import { lookup, type LookupAddress } from "node:dns";
 import http, { type ClientRequest, type IncomingMessage, type RequestOptions } from "node:http";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
@@ -65,8 +65,18 @@ export interface PublicDestinationRequestInit {
   readonly headers?: Readonly<Record<string, string>>;
   readonly maxResponseSize: number;
   readonly method?: string;
+  readonly preserveRedirectBody?: (location: string) => boolean;
   readonly redirect?: "error" | "manual";
   readonly signal?: AbortSignal;
+}
+
+export interface ConfiguredDestinationRequestInit extends PublicDestinationRequestInit {
+  readonly pinnedAddresses?: readonly LookupAddress[];
+}
+
+export interface ConfiguredDestinationResponse {
+  readonly resolvedAddresses: readonly LookupAddress[];
+  readonly response: Response;
 }
 
 export function assertPublicHostname(hostname: string, policy: PublicDestinationPolicy): void {
@@ -80,13 +90,39 @@ export async function requestPublicDestination(
   policy: PublicDestinationPolicy,
   init: PublicDestinationRequestInit,
 ): Promise<Response> {
+  const parsedUrl = parseHttpUrl(urlInput);
+
+  assertPublicHostname(parsedUrl.hostname, policy);
+
+  return await sendDestinationRequest(parsedUrl, createPublicLookup(policy), init);
+}
+
+export async function requestConfiguredDestination(
+  urlInput: string | URL,
+  init: ConfiguredDestinationRequestInit,
+): Promise<ConfiguredDestinationResponse> {
+  const parsedUrl = parseHttpUrl(urlInput);
+  let resolvedAddresses: readonly LookupAddress[] = init.pinnedAddresses ?? [];
+  const lookupFunction = createConfiguredLookup(init.pinnedAddresses, (addresses) => {
+    resolvedAddresses = addresses;
+  });
+  const response = await sendDestinationRequest(parsedUrl, lookupFunction, init);
+  return { resolvedAddresses, response };
+}
+
+function parseHttpUrl(urlInput: string | URL): URL {
   const parsedUrl = typeof urlInput === "string" ? new URL(urlInput) : urlInput;
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
     throw new UnsafeDestinationError("URL must use http or https.");
   }
+  return parsedUrl;
+}
 
-  assertPublicHostname(parsedUrl.hostname, policy);
-
+async function sendDestinationRequest(
+  parsedUrl: URL,
+  lookupFunction: LookupFunction,
+  init: PublicDestinationRequestInit,
+): Promise<Response> {
   const signal = init.signal;
   if (signal?.aborted) {
     throw abortReason(signal);
@@ -99,7 +135,7 @@ export async function requestPublicDestination(
   const options: RequestOptions = {
     agent: false,
     headers,
-    lookup: createPublicLookup(policy),
+    lookup: lookupFunction,
     method,
     ...(signal !== undefined && { signal }),
   };
@@ -181,11 +217,15 @@ async function handleResponse(
   }
 
   const headers = buildResponseHeaders(res.rawHeaders);
+  const location = headers.get("location");
 
   if (
     NULL_BODY_STATUSES.has(status) ||
     method === "HEAD" ||
-    (init.redirect === "manual" && REDIRECT_STATUSES.has(status) && headers.has("location"))
+    (init.redirect === "manual" &&
+      REDIRECT_STATUSES.has(status) &&
+      location !== null &&
+      init.preserveRedirectBody?.(location) !== true)
   ) {
     destroyQuietly(res, req);
     return new Response(null, { headers, status, statusText });
@@ -483,20 +523,32 @@ function buildRequestHeaders(
   body: string | undefined,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
+  let hasAccept = false;
   let hasAcceptEncoding = false;
   let hasContentLength = false;
+  let hasUserAgent = false;
 
   if (input !== undefined) {
     for (const [key, value] of Object.entries(input)) {
       headers[key] = value;
       const lower = key.toLowerCase();
+      if (lower === "accept") hasAccept = true;
       if (lower === "accept-encoding") hasAcceptEncoding = true;
       if (lower === "content-length") hasContentLength = true;
+      if (lower === "user-agent") hasUserAgent = true;
     }
+  }
+
+  if (!hasAccept) {
+    headers.accept = "*/*";
   }
 
   if (!hasAcceptEncoding) {
     headers["accept-encoding"] = "gzip, deflate, br";
+  }
+
+  if (!hasUserAgent) {
+    headers["user-agent"] = "node";
   }
 
   if (body !== undefined && !hasContentLength) {
@@ -558,27 +610,60 @@ function createPublicLookup(policy: PublicDestinationPolicy): LookupFunction {
         return;
       }
 
-      const matchingAddresses =
-        lookupOptions.family === undefined || lookupOptions.family === 0
-          ? addresses
-          : addresses.filter(({ family }) => family === lookupOptions.family);
+      selectLookupAddresses(hostname, addresses, lookupOptions, callback);
+    });
+  };
+}
 
-      if (matchingAddresses.length === 0) {
-        const error = new Error(
-          `Unable to resolve URL hostname "${hostname}" in the requested IP family.`,
-        );
-        Object.assign(error, { code: "ENOTFOUND" });
+function createConfiguredLookup(
+  pinnedAddresses: readonly LookupAddress[] | undefined,
+  onResolved: (addresses: readonly LookupAddress[]) => void,
+): LookupFunction {
+  return (hostname, lookupOptions, callback) => {
+    if (pinnedAddresses !== undefined && pinnedAddresses.length > 0) {
+      process.nextTick(() => {
+        selectLookupAddresses(hostname, pinnedAddresses, lookupOptions, callback);
+      });
+      return;
+    }
+
+    lookup(hostname, { all: true, verbatim: true }, (error, addresses) => {
+      if (error !== null) {
         callback(error, "", 0);
         return;
       }
 
-      if (lookupOptions.all === true) {
-        callback(null, matchingAddresses);
-        return;
-      }
-
-      const selected = matchingAddresses[0]!;
-      callback(null, selected.address, selected.family);
+      onResolved(addresses);
+      selectLookupAddresses(hostname, addresses, lookupOptions, callback);
     });
   };
+}
+
+function selectLookupAddresses(
+  hostname: string,
+  addresses: readonly LookupAddress[],
+  lookupOptions: Parameters<LookupFunction>[1],
+  callback: Parameters<LookupFunction>[2],
+): void {
+  const matchingAddresses =
+    lookupOptions.family === undefined || lookupOptions.family === 0
+      ? addresses
+      : addresses.filter(({ family }) => family === lookupOptions.family);
+
+  if (matchingAddresses.length === 0) {
+    const error = new Error(
+      `Unable to resolve URL hostname "${hostname}" in the requested IP family.`,
+    );
+    Object.assign(error, { code: "ENOTFOUND" });
+    callback(error, "", 0);
+    return;
+  }
+
+  if (lookupOptions.all === true) {
+    callback(null, [...matchingAddresses]);
+    return;
+  }
+
+  const selected = matchingAddresses[0]!;
+  callback(null, selected.address, selected.family);
 }
