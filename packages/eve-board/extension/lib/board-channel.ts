@@ -16,7 +16,10 @@ import { mentionedActors } from "@vercel/board/schemas";
 import type { SessionAuthContext } from "eve/context";
 import { SessionNotActiveError } from "eve/sessions";
 import { call as callOf, nextPrompt, type Interaction, type SessionView } from "eve/events";
-import {
+import * as eveInternalChannels from "eve/internal/channels";
+import type { ChannelSpanAttributes, SignIn, SignInSurface } from "eve/internal/channels";
+
+const {
   createLogger,
   heldWithin,
   LiveTurnStatus,
@@ -24,9 +27,19 @@ import {
   startsReplyTurn,
   surfaceEvents,
   THINKING_STATUS,
-  type SignIn,
-  type SignInSurface,
-} from "eve/internal/channels";
+} = eveInternalChannels;
+
+type TraceChannelSpan = <T>(
+  name: string,
+  attributes: ChannelSpanAttributes,
+  run: () => Promise<T>,
+) => Promise<T>;
+
+const traceBoardSpan: TraceChannelSpan =
+  "traceChannelSpan" in eveInternalChannels &&
+  typeof eveInternalChannels.traceChannelSpan === "function"
+    ? eveInternalChannels.traceChannelSpan
+    : async (_name, _attributes, run) => await run();
 
 import {
   matchesBoard,
@@ -97,9 +110,12 @@ import {
 import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
+  consumeVerifiedTaskCancel,
   releasedByLabel,
   endClaimRenewal,
+  isTerminalTaskState,
   keepClaimInSlot,
+  looksLikeCancelResultFor,
   renewClaimInSlot,
   heldTaskClient,
   keepsClaim,
@@ -495,19 +511,29 @@ export function createBoardChannel(
       ) {
         return;
       }
-      const client = boardClients(await selectSessionBoard(settings(), undefined, ctx.state)).model;
       const cursor =
         ctx.state.lastDeliveredThreadId === threadId ? ctx.state.lastDeliveredMessageId : undefined;
-      const { context, lost, seen } = await threadContext({
-        boardOnly: ctx.state.noSync === true,
-        bounded: payload.state?.task === undefined,
-        client,
-        cursor,
-        limits,
-        self: (await client.me()).actor,
-        threadId,
-        trigger: incoming,
-      });
+      const { context, lost, seen } = await traceBoardSpan(
+        "board.deliver.context",
+        {
+          "board.resumed": cursor != null,
+          "board.thread_id": threadId,
+        },
+        async () => {
+          const client = boardClients(
+            await selectSessionBoard(settings(), undefined, ctx.state),
+          ).model;
+          return await threadContext({
+            boardOnly: ctx.state.noSync === true,
+            bounded: payload.state?.task === undefined,
+            client,
+            cursor,
+            limits,
+            threadId,
+            trigger: incoming,
+          });
+        },
+      );
       const latest =
         ctx.state.lastDeliveredThreadId === threadId ? ctx.state.lastDeliveredMessageId : undefined;
       ctx.state.lastDeliveredMessageId =
@@ -634,6 +660,7 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
+        if (clearVerifiedCanceledClaim(ctx.channel.state, event.data)) return;
         const client = await heldBoardClient(settings(), ctx.channel.state);
         if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
       },
@@ -658,7 +685,7 @@ const WAKE_TYPING_LEASE_SECONDS = 8;
 const TYPING_STATUS_MAX_LENGTH = 50;
 
 interface TypingSession {
-  readonly live: LiveTurnStatus;
+  readonly live: InstanceType<typeof LiveTurnStatus>;
   text: string | undefined;
   sentAtMs: number | null;
   channel: BoardChannelContext;
@@ -821,6 +848,7 @@ interface Wake {
   readonly shorthand: boolean;
   readonly wakeContext: BoardChannelConfig["wakeContext"];
   readonly watchChannel: string;
+  preSendStart: number;
   recordOf(id: string): Promise<BoardWatchRecord>;
 }
 
@@ -846,6 +874,7 @@ export async function drainMatches(
         readonly wakeContext?: BoardChannelConfig["wakeContext"];
       },
 ): Promise<number> {
+  const drainStart = performance.now();
   const target =
     "settings" in options
       ? await selectBoardAsync(options.settings, options.board, undefined)
@@ -890,17 +919,28 @@ export async function drainMatches(
     };
   };
   const watchProfile = target.profile ?? DEFAULT_BOARD_PROFILE;
-  const watchGrants =
-    session !== undefined && resolve === undefined
-      ? await sessionFor({ profile: watchProfile, can: target.can })
-      : undefined;
   const pullMatches = () =>
     deployment.matches({ limit: MATCHES_PER_PULL, wait }).catch((error: unknown) => {
       if (boardErrorCode(error) === "no_registration") return [];
       throw error;
     });
-  const self = await deployment.me();
-  const firstPull = await pullMatches();
+  const [grantsResult, selfResult] = await Promise.allSettled([
+    session !== undefined && resolve === undefined
+      ? traceBoardSpan("board.wake.grants", { "board.key": target.key, "board.targets": 1 }, () =>
+          sessionFor({ profile: watchProfile, can: target.can }),
+        )
+      : Promise.resolve(undefined),
+    deployment.me(),
+  ]);
+  if (grantsResult.status === "rejected") throw grantsResult.reason;
+  if (selfResult.status === "rejected") throw selfResult.reason;
+  const watchGrants = grantsResult.value;
+  const self = selfResult.value;
+  const firstPull = await traceBoardSpan(
+    "board.wake.pull",
+    { "board.key": target.key },
+    pullMatches,
+  );
   const records = new Map<string, Promise<BoardWatchRecord>>();
   const wake: Wake = {
     omitReply: options.omitReply ?? false,
@@ -926,6 +966,7 @@ export async function drainMatches(
       }
       return record;
     },
+    preSendStart: drainStart,
     self,
     shorthand: target.shorthand,
     wakeContext: options.wakeContext,
@@ -934,13 +975,47 @@ export async function drainMatches(
   let dispatched = 0;
   let matches = firstPull;
   for (let pull = 0; pull < MAX_PULLS_PER_WAKE; pull += 1) {
-    if (pull > 0) matches = await pullMatches();
+    if (pull > 0) {
+      wake.preSendStart = performance.now();
+      matches = await traceBoardSpan("board.wake.pull", { "board.key": target.key }, pullMatches);
+    }
+    let isFirstInPull = true;
     for (const match of matches) {
+      if (!isFirstInPull) wake.preSendStart = performance.now();
+      isFirstInPull = false;
       if (await handleMatch(wake, match)) dispatched += 1;
     }
     if (wait > 0 || matches.length === 0) break;
   }
   return dispatched;
+}
+
+const MAX_CONCURRENT_GRANT_CHECKS = 8;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = Array.from<R>({ length: items.length });
+  let next = 0;
+  let failed = false;
+  let failure: unknown;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (!failed && next < items.length) {
+      const index = next;
+      next += 1;
+      try {
+        results[index] = await fn(items[index]!);
+      } catch (error) {
+        if (!failed) failure = error;
+        failed = true;
+      }
+    }
+  });
+  await Promise.all(workers);
+  if (failed) throw failure;
+  return results;
 }
 
 async function handleMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
@@ -1011,6 +1086,7 @@ async function deliverMatch(wake: Wake, match: BoardMatch): Promise<boolean> {
       : await resolvedDeliveries(wake, wake.resolve, match, posted);
   let delivered = false;
   for (const delivery of deliveries) {
+    if (delivered) wake.preSendStart = performance.now();
     if (await deliver(wake, posted, delivery)) delivered = true;
   }
   return delivered;
@@ -1117,15 +1193,28 @@ async function resolvedDeliveries(
         .then((thread) => thread.message)),
     watcher: match.watcher,
   });
+  const eligible = targets.filter(
+    (target) =>
+      !(
+        posted.schedule === undefined && posted.by.actor === profileActor(wake.self, target.profile)
+      ),
+  );
+  if (eligible.length === 0) return [];
+  const resolved = await traceBoardSpan(
+    "board.wake.grants",
+    {
+      "board.key": wake.key,
+      "board.message_id": posted.id,
+      "board.targets": eligible.length,
+    },
+    () =>
+      mapWithConcurrency(eligible, MAX_CONCURRENT_GRANT_CHECKS, async (target) => ({
+        grants: await wake.sessionFor(target),
+        target,
+      })),
+  );
   const deliveries: Delivery[] = [];
-  for (const target of targets) {
-    if (
-      posted.schedule === undefined &&
-      posted.by.actor === profileActor(wake.self, target.profile)
-    ) {
-      continue;
-    }
-    const grants = await wake.sessionFor(target);
+  for (const { grants, target } of resolved) {
     if (grants === null) {
       log.warn("a resolved session may no longer act on this board; skipped it", {
         profile: target.profile,
@@ -1197,7 +1286,16 @@ async function claimAndDeliver(
   task: BoardMessage,
   target: BoardTarget,
 ): Promise<boolean> {
-  const grants = await wake.sessionFor(target);
+  const grants = await traceBoardSpan(
+    "board.wake.grants",
+    {
+      "board.key": wake.key,
+      "board.kind": "task",
+      "board.message_id": task.id,
+      "board.targets": 1,
+    },
+    () => wake.sessionFor(target),
+  );
   if (grants === null) {
     log.warn("a resolved session may no longer act on this board; skipped it", {
       profile: target.profile,
@@ -1285,7 +1383,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
+        formatTaskContext(claimed, boardKey, { allowRelease: false, omitReply: wake.omitReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),
@@ -1323,11 +1421,9 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     shorthand: wake.shorthand,
     ...(delivery.watch !== undefined && { watch: delivery.watch }),
   });
-  if (delivery.typing !== undefined && !selfSchedule) {
-    await delivery.typing
-      .typing(boardThreadId(message), THINKING_STATUS, { lease: WAKE_TYPING_LEASE_SECONDS })
-      .catch((error) => logError("board.typing.error", error, { thread: boardThreadId(message) }));
-  }
+  const threadId = boardThreadId(message);
+  const kind = delivery.task === undefined ? "message" : "task";
+  const answer = delivery.reply && !selfSchedule ? parseInteractionAnswer(message.text) : undefined;
   const state: BoardChannelState = {
     ...(boardKey !== undefined && { board: boardKey }),
     channel: message.channel,
@@ -1335,33 +1431,100 @@ async function deliver(wake: Wake, message: BoardMessage, delivery: Delivery): P
     noSync: message.noSync === true,
     ...(delivery.profile !== undefined && { profile: delivery.profile }),
     ...(wake.team !== undefined && { team: wake.team }),
-    threadId: boardThreadId(message),
+    threadId,
     ...(delivery.watch !== undefined && { watch: delivery.watch }),
     ...(delivery.task !== undefined && { task: delivery.task, taskChannel: message.channel }),
     ...(delivery.releaseOnIdle !== undefined && { releaseOnIdle: delivery.releaseOnIdle }),
   };
-  const extra = await wake.wakeContext?.({
-    kind: delivery.task === undefined ? "message" : "task",
-    message,
-    ...(delivery.profile !== undefined && { profile: delivery.profile }),
-    state,
-    tenant: wake.tenant,
-    threadId: boardThreadId(message),
-  });
-  await deliverToSession(wake.from(delivery.address), message, {
+  let typingMs: number | undefined;
+  const typing =
+    delivery.typing !== undefined && !selfSchedule && answer === undefined
+      ? traceBoardSpan(
+          "board.wake.typing",
+          {
+            "board.key": wake.key,
+            "board.message_id": message.id,
+            "board.thread_id": threadId,
+          },
+          async () => {
+            const typingStart = performance.now();
+            await delivery.typing!.typing(threadId, THINKING_STATUS, {
+              lease: WAKE_TYPING_LEASE_SECONDS,
+            });
+            typingMs = Math.round(performance.now() - typingStart);
+          },
+        ).catch((error) => {
+          logError("board.typing.error", error, { thread: threadId });
+        })
+      : undefined;
+  let contextMs: number | undefined;
+  let extra: string | undefined;
+  try {
+    extra =
+      wake.wakeContext === undefined
+        ? undefined
+        : await traceBoardSpan(
+            "board.wake.context",
+            {
+              "board.key": wake.key,
+              "board.kind": kind,
+              "board.message_id": message.id,
+              "board.thread_id": threadId,
+            },
+            async () => {
+              const contextStart = performance.now();
+              const value = await wake.wakeContext!({
+                kind,
+                message,
+                ...(delivery.profile !== undefined && { profile: delivery.profile }),
+                state,
+                tenant: wake.tenant,
+                threadId,
+              });
+              contextMs = Math.round(performance.now() - contextStart);
+              return value;
+            },
+          );
+  } finally {
+    await typing;
+  }
+  const dispatchTiming = await deliverToSession(wake.from(delivery.address), message, {
+    answer,
     auth: {
       ...defaults,
-      attributes: { ...withoutChannelAttributes(delivery.attributes), ...defaults.attributes },
+      attributes: {
+        ...withoutChannelAttributes(delivery.attributes),
+        ...defaults.attributes,
+      },
     },
     boardKey,
     context: extra === undefined || extra === "" ? delivery.context : [...delivery.context, extra],
     idempotencyKey: delivery.idempotencyKey,
     notice: delivery.typing ?? wake.model,
+    preSendStart: wake.preSendStart,
     reply: delivery.reply,
     selfSchedule,
+    spanAttributes: {
+      "board.key": wake.key,
+      "board.kind": kind,
+      "board.message_id": message.id,
+      "board.thread_id": threadId,
+    },
     state,
     ...(delivery.text !== undefined && { text: delivery.text }),
     ...(delivery.answerText !== undefined && { answerText: delivery.answerText }),
+  });
+  log.debug("board.wake.dispatched", {
+    action: dispatchTiming.action,
+    board: wake.key,
+    ...(contextMs !== undefined && { contextMs }),
+    kind,
+    messageId: message.id,
+    preSendMs: dispatchTiming.preSendMs,
+    sendMs: dispatchTiming.sendMs,
+    sendStartedAt: dispatchTiming.sendStartedAt,
+    threadId,
+    ...(typingMs !== undefined && { typingMs }),
   });
   return true;
 }
@@ -1370,6 +1533,7 @@ async function deliverToSession(
   source: ChannelSource<BoardChannelState>,
   message: BoardMessage,
   input: {
+    readonly answer: InteractionAnswer | undefined;
     readonly auth: SessionAuthContext;
     readonly boardKey: string | undefined;
     readonly context: readonly string[];
@@ -1380,52 +1544,98 @@ async function deliverToSession(
     readonly text?: string;
     readonly answerText?: string;
     readonly notice: BoardClient;
+    readonly preSendStart: number;
+    readonly spanAttributes: ChannelSpanAttributes;
   },
-) {
-  const { auth, idempotencyKey, state } = input;
-  const answer =
-    input.reply && !input.selfSchedule ? parseInteractionAnswer(message.text) : undefined;
+): Promise<{
+  readonly action: "respond" | "send";
+  readonly preSendMs: number;
+  readonly sendMs: number;
+  readonly sendStartedAt: number;
+}> {
+  const { answer, auth, idempotencyKey, spanAttributes, state } = input;
   if (answer !== undefined) {
-    const outcome = await respondToPrompt(source, answer, {
-      auth,
-      idempotencyKey,
-      state: { ...state, answeredNoSync: { [answer.interactionId]: message.noSync } },
-    });
+    const sendStartedAt = Date.now();
+    const sendStart = performance.now();
+    const preSendMs = Math.round(sendStart - input.preSendStart);
+    const outcome = await traceBoardSpan("board.wake.respond", spanAttributes, () =>
+      respondToPrompt(source, answer, {
+        auth,
+        idempotencyKey,
+        state: { ...state, answeredNoSync: { [answer.interactionId]: message.noSync } },
+      }),
+    );
+    const sendMs = Math.round(performance.now() - sendStart);
     if (outcome === "inactive") {
-      await input.notice.reply(boardThreadId(message), {
-        noSync: message.noSync,
-        text: STALE_PROMPT_NOTICE,
-      });
+      await traceBoardSpan("board.wake.notice", spanAttributes, () =>
+        input.notice.reply(boardThreadId(message), {
+          noSync: message.noSync,
+          text: STALE_PROMPT_NOTICE,
+        }),
+      );
     }
-    return true;
+    return { action: "respond", preSendMs, sendMs, sendStartedAt };
   }
   const content = boardMessageContent(
     input.text === undefined ? message : { ...message, text: input.text },
     input.boardKey,
   );
-  return sendRecovering(source, content, {
-    auth,
-    context: [...input.context],
-    idempotencyKey,
-    state,
-    ...(input.reply && { answerText: input.answerText ?? message.text }),
-  });
+  const preSendMs = Math.round(performance.now() - input.preSendStart);
+  let sendMs = 0;
+  let sendStartedAt = Date.now();
+  await sendRecovering(
+    source,
+    content,
+    {
+      auth,
+      context: [...input.context],
+      idempotencyKey,
+      state,
+      ...(input.reply && { answerText: input.answerText ?? message.text }),
+    },
+    spanAttributes,
+    (timing) => {
+      sendMs = timing.sendMs;
+      sendStartedAt = timing.sendStartedAt;
+    },
+  );
+  return { action: "send", preSendMs, sendMs, sendStartedAt };
 }
 
 async function sendRecovering(
   source: ChannelSource<BoardChannelState>,
   message: MessageContent,
   options: ChannelSendOptions<BoardChannelState>,
+  spanAttributes?: ChannelSpanAttributes,
+  onSendTiming?: (timing: { readonly sendMs: number; readonly sendStartedAt: number }) => void,
 ) {
+  const timedSend = async () => {
+    const sendStartedAt = Date.now();
+    const start = performance.now();
+    const result =
+      spanAttributes === undefined
+        ? await source.send(message, options)
+        : await traceBoardSpan("board.wake.send", spanAttributes, () =>
+            source.send(message, options),
+          );
+    onSendTiming?.({ sendMs: Math.round(performance.now() - start), sendStartedAt });
+    return result;
+  };
   try {
-    return await source.send(message, options);
+    return await timedSend();
   } catch (error) {
     if (!SessionStrandedError.is(error)) throw error;
     log.warn("board thread's session was stranded by an eve upgrade; starting a new one", {
       error,
     });
-    await source.end({ reason: "Stranded by an eve upgrade; the board thread starts over." });
-    return await source.send(message, options);
+    if (spanAttributes === undefined) {
+      await source.end({ reason: "Stranded by an eve upgrade; the board thread starts over." });
+    } else {
+      await traceBoardSpan("board.wake.recovery", spanAttributes, () =>
+        source.end({ reason: "Stranded by an eve upgrade; the board thread starts over." }),
+      );
+    }
+    return await timedSend();
   }
 }
 
@@ -1498,6 +1708,42 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
   await keepClaimInSlot(client, stateSlot(state));
 }
 
+function clearVerifiedCanceledClaim(
+  state: BoardChannelState,
+  call: { readonly callId: string; readonly outcome: string },
+): boolean {
+  const claim = state.task;
+  if (claim == null || call.outcome !== "completed") return false;
+  if (!consumeVerifiedTaskCancel(call.callId, state.board, claim.taskId)) return false;
+  state.task = null;
+  stopClaimRenewal(claim.token);
+  return true;
+}
+
+async function clearCanceledChannelClaim(
+  client: BoardClient,
+  state: BoardChannelState,
+  view: SessionView | undefined,
+  call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
+): Promise<boolean> {
+  const claim = state.task;
+  if (claim == null || call.outcome !== "completed") return false;
+  if (clearVerifiedCanceledClaim(state, call)) return true;
+  if (view === undefined) return false;
+  const observed = callOf(view, call.callId);
+  if (observed === undefined || observed.kind !== "tool") return false;
+  if (!looksLikeCancelResultFor(call.output, claim.taskId)) return false;
+  try {
+    const thread = await client.thread(claim.taskId, { limit: 1 });
+    if (!isTerminalTaskState(thread.message.task?.state)) return false;
+  } catch {
+    return false;
+  }
+  state.task = null;
+  stopClaimRenewal(claim.token);
+  return true;
+}
+
 export async function settleAfterCall(
   client: BoardClient,
   channel: Pick<BoardEventContext, "board" | "state">,
@@ -1505,6 +1751,7 @@ export async function settleAfterCall(
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
 ): Promise<void> {
   const { state } = channel;
+  if (await clearCanceledChannelClaim(client, state, view, call)) return;
   const claim = state.task;
   const observed = view === undefined ? undefined : callOf(view, call.callId);
   const settlement =
@@ -1515,7 +1762,7 @@ export async function settleAfterCall(
     await keepBoardClaim(client, state);
     return;
   }
-  const { problem } = await settleClaim(client, claim, settlement);
+  const { problem } = await settleClaim(client, claim, settlement, state.profile);
   state.task = null;
   stopClaimRenewal(claim.token);
   if (problem !== undefined) {
@@ -1534,16 +1781,19 @@ export async function releaseIdleClaim(
   if (claim == null || state.releaseOnIdle !== true) return;
   const holder = await client();
   if (holder === null) return;
-  if (state.profile != null) {
-    await holder.label(claim.taskId, { set: { [releasedByLabel(state.profile)]: "1" } });
+  stopClaimRenewal(claim.token);
+  const { claimLost, problem } = await settleClaim(
+    holder,
+    claim,
+    { settled: "released", task: claim.taskId },
+    state.profile,
+  );
+  if (problem !== undefined) {
+    if (claimLost) state.task = null;
+    log.warn(problem, { task: claim.taskId });
+    return;
   }
   state.task = null;
-  stopClaimRenewal(claim.token);
-  const { problem } = await settleClaim(holder, claim, {
-    settled: "released",
-    task: claim.taskId,
-  });
-  if (problem !== undefined) log.warn(problem, { task: claim.taskId });
 }
 
 function threadHandle(

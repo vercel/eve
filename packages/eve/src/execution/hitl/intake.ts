@@ -8,7 +8,7 @@ import { AuthKey, SessionKey } from "#context/keys.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
-import { recordAnswerResponders } from "#execution/core/core-step.js";
+import { recordAnswerResponders } from "#execution/core/answer-responders.js";
 import {
   attemptTelemetryOf,
   commitParkedStep,

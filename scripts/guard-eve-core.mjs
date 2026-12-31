@@ -222,6 +222,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "shared/attachments/sandbox-refs.ts",
   "shared/authorization-callback-url.ts",
   "shared/bundle-format.ts",
+  "shared/github-tooling.ts",
   "shared/json-bounds.ts",
   "shared/json-schemas.ts",
   "shared/portable-app-root.ts",

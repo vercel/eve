@@ -14,3 +14,4 @@ minimumReleaseAgeExclude:
   - chat
   - eve
   - workflow
+  - nitro@3.0.26123000

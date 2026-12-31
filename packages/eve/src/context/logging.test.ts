@@ -3,6 +3,8 @@ import { ROOT_CONTEXT, SpanStatusCode, context, trace, type Span } from "@opente
 import { withErrorContent } from "@vercel/agent-runs/otel";
 
 import "#hosts/register-eve-host.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
+import { CoreHostKey, resolveCoreHost } from "#context/core-host.js";
 import { recordErrorOnSpan } from "#instrumentation/tracing/eve/logging-telemetry-sink.js";
 import {
   createErrorId,
@@ -437,5 +439,36 @@ describe("logError", () => {
     });
     expect(JSON.stringify(rendered)).not.toContain("secret-provider-response");
     expect(JSON.stringify(rendered)).not.toContain("sk_live_secret");
+  });
+
+  it("redacts logged errors when CoreHostKey on the active ALS context enables redactsErrorContent", () => {
+    const records: LogRecord[] = [];
+    setLogRecordSubscriber((record) => records.push(record));
+    const ctx = new ContextContainer();
+    ctx.set(
+      CoreHostKey,
+      resolveCoreHost({
+        telemetry: {
+          recordErrorOnActiveSpan: () => {},
+          redactsErrorContent: () => true,
+        },
+      }),
+    );
+    try {
+      contextStorage.run(ctx, () => {
+        createLogger("ns").error("request failed", {
+          error: new Error("secret-als-error-body"),
+        });
+      });
+    } finally {
+      setLogRecordSubscriber(undefined);
+    }
+
+    expect(records).toHaveLength(1);
+    expect(records[0]?.fields?.error).toEqual({
+      errorId: expect.any(String),
+      message: "[redacted]",
+    });
+    expect(JSON.stringify(records[0])).not.toContain("secret-als-error-body");
   });
 });

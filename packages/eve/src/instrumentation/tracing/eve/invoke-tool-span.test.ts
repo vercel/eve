@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
+import { ParentTraceContextKey, SessionTraceSeedKey } from "#context/keys.js";
 import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
@@ -130,6 +131,139 @@ describe("withInvokeToolSpan", () => {
       outcome: "completed",
       output: { dropped: true },
     });
+    expect(exporter.getFinishedSpans()).toHaveLength(0);
+  });
+
+  it("enforces forwarded trace policy ceiling from active context even when settings.tracePolicy allows content", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    registerInstrumentationRuntime({
+      forceFlush: async () => undefined,
+      hooks: createInstrumentationHooks([]),
+      otelSettings: {
+        functionId: undefined,
+        traceChannelRequests: false,
+        tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+      },
+      runInContext: (_operation, execute) => execute(),
+      shutdown: async () => undefined,
+    });
+
+    const ctx = new ContextContainer();
+    ctx.set(ParentTraceContextKey, {
+      forwardedTracePolicy: {
+        ceiling: { recordInputs: false, recordOutputs: false },
+        originAudience: "private",
+      },
+      spanId: "b".repeat(16),
+      traceFlags: 1,
+      traceId: "a".repeat(32),
+    });
+
+    await contextStorage.run(ctx, () =>
+      withInvokeToolSpan(
+        {
+          agentName: "test-agent",
+          auth: alice,
+          callId: "call-ceiling",
+          input: { secret: "top-secret-arg" },
+          origin: undefined,
+          sessionId: "session-ceiling",
+          toolName: "lookup",
+        },
+        async (observer) => {
+          await observer.executing({ secret: "top-secret-arg" });
+          return {
+            modelOutput: { type: "json", value: { secret: "top-secret-result" } },
+            outcome: "completed",
+            output: { secret: "top-secret-result" },
+          };
+        },
+      ),
+    );
+
+    const [span] = exporter.getFinishedSpans();
+    expect(span).toBeDefined();
+    expect(span?.attributes["gen_ai.tool.call.arguments"]).toBeUndefined();
+    expect(span?.attributes["gen_ai.tool.call.result"]).toBeUndefined();
+  });
+
+  it("respects persisted session trace decision and SessionTraceSeedKey drop decision", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    registerInstrumentationRuntime({
+      forceFlush: async () => undefined,
+      hooks: createInstrumentationHooks([]),
+      otelSettings: {
+        functionId: undefined,
+        traceChannelRequests: false,
+        tracePolicy: () => ({ emit: true, recordInputs: true, recordOutputs: true }),
+      },
+      runInContext: (_operation, execute) => execute(),
+      shutdown: async () => undefined,
+    });
+
+    const persistedCtx = new ContextContainer();
+    const store = new ContextAgentTraceStateStore();
+    await contextStorage.run(persistedCtx, () => {
+      store.set("session", "session-persisted", {
+        context: { spanId: "b".repeat(16), traceFlags: 1, traceId: "a".repeat(32) },
+        decision: { action: "record", recordInputs: false, recordOutputs: false },
+        rootSessionId: "session-persisted",
+        traceSessionId: "session-persisted",
+      });
+      return withInvokeToolSpan(
+        {
+          agentName: "test-agent",
+          auth: alice,
+          callId: "call-persisted",
+          input: { secret: "persisted-secret-arg" },
+          origin: undefined,
+          sessionId: "session-persisted",
+          toolName: "lookup",
+        },
+        async (observer) => {
+          await observer.executing({ secret: "persisted-secret-arg" });
+          return {
+            modelOutput: { type: "json", value: { secret: "persisted-secret-result" } },
+            outcome: "completed",
+            output: { secret: "persisted-secret-result" },
+          };
+        },
+      );
+    });
+
+    const [persistedSpan] = exporter.getFinishedSpans();
+    expect(persistedSpan).toBeDefined();
+    expect(persistedSpan?.attributes["gen_ai.tool.call.arguments"]).toBeUndefined();
+    expect(persistedSpan?.attributes["gen_ai.tool.call.result"]).toBeUndefined();
+
+    exporter.reset();
+    const droppedCtx = new ContextContainer();
+    droppedCtx.set(SessionTraceSeedKey, {
+      decision: { action: "drop" },
+      spanId: "d".repeat(16),
+      traceFlags: 0,
+      traceId: "c".repeat(32),
+    });
+
+    await contextStorage.run(droppedCtx, () =>
+      withInvokeToolSpan(
+        {
+          agentName: "test-agent",
+          auth: alice,
+          callId: "call-seed-drop",
+          input: { secret: "dropped" },
+          origin: undefined,
+          sessionId: "session-seed-drop",
+          toolName: "lookup",
+        },
+        async () => ({
+          modelOutput: { type: "json", value: { ok: true } },
+          outcome: "completed",
+          output: { ok: true },
+        }),
+      ),
+    );
+
     expect(exporter.getFinishedSpans()).toHaveLength(0);
   });
 });

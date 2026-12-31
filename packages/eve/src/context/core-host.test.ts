@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
-import { ContextContainer } from "#context/container.js";
+import { ContextContainer, contextStorage } from "#context/container.js";
 import {
   CoreHostKey,
   CoreHostNotRegisteredError,
@@ -332,5 +332,47 @@ describe("scoped HostPorts isolation", () => {
       ":src",
     );
     expect(coreHostRealmFor("currentModuleFrame@file:///app/src/core-host.ts:335:17")).toBe(":src");
+  });
+
+  it("resolves CoreHostKey from the active ALS context for no-arg coreHost() and resolvedCoreHost() with explicit ctx > scope > active ALS > global precedence", () => {
+    const alsHost = resolveCoreHost({
+      telemetry: {
+        packageUserAgent: () => "als-host/1.0.0",
+        recordErrorOnActiveSpan: () => {},
+        redactsErrorContent: () => true,
+      },
+    });
+    const scopedPorts: HostPorts = {
+      telemetry: {
+        packageUserAgent: () => "scoped-host/1.0.0",
+        recordErrorOnActiveSpan: () => {},
+        redactsErrorContent: () => false,
+      },
+    };
+    const explicitHost = resolveCoreHost({
+      telemetry: {
+        packageUserAgent: () => "explicit-host/1.0.0",
+        recordErrorOnActiveSpan: () => {},
+      },
+    });
+
+    const alsCtx = new ContextContainer();
+    alsCtx.set(CoreHostKey, alsHost);
+    const explicitCtx = new ContextContainer();
+    explicitCtx.set(CoreHostKey, explicitHost);
+
+    contextStorage.run(alsCtx, () => {
+      expect(coreHost()).toBe(alsHost);
+      expect(hostOf()).toBe(alsHost);
+      expect(resolvedCoreHost()).toBe(alsHost);
+      expect(resolvedCoreHost().telemetry.redactsErrorContent?.()).toBe(true);
+
+      withCoreHost(scopedPorts, () => {
+        expect(coreHost()).toBe(scopedPorts);
+        expect(resolvedCoreHost().telemetry.packageUserAgent()).toBe("scoped-host/1.0.0");
+        expect(hostOf(explicitCtx)).toBe(explicitHost);
+        expect(resolvedCoreHost(explicitCtx)).toBe(explicitHost);
+      });
+    });
   });
 });
