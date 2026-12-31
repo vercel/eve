@@ -59,6 +59,7 @@ export type DurableToolOutcome =
         | "rejected";
     };
 
+/** Interactive question payload a resumable tool can present to a human via `{ ask }`. */
 export interface ToolQuestion {
   readonly allowFreeform?: boolean;
   readonly options?: readonly {
@@ -109,6 +110,7 @@ export interface DetachedTasksPort {
   readonly snapshot: () => DetachedTasksSnapshot;
 }
 
+/** Durable wait condition returned by a resumable tool's `start` or `resume` handler. */
 export type ToolWait =
   | { readonly wakeAt: number }
   | { readonly ask: ToolQuestion }
@@ -120,6 +122,7 @@ export type ToolWait =
   | { readonly child: readonly string[]; readonly wakeAt?: number }
   | { readonly tasks: true; readonly wakeAt?: number };
 
+/** Event delivered to a resumable tool's `resume` handler when its {@link ToolWait} condition resolves. */
 export type ToolWakeEvent =
   | { readonly kind: "resume" }
   | { readonly kind: "wake"; readonly now: number }
@@ -148,11 +151,13 @@ export interface ToolDetach<TState extends JsonValue = JsonValue> {
   readonly waitingOn?: DetachedTaskWaitingOn;
 }
 
+/** State transition returned by a resumable tool: settle (`done`), park (`wait`), or detach (`detach`). */
 export type ToolTransition<TState extends JsonValue = JsonValue, TOutput = JsonValue> =
   | { readonly done: TOutput; readonly isError?: boolean; readonly usage?: TokenUsage }
   | { readonly pendingOutput?: TOutput; readonly state: TState; readonly wait: ToolWait }
   | { readonly detach: ToolDetach<TState>; readonly pendingOutput?: TOutput };
 
+/** Runtime context passed to a resumable tool's `start`, `resume`, `onCancel`, and `onDetach` handlers. */
 export interface ResumableToolContext {
   readonly callId: string;
   readonly getSandbox?: SessionContext["getSandbox"];
@@ -173,6 +178,7 @@ export interface ResumableToolContext {
   readonly yieldSignal?: AbortSignal;
 }
 
+/** State-machine handlers (`start`, `resume`, optional `onCancel` and `onDetach`) for a resumable tool. */
 export interface ResumableToolSpec<
   TInput = unknown,
   TState extends JsonValue = JsonValue,
@@ -210,6 +216,7 @@ export interface ResumableToolSpec<
 
 export type DurableToolPolicy = ContinuationSteerPolicy;
 
+/** Configuration object accepted by {@link defineResumableTool} and {@link defineBatchResumableTool}. */
 export type ResumableToolConfig<
   TInput = unknown,
   TState extends JsonValue = JsonValue,
