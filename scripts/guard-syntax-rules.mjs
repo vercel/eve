@@ -1271,6 +1271,7 @@ const LEAF_IMPORTS = [
   ["self-modification", ["setup/"]],
 ];
 const EXTENSION_MOUNT_IMPORTS = new Set([
+  "#extensions/code/extension/lib/project-instructions.js",
   "#extensions/git/extension/lib/signed-commit.js",
   "#extensions/git/extension/lib/tooling.js",
 ]);

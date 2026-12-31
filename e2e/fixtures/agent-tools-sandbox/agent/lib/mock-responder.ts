@@ -15,6 +15,11 @@ const SKILL_DIRECTIVE = /load the `([^`]+)` skill/iu;
  */
 export function respond(request: MockModelRequest): MockModelResponse | string {
   const message = request.lastUserMessage ?? "";
+  // Loaded repository instructions are user messages, so after the clone they can be the last one.
+  const clone = request.messages.find(
+    ({ role, text }) => role === "user" && text.includes("EVE_SANDBOX_CLONE_INSTRUCTIONS"),
+  );
+  if (clone !== undefined) return respondToClone(clone.text, request);
   if (message.includes("EVE_SANDBOX_CURL_FANOUT")) {
     return request.toolResults.some((result) => result.name === "bash")
       ? "curl fanout complete"
@@ -101,6 +106,19 @@ export function respond(request: MockModelRequest): MockModelResponse | string {
   }
 
   return `Mock reply: ${message}`;
+}
+
+/** Runs the clone, then replies with the repository instructions in the very next model call. */
+function respondToClone(message: string, request: MockModelRequest): MockModelResponse | string {
+  if (request.toolResults.length === 0) {
+    const command = /Run: `([^`]+)`/u.exec(message)?.[1] ?? "";
+    return { toolCalls: [{ input: { command }, name: "bash" }] };
+  }
+  return (
+    request.messages.find(
+      ({ role, text }) => role === "user" && text.includes("<repository_instructions "),
+    )?.text ?? "no repository instructions"
+  );
 }
 
 /** Starts the slow command, reads its output once, cancels the promoted task, then replies. */
