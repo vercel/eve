@@ -184,6 +184,88 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     }
   });
 
+  it("auto-externalizes native .node binary imports", async () => {
+    const resolvedAddon = join(PACKAGE_ROOT, "node_modules/@acme/zstd/zstd.linux-x64-gnu.node");
+    const resolve: PluginContext["resolve"] = async (source) =>
+      source === "./zstd.linux-x64-gnu.node" || source === "@acme/zstd-linux-x64-gnu"
+        ? ({ id: resolvedAddon } as ResolvedId)
+        : null;
+    const directPlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+    });
+
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "./zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: resolvedAddon });
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "./missing-platform.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "./missing-platform.node" });
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "@acme/zstd/zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/zstd/zstd.linux-x64-gnu.node" });
+
+    const portablePlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      portable: true,
+    });
+    await expect(
+      resolveThrough(
+        portablePlugin,
+        resolve,
+        "./zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        portablePlugin,
+        resolve,
+        "@acme/zstd/zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/zstd/zstd.linux-x64-gnu.node" });
+
+    const externalPackageRoots = new Set<string>();
+    const hostPlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots },
+    });
+    await expect(
+      resolveThrough(
+        hostPlugin,
+        resolve,
+        "@acme/zstd-linux-x64-gnu",
+        join(PACKAGE_ROOT, "agent/tools/probe.ts"),
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: normalizeEsmImportSpecifier(resolvedAddon),
+    });
+  });
+
   it("keeps mounted extension package subpaths in the bundle without matching sibling packages", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: ["@acme/review", "@acme/review-other"],
@@ -325,6 +407,62 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
     },
   );
 
+  it("externalizes installed CommonJS modules and native .node addons when imported outside the package root", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: "/workspace/ext",
+    });
+    const resolved: Record<string, string> = {
+      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
+      "@acme/zstd-linux": "/workspace/db/node_modules/@acme/zstd-linux/zstd.node",
+      "./local.node": "/workspace/db/native/local.node",
+    };
+    const resolve: PluginContext["resolve"] = async (source) =>
+      resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
+
+    await expect(
+      resolveThrough(plugin, resolve, "cjs-pkg", "/workspace/db/src/index.ts", "import-statement"),
+    ).resolves.toEqual({
+      id: "\0eve-cjs-external:/workspace/db/node_modules/cjs-pkg/index.cjs.proxy",
+    });
+    await expect(
+      resolveThrough(plugin, resolve, "cjs-pkg", "/workspace/db/src/index.ts", "require-call"),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/node_modules/cjs-pkg/index.cjs",
+    });
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/zstd-linux",
+        "/workspace/db/src/index.ts",
+        "require-call",
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/node_modules/@acme/zstd-linux/zstd.node",
+    });
+    await expect(
+      resolveThrough(plugin, resolve, "./local.node", "/workspace/db/src/index.ts", "require-call"),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/native/local.node",
+    });
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "./missing-platform.node",
+        "/workspace/db/src/index.ts",
+        "require-call",
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: "./missing-platform.node",
+    });
+  });
+
   it("leaves workspace, virtual, non-JS, and unresolved packages bundled when imported outside the package root", async () => {
     const plugin = createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: [],
@@ -333,8 +471,8 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
     const resolved: Record<string, string> = {
       "@acme/shared": "/workspace/shared/src/index.mjs",
       "virtual:probe": "\0virtual:/workspace/db/node_modules/probe/index.mjs",
-      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
       "ts-pkg": "/workspace/db/node_modules/ts-pkg/index.ts",
+      "json-pkg": "/workspace/db/node_modules/json-pkg/data.json",
     };
     const resolve: PluginContext["resolve"] = async (source) =>
       resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);

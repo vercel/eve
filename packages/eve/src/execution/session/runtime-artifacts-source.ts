@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 
+import { hydrateLegacyBundledSource } from "#backcompat/pre-1-28-hosted-agent/source.js";
 import { parseModelMetadata, type ModelMetadata } from "#compiler/model-catalog.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import {
@@ -134,8 +135,9 @@ export async function materializeCompiledArtifactsSource(
     const sandboxScope = returned.sandboxScope ?? source.sandboxScope;
     const scheduleCollectionsSource =
       returned.scheduleCollectionsSource ?? source.scheduleCollectionsSource;
+    const { legacyAgentNames: _legacyAgentNames, ...returnedWithoutLegacy } = returned;
     const materialized: RuntimeDiskCompiledArtifactsSource = {
-      ...returned,
+      ...returnedWithoutLegacy,
       ...(sandboxScope !== undefined && { sandboxScope }),
       ...(scheduleCollectionsSource !== undefined && { scheduleCollectionsSource }),
       ...(source.agentId !== undefined && { agentId: source.agentId }),
@@ -343,7 +345,10 @@ export async function resolveSessionAgentFromSource(input: {
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly nodeId?: string;
 }): Promise<SessionAgent> {
-  const source = await materializeCompiledArtifactsSource(input.compiledArtifactsSource);
+  const source = hydrateLegacyBundledSource(
+    await materializeCompiledArtifactsSource(input.compiledArtifactsSource),
+    readBundledCompiledArtifacts(),
+  );
   const session = getActiveRuntimeSession();
   const useCache = input.dynamicSubagentAgentConfig === undefined;
   const sourceKey = `${getRuntimeCompiledArtifactsCacheKey(source)}::${input.nodeId ?? ""}`;

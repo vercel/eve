@@ -163,9 +163,10 @@ export interface GitHubChannelConfig {
       /**
        * Makes GitHub webhook events subscribable with the `eve__subscribe` tool, and runs for each
        * subscription and each event it receives, as the subscribed session. Return the message to
-       * send (`describeGitHubEvent(event)` formats the payload) or `null` to drop the event.
-       * Filter on `event.name` (`check_suite.completed`) and on `subscription.input`, and check
-       * `auth` against the repository: without `onSubscribe`, any session of the
+       * send (`describeGitHubEvent(event)` formats the payload), `{ message, metadata? }` to also
+       * attach structured metadata, `null` to drop the event, or `{ retire: true }` to end the
+       * subscription. Filter on `event.name` (`check_suite.completed`) and on `subscription.input`,
+       * and check `auth` against the repository: without `onSubscribe`, any session of the
        * agent can subscribe to any repository the GitHub App is installed on. Nothing is
        * subscribable without `onEvent`.
        */

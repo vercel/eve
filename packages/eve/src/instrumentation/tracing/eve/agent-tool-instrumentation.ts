@@ -19,6 +19,10 @@ import {
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
 import { connectionAuthorizationAttributes } from "#instrumentation/tracing/eve/connection-authorization.js";
+import {
+  traceSessionIdOf,
+  withOperationTraceContext,
+} from "#instrumentation/tracing/eve/conversation-context.js";
 import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import type {
   AgentRun,
@@ -50,13 +54,17 @@ interface Execution {
 
 const OPEN_EXECUTIONS = 10000;
 
+function actionHostContext(state: AgentActionTraceState): Context {
+  return withOperationTraceContext(withChannelAudience(ROOT_CONTEXT, state.channelAudience), state);
+}
+
 export async function resumeTool(
   tracing: AgentRun,
   state: AgentActionTraceState,
 ): Promise<ToolOperation | undefined> {
   const turn = await tracing.resume({
     identity: eveTurnIdentity(state),
-    context: withChannelAudience(ROOT_CONTEXT, state.channelAudience),
+    context: actionHostContext(state),
   });
   return turn?.findTool(state.callId);
 }
@@ -94,7 +102,7 @@ export function createAgentToolInstrumentation(input: {
   async function reenter(state: AgentActionTraceState, report: ToolInput) {
     const turn = await input.tracing.resume({
       identity: eveTurnIdentity(state),
-      context: withChannelAudience(ROOT_CONTEXT, state.channelAudience),
+      context: actionHostContext(state),
     });
     if (turn?.findTool(state.callId) === undefined) return undefined;
     if (state.ownerCallId !== undefined) return turn.findTool(state.callId);
@@ -149,6 +157,12 @@ export function createAgentToolInstrumentation(input: {
         startTimeMs: event.startedAtMs,
       });
       tool.attributes({ "agent.tool.is_framework": event.frameworkTool === true });
+      const traceSessionId =
+        event.scope.traceSessionId ??
+        (await store.get("turn", JSON.stringify([event.scope.sessionId, event.scope.turnId])))
+          ?.traceSessionId ??
+        (await store.get("session", event.scope.sessionId))?.traceSessionId ??
+        traceSessionIdOf(event.scope);
       state = {
         attemptId: attemptIdempotencyKey(event.scope),
         attemptIndex: event.scope.attempt,
@@ -159,6 +173,7 @@ export function createAgentToolInstrumentation(input: {
         rootSessionId: event.scope.rootSessionId,
         sessionId: event.scope.sessionId,
         stepIndex,
+        traceSessionId,
         turnId: event.scope.turnId,
       };
       await store.set("action", event.idempotencyKey, state);
@@ -346,9 +361,12 @@ export function createAgentToolInstrumentation(input: {
 
 function toolContext(state: AgentActionTraceState): AgentToolContext {
   return {
-    context: withChannelAudience(
-      trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(state.context)),
-      state.channelAudience,
+    context: withOperationTraceContext(
+      withChannelAudience(
+        trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(state.context)),
+        state.channelAudience,
+      ),
+      state,
     ),
     spanContext: state.context,
   };

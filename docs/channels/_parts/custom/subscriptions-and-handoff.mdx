@@ -81,10 +81,11 @@ experimental: {
 `onEvent` decides what reaches the subscribing session:
 
 - Return a non-empty `string` to queue that message on the session.
+- Return `{ message, metadata? }` with a non-empty `message` to queue that message and attach optional plain JSON object metadata (up to 64 KiB UTF-8), persisted on `delivery.admitted` (`DeliveryObservation.metadata`) and `turn.started` (`TurnObservation.metadata` and `EveMessageMetadata.turnMetadata`).
 - Return `null` to drop the occurrence for that subscription.
 - Return `{ retire: true }` to end that subscription without queuing a message. Other subscriptions on the same session stay active.
 
-Any other return value, including `undefined`, `false`, `true`, and `""`, fails the delivery with an error that names the channel.
+Any other return value, including `undefined`, `false`, `true`, `""`, an empty `message`, or invalid `metadata`, fails the delivery with an error that names the channel.
 
 Key behaviors to plan around:
 

@@ -172,6 +172,7 @@ interface ParentScanScope {
   readonly agentName?: string;
   readonly bindings: Readonly<Record<string, CompiledModuleBinding>>;
   readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
+  readonly externalDependencies?: readonly string[];
   readonly liveLoaders?: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
   readonly mountId?: string;
   readonly mounts: ReadonlyMap<string, ExtensionCompileMount>;
@@ -469,8 +470,9 @@ async function scanAgentManifest(input: {
           })
         : undefined;
     const manifest = devExt?.manifest ?? rawManifest;
+    const inheritedExternals = parent?.externalDependencies ?? [];
     const projected = projectAgentSources({
-      externalDependencies: [],
+      externalDependencies: inheritedExternals,
       ...(parent !== undefined && {
         ...definedFields({ extensionScope: parent.extensionScope, mountId: parent.mountId }),
         layer: parent.owner.kind === "extension" ? "extension-package" : "application",
@@ -491,15 +493,6 @@ async function scanAgentManifest(input: {
     });
     const bindings: Record<string, CompiledModuleBinding> = {};
     const descriptorById: Record<string, AgentSourceDescriptor> = {};
-    for (const c of composed.selected.values()) {
-      descriptorById[c.sourceId] = c;
-      if (isAgentModuleCandidate(c)) {
-        bindings[c.sourceId] = {
-          ...createAgentModuleBinding(c),
-          usage: { compile: true, runtimeEntry: true },
-        };
-      }
-    }
     const ownMounts = createExtensionCompileMounts(manifest, nodePath);
     const mounts = new Map([...(parent?.mounts ?? []), ...ownMounts.mounts]);
     const mountSourceIds = new Map([...(parent?.mountSourceIds ?? []), ...ownMounts.sourceIds]);
@@ -518,7 +511,64 @@ async function scanAgentManifest(input: {
     });
     const extensionMounts = compileExtensionMounts(manifest, composed, nodePath);
     allMounts.push(...extensionMounts);
-    extensionMounts.forEach((m) => m.externalDependencies.forEach((d) => allExternals.add(d)));
+
+    const mountExternals = extensionMounts.flatMap((m) => m.externalDependencies);
+    const baseExternals = [...new Set([...inheritedExternals, ...mountExternals])];
+    const configCandidate = composed.selected.get("agent");
+    let configExternals: readonly string[] = [];
+    if (configCandidate !== undefined && isAgentModuleCandidate(configCandidate)) {
+      const configBinding = createAgentModuleBinding(configCandidate);
+      const configBacking =
+        configBinding.backing.kind === "filesystem" && mountExternals.length > 0
+          ? {
+              ...configBinding.backing,
+              externalDependencies: [
+                ...new Set([...configBinding.backing.externalDependencies, ...mountExternals]),
+              ],
+            }
+          : configBinding.backing;
+      bindings[configCandidate.sourceId] = {
+        ...configBinding,
+        backing: configBacking,
+        usage: { compile: true, runtimeEntry: true },
+      };
+      const configNs = await loadNamespace(configCandidate.sourceId);
+      const rawExternals = (
+        configNs.default as
+          | { readonly build?: { readonly externalDependencies?: unknown } }
+          | undefined
+      )?.build?.externalDependencies;
+      if (Array.isArray(rawExternals)) {
+        configExternals = rawExternals.filter(
+          (d): d is string => typeof d === "string" && d.length > 0,
+        );
+      }
+    }
+    const extraExternals = [...new Set([...mountExternals, ...configExternals])];
+    const effectiveNodeExternals = [...new Set([...baseExternals, ...configExternals])];
+    for (const d of effectiveNodeExternals) allExternals.add(d);
+    for (const c of composed.selected.values()) {
+      if (isAgentModuleCandidate(c)) {
+        const binding = createAgentModuleBinding(c);
+        const backing =
+          binding.backing.kind === "filesystem" && extraExternals.length > 0
+            ? {
+                ...binding.backing,
+                externalDependencies: [
+                  ...new Set([...binding.backing.externalDependencies, ...extraExternals]),
+                ],
+              }
+            : binding.backing;
+        descriptorById[c.sourceId] = backing === c.backing ? c : { ...c, backing };
+        bindings[c.sourceId] = {
+          ...binding,
+          backing,
+          usage: { compile: true, runtimeEntry: true },
+        };
+      } else {
+        descriptorById[c.sourceId] = c;
+      }
+    }
 
     const markStatic = (sourceId: string, value: unknown) => {
       staticResources[staticResourceKey(nodeId, sourceId)] = value;
@@ -606,13 +656,6 @@ async function scanAgentManifest(input: {
       const slug = slugOf(item.source.logicalPath);
       if (item.kind === "config") {
         configSourceId = item.source.sourceId;
-        (
-          (
-            ns.default as
-              | { readonly build?: { readonly externalDependencies?: readonly string[] } }
-              | undefined
-          )?.build?.externalDependencies ?? []
-        ).forEach((d) => allExternals.add(d));
         if (
           typeof ns.default === "object" &&
           ns.default !== null &&
@@ -741,7 +784,7 @@ async function scanAgentManifest(input: {
       if (sub.source.entryPath !== sub.source.rootPath) {
         const b: CompiledModuleBinding = {
           backing: {
-            externalDependencies: [],
+            externalDependencies: effectiveNodeExternals,
             kind: "filesystem",
             sourcePath: sub.source.entryPath,
           },
@@ -789,6 +832,7 @@ async function scanAgentManifest(input: {
           {
             agentName: sub.source.subagentId,
             bindings: { ...parent?.bindings, ...bindings },
+            externalDependencies: effectiveNodeExternals,
             ...definedFields({
               extensionScope: sub.extensionScope,
               liveLoaders,
@@ -876,7 +920,7 @@ async function scanAgentManifest(input: {
         sources: descriptorById,
       }),
       extensionMounts,
-      externalDependencies: [...allExternals],
+      externalDependencies: effectiveNodeExternals,
       remoteAgents,
       sandboxProviderName: extractSandboxProviderName(cfg.sandbox),
       sandboxRevisionHash,

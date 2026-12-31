@@ -336,3 +336,35 @@ it.each(invalid)("rejects malformed or unsupported constraints at setup: %j", (s
     ]),
   ).toThrow();
 });
+
+it("rejects tool stub constraints whose aggregate regex patterns exceed the schema-wide budget", () => {
+  const properties: Record<string, JsonObject> = {};
+  for (let i = 0; i < 12; i += 1) {
+    properties[`k${String(i)}`] = { pattern: `(a{2}){3000}x${String(i)}`, type: "string" };
+  }
+  expect(() =>
+    parseToolStubs([
+      {
+        id: "heavy",
+        tool: "lookup",
+        match: { value: { properties, type: "object" } },
+        outcome: { response: null },
+      },
+    ]),
+  ).toThrow(/complexity limit/);
+
+  const repeated: Record<string, JsonObject> = {};
+  for (let i = 0; i < 600; i += 1) {
+    repeated[`k${String(i)}`] = { pattern: "^[a-z]{1,8}$", type: "string" };
+  }
+  expect(() =>
+    parseToolStubs([
+      {
+        id: "reused",
+        tool: "lookup",
+        match: { value: { properties: repeated, type: "object" } },
+        outcome: { response: null },
+      },
+    ]),
+  ).not.toThrow();
+});

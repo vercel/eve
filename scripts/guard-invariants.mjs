@@ -289,8 +289,10 @@
  *             `execution/core/` cannot reach `hosts/workflow/`, `internal/`,
  *             `cli/`, `setup/`, `channels/`, `sandbox/`, or `execution/session/`.
  *   rule 90 — Shrink-only ratchets on `#internal/*` inbound file counts per
- *             domain and `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
- *             imports.
+ *             domain, `cli/dev/tui/**` outbound `#setup/flows/*` / `#internal/*`
+ *             imports (`rule90_tuiOutboundByFile`), and `cli/dev/tui/**` outbound
+ *             non-flow `#setup/*` / `#cli/commands/*` / non-TUI `#cli/dev/*`
+ *             imports (`rule90_tuiSetupCliOutboundByFile`).
  *   rule 92 — `client/` allowlist: production files under `packages/eve/src/client/`
  *             may only import `#client/`, `#protocol/`, `#shared/`, `#compiled/`,
  *             `#backcompat/`, and external packages.
@@ -1495,6 +1497,8 @@ async function main() {
       internalInboundByDomain: /** @type {Map<string, number>} */ (new Map()),
       tuiBaseline: baseline.rule90_tuiOutboundByFile ?? {},
       tuiOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
+      tuiSetupCliBaseline: baseline.rule90_tuiSetupCliOutboundByFile ?? {},
+      tuiSetupCliOutboundByFile: /** @type {Map<string, number>} */ (new Map()),
     },
     rule94: {
       baseline: baseline.rule94_ambientContextByFile ?? {},
@@ -1600,6 +1604,16 @@ async function main() {
       rule: 90,
       file,
       message: `TUI module has ${now} \`#setup/flows/*\` / \`#internal/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
+    });
+  }
+  for (const { file, was, now } of diffCounts(
+    state.rule90.tuiSetupCliOutboundByFile,
+    state.rule90.tuiSetupCliBaseline,
+  )) {
+    violations.push({
+      rule: 90,
+      file,
+      message: `TUI module has ${now} non-flow \`#setup/*\` / \`#cli/commands/*\` / non-TUI \`#cli/dev/*\` import${now === 1 ? "" : "s"} (baseline: ${was}). Keep \`cli/dev/tui/\` isolated behind CLI/controller seams.`,
     });
   }
 

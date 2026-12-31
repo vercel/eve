@@ -96,7 +96,7 @@ const providerQuirksHarness = defineHarness({
       return {
         ...req,
         reasoning: "none",
-        maxOutputTokens: ctx.step === 0 ? 80 : 4_096,
+        maxOutputTokens: ctx.step === 0 ? 220 : 4_096,
       };
     }
     return req;

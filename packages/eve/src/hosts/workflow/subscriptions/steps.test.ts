@@ -281,22 +281,71 @@ it("backs off to two minutes on the second attempt without a retry hint", async 
   }
 });
 
+it("forwards message and normalized metadata when onEvent returns an object decision", async () => {
+  useSubscriptions(() => ({
+    message: "Checks finished",
+    metadata: { event: "check_suite.completed", prNumber: 7, omitted: undefined },
+  }));
+
+  await dispatchSubscriptionStep(delivery("e1"));
+
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  const [message, options] = mocks.send.mock.calls[0]!;
+  expect(message).toBe("Checks finished");
+  expect(options).toMatchObject({
+    auth: subscriberAuth,
+    metadata: { event: "check_suite.completed", prNumber: 7 },
+    turnPolicy: "queue",
+  });
+  expect((options as { metadata: Record<string, unknown> }).metadata).not.toHaveProperty("omitted");
+});
+
+it("omits metadata on send when onEvent returns { message } without metadata", async () => {
+  useSubscriptions(() => ({ message: "Checks finished" }));
+
+  await dispatchSubscriptionStep(delivery("e1"));
+
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  const [message, options] = mocks.send.mock.calls[0]!;
+  expect(message).toBe("Checks finished");
+  expect(options).not.toHaveProperty("metadata");
+});
+
 it("sends nothing when onEvent returns null", async () => {
   useSubscriptions(() => null);
   await dispatchSubscriptionStep(delivery("e1"));
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it.each([undefined, false, true, ""])(
-  "fails the delivery when onEvent returns %j",
-  async (decision) => {
-    useSubscriptions(() => decision);
-    await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
-      'The "github" channel\'s onEvent must return a message or null',
-    );
-    expect(mocks.send).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  undefined,
+  false,
+  "",
+  [],
+  {},
+  new Error("boom"),
+  { message: "" },
+  { message: 123 },
+  { message: "Checks finished", meta: { prNumber: 7 } },
+  { message: "Checks finished", retire: undefined },
+  { retire: true, message: "Checks finished" },
+  { retire: true, message: undefined },
+  { retire: true, metadata: { prNumber: 7 } },
+])("fails the delivery when onEvent returns %j", async (decision) => {
+  useSubscriptions(() => decision);
+  await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
+    'The "github" channel\'s onEvent must return a message, { message, metadata? }, null, or { retire: true }',
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("fails the delivery when onEvent returns invalid metadata", async () => {
+  useSubscriptions(() => ({ message: "Checks finished", metadata: null }));
+  await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
+    'The "github" channel\'s onEvent returned invalid metadata:',
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it("lets onEvent filter by event name", async () => {
   useSubscriptions(({ event }: { event: { name: string } }) =>
