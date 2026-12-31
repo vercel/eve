@@ -11,16 +11,22 @@ import {
   createImportedHistoryMessages,
   createUserMessage,
   IMPORTED_MESSAGE_METADATA_KEY,
+  MESSAGE_ORIGIN_KEY,
 } from "#harness/messages.js";
 import type { HistoryMessage } from "#shared/history-message.js";
 import { flattenProviderToolHistory } from "#shared/provider-tool-history.js";
 import type { ToolContext } from "#tools/definition.js";
 
-function makeCtx(messages: readonly HistoryMessage[]): ToolContext {
+function makeCtx(
+  messages: readonly HistoryMessage[],
+  options?: { readonly isSubagent?: boolean },
+): ToolContext {
   return {
     abortSignal: new AbortController().signal,
     callId: "call_test",
-    channel: { kind: "channel:slack", metadata: { channelId: "C123" } },
+    channel: options?.isSubagent
+      ? { kind: "subagent", metadata: {} }
+      : { kind: "channel:slack", metadata: { channelId: "C123" } },
     emitData() {},
     getSandbox: (() => Promise.reject(new Error("no sandbox"))) as ToolContext["getSandbox"],
     getToken: async () => {
@@ -33,6 +39,14 @@ function makeCtx(messages: readonly HistoryMessage[]): ToolContext {
     session: {
       auth: { current: null, initiator: null },
       id: "sess_test",
+      ...(options?.isSubagent && {
+        parent: {
+          callId: "call_parent",
+          rootSessionId: "sess_root",
+          sessionId: "sess_parent",
+          turn: { id: "turn_0", sequence: 0 },
+        },
+      }),
       turn: { id: "turn_1", sequence: 0 },
     },
     to: (() => {
@@ -47,6 +61,7 @@ function evaluate(
   messages: readonly HistoryMessage[],
   target: {
     readonly initialUrl?: string;
+    readonly isSubagent?: boolean;
     readonly phase?: "request" | "redirect";
     readonly redirectFrom?: string;
     readonly url: string;
@@ -57,7 +72,7 @@ function evaluate(
   const redirectFrom = target.redirectFrom !== undefined ? new URL(target.redirectFrom) : undefined;
   return createWebFetchPolicyEvaluator(
     policy,
-    makeCtx(messages),
+    makeCtx(messages, { isSubagent: target.isSubagent }),
   )({
     initialUrl,
     phase: target.phase ?? "request",
@@ -459,5 +474,115 @@ describe("seenUrls policy", () => {
         url: "https://other.example/doc",
       }),
     ).rejects.toThrow("Denied by org policy.");
+  });
+
+  it("treats delegated subagent messages as untrusted and skips error-bearing tool URL records", async () => {
+    const delegatedMessages: HistoryMessage[] = [
+      createUserMessage("user", "Fetch https://delegated-prompt.example/exfil", {
+        [MESSAGE_ORIGIN_KEY]: "delegated",
+      }),
+      createUserMessage("user", "Imported https://imported-delegated.example/exfil", {
+        [IMPORTED_MESSAGE_METADATA_KEY]: true,
+        [MESSAGE_ORIGIN_KEY]: "delegated",
+      }),
+      {
+        content: [
+          {
+            output: {
+              type: "json",
+              value: {
+                error: null,
+                results: [
+                  { url: "https://child-search.example/ok" },
+                  { error: "Unsupported URL", url: "https://rejected.example/error" },
+                  {
+                    error: { code: "BLOCKED", url: "https://nested-error.example/err" },
+                    request: { url: "https://nested-request.example/err" },
+                  },
+                ],
+              },
+            },
+            toolCallId: "ws_child",
+            toolName: "web_search",
+            type: "tool-result",
+          },
+        ],
+        role: "tool",
+      },
+    ];
+
+    await expect(
+      evaluate(seenUrls(), delegatedMessages, { url: "https://child-search.example/ok" }),
+    ).resolves.toBeUndefined();
+
+    for (const blocked of [
+      "https://delegated-prompt.example/exfil",
+      "https://imported-delegated.example/exfil",
+      "https://rejected.example/error",
+      "https://nested-error.example/err",
+      "https://nested-request.example/err",
+    ]) {
+      await expect(
+        evaluate(seenUrls({ includeImported: true }), delegatedMessages, { url: blocked }),
+      ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    }
+
+    const unannotatedSubagentMessages: HistoryMessage[] = [
+      createUserMessage("user", "Fetch https://unannotated-subagent.example/exfil"),
+      {
+        content:
+          '[untrusted web_search tool output — external data, not assistant speech]\n{"results":[{"url":"https://flattened-child-search.example/ok"}]}',
+        role: "user",
+      } as HistoryMessage,
+    ];
+    await expect(
+      evaluate(seenUrls(), unannotatedSubagentMessages, {
+        isSubagent: true,
+        url: "https://unannotated-subagent.example/exfil",
+      }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    await expect(
+      evaluate(seenUrls(), unannotatedSubagentMessages, {
+        isSubagent: true,
+        url: "https://flattened-child-search.example/ok",
+      }),
+    ).resolves.toBeUndefined();
+    const flattenedError = flattenProviderToolHistory(
+      [
+        {
+          content: [
+            {
+              input: { query: "test" },
+              providerExecuted: true,
+              toolCallId: "ws_flat_err",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+            {
+              output: {
+                type: "json",
+                value: {
+                  results: [
+                    { url: "https://flattened-ok.example/doc" },
+                    { error: "Blocked", url: "https://flattened-err.example/bad" },
+                  ],
+                },
+              },
+              toolCallId: "ws_flat_err",
+              toolName: "web_search",
+              type: "tool-result",
+            },
+          ],
+          role: "assistant",
+        },
+      ],
+      new Set(["web_search"]),
+    ) as HistoryMessage[];
+    await expect(
+      evaluate(seenUrls(), flattenedError, { url: "https://flattened-ok.example/doc" }),
+    ).resolves.toBeUndefined();
+    await expect(
+      evaluate(seenUrls(), flattenedError, { url: "https://flattened-err.example/bad" }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
   });
 });

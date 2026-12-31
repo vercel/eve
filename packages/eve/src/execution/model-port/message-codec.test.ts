@@ -1200,4 +1200,26 @@ describe("EveModelMessage <-> AI SDK ModelMessage codec", () => {
     mutable.content = "mutated";
     expect(toAiSdkMessage(mutable).content).toBe("mutated");
   });
+
+  it("round-trips delegated message origin while preserving user kind", () => {
+    const sdk = {
+      content: "Inspect https://delegated.example/doc",
+      kind: "user",
+      metadata: { "eve.origin": "delegated" },
+      role: "user",
+    } as ModelMessage;
+    const decoded = fromAiSdkMessage(sdk);
+    expect(decoded).toMatchObject({
+      content: "Inspect https://delegated.example/doc",
+      kind: "user",
+      origin: "delegated",
+      role: "user",
+    });
+    expect(toAiSdkMessage(decoded)).toMatchObject({
+      content: "Inspect https://delegated.example/doc",
+      kind: "user",
+      metadata: { "eve.origin": "delegated" },
+      role: "user",
+    });
+  });
 });

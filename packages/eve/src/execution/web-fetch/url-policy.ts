@@ -136,6 +136,7 @@ interface FlattenedToolOutput {
 }
 
 interface ClassifiedMessageRecord {
+  readonly delegated: boolean;
   readonly directText: string;
   readonly entry: WebFetchContextMessage;
   readonly fileUrls: readonly string[];
@@ -243,7 +244,10 @@ export function createWebFetchPolicyEvaluator(
             : []),
         ]
       : ctx.messages;
-  const classified = sourceMessages.map(classifySingleMessage);
+  const isSubagentSession = ctx.session.parent !== undefined || ctx.channel.kind === "subagent";
+  const classified = sourceMessages.map((message) =>
+    classifySingleMessage(message, isSubagentSession),
+  );
   const publicMessages = classified.map((record) => record.entry);
   const seenCache = new Map<string, SeenUrlIndex>();
 
@@ -303,12 +307,16 @@ export function isSameCanonicalUrl(first: URL, second: URL): boolean {
   );
 }
 
-function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord {
+function classifySingleMessage(
+  message: HistoryMessage,
+  isSubagentSession: boolean,
+): ClassifiedMessageRecord {
   if (message.role === "user") {
     const kind = message.kind;
     const metadata = isObject(message.metadata) ? message.metadata : undefined;
     const imported = metadata?.[IMPORTED_MESSAGE_METADATA_KEY] === true;
     const injected = metadata?.[MESSAGE_ORIGIN_KEY] === "injected";
+    const hasDelegatedOrigin = metadata?.[MESSAGE_ORIGIN_KEY] === "delegated";
     const isFrameworkKind = kind !== undefined && kind !== "user";
     const textParts: string[] = [];
     const fileUrls: string[] = [];
@@ -354,10 +362,12 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
       directParts.length === 0 &&
       slackThreadParts.length === 0 &&
       fileUrls.length === 0;
-    const untrusted = imported || injected || isFrameworkKind || onlyFlattenedOutputs;
+    const delegated = hasDelegatedOrigin || (isSubagentSession && !onlyFlattenedOutputs);
+    const untrusted = imported || injected || delegated || isFrameworkKind || onlyFlattenedOutputs;
     const directText = directParts.join("\n").trim();
 
     return {
+      delegated,
       directText,
       entry: {
         hasSlackThreadContext: slackThreadParts.length > 0,
@@ -377,6 +387,7 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
 
   const isSystem = message.role === "system";
   return {
+    delegated: false,
     directText: "",
     entry: {
       hasSlackThreadContext: false,
@@ -462,6 +473,7 @@ function buildSeenUrlIndex(
         (options.includeImported &&
           entry.imported &&
           !entry.injected &&
+          !record.delegated &&
           (entry.kind === undefined || entry.kind === "user"));
       if (admitUser) {
         addTextUrls(record.directText, index);
@@ -474,6 +486,7 @@ function buildSeenUrlIndex(
       const isGenuineFlattenedToolMessage =
         (!entry.imported || options.includeImported) &&
         !entry.injected &&
+        !record.delegated &&
         entry.kind === undefined &&
         record.directText.length === 0 &&
         !entry.hasSlackThreadContext &&
@@ -562,10 +575,17 @@ function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
       return;
     }
     if (!isObject(node)) return;
+    if (hasTruthyErrorField(node)) return;
     if (typeof node.url === "string") addRawUrl(node.url, index);
     for (const child of Object.values(node)) walk(child, depth - 1);
   };
   walk(value, MAX_SOURCE_WALK_DEPTH);
+}
+
+function hasTruthyErrorField(node: Record<string, unknown>): boolean {
+  const error = node.error;
+  if (typeof error === "string") return error.trim().length > 0;
+  return Boolean(error);
 }
 
 function extractUrlsFromText(text: string): string[] {

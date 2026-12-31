@@ -58,7 +58,7 @@ export type EvePart =
 
 export type EveModelMessageContent = string | readonly EvePart[];
 
-export type EveMessageOrigin = "injected";
+export type EveMessageOrigin = "injected" | "delegated";
 
 export type EveMessageKind = HistoryMessageKind | (string & {});
 
