@@ -19,8 +19,11 @@ import {
   type RuntimeDiskCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
-import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
+import {
+  developmentHostRouteRuntime,
+  resolveHostArtifactsSource,
+} from "#routes/host-route-runtime.js";
+import { resolveRouteRuntime } from "#routes/runtime-stack.js";
 import { compilePortableBundle } from "#internal/portable/portable.js";
 import { BUNDLE_FORMAT_VERSION, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
@@ -250,15 +253,14 @@ describe("runtime-artifacts-source overrides and materialization", () => {
       resolve: (request) =>
         request.headers.get("x-workspace") === "custom" ? recorded : undefined,
     });
-    const config = {
+    const config = developmentHostRouteRuntime({
       appRoot,
-      devRuntimeArtifactsPointerPath: join(appRoot, "no-pointer.json"),
       kind: "development",
-    } as const;
-    const host = resolveNitroCompiledArtifactsSource(config);
+    });
+    const host = resolveHostArtifactsSource(config);
 
     const bundle = await withRuntimeSession(createRuntimeSession("nitro-override"), () =>
-      resolveNitroChannelRuntimeBundle(
+      resolveRouteRuntime(
         config,
         new Request("https://x.test/", { headers: { "x-workspace": "custom" } }),
       ),

@@ -26,7 +26,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import { DevelopmentServerState } from "#hosts/dev-server/state.js";
 import { withEve } from "./index.js";
 import type { NextConfig as EveNextConfig } from "next";
 type EveNextRewriteSections = Extract<

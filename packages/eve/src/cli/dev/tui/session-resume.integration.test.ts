@@ -2,7 +2,7 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
+import { startInProcessHttpServer } from "#hosts/dev-server/in-process-http.js";
 import { EveTUIRunner, type AgentTUIRenderer } from "#cli/dev/tui/runner.js";
 import { Client } from "#client/index.js";
 import { createAgent } from "#embed/create-agent.js";

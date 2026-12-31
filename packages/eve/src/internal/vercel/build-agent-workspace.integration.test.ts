@@ -8,7 +8,7 @@ vi.mock("#shared/resolve-eve-binary.js", () => ({
   resolveEveBinaryPath: (root: string) => join(root, "node_modules", "eve", "bin", "eve.js"),
 }));
 
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 import { buildAgentWorkspace } from "#internal/vercel/build-agent-workspace.js";
 
 async function createWorkspace(): Promise<string> {

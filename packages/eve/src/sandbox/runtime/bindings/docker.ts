@@ -47,7 +47,7 @@ import {
   type SandboxJson,
   type SandboxProviderImplementation,
   type SandboxSessionContext,
-} from "#public/sandbox/provider.js";
+} from "#sandbox/contracts/provider.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import {

@@ -274,7 +274,7 @@ export { signInEnding, type Interaction } from "#protocol/session-projection/ui-
 
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
-export type { JsonObject, JsonArray, JsonPrimitive } from "#shared/json.js";
+export type { JsonObject, JsonArray, JsonPrimitive } from "#protocol/session-events/json.js";
 
 export {
   createTranscriptBlockState,

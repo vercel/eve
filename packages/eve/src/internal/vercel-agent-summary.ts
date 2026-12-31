@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
-import type { AgentWorkspace } from "#internal/project-context.js";
+import type { AgentWorkspace } from "#discover/project-context.js";
 
 export const VERCEL_EVE_AGENT_SUMMARY_KIND = "vercel-eve-agent-summary" as const;
 

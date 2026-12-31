@@ -36,7 +36,7 @@ import {
   traceSessionIdFromContext,
 } from "#instrumentation/tracing/eve/conversation-context.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#internal/application/dev-environment.js";
+import { DEVELOPMENT_WORKER_APP_ROOT_ENV } from "#shared/dev-environment.js";
 
 const REGISTRATION_SPAN_NAME = "eve.otel.registration";
 const REPLAY_DEDUPLICATION_LIMIT = 100_000;

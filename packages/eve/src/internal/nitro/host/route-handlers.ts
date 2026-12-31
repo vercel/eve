@@ -37,7 +37,8 @@ function renderLazyModuleLoader(
 export function renderRouteConfigModule(input: { readonly configPath: string }): string {
   return [
     `import data from ${stringifyNitroDataImportSpecifier("text", input.configPath)};`,
-    "export default JSON.parse(data);",
+    `import { productionHostRouteRuntime } from ${importSourceModule("src/routes/host-route-runtime.ts")};`,
+    "export default productionHostRouteRuntime(JSON.parse(data));",
   ].join("\n");
 }
 
@@ -50,14 +51,14 @@ export function renderChannelHandler(input: {
   const dispatchLoader = renderLazyModuleLoader(
     "loadChannelDispatch",
     "channelDispatchModule",
-    importSourceModule("src/internal/nitro/routes/channel-dispatch.ts"),
+    importSourceModule("src/routes/channel-dispatch.ts"),
   );
   if (input.builtInHealth === true) {
     const channelName = input.channelName ?? "eve";
     const channelKind = `channel:${channelName}`;
     return [
       `import { readCompiledArtifactsOverride } from ${importSourceModule("src/execution/session/runtime-artifacts-source.ts")};`,
-      `import { traceChannelRequest } from ${importSourceModule("src/internal/nitro/routes/channel-request-instrumentation.ts")};`,
+      `import { traceChannelRequest } from ${importSourceModule("src/routes/channel-request-instrumentation.ts")};`,
       `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
       importRouteConfig,
       ...dispatchLoader,
@@ -83,7 +84,7 @@ export function renderChannelPreflightHandler(input: { readonly urlPath: string 
     ...renderLazyModuleLoader(
       "loadChannelDispatch",
       "channelDispatchModule",
-      importSourceModule("src/internal/nitro/routes/channel-dispatch.ts"),
+      importSourceModule("src/routes/channel-dispatch.ts"),
       false,
     ),
     `export default async (event) => (await loadChannelDispatch()).dispatchChannelPreflightRequest(event, ${JSON.stringify(input.urlPath)}, config);`,
@@ -98,7 +99,7 @@ export function renderChannelWebSocketHandler(input: { readonly routeKey: string
     ...renderLazyModuleLoader(
       "loadChannelDispatch",
       "channelDispatchModule",
-      importSourceModule("src/internal/nitro/routes/channel-dispatch.ts"),
+      importSourceModule("src/routes/channel-dispatch.ts"),
     ),
     `export default defineWebSocketHandler(async (event) => ${dispatch});`,
   ].join("\n");
@@ -112,7 +113,7 @@ export function renderHostHandler(input: {
   const args =
     input.context === undefined
       ? "config"
-      : `{ artifactsConfig: config, ...${JSON.stringify(input.context)} }`;
+      : `{ runtime: config, ...${JSON.stringify(input.context)} }`;
   return [
     importRouteConfig,
     ...renderLazyModuleLoader("loadHandler", "handlerModule", importSourceModule(input.modulePath)),
@@ -129,7 +130,7 @@ export function renderScheduleTaskModule(input: {
     ...renderLazyModuleLoader(
       "loadScheduleTask",
       "scheduleTaskModule",
-      importSourceModule("src/internal/nitro/routes/schedule-task.ts"),
+      importSourceModule("src/routes/schedule-task.ts"),
     ),
     `export default {`,
     `  meta: { description: ${JSON.stringify(input.description)} },`,
@@ -206,7 +207,7 @@ export function renderWorkflowBacklogHandler(input: {
   return [
     "let backlogPromise;",
     "const loadBacklog = () => (backlogPromise ??= Promise.all([",
-    `  import(${importSourceModule("src/internal/nitro/routes/workflow-backlog.ts")}),`,
+    `  import(${importSourceModule("src/routes/workflow-backlog.ts")}),`,
     `  import(${stringifyEsmImportSpecifier(input.kubernetesModulePath)}),`,
     `  import(${stringifyEsmImportSpecifier(input.pgModulePath)}),`,
     "]).then(([handler, kubernetes, pg]) => ({",

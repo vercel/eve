@@ -4,7 +4,7 @@ import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 
 import { defineChannel, isChannel, POST } from "#channels/index.js";
 import { slackModelTurn } from "#channels/slack/model-context.js";
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defineEval } from "#evals/define-eval.js";

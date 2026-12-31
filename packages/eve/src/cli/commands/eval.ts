@@ -2,16 +2,16 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, join, relative } from "node:path";
 
-import { loadDevelopmentEnvironmentFiles } from "#internal/development-environment.js";
+import { loadDevelopmentEnvironmentFiles } from "#services/dev-client/environment.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import {
   EVE_DEV_STATE_DIR_ENV,
   EVE_EVALUATION_ENV_FLAG,
   EVE_EVALUATION_RUN_ID_ENV,
-} from "#internal/application/dev-environment.js";
+} from "#shared/dev-environment.js";
 import { noDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { createInProcessDevelopmentServer } from "#cli/dev/in-process-dev.js";
-import type { DevelopmentServer } from "#internal/nitro/host.js";
+import { createInProcessDevelopmentServer } from "#hosts/dev-server/in-process-dev.js";
+import type { DevelopmentServer } from "#hosts/dev-server/types.js";
 import { createEvalClient } from "#cli/eval/eval-client.js";
 import {
   createEvalStateDirectory,

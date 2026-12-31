@@ -2,14 +2,8 @@ import { decodeJwt } from "jose";
 
 import { ANONYMOUS_SESSION_AUTH_CONTEXT } from "#shared/principal-identity.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import {
-  isEveDevEnvironment,
-  isLocalDevelopmentServer,
-} from "#internal/application/dev-environment.js";
-import {
-  isLocalMachineAddress,
-  readTrustedDevelopmentPeer,
-} from "#internal/http/dev-client-address.js";
+import { isEveDevEnvironment, isLocalDevelopmentServer } from "#shared/dev-environment.js";
+import { isLocalMachineAddress, readTrustedDevelopmentPeer } from "#services/dev-client/address.js";
 import { createLogger } from "#context/logging.js";
 import {
   authenticateHttpBasicStrategy,

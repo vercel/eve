@@ -9,7 +9,7 @@ import type {
   DockerSandboxRuntimeOptions,
   DockerSandboxSession,
 } from "#sandbox/contracts/docker-sandbox.js";
-import { defineSandboxProvider, type SandboxProvider } from "#public/sandbox/provider.js";
+import { defineSandboxProvider, type SandboxProvider } from "#sandbox/contracts/provider.js";
 import type { SandboxEnvironment } from "#context/sandbox-environment.js";
 
 export type {

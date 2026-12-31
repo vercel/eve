@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 
 import type { NextConfig } from "next";
 
-import { assertValidPublicAgentName } from "#internal/agent-name.js";
+import { assertValidPublicAgentName } from "#discover/agent-name.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
-import { type AgentWorkspace, findEveProjectContext } from "#internal/project-context.js";
+import { type AgentWorkspace, findEveProjectContext } from "#discover/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
 import {
   quoteVercelShellArgument,

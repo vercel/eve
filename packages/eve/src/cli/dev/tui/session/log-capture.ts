@@ -1,10 +1,7 @@
 import { format } from "node:util";
 
 import type { LogLevel, LogRecord } from "#context/logging.js";
-import {
-  parseDevRebuildLogLine,
-  type DevRebuildLogUpdate,
-} from "#internal/nitro/host/dev-watcher-log.js";
+import { parseDevRebuildLogLine, type DevRebuildLogUpdate } from "#hosts/dev-server/watcher-log.js";
 import { stripAnsi } from "#shared/terminal-text.js";
 
 import { setConsoleRecordSubscriber, type ConsoleRecord } from "../../console-records.js";

@@ -17,8 +17,9 @@ import { installCompiledArtifactsOverride } from "#execution/session/runtime-art
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
-import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
-import type { WorkflowBacklogModules } from "#internal/nitro/routes/workflow-backlog.js";
+import { createHostRouteTable } from "#routes/host-route-table.js";
+import { renderHostRoutes } from "#internal/nitro/host/render-host-routes.js";
+import type { WorkflowBacklogModules } from "#routes/workflow-backlog.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
 
@@ -38,23 +39,24 @@ const routeModules = vi.hoisted(() => ({
   ),
 }));
 
-vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
+vi.mock("#routes/channel-dispatch.js", () => ({
   dispatchChannelPreflightRequest: routeModules.dispatchChannelPreflightRequest,
   dispatchChannelRequest: routeModules.dispatchChannelRequest,
   dispatchChannelWebSocketRequest: routeModules.dispatchChannelWebSocketRequest,
 }));
-vi.mock("#internal/nitro/routes/connection-events.js", () => ({
+vi.mock("#routes/connection-events.js", () => ({
   handleConnectionEventRequest: routeModules.handleConnectionEventRequest,
 }));
-vi.mock("#internal/nitro/routes/workflow-backlog.js", () => ({
+vi.mock("#routes/workflow-backlog.js", () => ({
   handleWorkflowBacklogRequest: routeModules.handleWorkflowBacklogRequest,
 }));
-vi.mock("#internal/nitro/routes/schedule-task.js", () => ({
+vi.mock("#routes/schedule-task.js", () => ({
   dispatchScheduleTask: routeModules.dispatchScheduleTask,
 }));
 
 const createDirectory = useTemporaryDirectories();
 const artifactsConfig = { kind: "production" as const, sandboxScope: "test-scope" };
+const routeRuntime = { data: artifactsConfig };
 
 function channel(
   method: ChannelRouteMethod,
@@ -145,7 +147,7 @@ function makeTarget(
 
 async function serve(input: {
   readonly channels?: readonly unknown[];
-  readonly mode: "development" | "production";
+  readonly mode: "production";
   readonly scheduleRegistrations?: readonly ScheduleRegistration[];
   readonly world?: string;
 }) {
@@ -267,7 +269,7 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchChannelRequest).toHaveBeenLastCalledWith(
       expect.anything(),
       "HEAD /health",
-      artifactsConfig,
+      routeRuntime,
     );
 
     const upgrade = await host.fetchWs("/rooms/1", { headers: { upgrade: "websocket" } });
@@ -275,7 +277,7 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchChannelWebSocketRequest).toHaveBeenCalledWith(
       expect.anything(),
       "WEBSOCKET /rooms/:id",
-      artifactsConfig,
+      routeRuntime,
     );
     expect(upgradeParams).toEqual({ id: "1" });
 
@@ -296,7 +298,7 @@ describe("rendered host routes", () => {
     expect(routeModules.dispatchChannelPreflightRequest).toHaveBeenCalledWith(
       expect.anything(),
       "/stream",
-      artifactsConfig,
+      routeRuntime,
     );
     expect(routeModules.dispatchChannelRequest).not.toHaveBeenCalled();
   });
@@ -308,7 +310,7 @@ describe("rendered host routes", () => {
       "connection",
     );
     expect(routeModules.handleConnectionEventRequest).toHaveBeenCalledWith(
-      { artifactsConfig, connectionName: "issues" },
+      { connectionName: "issues", runtime: routeRuntime },
       expect.any(Request),
     );
   });
@@ -396,7 +398,7 @@ describe("rendered host routes", () => {
       run(event: { name: string }): Promise<unknown>;
     };
     expect(await task.run({ name: "any-nitro-name" })).toEqual({ result: "ran pacific" });
-    expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith("pacific", artifactsConfig);
+    expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith("pacific", routeRuntime);
   });
 
   it("answers built-in health routes directly unless an artifacts override is active", async () => {
@@ -425,7 +427,7 @@ describe("rendered host routes", () => {
       expect(routeModules.dispatchChannelRequest).toHaveBeenCalledWith(
         expect.anything(),
         "GET /health",
-        artifactsConfig,
+        routeRuntime,
       );
     } finally {
       delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.compiledArtifactsOverride")];
