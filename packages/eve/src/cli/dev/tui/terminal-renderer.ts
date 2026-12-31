@@ -1555,7 +1555,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return [
       ...renderAgentRailRows({
         nodes: passiveNodes,
-        activeAgentId: this.#activeAgentId,
         selecting: false,
         showAgentsHint: this.#agentTree.length > 1,
         width,
@@ -1573,7 +1572,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
         ? undefined
         : renderAgentRailRows({
             nodes: filterAgentNodes(this.#agentTree, switcher.query),
-            activeAgentId: this.#activeAgentId,
             selecting: true,
             selectedIndex: switcher.selectedIndex,
             query: switcher.query,

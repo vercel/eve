@@ -232,7 +232,6 @@ function treePrefixes(nodes: readonly AgentTreeNode[], unicode: boolean): string
 
 export function renderAgentRailRows(input: {
   readonly nodes: readonly AgentTreeNode[];
-  readonly activeAgentId: string;
   readonly selecting: boolean;
   readonly selectedIndex?: number;
   readonly query?: string;
@@ -242,7 +241,7 @@ export function renderAgentRailRows(input: {
   readonly maxRows?: number;
   readonly theme: Theme;
 }): string[] {
-  const { nodes, activeAgentId, selecting, closeArmedId, width, theme } = input;
+  const { nodes, selecting, closeArmedId, width, theme } = input;
   const query = input.query ?? "";
   const c = theme.colors;
   const safeWidth = Math.max(1, width - 1);
@@ -277,16 +276,14 @@ export function renderAgentRailRows(input: {
 
   for (let i = top; i < top + visibleCount; i += 1) {
     const node = nodes[i]!;
-    const focused = selecting ? i === clamped : node.id === activeAgentId;
+    const focused = selecting && i === clamped;
     const prefix = c.dim(prefixes[i]!);
     const title = truncate(node.name, Math.min(52, Math.max(12, safeWidth - 20)));
     const styledName = focused
       ? c.bold(title)
-      : selecting
-        ? c.dim(title)
-        : node.status === "approval"
-          ? c.yellow(title)
-          : title;
+      : node.status === "approval"
+        ? c.yellow(title)
+        : c.dim(title);
     const detail = node.activity !== undefined ? c.dim(` ${theme.glyph.dot} ${node.activity}`) : "";
     const statusText =
       selecting && focused && closeArmedId === node.id
@@ -321,7 +318,6 @@ export function renderAgentSwitcherRows(input: {
   readonly nodes: readonly AgentTreeNode[];
   readonly selectedIndex: number;
   readonly query: string;
-  readonly activeAgentId?: string;
   readonly closeArmedId?: string;
   readonly width: number;
   readonly maxRows?: number;
@@ -329,7 +325,6 @@ export function renderAgentSwitcherRows(input: {
 }): string[] {
   return renderAgentRailRows({
     ...input,
-    activeAgentId: input.activeAgentId ?? ROOT_AGENT_ID,
     selecting: true,
   });
 }
