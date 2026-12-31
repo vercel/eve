@@ -52,16 +52,8 @@ export function summarizeTask(summary: BoardThreadSummary) {
   };
 }
 
-export const TASK_INDEX_LABEL_COLUMNS = [
-  "origin.thread",
-  "ade.pr",
-  "ade.verdict",
-  "intent.parent",
-  "goal.slug",
-] as const;
-
 const TASK_INDEX_TITLE_LIMIT = 35;
-const TASK_INDEX_REASON_LIMIT = 160;
+const TASK_INDEX_NOTE_LIMIT = 160;
 const HELD_FOR_PREFIX = "[waiting on ";
 const ACTOR_ID_PATTERN = /^[\w.-]+(:[\w.-]+)+(\+[\w./-]+)?$/u;
 
@@ -71,10 +63,6 @@ function truncate(text: string, limit: number): string {
 }
 
 function titleOf(message: BoardMessage): string {
-  const labeled = message.labels["ade.title"]?.trim();
-  if (labeled !== undefined && labeled.length > 0) {
-    return truncate(labeled, TASK_INDEX_TITLE_LIMIT);
-  }
   if (message.deleted) return "(deleted)";
   const firstLine = message.text
     .split(/\r?\n/u)
@@ -103,7 +91,7 @@ function parseHold(blocked: { readonly kind: string | null; readonly reason: str
   }
   return {
     kind: blocked.kind,
-    reason: truncate(reason, TASK_INDEX_REASON_LIMIT),
+    reason: truncate(reason, TASK_INDEX_NOTE_LIMIT),
     waitingOn,
   };
 }
@@ -113,6 +101,7 @@ export const TASK_INDEX_COLUMNS = [
   "channel",
   "state",
   "title",
+  "owner",
   "for",
   "holder",
   "needs",
@@ -121,6 +110,8 @@ export const TASK_INDEX_COLUMNS = [
   "replies",
   "createdAt",
   "lastAt",
+  "result",
+  "reason",
 ] as const;
 
 export type TaskIndexNeed = readonly [id: string, state: string];
@@ -137,7 +128,7 @@ export interface TaskIndexPage {
   readonly channels: readonly string[];
   readonly columns: typeof TASK_INDEX_COLUMNS;
   readonly cursor: string;
-  readonly labelColumns: typeof TASK_INDEX_LABEL_COLUMNS;
+  readonly labelColumns: readonly string[];
   readonly needs: readonly TaskIndexNeed[];
   readonly strings: readonly string[];
   readonly tasks: readonly TaskIndexRow[];
@@ -182,24 +173,30 @@ export function summarizeTaskIndexPage(
     needsList.push([id, needStates.get(id) ?? "unknown"]);
     return index;
   };
-  const labelCounts = new Map<string, number>();
+  const labelKeyCounts = new Map<string, number>();
+  const labelValueCounts = new Map<string, number>();
   for (const summary of summaries) {
-    for (const key of TASK_INDEX_LABEL_COLUMNS) {
-      const value = summary.message.labels[key];
-      if (value !== undefined) {
-        labelCounts.set(value, (labelCounts.get(value) ?? 0) + 1);
-      }
+    const taskState = summary.message.task?.state;
+    for (const [key, value] of Object.entries(summary.message.labels)) {
+      if (key === "board.task" && taskState !== undefined && value === taskState) continue;
+      labelKeyCounts.set(key, (labelKeyCounts.get(key) ?? 0) + 1);
+      labelValueCounts.set(value, (labelValueCounts.get(value) ?? 0) + 1);
     }
   }
+  const labelColumns = [...labelKeyCounts.entries()]
+    .toSorted(([keyA, countA], [keyB, countB]) =>
+      countB !== countA ? countB - countA : keyA < keyB ? -1 : keyA > keyB ? 1 : 0,
+    )
+    .map(([key]) => key);
   const encodeLabel = (value: string | undefined): TaskIndexLabelValue => {
     if (value === undefined) return null;
-    return (labelCounts.get(value) ?? 0) >= 2 ? intern(stringTable, value) : value;
+    return (labelValueCounts.get(value) ?? 0) >= 2 ? intern(stringTable, value) : value;
   };
   const tasks: TaskIndexRow[] = summaries.map((summary) => {
     const { message } = summary;
     const task = message.task;
     const hold = parseHold(task?.blocked ?? null);
-    const labelTuple: TaskIndexLabelValue[] = TASK_INDEX_LABEL_COLUMNS.map((key) =>
+    const labelTuple: TaskIndexLabelValue[] = labelColumns.map((key) =>
       encodeLabel(message.labels[key]),
     );
     while (labelTuple.length > 0 && labelTuple[labelTuple.length - 1] === null) labelTuple.pop();
@@ -211,6 +208,7 @@ export function summarizeTaskIndexPage(
       intern(channelTable, message.channel),
       task?.state ?? null,
       titleOf(message),
+      task?.owner ? intern(actorTable, task.owner) : null,
       task?.for ? intern(actorTable, task.for) : null,
       task?.claim?.actor ? intern(actorTable, task.claim.actor) : null,
       needIndices.length > 0 ? needIndices : null,
@@ -225,6 +223,8 @@ export function summarizeTaskIndexPage(
       summary.replies > 0 ? summary.replies : null,
       createdAt,
       lastAt !== createdAt ? lastAt : null,
+      task?.result ? truncate(task.result, TASK_INDEX_NOTE_LIMIT) : null,
+      task?.reason ? truncate(task.reason, TASK_INDEX_NOTE_LIMIT) : null,
     ];
     while (row.length > 4 && row[row.length - 1] === null) row.pop();
     return row;
@@ -234,7 +234,7 @@ export function summarizeTaskIndexPage(
     channels: [...channelTable.keys()],
     columns: TASK_INDEX_COLUMNS,
     cursor,
-    labelColumns: TASK_INDEX_LABEL_COLUMNS,
+    labelColumns,
     needs: needsList,
     strings: [...stringTable.keys()],
     tasks,

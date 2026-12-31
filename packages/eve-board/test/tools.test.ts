@@ -36,11 +36,7 @@ import {
 } from "../extension/lib/tools.ts";
 import { tagBoardSettlement } from "../extension/lib/claims.ts";
 import { createBoardClient, type BoardThreadSummary } from "../extension/lib/client.ts";
-import {
-  summarizeTaskIndexPage,
-  TASK_INDEX_COLUMNS,
-  TASK_INDEX_LABEL_COLUMNS,
-} from "../extension/lib/tools/summarizers.ts";
+import { summarizeTaskIndexPage, TASK_INDEX_COLUMNS } from "../extension/lib/tools/summarizers.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
 import unblockTaskTool from "../extension/tools/unblock_task.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
@@ -206,14 +202,16 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
 
   const indexed = await run(tasks, { channel: "work/" }, "t3-index");
   assert.deepEqual(indexed.columns, TASK_INDEX_COLUMNS);
+  assert.deepEqual(indexed.labelColumns, ["role"]);
   assert.deepEqual(
     indexed.tasks.map((row: unknown[]) => row[0]),
     [first.id, second.id, String(assigned.id)],
   );
   assert.equal(indexed.tasks[0][2], "ready");
   assert.equal(indexed.tasks[0][3], "Fix the limiter.");
+  assert.equal(indexed.actors[indexed.tasks[0][4]], EVE_PRINCIPAL);
   assert.deepEqual(
-    indexed.tasks[1][6].map((idx: number) =>
+    indexed.tasks[1][7].map((idx: number) =>
       idx < indexed.tasks.length
         ? [indexed.tasks[idx][0], indexed.tasks[idx][2]]
         : indexed.needs[idx - indexed.tasks.length],
@@ -222,7 +220,9 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   );
   assert.equal(indexed.needs.length, 0);
   assert.equal(indexed.tasks[1][2], "waiting");
-  assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice+pi");
+  assert.deepEqual(indexed.tasks[1][9], ["review"]);
+  assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice");
+  assert.equal(indexed.actors[indexed.tasks[2][5]], "vercel:user:alice+pi");
 
   const dependents = await run(tasks, { channel: "work/", needs: first.id }, "t4");
   assert.deepEqual(
@@ -1465,11 +1465,19 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
 
   const failedPrereq = await run(
     create,
-    { channel: "work/a", labels: { "ade.title": "Failed prerequisite" }, text: "Fail me" },
+    { channel: "work/a", labels: { role: "backend" }, text: "Failed prerequisite\nDetails" },
     "idx-fail-prereq",
   );
   const failedClaim = await workerClient.claim(failedPrereq.id);
   await workerClient.held(failedClaim).fail("Broken upstream");
+
+  const completedTask = await run(
+    create,
+    { channel: "work/a", text: "Completed task" },
+    "idx-complete-task",
+  );
+  const completedClaim = await workerClient.claim(completedTask.id);
+  await workerClient.held(completedClaim).complete("Merged PR #411");
 
   const oobPrereq = await createBoardClient({ profile: "helper" }).createTask("work/secret", {
     text: "Secret prerequisite",
@@ -1478,16 +1486,15 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   const longReason = "x".repeat(200);
   const blocked = await createBoardClient({ profile: "helper" }).createTask("work/a", {
     labels: {
-      "ade.pr": "https://github.com/org/repo/pull/410",
-      "ade.title": "Implement Board schedule mutex",
-      "ade.verdict": "ship",
       "goal.slug": "close-loops",
       "intent.parent": "persist and retrieve intent",
       "origin.thread": "msg_origin_1",
-      "unrelated.label": "should-be-omitted",
+      pr: "https://github.com/org/repo/pull/410",
+      role: "review",
+      verdict: "ship",
     },
     needs: [failedPrereq.id, oobPrereq.id],
-    text: "Very long multi-line brief\n".repeat(100),
+    text: `Implement Board schedule mutex\n${"Very long multi-line brief\n".repeat(100)}`,
   });
   const reply = await workerClient.reply(blocked.id, { text: "Progress reply" });
 
@@ -1495,8 +1502,8 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     create,
     {
       channel: "work/a",
-      labels: { "ade.title": "Held task" },
-      text: "Hold me",
+      labels: { role: "review" },
+      text: "Held task\nWaiting on approval",
     },
     "idx-held",
   );
@@ -1509,14 +1516,23 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(page.tasks.length, 2);
   assert.equal(page.truncatedNeeds, undefined);
   assert.deepEqual(page.columns, TASK_INDEX_COLUMNS);
-  assert.deepEqual(page.labelColumns, TASK_INDEX_LABEL_COLUMNS);
+  assert.deepEqual(page.labelColumns, [
+    "role",
+    "goal.slug",
+    "intent.parent",
+    "origin.thread",
+    "pr",
+    "verdict",
+  ]);
+  assert.deepEqual(page.strings, ["review"]);
 
   const waitingRow = page.tasks.find((row: unknown[]) => row[0] === blocked.id);
   assert.equal(page.channels[waitingRow[1]], "work/a");
   assert.equal(waitingRow[2], "waiting");
   assert.equal(waitingRow[3], "Implement Board schedule mutex");
+  assert.equal(page.actors[waitingRow[4]], EVE_PRINCIPAL);
   assert.deepEqual(
-    waitingRow[6].map((idx: number) =>
+    waitingRow[7].map((idx: number) =>
       idx < page.tasks.length
         ? [page.tasks[idx][0], page.tasks[idx][2]]
         : page.needs[idx - page.tasks.length],
@@ -1526,23 +1542,40 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
       [oobPrereq.id, "unknown"],
     ],
   );
-  assert.equal(waitingRow[7], null);
-  assert.deepEqual(waitingRow[8], [
+  assert.equal(waitingRow[8], null);
+  assert.deepEqual(waitingRow[9], [
+    0,
+    "close-loops",
+    "persist and retrieve intent",
     "msg_origin_1",
     "https://github.com/org/repo/pull/410",
     "ship",
-    "persist and retrieve intent",
-    "close-loops",
   ]);
-  assert.equal(waitingRow[9], 1);
-  assert.equal(waitingRow[11], Date.parse(reply.createdAt));
+  assert.equal(waitingRow[10], 1);
+  assert.equal(waitingRow[12], Date.parse(reply.createdAt));
 
   const heldRow = page.tasks.find((row: unknown[]) => row[0] === held.id);
   assert.equal(heldRow[2], "blocked");
-  assert.equal(heldRow[7][0], "awaiting_approval");
-  assert.equal(page.actors[heldRow[7][1]], "vercel:user:alice");
-  assert.equal(heldRow[7][2].length, 160);
-  assert.ok(heldRow[7][2].endsWith("…"));
+  assert.equal(heldRow[3], "Held task");
+  assert.equal(heldRow[8][0], "awaiting_approval");
+  assert.equal(page.actors[heldRow[8][1]], "vercel:user:alice");
+  assert.equal(heldRow[8][2].length, 160);
+  assert.ok(heldRow[8][2].endsWith("…"));
+  assert.deepEqual(heldRow[9], [0]);
+
+  const failedPage = await run(tasks, { channel: "work/a", state: "failed" }, "idx-failed");
+  assert.equal(failedPage.tasks.length, 1);
+  assert.deepEqual(failedPage.labelColumns, ["role"]);
+  assert.equal(failedPage.actors[failedPage.tasks[0][4]], EVE_PRINCIPAL);
+  assert.deepEqual(failedPage.tasks[0][9], ["backend"]);
+  assert.equal(failedPage.tasks[0][13], null);
+  assert.equal(failedPage.tasks[0][14], "Broken upstream");
+
+  const completedPage = await run(tasks, { channel: "work/a", state: "completed" }, "idx-done");
+  assert.equal(completedPage.tasks.length, 1);
+  assert.deepEqual(completedPage.labelColumns, []);
+  assert.equal(completedPage.tasks[0][13], "Merged PR #411");
+  assert.equal(completedPage.tasks[0][14], undefined);
 
   await assert.rejects(
     run(tasks, { channel: "work/a", limit: 101, view: "full" }, "idx-full-limit"),
@@ -1562,11 +1595,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     await benchClient.createTask("bench/journal", {
       for: `${EVE_PRINCIPAL}+builder`,
       labels: {
-        "ade.title": `Open loop task #${i + 1}`,
         "origin.thread": "msg_root_1",
+        role: "builder",
       },
       needs: [prereqIds[i]!],
-      text: largeBrief,
+      text: `Open loop task #${i + 1}\n${largeBrief}`,
     });
   }
   const benchTasks = defineBoardTasksTool(settings);
@@ -1575,7 +1608,7 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.equal(benchPage.truncatedNeeds, undefined);
   for (let i = 0; i < 120; i += 1) {
     assert.deepEqual(
-      benchPage.tasks[i][6].map((idx: number) =>
+      benchPage.tasks[i][7].map((idx: number) =>
         idx < benchPage.tasks.length
           ? [benchPage.tasks[idx][0], benchPage.tasks[idx][2]]
           : benchPage.needs[idx - benchPage.tasks.length],
@@ -1622,12 +1655,11 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
         : [distinctPrereqs[waitIdx % 64]!]
       : [];
     const labels: Record<string, string> = {
-      "ade.title": `Implement feature slice #${i + 1} for compact board queue`,
       "intent.parent": hostedIntents[i % hostedIntents.length]!,
       "origin.thread": hostedId(1000 + (i % 57)),
     };
-    if (i % 2 === 0) labels["ade.pr"] = `https://github.com/acme/repo/pull/${8300 + i}`;
-    if (i % 3 === 0) labels["ade.verdict"] = i % 6 === 0 ? "ship" : "fix-first";
+    if (i % 2 === 0) labels.pr = `https://github.com/acme/repo/pull/${8300 + i}`;
+    if (i % 3 === 0) labels.verdict = i % 6 === 0 ? "ship" : "fix-first";
     if (i % 4 === 0) labels["goal.slug"] = "close-open-loops";
     const createdAt = `2026-12-29T04:00:00.${String(100 + i).padStart(3, "0")}Z`;
     const hasReplies = i < 84;
@@ -1655,7 +1687,7 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
         result: null,
         state,
       },
-      text: largeBrief,
+      text: `Implement feature slice #${i + 1} for compact board queue\n${largeBrief}`,
       thread: hostedId(i),
     };
     hostedSummaries.push({
@@ -1673,7 +1705,7 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
   assert.ok(hostedPage.strings.includes(hostedIntents[0]!));
   assert.equal(hostedPage.needs.length, 24);
   assert.equal(String(hostedPage.tasks[0][3]).length, 35);
-  assert.equal(String((hostedPage.tasks[0][7] as readonly unknown[])[2]).length, 135);
+  assert.equal(String((hostedPage.tasks[0][8] as readonly unknown[])[2]).length, 135);
   const hostedBytes = Buffer.byteLength(JSON.stringify(hostedPage), "utf8");
   assert.ok(
     hostedBytes < 32_768,
