@@ -50,6 +50,7 @@ export interface WorkflowChildSessionRecord {
   readonly cancelled?: true;
   readonly closed?: true;
   readonly context?: AgentSessionContext;
+  readonly displayName?: string;
   readonly error?: string;
   readonly isRemote?: true;
   readonly key: string;

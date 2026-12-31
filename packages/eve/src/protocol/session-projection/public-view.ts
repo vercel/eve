@@ -457,6 +457,7 @@ export function children(view: SessionView): readonly ChildObservation[] {
     Object.values(tables.children).map((row) => ({
       sessionId: row.sessionId,
       name: row.name,
+      ...(row.target !== undefined && { target: row.target }),
       callId:
         "callId" in row.owner ? row.owner.callId : tables.tasks[row.owner.taskId]?.startedBy.callId,
     })),

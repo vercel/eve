@@ -295,6 +295,7 @@ export class Conversation {
       const agent: Mutable<ConversationAgentSession> = {
         owner: child.owner,
         name: child.name,
+        ...(child.target !== undefined && { target: child.target }),
         observation: this.#agents.get(child.sessionId) ?? { status: "not-followed" },
         sessionId: child.sessionId,
       };

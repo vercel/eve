@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { bindCoreAgentStepLifecycle, createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { conversationOf } from "#client/conversation.js";
 import { ContextKey } from "#context/key.js";
 import { contextStorage } from "#context/container.js";
+import { children as projectedChildren } from "#protocol/session-projection/public-view.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
@@ -2769,5 +2771,111 @@ describe("durable core subagents", () => {
     const result = await runtime.deliver("lifecycle-session", { message: "Run both workers." });
     expect(result.settledTurn?.output).toBe("All workers done.");
     expect(observed).toEqual(["parent-lifecycle", "static-lifecycle"]);
+  });
+
+  it("emits semantic displayName and backing target on child.opened and projects them to Conversation and children()", async () => {
+    const helper = createScriptedModel(["Reviewed.", "Checked."]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-named",
+          input: { displayName: "reviewer", name: "reviewer" },
+          name: "spawn",
+        },
+      },
+      {
+        toolCall: {
+          id: "call-unnamed",
+          input: { name: "unnamed" },
+          name: "spawn",
+        },
+      },
+      "Done.",
+    ]);
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<
+          { readonly displayName?: string; readonly name: string },
+          { readonly name: string }
+        >({
+          delegation: {
+            targets: {
+              helper: {
+                description: "Generic helper.",
+                model: helper.model,
+                modelContextWindowTokens: 128_000,
+              },
+            },
+          },
+          description: "Spawn helper.",
+          inputSchema: z.object({ displayName: z.string().optional(), name: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ displayName, name }, ctx) => {
+            await ctx.sessions!.open(name, {
+              agent: "helper",
+              ...(displayName !== undefined && { displayName }),
+              onSettle: "manual",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send(name, "Work.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: spawnHarness,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "display-name-parent",
+      },
+      sessionId: "display-name-parent",
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("Spawn both.");
+      expect(result.settledTurn?.output).toBe("Done.");
+
+      const events = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      const opened = events.filter((event) => event.type === "child.opened");
+      expect(opened).toHaveLength(2);
+      expect(opened[0]!.data).toMatchObject({
+        name: "reviewer",
+        sessionId: "display-name-parent::sub::reviewer",
+        target: "helper",
+      });
+      expect(opened[1]!.data).toMatchObject({
+        name: "helper",
+        sessionId: "display-name-parent::sub::unnamed",
+      });
+      expect(opened[1]!.data.target).toBeUndefined();
+
+      const conv = conversationOf(events);
+      expect(conv.agents["display-name-parent::sub::reviewer"]).toMatchObject({
+        name: "reviewer",
+        target: "helper",
+      });
+      expect(conv.agents["display-name-parent::sub::unnamed"]).toMatchObject({
+        name: "helper",
+      });
+      expect(conv.agents["display-name-parent::sub::unnamed"]?.target).toBeUndefined();
+
+      const observed = projectedChildren(conv.view);
+      expect(observed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "reviewer", target: "helper" }),
+          expect.objectContaining({ name: "helper" }),
+        ]),
+      );
+    } finally {
+      await session.close();
+    }
   });
 });
