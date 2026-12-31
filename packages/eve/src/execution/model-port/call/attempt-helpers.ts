@@ -304,14 +304,13 @@ export const prepareNativeRequest = (
     ? nativeCompaction.prepareNative(profile, { messages, providerOptions })
     : { messages: [...messages], providerOptions };
 
-export async function prepareAndMaterializeShapedAttempt(
+export function prepareShapedAttempt(
   runtime: StepRuntime,
   active: AttemptModelTarget,
   instructions: readonly InstructionBlock[],
   messages: readonly ModelMessage[],
   promptCache: HarnessPromptCacheIntent | undefined,
   providerOptions: Record<string, JsonObject> | undefined,
-  renderAttachment?: RenderAttachment,
 ) {
   const compiled = compileAttemptPromptCache(active.profile, promptCache, providerOptions);
   const native = prepareNativeRequest(
@@ -328,13 +327,7 @@ export async function prepareAndMaterializeShapedAttempt(
       instructions,
       profile: compiled.profile,
     }),
-    await materializeAttempt(
-      native.messages,
-      compiled.profile,
-      runtime.ctx,
-      runtime.hostPorts.host.attachments,
-      renderAttachment,
-    ),
+    native.messages,
     native.providerOptions,
   ] as const;
 }
