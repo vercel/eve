@@ -6,7 +6,8 @@ permissions:
   sharp:
     build: true
 minimumReleaseAgeExclude:
-  - eve@1.21.0
+  - eve@1.32.0
+  - nitro@3.0.26123000
 # Patched versions of transitive dependencies that upstream still pins.
 overrides:
   "@esbuild-kit/core-utils>esbuild": 0.25.12

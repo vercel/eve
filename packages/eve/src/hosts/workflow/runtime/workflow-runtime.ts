@@ -76,6 +76,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
+import { scopeRuntimeContinuationsWithLegacyFallback } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
   scopeRuntimeContinuations,
@@ -381,7 +382,11 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     resolveContinuation,
   };
-  return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
+  if (servedAgent === undefined) return runtime;
+  const legacyAgentNames = config?.compiledArtifactsSource?.legacyAgentNames;
+  return legacyAgentNames === undefined
+    ? scopeRuntimeContinuations(runtime, servedAgent)
+    : scopeRuntimeContinuationsWithLegacyFallback(runtime, servedAgent, legacyAgentNames);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(

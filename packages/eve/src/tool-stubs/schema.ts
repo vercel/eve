@@ -1,7 +1,11 @@
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
-import { compileBoundedRegex } from "#tools/json-schema-regex.js";
+import {
+  compileBoundedRegex,
+  MAX_COMPILED_PATTERNS,
+  type RegexCompileBudget,
+} from "#tools/json-schema-regex.js";
 import { createJsonSchemaValidator } from "#tools/json-schema-validator.js";
 
 export interface StubValidator {
@@ -141,6 +145,8 @@ function findInvalidRegexPattern(
   root: unknown,
 ): { readonly location: string; readonly message: string } | undefined {
   const seen = new Set<object>();
+  const compiledPatterns = new Set<string>();
+  const compileBudget: RegexCompileBudget = [0, 0];
   let visited = 0;
   const stack: Array<{
     readonly depth: number;
@@ -161,17 +167,23 @@ function findInvalidRegexPattern(
     seen.add(node);
 
     if (Object.hasOwn(node, "pattern") && typeof node.pattern === "string") {
-      const compiled = compileBoundedRegex(node.pattern);
-      if (typeof compiled === "string") {
-        return {
-          location: formatPointer([...path, "pattern"]),
-          message:
-            compiled === "invalid"
-              ? "Invalid regex pattern."
-              : compiled === "limit"
-                ? "Regex pattern exceeds complexity limit."
-                : "Unsupported regex pattern.",
-        };
+      if (!compiledPatterns.has(node.pattern)) {
+        const compiled =
+          compiledPatterns.size >= MAX_COMPILED_PATTERNS
+            ? "schema-limit"
+            : compileBoundedRegex(node.pattern, compileBudget);
+        if (typeof compiled === "string") {
+          return {
+            location: formatPointer([...path, "pattern"]),
+            message:
+              compiled === "invalid"
+                ? "Invalid regex pattern."
+                : compiled === "limit" || compiled === "schema-limit"
+                  ? "Regex pattern exceeds complexity limit."
+                  : "Unsupported regex pattern.",
+          };
+        }
+        compiledPatterns.add(node.pattern);
       }
     }
 

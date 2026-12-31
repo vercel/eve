@@ -1,4 +1,13 @@
-import type { ResolvedChannelDefinition, ResolvedToolDefinition } from "#compiler/types.js";
+import type {
+  ResolvedChannelDefinition,
+  ResolvedDynamicDefinition,
+  ResolvedToolDefinition,
+} from "#compiler/types.js";
+import {
+  restoreDynamicAgentToolModels,
+  type AgentToolModelResolver,
+  type AgentToolResolvedModelSelection,
+} from "#tools/agent-models.js";
 import { activeAlsContext } from "#context/container.js";
 import { DynamicSubagentAgentConfigKey } from "#context/keys.js";
 import { authoredEvaluate, dynamicLayer, evaluateDynamic } from "#definitions/cached-slot.js";
@@ -35,10 +44,6 @@ import type {
   SessionUsageLimitSetting,
 } from "#shared/agent-definition.js";
 import { parseJsonValue } from "#shared/json.js";
-import type {
-  AgentToolModelResolver,
-  AgentToolResolvedModelSelection,
-} from "#tools/agent-models.js";
 import {
   assembleAgentPlanLayers as assembleBaseAgentPlanLayers,
   buildAgentStack as buildBaseAgentStack,
@@ -90,6 +95,7 @@ export function buildAgentStack(plan: AgentPlan): HarnessStack {
 }
 
 export interface ModelResolverContext {
+  readonly dynamicTools?: readonly ResolvedDynamicDefinition<"tool">[];
   readonly modelMetadata: () => Promise<ModelMetadata>;
   readonly tools?: readonly ResolvedToolDefinition[];
 }
@@ -157,11 +163,15 @@ async function resolveParentModelResolver(
           ),
         );
       }
-      const fallbackTools = (
-        agent as { readonly tools?: readonly ResolvedToolDefinition[] } | undefined
-      )?.tools;
-      const resolve = loadAgentToolModelResolver(
-        closedSource?.tools ?? fallbackTools ?? [],
+      const fallbackSource = agent as
+        | {
+            readonly dynamicTools?: readonly ResolvedDynamicDefinition<"tool">[];
+            readonly tools?: readonly ResolvedToolDefinition[];
+          }
+        | undefined;
+      const resolve = await loadAgentToolModelResolver(
+        closedSource?.tools ?? fallbackSource?.tools ?? [],
+        closedSource?.dynamicTools ?? fallbackSource?.dynamicTools ?? [],
         reference,
       );
       const selection: AgentToolResolvedModelSelection = {
@@ -202,18 +212,29 @@ async function resolveParentModelResolver(
   return (kept?.live as ModelChoice | undefined) ?? { reference: value.reference };
 }
 
-function loadAgentToolModelResolver(
+async function loadAgentToolModelResolver(
   tools: readonly ResolvedToolDefinition[],
+  dynamicTools: readonly ResolvedDynamicDefinition<"tool">[],
   reference: RuntimeModelReference,
-): AgentToolModelResolver {
+): Promise<AgentToolModelResolver> {
   const source = reference.source;
-  const models = tools.find(
-    (tool) =>
-      source !== undefined &&
-      tool.sourceId === source.sourceId &&
-      tool.exportName === source.exportName &&
-      tool.logicalPath === source.logicalPath,
-  )?.agentToolModels;
+  const models =
+    tools.find(
+      (tool) =>
+        source !== undefined &&
+        tool.sourceId === source.sourceId &&
+        tool.exportName === source.exportName &&
+        tool.logicalPath === source.logicalPath,
+    )?.agentToolModels ??
+    (await restoreDynamicAgentToolModels({
+      dynamicTools: dynamicTools.map((candidate) => ({
+        evaluate: (ctx) => (candidate.evaluate as (c: unknown) => unknown)(ctx),
+        logicalPath: candidate.logicalPath,
+        sourceId: candidate.sourceId,
+      })),
+      purpose: "an agent({ models }) resolver",
+      reference,
+    }));
   if (models?.kind !== "resolver") {
     throw new Error(
       `The agent({ models }) resolver this session chose for "${reference.id}" is no longer a resolver function in "${source?.logicalPath ?? "the agent tool"}".`,

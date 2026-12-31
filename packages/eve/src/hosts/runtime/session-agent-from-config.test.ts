@@ -544,6 +544,10 @@ describe("static model metadata hydration", () => {
         { modelMetadata: async () => metadata },
       ).harness(),
     );
-    expect(overriddenChoice?.reference.id).toBe("openai/gpt-5.4");
+    expect(overriddenChoice?.reference).toMatchObject({
+      contextWindowTokens: 300_000,
+      id: "openai/gpt-5.4",
+      maxOutputTokens: 32_000,
+    });
   });
 });

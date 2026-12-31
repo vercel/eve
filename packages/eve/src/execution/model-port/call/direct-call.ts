@@ -37,9 +37,10 @@ import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 
 import {
+  materializeAttempt,
   mergeRequestHeaders,
   modelAttempts,
-  prepareAndMaterializeShapedAttempt,
+  prepareShapedAttempt,
   refreshSwitchedRequest,
   resolveAttemptAttribution,
   resolveAttemptModel,
@@ -132,10 +133,18 @@ export async function createDirectModelCaller(
     undefined,
     nativeCompaction?.nativeFor(modelIdentity(model)),
   );
+  const rawReference = reference ?? { id: modelIdentity(model).modelId };
+  const hydratedReference =
+    config.harness.hydrateModelReference !== undefined
+      ? await config.harness.hydrateModelReference(
+          rawReference,
+          typeof which === "string" || which === undefined ? undefined : model,
+        )
+      : rawReference;
   const baseTarget = definedFields<AttemptModelTarget>({
     model,
     profile,
-    reference: reference ?? { id: modelIdentity(model).modelId },
+    reference: hydratedReference,
     renew,
     scoped,
   });
@@ -234,18 +243,29 @@ export async function createDirectModelCaller(
           }) as Record<string, JsonObject> | undefined,
           droppedWebSearch,
         );
-        const [preparedProfile, disableProviderCaching, system, messages, nextProviderOptions] =
-          await prepareAndMaterializeShapedAttempt(
-            runtime,
-            active,
-            shaped.instructions,
-            shaped.messages === initialMessages
-              ? initialAiMessages
-              : toAiSdkMessages(shaped.messages),
-            disableCache ? { mode: "off" } : shaped.promptCache,
-            resolvedOpts,
-            renderAttachment,
-          );
+        const [
+          preparedProfile,
+          disableProviderCaching,
+          system,
+          nativeMessages,
+          nextProviderOptions,
+        ] = prepareShapedAttempt(
+          runtime,
+          active,
+          shaped.instructions,
+          shaped.messages === initialMessages
+            ? initialAiMessages
+            : toAiSdkMessages(shaped.messages),
+          disableCache ? { mode: "off" } : shaped.promptCache,
+          resolvedOpts,
+        );
+        const messages = await materializeAttempt(
+          nativeMessages,
+          preparedProfile,
+          runtime.ctx,
+          runtime.hostPorts.host.attachments,
+          renderAttachment,
+        );
         if (effectiveTools !== undefined) {
           const uncached = stripToolCacheBreakpoints(effectiveTools);
           effectiveTools =
@@ -360,6 +380,7 @@ export async function createDirectModelCaller(
             config.resolveModel,
             runtime.hostPorts.auth?.modelCredentials,
             nativeCompaction,
+            config.harness.hydrateModelReference,
           );
           return {
             model: snapshotOf(active),

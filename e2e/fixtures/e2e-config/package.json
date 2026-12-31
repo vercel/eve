@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./cache-checks": "./src/cache-checks.ts",
+    "./calibration-harness": "./src/calibration-harness.ts",
     "./catalog-tools": "./src/catalog-tools.ts",
     "./instrumentation": "./src/instrumentation.ts",
     "./instrumentation-otel": "./src/instrumentation-otel.ts",
