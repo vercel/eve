@@ -1,7 +1,7 @@
 import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { ContextContainer } from "#context/container.js";
-import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
+import { mergeCoreHost, type HostPorts, type StepLifecyclePort } from "#context/core-host.js";
 import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import {
@@ -22,7 +22,7 @@ import {
   type ChildUsageAttribution,
 } from "#execution/core/sessions-port.js";
 import { isAgentDelegationBuiltin, registrations } from "#execution/core/tool-registration.js";
-import type { HarnessLayer } from "#definitions/harness/stack.js";
+import type { HarnessLayer, HarnessStack } from "#definitions/harness/stack.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import { readLiveRuntimeModelObject } from "#shared/live-models.js";
 import {
@@ -78,11 +78,132 @@ const childLedgerOf = /*#__PURE__*/ new WeakMap<
   ReturnType<typeof createChildUsageLedger>
 >();
 
+export function extractHarnessDelegation(harness: HarnessStack): {
+  readonly parentApproval?: Approval;
+  readonly targets?: Record<string, CoreSubagentDefinition>;
+} {
+  let targets: Record<string, CoreSubagentDefinition> | undefined;
+  let parentApproval: Approval | undefined;
+  for (const { registration: reg } of registrations(harness)) {
+    const d =
+      reg.kind === "delegate"
+        ? reg.delegation
+        : reg.kind === "durable"
+          ? reg.delegation
+          : undefined;
+    if (!d) continue;
+    targets = { ...d.targets, ...targets };
+    parentApproval = combineApproval(parentApproval, d.parentApproval);
+  }
+  return {
+    ...(parentApproval !== undefined && { parentApproval }),
+    ...(targets !== undefined && { targets }),
+  };
+}
+
+export function buildInheritedSelfCopy(agent: CoreAgentInput): CoreSubagentDefinition {
+  const filteredTools =
+    agent.tools === undefined
+      ? undefined
+      : Object.fromEntries(
+          Object.entries(agent.tools).filter(([, tool]) => tool.availableInSubagents !== false),
+        );
+  return bindCoreAgentStepLifecycle(
+    {
+      ...agent,
+      description: agent.description ?? "",
+      ...(filteredTools !== undefined && { tools: filteredTools }),
+    },
+    coreAgentStepLifecycleOf(agent),
+  );
+}
+
+export function buildChildSubagentDefinition(
+  target: string,
+  def: CoreSubagentDefinition,
+  options: {
+    readonly overrides?: ChildSessionRuntimeOverrides;
+    readonly parentApproval?: Approval;
+    readonly parentStepLifecycle?: StepLifecyclePort;
+  } = {},
+): CoreSubagentDefinition {
+  const { overrides, parentApproval, parentStepLifecycle } = options;
+  const approval = combineApproval(parentApproval, def.approval);
+  const modelOverride = overrides?.model;
+  const overrideReference =
+    modelOverride === undefined
+      ? undefined
+      : {
+          ...(typeof modelOverride === "string" ? { id: modelOverride } : modelOverride),
+          ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+        };
+  const resolvedOverrideModel =
+    overrideReference === undefined
+      ? undefined
+      : ((overrideReference.liveModelId !== undefined
+          ? readLiveRuntimeModelObject(overrideReference.liveModelId)
+          : undefined) ?? overrideReference.id);
+  const overrideModelLayer: HarnessLayer | undefined =
+    overrideReference === undefined && overrides?.reasoning === undefined
+      ? undefined
+      : {
+          id: "core.child-model-override",
+          label: "core#child-model-override",
+          resolveModel: async (run, below) => {
+            if (run.where.model?.purpose === "compaction") return below();
+            if (run.container instanceof ContextContainer) {
+              run.container.set(AgentSessionRuntimeOverridesKey, {
+                ...(overrideReference !== undefined && { model: overrideReference }),
+                ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+              });
+            }
+            if (overrideReference === undefined) {
+              const resolved = await below();
+              if (resolved === undefined || overrides?.reasoning === undefined) return resolved;
+              return {
+                ...resolved,
+                reference: { ...resolved.reference, reasoning: overrides.reasoning },
+              };
+            }
+            if (overrideReference.sourceModelResolver === true) return await below();
+            return typeof resolvedOverrideModel === "string" || resolvedOverrideModel === undefined
+              ? { reference: overrideReference }
+              : {
+                  model: resolvedOverrideModel as NonNullable<CoreAgentInput["model"]>,
+                  reference: overrideReference,
+                };
+          },
+        };
+  return bindCoreAgentStepLifecycle(
+    {
+      ...def,
+      ...(approval && { approval }),
+      ...(overrideReference !== undefined && {
+        model: resolvedOverrideModel as CoreAgentInput["model"],
+        ...(overrideReference.contextWindowTokens !== undefined && {
+          modelContextWindowTokens: overrideReference.contextWindowTokens,
+        }),
+        ...(overrideReference.reasoning !== undefined && {
+          reasoning: overrideReference.reasoning,
+        }),
+      }),
+      ...(overrideModelLayer !== undefined && {
+        preLayers: [overrideModelLayer, ...(def.preLayers ?? [])],
+      }),
+      ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+      id: def.id ?? target,
+      name: def.name ?? target,
+    },
+    coreAgentStepLifecycleOf(def) ?? parentStepLifecycle,
+  );
+}
+
 export function createFencedChildSessionsHost(
   subagents: Readonly<Record<string, CoreSubagentDefinition>>,
   options: CoreSubagentDriverOptions,
   parentApproval?: Approval,
   selfCopy?: () => CoreSubagentDefinition,
+  parentStepLifecycle?: StepLifecyclePort,
 ) {
   const ledger =
     childLedgerOf.get(options) ??
@@ -91,75 +212,11 @@ export function createFencedChildSessionsHost(
   return createChildSessionsHost(subagents, {
     baseRoute: childRouteOf.get(options) ?? [],
     child(target, def, route, overrides?: ChildSessionRuntimeOverrides) {
-      const approval = combineApproval(parentApproval, def.approval);
-      const modelOverride = overrides?.model;
-      const overrideReference =
-        modelOverride === undefined
-          ? undefined
-          : {
-              ...(typeof modelOverride === "string" ? { id: modelOverride } : modelOverride),
-              ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
-            };
-      const resolvedOverrideModel =
-        overrideReference === undefined
-          ? undefined
-          : ((overrideReference.liveModelId !== undefined
-              ? readLiveRuntimeModelObject(overrideReference.liveModelId)
-              : undefined) ?? overrideReference.id);
-      const overrideModelLayer: HarnessLayer | undefined =
-        overrideReference === undefined && overrides?.reasoning === undefined
-          ? undefined
-          : {
-              id: "core.child-model-override",
-              label: "core#child-model-override",
-              resolveModel: async (run, below) => {
-                if (run.where.model?.purpose === "compaction") return below();
-                if (run.container instanceof ContextContainer) {
-                  run.container.set(AgentSessionRuntimeOverridesKey, {
-                    ...(overrideReference !== undefined && { model: overrideReference }),
-                    ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
-                  });
-                }
-                if (overrideReference === undefined) {
-                  const resolved = await below();
-                  if (resolved === undefined || overrides?.reasoning === undefined) return resolved;
-                  return {
-                    ...resolved,
-                    reference: { ...resolved.reference, reasoning: overrides.reasoning },
-                  };
-                }
-                if (overrideReference.sourceModelResolver === true) return await below();
-                return typeof resolvedOverrideModel === "string" ||
-                  resolvedOverrideModel === undefined
-                  ? { reference: overrideReference }
-                  : {
-                      model: resolvedOverrideModel as NonNullable<CoreAgentInput["model"]>,
-                      reference: overrideReference,
-                    };
-              },
-            };
-      const childDef = bindCoreAgentStepLifecycle(
-        {
-          ...def,
-          ...(approval && { approval }),
-          ...(overrideReference !== undefined && {
-            model: resolvedOverrideModel as CoreAgentInput["model"],
-            ...(overrideReference.contextWindowTokens !== undefined && {
-              modelContextWindowTokens: overrideReference.contextWindowTokens,
-            }),
-            ...(overrideReference.reasoning !== undefined && {
-              reasoning: overrideReference.reasoning,
-            }),
-          }),
-          ...(overrideModelLayer !== undefined && {
-            preLayers: [overrideModelLayer, ...(def.preLayers ?? [])],
-          }),
-          ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
-          id: def.id ?? target,
-          name: def.name ?? target,
-        },
-        coreAgentStepLifecycleOf(def),
-      );
+      const childDef = buildChildSubagentDefinition(target, def, {
+        overrides,
+        parentApproval,
+        parentStepLifecycle,
+      });
       const opts: CoreSubagentDriverOptions = { ...childOptions };
       childRouteOf.set(opts, route);
       if (ledger) childLedgerOf.set(opts, ledger);
@@ -185,22 +242,16 @@ export function createCoreActorRuntime(
   const buildAgent = options.createAgent ?? createCoreAgent;
   const core = buildAgent(agent);
   const baseRoute = childRouteOf.get(options) ?? [];
-  let extractedTargets: Record<string, CoreSubagentDefinition> | undefined;
-  let extractedApproval: Approval | undefined;
-  for (const { registration: reg } of registrations(core.harness)) {
-    const d =
-      reg.kind === "delegate"
-        ? reg.delegation
-        : reg.kind === "durable"
-          ? reg.delegation
-          : undefined;
-    if (!d) continue;
-    extractedTargets = { ...d.targets, ...extractedTargets };
-    extractedApproval = combineApproval(extractedApproval, d.parentApproval);
-  }
+  const { parentApproval: extractedApproval, targets: extractedTargets } = extractHarnessDelegation(
+    core.harness,
+  );
   const defs =
-    agent.subagents && Object.keys(agent.subagents).length ? agent.subagents : extractedTargets;
-  const harnessOpts = defs ? getSubagentsHarnessOptions(defs) : undefined;
+    agent.subagents || extractedTargets ? { ...extractedTargets, ...agent.subagents } : undefined;
+  const harnessOpts = defs
+    ? (getSubagentsHarnessOptions(defs) ??
+      (agent.subagents ? getSubagentsHarnessOptions(agent.subagents) : undefined) ??
+      (extractedTargets ? getSubagentsHarnessOptions(extractedTargets) : undefined))
+    : undefined;
   const ledger = childLedgerOf.get(options) ?? createChildUsageLedger(options.onChildUsage);
   const mergedOpts: CoreSubagentDriverOptions = {
     ...options,
@@ -210,29 +261,11 @@ export function createCoreActorRuntime(
   childRouteOf.set(mergedOpts, baseRoute);
   childLedgerOf.set(mergedOpts, ledger);
   const selfCopy =
-    options.subagentRuntime === true
-      ? undefined
-      : (): CoreSubagentDefinition => {
-          const filteredTools =
-            agent.tools === undefined
-              ? undefined
-              : Object.fromEntries(
-                  Object.entries(agent.tools).filter(
-                    ([, tool]) => tool.availableInSubagents !== false,
-                  ),
-                );
-          return bindCoreAgentStepLifecycle(
-            {
-              ...agent,
-              description: agent.description ?? "",
-              ...(filteredTools !== undefined && { tools: filteredTools }),
-            },
-            coreAgentStepLifecycleOf(agent),
-          );
-        };
+    options.subagentRuntime === true ? undefined : () => buildInheritedSelfCopy(agent);
   const hasDelegationTool = [...registrations(core.harness)].some(({ registration }) =>
     isAgentDelegationBuiltin(registration),
   );
+  const stepLifecycle = coreAgentStepLifecycleOf(agent);
   const sessionsHost = createFencedChildSessionsHost(
     defs ?? {},
     mergedOpts,
@@ -241,8 +274,8 @@ export function createCoreActorRuntime(
       combineApproval(extractedApproval, harnessOpts?.parentApproval),
     ),
     selfCopy,
+    stepLifecycle,
   );
-  const stepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
     host: { sessions: sessionsHost, ...(stepLifecycle && { stepLifecycle }) },
   });

@@ -3,9 +3,11 @@ import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createCoreAgent } from "#embed/core-agent.js";
+import { bindCoreAgentStepLifecycle, createCoreAgent } from "#embed/core-agent.js";
+import { contextStorage } from "#context/container.js";
+import { ContextKey } from "#context/key.js";
 import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
-import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { ActorAccepted } from "#hosts/fenced/fenced-actor.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
@@ -1679,5 +1681,139 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     releaseFirstTurn.resolve();
     const firstSettled = await first;
     expect(firstSettled.settledTurn?.output).toBe("First reply.");
+  });
+
+  it("supports selfCopy with model/reasoning overrides and inherits parent stepLifecycle for harness delegation.targets", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const LifecycleTagKey = new ContextKey<string>("test.world-lifecycle-tag");
+    const observedTags: string[] = [];
+    const resolvedModels: string[] = [];
+    let parentCalls = 0;
+
+    const overrideModel = createScriptedModel([
+      {
+        toolCall: { id: "self-tag-1", input: {}, name: "read_tag" },
+        usage: { inputTokens: 15, outputTokens: 5 },
+      },
+      { text: "Self copy done.", usage: { inputTokens: 10, outputTokens: 4 } },
+    ]);
+    const harnessWorker = createScriptedModel([
+      {
+        toolCall: { id: "hw-tag-1", input: {}, name: "read_tag" },
+        usage: { inputTokens: 12, outputTokens: 3 },
+      },
+      { text: "World harness worker done.", usage: { inputTokens: 8, outputTokens: 2 } },
+    ]);
+    const parentModel = createScriptedModel(() => {
+      parentCalls += 1;
+      if (parentCalls === 1) {
+        return {
+          toolCall: {
+            id: "spawn-self",
+            input: { model: "override-model", reasoning: "high", target: "agent" },
+            name: "spawn",
+          },
+          usage: { inputTokens: 5, outputTokens: 2 },
+        };
+      }
+      if (parentCalls === 2) {
+        return {
+          toolCall: {
+            id: "spawn-hw",
+            input: { target: "harnessWorker" },
+            name: "spawn",
+          },
+          usage: { inputTokens: 5, outputTokens: 2 },
+        };
+      }
+      return { text: "World parent done.", usage: { inputTokens: 5, outputTokens: 2 } };
+    });
+
+    const readTagTool = defineTool({
+      description: "Read lifecycle tag.",
+      execute: async () => {
+        const tag = contextStorage.getStore()?.get(LifecycleTagKey) ?? "missing";
+        observedTags.push(tag);
+        return tag;
+      },
+      inputSchema: z.object({}),
+    });
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<
+          { readonly model?: string; readonly reasoning?: "high"; readonly target: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          delegation: {
+            targets: {
+              harnessWorker: {
+                description: "World harness worker.",
+                model: harnessWorker.model,
+                modelContextWindowTokens: 128_000,
+                tools: { read_tag: readTagTool },
+              },
+            },
+          },
+          description: "Spawn child.",
+          inputSchema: z.object({
+            model: z.string().optional(),
+            reasoning: z.literal("high").optional(),
+            target: z.string(),
+          }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ model, reasoning, target }, ctx) => {
+            await ctx.sessions!.open(target, {
+              agent: target,
+              ...(model !== undefined && { model }),
+              onSettle: "manual",
+              ...(reasoning !== undefined && { reasoning }),
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send(target, "Run tag check.");
+            return { state: { name: target }, wait: { child: [target] } };
+          },
+        }),
+      },
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        defaultTools: false,
+        harness: spawnHarness,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "world-parent",
+        tools: { read_tag: readTagTool },
+      },
+      {
+        openStep: async ({ ctx, session }) => {
+          ctx.set(LifecycleTagKey, "world-parent-lifecycle");
+          return {
+            commit: async (next) => next,
+            dispose: async () => undefined,
+            session,
+          };
+        },
+      },
+    );
+
+    const runtime = createWorldAgentRuntime(agent, {
+      resolveModel: (modelId) => {
+        resolvedModels.push(modelId);
+        return modelId === "override-model" ? overrideModel.model : modelId;
+      },
+      world,
+    });
+
+    const settled = await runtime.deliver("world-self-copy-session", { message: "Go." });
+    expect(settled.settledTurn?.output).toBe("World parent done.");
+    expect(observedTags).toEqual(["world-parent-lifecycle", "world-parent-lifecycle"]);
+    expect(resolvedModels).toContain("override-model");
+    const rec = await runtime.getRecord("world-self-copy-session");
+    expect(positiveUsageOf(rec)?.inputTokens).toBe(60);
   });
 });
