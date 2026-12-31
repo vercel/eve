@@ -153,7 +153,7 @@ describe("live task panel", () => {
 
     expect(rows).toEqual([
       "  ⚠ reviewer · Needs your approval: bash",
-      "  ● Review PR #8452",
+      "  ● agent · Review PR #8452",
       "                                                        ↓ agents",
       "",
     ]);

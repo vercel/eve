@@ -104,17 +104,13 @@ export function renderCompactTaskStrip(
     const glyph = activity.attention
       ? c.yellow(theme.glyph.warning)
       : c.dim(theme.glyph.connection);
-    const generic =
-      entry.name === "agent" ||
-      entry.name.startsWith("agent:") ||
-      entry.name === "subagent" ||
-      entry.name.startsWith("subagent:");
-    const title =
-      generic && entry.purpose !== undefined && entry.purpose.length > 0
-        ? truncate(entry.purpose, 44)
-        : entry.name;
+    const title = entry.name;
     const detailText =
-      activity.text.length > 0 ? activity.text : generic ? "" : (entry.purpose ?? "");
+      activity.text.length > 0
+        ? activity.text
+        : entry.purpose !== undefined && entry.purpose.length > 0
+          ? truncate(entry.purpose, 44)
+          : "";
     const detail =
       detailText.length > 0
         ? activity.attention

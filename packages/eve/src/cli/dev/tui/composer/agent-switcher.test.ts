@@ -66,7 +66,7 @@ describe("agent-switcher", () => {
     ]);
   });
 
-  it("derives readable labels from the first user prompt for generic agent tool calls", () => {
+  it("keeps the real child name and uses the first prompt as a subtitle", () => {
     const childWithPrompt: ConversationState = {
       view: emptySessionView(),
       messages: [
@@ -100,10 +100,10 @@ describe("agent-switcher", () => {
     });
 
     const nodes = buildAgentTree(root);
-    expect(nodes.map((node) => node.name)).toEqual([
-      "main",
-      "Review PR #8452 for bugs",
-      "agent #2",
+    expect(nodes.map(({ name, activity }) => ({ name, activity }))).toEqual([
+      { name: "main", activity: undefined },
+      { name: "agent", activity: "Review PR #8452 for bugs" },
+      { name: "agent", activity: undefined },
     ]);
   });
 

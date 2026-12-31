@@ -35,7 +35,6 @@ export function buildAgentTree(
   const readOnlyIds = options.readOnlyIds;
   const nodes: AgentTreeNode[] = [];
   const seen = new Set<string>();
-  let genericAgentIndex = 0;
 
   const rootStatus = nodeStatus(root, nowMs);
   const rootNode: AgentTreeNode = {
@@ -61,12 +60,7 @@ export function buildAgentTree(
       const childStatus = nodeStatus(child, nowMs);
       const readOnly = !canWriteChild || readOnlyIds?.has(agent.sessionId) === true;
       const promptSummary = firstUserPromptSummary(child);
-      const generic = agent.name === "agent" || agent.name === "subagent";
-      if (generic) genericAgentIndex += 1;
-      const displayName = generic
-        ? (promptSummary ?? `${agent.name} #${genericAgentIndex}`)
-        : agent.name;
-      const activity = latestChildActivity(child) ?? (generic ? undefined : promptSummary);
+      const activity = latestChildActivity(child) ?? promptSummary;
       const node: {
         id: string;
         name: string;
@@ -78,7 +72,7 @@ export function buildAgentTree(
         readOnly: boolean;
       } = {
         id: agent.sessionId,
-        name: displayName,
+        name: agent.name,
         depth,
         status: childStatus.status,
         conversation: child,
