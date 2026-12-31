@@ -16,7 +16,7 @@ import {
 } from "./key-stream.js";
 
 const CARET_BLINK_MS = 500;
-const TICK_MS = 90;
+const TICK_MS = 250;
 const ESC_FLUSH_MS = 30;
 const INCOMPLETE_PASTE_FLUSH_MS = 1_000;
 
@@ -102,16 +102,12 @@ export class TerminalHost {
     return Math.max(8, this.output.rows || 24);
   }
 
-  start(onAfterStart?: () => void, options?: { readonly altScreen?: boolean }): boolean {
+  start(onAfterStart?: () => void): boolean {
     if (this.#interactive) return false;
     this.#interactive = true;
     this.#everInteractive = true;
-    if (options?.altScreen === true) {
-      this.altScreen.enter({ cursor: "hidden", mouse: false });
-    } else {
-      this.live.reset();
-      this.live.hideCursor();
-    }
+    this.live.reset();
+    this.live.hideCursor();
     onAfterStart?.();
 
     if (this.input.isTTY) {
@@ -147,7 +143,7 @@ export class TerminalHost {
       this.live.showCursor();
     }
     options.afterRelease?.();
-    if (!options.handingOff && !options.frameKept) this.live.newline();
+    if (!options.handingOff) this.live.newline();
 
     if (this.input.isTTY) {
       this.live.emitBracketedPaste(false);

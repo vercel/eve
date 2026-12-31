@@ -116,7 +116,6 @@ type TerminalRendererOptions = {
   logs?: LogDisplayMode;
   color?: boolean;
   unicode?: boolean;
-  altScreen?: boolean;
   renderMarkdown?: boolean;
   diagnostics?: DevDiagnostics;
   availablePromptCommands?: readonly PromptCommandSpec[];
@@ -131,7 +130,6 @@ const TURN_STATS_MIN_INPUT_TOKENS = 20_000;
 export class TerminalRenderer implements AgentTUIRenderer {
   readonly #host: TerminalHost;
   readonly #programStatus: ProgramStatusReporter;
-  readonly #altScreenEnabled: boolean;
   readonly #viewport = new ViewportScroll();
   readonly #scrollByAgent = new Map<string, number | undefined>();
   readonly #draftByAgent = new Map<string, LineState>();
@@ -237,7 +235,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
 
-    this.#altScreenEnabled = options?.altScreen ?? process.env.EVE_TUI_ALT_SCREEN !== "0";
     this.#programStatus = new ProgramStatusReporter(
       output.write.bind(output),
       Boolean(output.isTTY) && supportsProgramStatus(),
@@ -566,11 +563,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               } else {
                 const next = this.#promptHistory.next();
                 if (next !== undefined) apply(lineOf(next));
-                else if (
-                  editor.text.length === 0 &&
-                  this.#host.altScreen.active &&
-                  this.#agentTree.length > 1
-                ) {
+                else if (editor.text.length === 0 && this.#agentTree.length > 1) {
                   this.openAgentSwitcher();
                 }
               }
@@ -681,10 +674,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   openAgentSwitcher(): void {
-    if (!this.#host.altScreen.active) {
-      this.renderNotice("Agent switcher requires alt-screen mode (unset EVE_TUI_ALT_SCREEN=0).");
-      return;
-    }
     if (this.#agentTree.length === 0) return;
     const selectedIndex = Math.max(
       0,
@@ -967,7 +956,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #start(options?: AgentTUISessionOptions): void {
     this.#title = options?.title ?? this.#title;
-    this.#host.start(() => this.#logCapture.install(), { altScreen: this.#altScreenEnabled });
+    this.#host.start(() => this.#logCapture.install());
   }
 
   #stop(): void {
@@ -1180,14 +1169,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
     session.dispose();
     this.#traceViewKeyHandle?.release();
     this.#traceViewKeyHandle = undefined;
-    if (!this.#altScreenEnabled) {
-      this.#host.altScreen.exit();
-      this.#host.live.hideCursor();
-      this.#paint();
-      this.#host.live.showCursor();
-    } else {
-      this.#paint();
-    }
+    this.#host.altScreen.exit();
+    this.#host.live.hideCursor();
+    this.#paint();
+    this.#host.live.showCursor();
     const resolve = this.#traceViewClose;
     this.#traceViewClose = undefined;
     resolve?.();
@@ -1255,8 +1240,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const width = this.#host.width();
     const height = this.#host.height();
+    const displayedId = this.#displayedAgentId();
 
-    if (this.#host.altScreen.active) {
+    if (displayedId !== ROOT_AGENT_ID) {
+      if (!this.#host.altScreen.active) {
+        this.#host.altScreen.enter({ cursor: "hidden", mouse: true });
+      }
       const allRows = this.#displayedTranscriptRows(width);
       const footer = this.#footerRows(width);
       const viewportHeight = Math.max(0, height - footer.length);
@@ -1271,6 +1260,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
       }
       this.#host.altScreen.paint([...sliced.rows, ...footer], height);
       return;
+    }
+
+    if (this.#host.altScreen.active) {
+      this.#host.altScreen.exit();
+      this.#host.live.hideCursor();
     }
 
     const footer = this.#footerRows(width);
@@ -1530,7 +1524,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       width,
       theme: this.#theme,
       nowMs: Date.now(),
-      showAgentsHint: this.#host.altScreen.active && this.#agentTree.length > 1,
+      showAgentsHint: this.#agentTree.length > 1,
     });
   }
 

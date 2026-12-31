@@ -32,7 +32,6 @@ export async function startInitOnboarding(input: {
   let closing = false;
   const startup = await startDevelopmentTuiStartup({
     ...resolveTuiDisplayOptions({}),
-    altScreen: false,
     appRoot: input.projectPath,
     phase: "installing",
     preamble: input.preamble,

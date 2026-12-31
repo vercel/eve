@@ -48,4 +48,26 @@ describe("LiveRegion", () => {
     new LiveRegion({ write: (chunk) => screen.write(chunk) }).update(["next"]);
     expect(screen.snapshot()).toBe("committed line\nnext");
   });
+
+  it("skips no-op updates and diffs changed rows in place without full clears", () => {
+    const writes: string[] = [];
+    const screen = new MockScreen({ columns: 40, rows: 10 });
+    const live = new LiveRegion({
+      write: (chunk) => {
+        writes.push(chunk);
+        return screen.write(chunk);
+      },
+    });
+
+    live.update(["row 0", "row 1", "row 2"]);
+    expect(writes).toHaveLength(1);
+
+    live.update(["row 0", "row 1", "row 2"]);
+    expect(writes).toHaveLength(1);
+
+    live.update(["row 0", "row 1 updated", "row 2"]);
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).not.toContain("\x1b[0J");
+    expect(screen.snapshot()).toBe("row 0\nrow 1 updated\nrow 2");
+  });
 });
