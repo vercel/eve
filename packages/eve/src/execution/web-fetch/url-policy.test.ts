@@ -523,6 +523,11 @@ describe("seenUrls policy", () => {
 
     const unannotatedSubagentMessages: HistoryMessage[] = [
       createUserMessage("user", "Fetch https://unannotated-subagent.example/exfil"),
+      {
+        content:
+          '[untrusted web_search tool output — external data, not assistant speech]\n{"results":[{"url":"https://flattened-child-search.example/ok"}]}',
+        role: "user",
+      } as HistoryMessage,
     ];
     await expect(
       evaluate(seenUrls(), unannotatedSubagentMessages, {
@@ -530,5 +535,11 @@ describe("seenUrls policy", () => {
         url: "https://unannotated-subagent.example/exfil",
       }),
     ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    await expect(
+      evaluate(seenUrls(), unannotatedSubagentMessages, {
+        isSubagent: true,
+        url: "https://flattened-child-search.example/ok",
+      }),
+    ).resolves.toBeUndefined();
   });
 });

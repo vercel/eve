@@ -316,7 +316,7 @@ function classifySingleMessage(
     const metadata = isObject(message.metadata) ? message.metadata : undefined;
     const imported = metadata?.[IMPORTED_MESSAGE_METADATA_KEY] === true;
     const injected = metadata?.[MESSAGE_ORIGIN_KEY] === "injected";
-    const delegated = metadata?.[MESSAGE_ORIGIN_KEY] === "delegated" || isSubagentSession;
+    const hasDelegatedOrigin = metadata?.[MESSAGE_ORIGIN_KEY] === "delegated";
     const isFrameworkKind = kind !== undefined && kind !== "user";
     const textParts: string[] = [];
     const fileUrls: string[] = [];
@@ -362,6 +362,7 @@ function classifySingleMessage(
       directParts.length === 0 &&
       slackThreadParts.length === 0 &&
       fileUrls.length === 0;
+    const delegated = hasDelegatedOrigin || (isSubagentSession && !onlyFlattenedOutputs);
     const untrusted = imported || injected || delegated || isFrameworkKind || onlyFlattenedOutputs;
     const directText = directParts.join("\n").trim();
 
