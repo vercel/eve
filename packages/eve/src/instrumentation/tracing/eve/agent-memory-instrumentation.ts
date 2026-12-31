@@ -10,6 +10,7 @@ import {
   type AgentTraceStateStore,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import { withOperationTraceContext } from "#instrumentation/tracing/eve/conversation-context.js";
 import { eveTurnIdentity } from "#instrumentation/tracing/eve/operation-input.js";
 import { createEveCapturePolicy } from "#instrumentation/tracing/eve/policy.js";
 import { type AgentRun } from "@vercel/agent-runs";
@@ -49,9 +50,18 @@ export function createAgentMemoryInstrumentation(input: {
       if (reference === undefined) return await execute();
       const host =
         active === undefined
-          ? withChannelAudience(
-              trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(reference)),
-              session?.channelAudience,
+          ? withOperationTraceContext(
+              withChannelAudience(
+                trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(reference)),
+                session?.channelAudience,
+              ),
+              {
+                rootSessionId:
+                  turn?.rootSessionId ?? session?.rootSessionId ?? operation.rootSessionId,
+                sessionId: operation.sessionId,
+                traceSessionId:
+                  turn?.traceSessionId ?? session?.traceSessionId ?? operation.traceSessionId,
+              },
             )
           : context.active();
       const capture = {

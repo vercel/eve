@@ -114,6 +114,7 @@ export function normalizeInlineSandbox(
   parentSandbox?: ParentSandboxRef,
   workspaceSourcePaths?: readonly string[],
   sourceRevisionOverride?: string,
+  sandboxFilesRoot?: string,
 ): InlineSandboxInfo {
   if (isParentSandboxConfig(sandbox)) {
     const baseRegistry = createRuntimeSandboxRegistry({
@@ -214,7 +215,7 @@ export function normalizeInlineSandbox(
         await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
       }
       const artifact = await provider.implementation.prepare({
-        files: createSandboxProviderFiles(resolve(projectRoot, "sandbox")),
+        files: createSandboxProviderFiles(sandboxFilesRoot ?? resolve(projectRoot, "sandbox")),
         isEmpty:
           provider.prepare === undefined && skills.length === 0 && workspaceFiles.length === 0,
         log: () => undefined,

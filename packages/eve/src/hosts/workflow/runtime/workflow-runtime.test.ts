@@ -33,6 +33,8 @@ import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { withSessionLineStream } from "#testing/session-line-stream.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
 const OWNER_RUN_ID = "wrun_owner-run";
@@ -532,6 +534,105 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
       sessionId: "alpha-session",
     });
     await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+  });
+
+  it("preserves pre-1.28 unscoped continuations for send, cancel, and reset while isolating other agents and overrides", async () => {
+    const legacySessionId = "wrun_legacy_slack_alpha";
+    const legacyHookToken = sessionInboxHookToken("slack:C1:1700.001");
+    await withSessionLineStream(
+      legacySessionId,
+      [
+        {
+          data: { runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" } },
+          type: "session.started",
+        },
+      ],
+      async () => {
+        let released = false;
+        getHookByTokenMock.mockImplementation(async (token: string) => {
+          if (!released && token === legacyHookToken) {
+            return currentSessionHook("slack:C1:1700.001", legacySessionId);
+          }
+          throw new HookNotFoundError(token);
+        });
+        resumeHookMock.mockImplementation(async (token: string, payload: { kind?: string }) => {
+          if (!released && token === legacyHookToken) {
+            if (payload?.kind === "reset") released = true;
+            return currentSessionHook("slack:C1:1700.001", legacySessionId);
+          }
+          throw new HookNotFoundError(token);
+        });
+        getRunRecordMock.mockResolvedValue({
+          attributes: {
+            [EVE_TYPE_ATTRIBUTE]: "session",
+            [EVE_VERSION_ATTRIBUTE]: "1.27.0",
+          },
+          runId: legacySessionId,
+          status: "running",
+        });
+
+        const alpha = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "route:/eve/alpha",
+            kind: "bundled",
+            legacyAgentNames: ["alpha"],
+          },
+        });
+        const beta = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "route:/eve/beta",
+            kind: "bundled",
+            legacyAgentNames: ["beta"],
+          },
+        });
+        const override = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "ref:served",
+            kind: "bundled",
+          },
+        });
+
+        await expect(alpha.resolveContinuation("slack:C1:1700.001")).resolves.toEqual({
+          sessionId: legacySessionId,
+        });
+        await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+        await expect(override.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+
+        resumeHookMock.mockClear();
+        await expect(
+          beta.dispatchContinuation({
+            command: { auth: null, kind: "send", payload: { message: "hello" } },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ status: "session_not_active" });
+        await expect(
+          beta.dispatchContinuation({
+            command: { deliveryId: "d_cancel_beta", kind: "cancel" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ status: "no_active_turn" });
+        expect(resumeHookMock).not.toHaveBeenCalledWith(legacyHookToken, expect.anything());
+
+        await expect(
+          alpha.dispatchContinuation({
+            command: { auth: null, kind: "send", payload: { message: "follow up" } },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ sessionId: legacySessionId, status: "accepted" });
+        await expect(
+          alpha.dispatchContinuation({
+            command: { deliveryId: "d_cancel_alpha", kind: "cancel" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ sessionId: legacySessionId, status: "accepted" });
+        await expect(
+          alpha.dispatchContinuation({
+            command: { deliveryId: "d_reset_alpha", kind: "reset" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ previousSessionId: legacySessionId, status: "reset" });
+      },
+    );
   });
 
   it("returns undefined for an unknown token", async () => {

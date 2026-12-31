@@ -25,7 +25,7 @@ import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { TokenResult } from "#shared/connection-types.js";
 import type { ToolAuthOptions, ToolAuthProvider } from "#tools/auth.js";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { STATIC_ONLY_TOOL, TOOL_BRAND } from "#shared/dynamic-sentinel.js";
+import { TOOL_BRAND } from "#shared/dynamic-sentinel.js";
 import type { WebSearchToolDefinition } from "#shared/web-search.js";
 import type { ToolModelOutput, ToolModelOutputContext } from "#tools/model-output.js";
 
@@ -309,9 +309,7 @@ export interface ApprovalResponder extends SessionAuthContext {
  * for an extension's resolver.
  */
 export type DynamicToolEntry =
-  | (Pick<ToolDefinition, "description" | "inputSchema"> & {
-      readonly [STATIC_ONLY_TOOL]?: never;
-    })
+  | Pick<ToolDefinition, "description" | "inputSchema">
   | WebSearchToolDefinition;
 
 /**

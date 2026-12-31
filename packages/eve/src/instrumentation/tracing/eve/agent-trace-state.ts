@@ -61,6 +61,7 @@ export interface AgentActionTraceState {
   readonly sessionId: string;
   readonly stepIndex: number;
   readonly toolEndTimeMs?: number;
+  readonly traceSessionId?: string;
   readonly turnId: string;
 }
 

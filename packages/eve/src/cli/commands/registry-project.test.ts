@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { addWebRegistryTsconfig } from "./registry-project.js";
 
 describe("addWebRegistryTsconfig", () => {
-  it("adds the shadcn import alias while preserving JSONC", () => {
+  it("adds the shadcn import alias while preserving JSONC", async () => {
     const source = `{
   // Keep agent files in this project.
   "compilerOptions": {
@@ -14,7 +14,7 @@ describe("addWebRegistryTsconfig", () => {
 }
 `;
 
-    const updated = addWebRegistryTsconfig(source, "/project/tsconfig.json");
+    const updated = await addWebRegistryTsconfig(source, "/project/tsconfig.json");
 
     expect(updated).toContain("// Keep agent files in this project.");
     expect(updated).toContain('"types": [');
@@ -27,18 +27,18 @@ describe("addWebRegistryTsconfig", () => {
     expect(updated).toContain('"name": "next"');
   });
 
-  it("does not duplicate an existing compatible alias", () => {
+  it("does not duplicate an existing compatible alias", async () => {
     const source = '{"compilerOptions":{"paths":{"@/*":["./*"]}}}\n';
 
-    const updated = addWebRegistryTsconfig(source, "/project/tsconfig.json");
+    const updated = await addWebRegistryTsconfig(source, "/project/tsconfig.json");
 
     expect(updated.match(/"@\/\*"/gu)).toHaveLength(1);
   });
 
-  it("rejects an incompatible existing alias", () => {
+  it("rejects an incompatible existing alias", async () => {
     const source = '{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}\n';
 
-    expect(() => addWebRegistryTsconfig(source, "/project/tsconfig.json")).toThrow(
+    await expect(addWebRegistryTsconfig(source, "/project/tsconfig.json")).rejects.toThrow(
       "already defines @/* without mapping it to ./*",
     );
   });

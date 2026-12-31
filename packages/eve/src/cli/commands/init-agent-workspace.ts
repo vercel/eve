@@ -55,7 +55,7 @@ async function writeWorkspaceAgent(
     );
   }
   const { model, reasoning } = resolveInitAgentSettings(options);
-  const files = agentTemplateFiles(model, reasoning);
+  const files = await agentTemplateFiles(model, reasoning);
   await Promise.all(
     Object.entries(files).map(([path, content]) => writeTextFile(join(appRoot, path), content)),
   );

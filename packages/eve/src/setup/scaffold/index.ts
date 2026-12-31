@@ -2,10 +2,10 @@ export {
   byokProviderEnvVar,
   CURRENT_DIRECTORY_PROJECT_NAME,
   isEveProject,
-  scaffoldBaseProject,
   type EvePackageContract,
-  type ScaffoldBaseProjectOptions,
-} from "./create/project.js";
+} from "./create/project-meta.js";
+
+export { scaffoldBaseProject, type ScaffoldBaseProjectOptions } from "./create/project.js";
 
 export {
   scaffoldExtensionProject,

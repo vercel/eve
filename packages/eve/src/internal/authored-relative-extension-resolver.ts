@@ -5,6 +5,7 @@ import type { Plugin } from "rolldown";
 
 import {
   isAuthoredSourcePath,
+  isNativeNodeAddonPath,
   isNodeModulesPath,
   isPathImport,
 } from "#internal/authored-package-boundary.js";
@@ -29,6 +30,7 @@ export function createAuthoredRelativeExtensionResolverPlugin(input: {
           importer === undefined ||
           importer.startsWith("\0") ||
           !isPathImport(source) ||
+          isNativeNodeAddonPath(source) ||
           (input.authoredSourceOnly === true &&
             !isAuthoredSourcePath(importer) &&
             input.handlesInstalledModule?.(importer) !== true)

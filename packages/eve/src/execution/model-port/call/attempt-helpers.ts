@@ -62,6 +62,7 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { credentialErrorIn, rejectsCredential, toModelCallError } from "./errors.js";
 import { buildGatewayAttributionHeaders, gatewayAgentTag } from "./model.js";
 import { modelInstructions, withTrailingUserNote } from "./request.js";
+import { withGeminiToolSchemas } from "./tools.js";
 
 const MODEL_FIRST_CHUNK_TIMEOUT_MS = 4 * 60_000;
 const MODEL_OUTPUT_TIMEOUT_MS = 6 * 60_000;
@@ -126,6 +127,7 @@ export function streamModelAttempt(
   const totalMs = override.timeout?.totalMs;
   return streamText({
     ...options,
+    model: options.tools ? withGeminiToolSchemas(options.model) : options.model,
     ...(toolChoice !== undefined && { toolChoice }),
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
@@ -304,14 +306,13 @@ export const prepareNativeRequest = (
     ? nativeCompaction.prepareNative(profile, { messages, providerOptions })
     : { messages: [...messages], providerOptions };
 
-export async function prepareAndMaterializeShapedAttempt(
+export function prepareShapedAttempt(
   runtime: StepRuntime,
   active: AttemptModelTarget,
   instructions: readonly InstructionBlock[],
   messages: readonly ModelMessage[],
   promptCache: HarnessPromptCacheIntent | undefined,
   providerOptions: Record<string, JsonObject> | undefined,
-  renderAttachment?: RenderAttachment,
 ) {
   const compiled = compileAttemptPromptCache(active.profile, promptCache, providerOptions);
   const native = prepareNativeRequest(
@@ -328,13 +329,7 @@ export async function prepareAndMaterializeShapedAttempt(
       instructions,
       profile: compiled.profile,
     }),
-    await materializeAttempt(
-      native.messages,
-      compiled.profile,
-      runtime.ctx,
-      runtime.hostPorts.host.attachments,
-      renderAttachment,
-    ),
+    native.messages,
     native.providerOptions,
   ] as const;
 }

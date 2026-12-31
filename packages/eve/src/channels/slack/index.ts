@@ -12,6 +12,17 @@ export {
   type SlackCodeChannelOpenResult,
 } from "#channels/slack/open-code-channel.js";
 
+export {
+  createSlackThreadFacade,
+  type SlackParsedAction,
+  type SlackThreadDeliverInput,
+  type SlackThreadDeliverResult,
+  type SlackThreadFacade,
+  type SlackThreadFacadeOptions,
+  type SlackThreadReactOptions,
+  type SlackThreadUpdateInput,
+} from "#channels/slack/thread-facade.js";
+
 export { slackChannel } from "#channels/slack/slackChannel.js";
 
 export type {

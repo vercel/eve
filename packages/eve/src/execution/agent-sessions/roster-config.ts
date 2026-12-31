@@ -14,8 +14,6 @@ import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config
 import type { ModelMetadata } from "#compiler/model-catalog.js";
 import { isAgentReasoningDefinition } from "#internal/runtime-model.js";
 import type { RuntimeModelReference } from "#models/bootstrap.js";
-import { resolveOpenAgentModel } from "#models/gateway-model-resolution.js";
-import { selectionModel } from "#models/options.js";
 import {
   InvalidRuntimeModelSelectionError,
   resolveRuntimeModelSelection,
@@ -29,7 +27,8 @@ import { toErrorMessage } from "#shared/errors.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import type { RuntimeSubagentRegistry } from "#subagents/registry.js";
 import type { SubagentSandboxGraph } from "#subagents/tool.js";
-import type { AgentToolModelsConfig } from "#tools/agent-models.js";
+import { resolveAgentToolModelsOverride } from "#tools/agent-models-override.js";
+import { EMPTY_AGENT_MODEL_METADATA, type AgentToolModelsConfig } from "#tools/agent-models.js";
 import type {
   AgentSessionModelSelection,
   AgentSessionOptions,
@@ -51,7 +50,9 @@ export interface AgentRoster {
   ): SessionRuntimeConfig;
   runtimeOverrides(
     name: string,
-    selection: AgentSessionOptions,
+    selection: Omit<AgentSessionOptions, "model"> & {
+      readonly model?: AgentSessionModelSelection | RuntimeModelReference;
+    },
     toolName?: string,
   ): Promise<AgentSessionRuntimeOverrides>;
   readonly graph?: SubagentSandboxGraph;
@@ -70,20 +71,12 @@ export interface AgentConfigRosterSource {
   readonly tools?: readonly ResolvedToolDefinition[];
 }
 
-const EMPTY_ROSTER_MODEL_METADATA: () => Promise<ModelMetadata> = async () => ({
-  fetchedAt: null,
-  kind: "eve-model-metadata",
-  models: [],
-  providerAliases: {},
-  version: 1,
-});
-
 export function agentConfigRoster(
   source: AgentConfigRosterSource,
   dynamicSelections: DynamicSubagentSelections,
 ): AgentRoster {
   const target = { nodeId: source.nodeId, subagentRegistry: source.subagentRegistry };
-  const modelMetadata = source.modelMetadata ?? EMPTY_ROSTER_MODEL_METADATA;
+  const modelMetadata = source.modelMetadata ?? EMPTY_AGENT_MODEL_METADATA;
   return {
     childRuntime: (localTarget, overrides) => source.resolveChildRuntime(localTarget, overrides),
     ...(source.graph !== undefined && { graph: source.graph }),
@@ -99,6 +92,12 @@ export function agentConfigRoster(
       }
       if (selection.model === undefined) {
         return { reasoning: selection.reasoning };
+      }
+      if (isRuntimeModelReference(selection.model)) {
+        return {
+          model: selection.model,
+          ...(selection.reasoning !== undefined && { reasoning: selection.reasoning }),
+        };
       }
       const tool = loadAgentModelsToolFromList(source.tools, toolName);
       if (tool !== undefined) {
@@ -151,15 +150,23 @@ interface AgentModelsTool {
   readonly models: AgentToolModelsConfig;
 }
 
+function isRuntimeModelReference(value: unknown): value is RuntimeModelReference {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { readonly id?: unknown }).id === "string" &&
+    !("model" in value)
+  );
+}
+
 function loadAgentModelsToolFromList(
   tools: readonly ResolvedToolDefinition[] | undefined,
   toolName: string | undefined,
 ): AgentModelsTool | undefined {
   const definition =
     toolName === undefined ? undefined : tools?.find((candidate) => candidate.name === toolName);
-  if (definition?.behavior?.handling?.kind !== "workflow-tool") return undefined;
-  const models = definition.agentToolModels;
-  return models === undefined ? undefined : { definition, models };
+  const models = definition?.agentToolModels;
+  return definition === undefined || models === undefined ? undefined : { definition, models };
 }
 
 async function resolveAgentToolOverrides(
@@ -168,58 +175,23 @@ async function resolveAgentToolOverrides(
   model: AgentSessionModelSelection,
   reasoning: AgentReasoningDefinition | undefined,
 ): Promise<AgentSessionRuntimeOverrides> {
-  if (models.kind === "static") {
-    const option = typeof model === "string" ? models.options.get(model) : undefined;
-    if (option === undefined) {
-      throw new NonRetryableError(
-        `The "${definition.name}" tool has no model ${JSON.stringify(model)}. Use one of its agent({ models }) keys, or omit model to use the current model.`,
-      );
-    }
-    let reference: RuntimeModelReference;
-    try {
-      ({ reference } = await resolveRuntimeModelSelection({
-        durability: "live",
-        modelMetadata,
-        selection: option.selection,
-      }));
-    } catch (error) {
-      if (error instanceof InvalidRuntimeModelSelectionError) {
-        throw new NonRetryableError(
-          `The "${definition.name}" tool could not resolve its model "${option.key}": ${toErrorMessage(error)}`,
-        );
-      }
-      throw error;
-    }
-    return {
-      model:
-        typeof selectionModel(option.selection) === "string"
-          ? reference
-          : {
-              ...reference,
-              source: toolModuleSource(definition),
-              sourceModelOption: option.key,
-            },
-      ...(reasoning !== undefined && { reasoning }),
-    };
+  try {
+    return await resolveAgentToolModelsOverride({
+      attachSource: (reference, marker) => ({
+        ...reference,
+        source: toolModuleSource(definition),
+        ...marker,
+      }),
+      model,
+      modelMetadata,
+      models,
+      reasoning,
+      toolName: definition.name,
+    });
+  } catch (error) {
+    if (error instanceof NonRetryableError) throw error;
+    throw new NonRetryableError(toErrorMessage(error), { cause: error });
   }
-
-  if (typeof model !== "string") {
-    throw new NonRetryableError(
-      `The "${definition.name}" tool expects model to be an AI Gateway model ID or model name string.`,
-    );
-  }
-  const resolved = await resolveOpenAgentModel({
-    model,
-    modelMetadata,
-    reasoning,
-    toolName: definition.name,
-  });
-  return {
-    model:
-      models.kind === "resolver"
-        ? { ...resolved, source: toolModuleSource(definition), sourceModelResolver: true }
-        : resolved,
-  };
 }
 
 export function createDirectChildRuntime(

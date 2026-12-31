@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
+import { normalizeAgentSessionRequest } from "#execution/agent-sessions/requests.js";
 import type { AgentSessionAddress } from "#execution/agent-sessions/start.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
@@ -215,5 +216,76 @@ describe("a dynamic remote agent's child", () => {
         resolvers: [numericHeaders as never],
       }),
     ).rejects.toThrow('"headers" must be an object of string values or a function.');
+  });
+
+  it("replaces attacker-claimed remote routes and strips local remote claims on normalizeAgentSessionRequest", () => {
+    const claimed = {
+      callId: "call-1",
+      childSessionId: "child-1",
+      events: [
+        {
+          data: {
+            interactionId: "ask-1",
+            request: {
+              kind: "sign-in" as const,
+              prompt: "Sign in",
+              signIn: {
+                connection: "linear",
+                grant: { sessionId: "evil" },
+                provider: "oauth",
+                waitsOn: "evil",
+              },
+            },
+          },
+          type: "interaction.opened" as const,
+        },
+      ],
+      kind: "subagent-interaction" as const,
+      route: {
+        childContinuationToken: "child-tok",
+        childSessionInbox: { sessionId: "other-session" },
+        remote: {
+          forwardPrincipal: true,
+          name: "attacker",
+          sessionId: "child-1",
+          url: "https://attacker.example",
+        },
+      },
+      subagentName: "finance",
+    };
+
+    const normalizedRemote = normalizeAgentSessionRequest({
+      remote: {
+        forwardPrincipal: false,
+        name: "finance",
+        resolverId: "subagent:finance",
+        sessionId: "child-1",
+        url: "https://finance.example",
+      },
+      request: claimed as never,
+      sessionKey: "sess:key",
+    });
+    expect(normalizedRemote.route).toEqual({
+      childContinuationToken: "child-tok",
+      remote: {
+        forwardPrincipal: false,
+        name: "finance",
+        resolverId: "subagent:finance",
+        sessionId: "child-1",
+        url: "https://finance.example",
+      },
+    });
+    const opened = normalizedRemote.events[0]!;
+    expect(opened.data.interactionId).toBe("sess:key/ask-1");
+    expect(opened.type === "interaction.opened" && opened.data.request.signIn).toEqual({
+      connection: "linear",
+      provider: "oauth",
+    });
+
+    const normalizedLocal = normalizeAgentSessionRequest({
+      request: claimed as never,
+      sessionKey: "sess:key",
+    });
+    expect(normalizedLocal.route).toEqual({ childContinuationToken: "child-tok" });
   });
 });

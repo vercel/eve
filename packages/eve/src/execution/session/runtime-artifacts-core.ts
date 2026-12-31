@@ -28,6 +28,7 @@ export type RuntimeCompiledArtifactsSource =
 
 interface SourceIdentity {
   readonly agentId?: string;
+  readonly legacyAgentNames?: readonly string[];
 }
 
 export interface RuntimeMemoryCompiledArtifactsSource extends SourceIdentity {
@@ -60,6 +61,8 @@ export interface RuntimeDiskCompiledArtifactsSource extends SourceIdentity {
 export interface BundledCompiledArtifacts {
   readonly agentConfig?: RuntimeAgentDefinition;
   readonly agentEntry?: StaticAgentEntry;
+  readonly hostedAgentId?: string;
+  readonly hostedLegacyAgentNames?: readonly string[];
   readonly hostMetadata?: HostBuildMetadata;
   readonly loadAgentEntry?: () => Promise<StaticAgentEntry>;
   readonly loadRootChannels?: () => Promise<readonly ResolvedChannelDefinition[]>;
@@ -74,10 +77,14 @@ export interface WithBundledCompiledArtifactsInput extends BundledCompiledArtifa
 
 export const createBundledRuntimeCompiledArtifactsSource = (
   sandboxScope?: string,
-  options: { readonly agentId?: string } = {},
+  options: {
+    readonly agentId?: string;
+    readonly legacyAgentNames?: readonly string[];
+  } = {},
 ): RuntimeBundledCompiledArtifactsSource => ({
   kind: "bundled",
   ...(options.agentId !== undefined && { agentId: options.agentId }),
+  ...(options.legacyAgentNames !== undefined && { legacyAgentNames: options.legacyAgentNames }),
   ...(sandboxScope !== undefined && { sandboxScope }),
 });
 
@@ -111,9 +118,13 @@ export function getRuntimeCompiledArtifactsCacheKey(
   source: RuntimeCompiledArtifactsSource,
 ): string {
   const agent = source.agentId === undefined ? "" : `:agent=${encodeURIComponent(source.agentId)}`;
-  if (source.kind === "memory") return `memory:${source.id}${agent}`;
-  if (source.kind !== "disk") return `bundled${agent}`;
-  const base = `disk:${source.appRoot}${agent}`;
+  const legacy =
+    source.legacyAgentNames === undefined
+      ? ""
+      : `:legacy=${source.legacyAgentNames.map(encodeURIComponent).join(",")}`;
+  if (source.kind === "memory") return `memory:${source.id}${agent}${legacy}`;
+  if (source.kind !== "disk") return `bundled${agent}${legacy}`;
+  const base = `disk:${source.appRoot}${agent}${legacy}`;
   return source.scheduleCollectionsSource === undefined
     ? base
     : `${base}:schedules=${getRuntimeCompiledArtifactsCacheKey(source.scheduleCollectionsSource)}`;
