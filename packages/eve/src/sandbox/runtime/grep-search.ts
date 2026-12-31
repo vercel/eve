@@ -1,4 +1,5 @@
-import { runInternalCommand } from "#sandbox/runtime/internal-shell.js";
+import { getSessionSkillsRoot, runInternalCommand } from "#sandbox/runtime/internal-shell.js";
+import { MODEL_HOST_SKILL_ROOT } from "#sandbox/skill-paths.js";
 import { shellQuote } from "#shared/shell-quote.js";
 
 export interface WorkspaceSandbox {
@@ -105,7 +106,11 @@ export async function executeGrepSearch(
     );
   }
   const workspacePath = sandbox.resolvePath("");
-  const path = assertNoParentSegments(sandbox.resolvePath(input.path ?? ""), input.path);
+  const expandedInputPath = expandSkillsRootPath(input.path, sandbox);
+  const path = assertNoParentSegments(
+    sandbox.resolvePath(expandedInputPath ?? ""),
+    expandedInputPath,
+  );
 
   const outputMode = effectiveOutputMode(input.outputMode);
   const limit = effectiveLimit(input.limit);
@@ -506,4 +511,20 @@ function truncateUtf8(value: string, maxBytes: number): { truncated: boolean; va
     bytes += characterBytes;
   }
   return { truncated: true, value: bounded };
+}
+
+function expandSkillsRootPath(
+  path: string | undefined,
+  sandbox: WorkspaceSandbox,
+): string | undefined {
+  if (
+    path === undefined ||
+    (path !== MODEL_HOST_SKILL_ROOT && !path.startsWith(`${MODEL_HOST_SKILL_ROOT}/`))
+  ) {
+    return path;
+  }
+  const skillsRoot = getSessionSkillsRoot(sandbox);
+  if (skillsRoot === undefined) return path;
+  const suffix = path.slice(MODEL_HOST_SKILL_ROOT.length);
+  return suffix.length === 0 ? skillsRoot : `${skillsRoot === "/" ? "" : skillsRoot}${suffix}`;
 }

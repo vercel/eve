@@ -1,6 +1,6 @@
 import "#hosts/register-eve-host.js";
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 import { ensureDevelopmentSandboxesPrepared } from "#sandbox/development-lazy-prewarm.js";
@@ -23,7 +23,10 @@ import { emitSandboxLifecycle } from "#sandbox/runtime/lifecycle.js";
 import { isToolSessionId } from "#execution/tool-session/id.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { snapshotValue } from "#shared/value-delta.js";
-import { getRuntimeCompiledArtifactsSandboxAppRoot } from "#execution/session/runtime-artifacts-source.js";
+import {
+  getRuntimeCompiledArtifactsSandboxAppRoot,
+  readBundledCompiledArtifacts,
+} from "#execution/session/runtime-artifacts-source.js";
 import type { AgentSandboxTemplate } from "#execution/session/session-agent.js";
 import { loadSandboxPreparedArtifact } from "#sandbox/prepared-artifacts.js";
 import { owningSandboxDefinition, type RuntimeSandboxRegistry } from "#sandbox/registry.js";
@@ -151,6 +154,7 @@ export async function ensureSandboxAccess(
       },
       currentGeneration: () => null,
       async end() {},
+      ensurePrepared() {},
       idleTimeoutMs,
       async get() {
         return null;
@@ -161,6 +165,7 @@ export async function ensureSandboxAccess(
       peek: () => null,
       prepare() {},
       async release() {},
+      resolvedProviderName: () => undefined,
       sessionId: input.sessionId,
       async settle() {},
       async stop() {},
@@ -275,6 +280,9 @@ export async function ensureSandboxAccess(
         providerName: provider.providerName,
         state: result.state,
         stateProtocolVersion: provider.stateProtocolVersion,
+        ...(provider.rotateOnTemplateChange === true && {
+          templateFingerprint: templateArtifactFingerprint(artifact),
+        }),
       };
       input.pool?.pool.remember(poolKey(provider, persisted), result.connection);
       return started;
@@ -305,6 +313,30 @@ export async function ensureSandboxAccess(
       );
     }
     const state = snapshotValue(persisted.state);
+    let loadedArtifact: SandboxJson | undefined;
+    if (provider.rotateOnTemplateChange === true && input.ownsSandbox !== false) {
+      loadedArtifact = await loadArtifact(provider);
+      const currentFingerprint = templateArtifactFingerprint(loadedArtifact);
+      if (persisted.templateFingerprint === undefined) {
+        persisted = { ...persisted, templateFingerprint: currentFingerprint };
+        touched = true;
+      } else if (persisted.templateFingerprint !== currentFingerprint) {
+        discardPooled(provider);
+        const recorded = await recordedProvider(provider);
+        await recorded?.implementation
+          .onSessionEnd(context, recorded.state, { reason: "expired" })
+          .catch((error: unknown) => {
+            log.warn("failed to delete rotated session sandbox before recreating it", {
+              error,
+              providerName: provider.providerName,
+              sessionId: input.sessionId,
+            });
+          });
+        throw new SandboxSessionGoneError(
+          `Sandbox template changed for provider "${provider.providerName}"; rotating session onto the new template.`,
+        );
+      }
+    }
     const cached = reusePooled ? input.pool?.pool.reopen(poolKey(provider, persisted)) : undefined;
     if (cached !== undefined) {
       opening = openSandbox(provider, context, cached, state).catch((error: unknown) => {
@@ -313,7 +345,7 @@ export async function ensureSandboxAccess(
       });
     } else {
       if (!reusePooled) discardPooled(provider);
-      const artifact = await loadArtifact(provider);
+      const artifact = loadedArtifact ?? (await loadArtifact(provider));
       const sessionState = persisted;
       opening = provider.implementation
         .resume(context, artifact, state)
@@ -413,6 +445,46 @@ export async function ensureSandboxAccess(
     return opened;
   }
 
+  const lazyPreparations: ((sandbox: SandboxSession) => Promise<void>)[] = [];
+  const completedLazyPreparations = new WeakMap<
+    OpenedSandbox,
+    Set<(sandbox: SandboxSession) => Promise<void>>
+  >();
+  let lazyQueue: Promise<void> = Promise.resolve();
+
+  async function runLazyPreparations(target: OpenedSandbox): Promise<void> {
+    if (lazyPreparations.length === 0) return;
+    let done = completedLazyPreparations.get(target);
+    if (done === undefined) {
+      done = new Set();
+      completedLazyPreparations.set(target, done);
+    }
+    const pending = lazyPreparations.filter((hook) => !done.has(hook));
+    if (pending.length === 0) return;
+    const run = async () => {
+      for (const hook of pending) {
+        if (done.has(hook)) continue;
+        try {
+          await hook(target.sandbox);
+          done.add(hook);
+        } catch {
+          try {
+            await hook(target.sandbox);
+            done.add(hook);
+          } catch (error) {
+            log.warn("lazy sandbox preparation failed; it runs again on next access", {
+              error,
+              sessionId: input.sessionId,
+            });
+          }
+        }
+      }
+    };
+    const next = lazyQueue.then(run, run);
+    lazyQueue = next;
+    await next;
+  }
+
   function requireOpened(): Promise<OpenedSandbox> {
     if (requiring !== undefined) return requiring;
     touched = true;
@@ -425,7 +497,26 @@ export async function ensureSandboxAccess(
   }
 
   async function openSession(): Promise<RuntimeSandboxSession> {
-    return (await requireOpened()).sandbox;
+    const current = await requireOpened();
+    await runLazyPreparations(current);
+    return current.sandbox;
+  }
+
+  function resolvedProviderName(): string | undefined {
+    if (ownerDefinition.kind !== "independent") return undefined;
+    const declared = ownerDefinition.environment.provider;
+    if (declared !== "default") return declared;
+    const persistedInner = readSelectedDefaultProvider(persisted?.state);
+    if (persistedInner !== undefined) return persistedInner;
+    const manifest =
+      input.preparedArtifacts?.() ??
+      (input.compiledArtifactsSource?.kind === "memory"
+        ? input.compiledArtifactsSource.sandboxPreparedArtifacts
+        : input.compiledArtifactsSource?.kind === "bundled"
+          ? readBundledCompiledArtifacts()?.sandboxPreparedArtifacts
+          : undefined);
+    const entry = manifest?.entries.find((candidate) => candidate.nodeId === ownerNodeId);
+    return readSelectedDefaultProvider(entry?.artifact) ?? declared;
   }
 
   let preparations: Promise<void> = Promise.resolve();
@@ -549,6 +640,9 @@ export async function ensureSandboxAccess(
       }
       forgetSandbox(provider.providerName);
     },
+    ensurePrepared(work) {
+      lazyPreparations.push(work);
+    },
     async get() {
       await preparations;
       const joined = requiring;
@@ -568,12 +662,15 @@ export async function ensureSandboxAccess(
       const started = requiring === undefined;
       const pending = requireOpened();
       if (started) speculativeRequiring = pending;
-      return (await pending).sandbox;
+      const current = await pending;
+      await runLazyPreparations(current);
+      return current.sandbox;
     },
     prepare(work) {
-      enqueue(work === undefined ? requireOpened : () => work(openSession));
+      enqueue(work === undefined ? openSession : () => work(openSession));
     },
     peek: () => opened?.sandbox ?? null,
+    resolvedProviderName,
     async settle() {
       await preparations;
     },
@@ -726,4 +823,23 @@ function once(run: () => Promise<void>): () => Promise<void> {
       running = undefined;
       throw error;
     }));
+}
+
+function templateArtifactFingerprint(artifact: SandboxJson): string {
+  return createHash("sha256").update(canonicalJson(artifact)).digest("hex").slice(0, 32);
+}
+
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
+}
+
+function readSelectedDefaultProvider(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const provider = Reflect.get(value, "provider");
+  return typeof provider === "string" && provider.length > 0 ? provider : undefined;
 }

@@ -889,4 +889,154 @@ describe("idle stop marker", () => {
     expect(runFast).toHaveBeenCalledTimes(1);
     await access.release();
   });
+
+  it("keeps ensurePrepared lazy until get(), runs it once per open, and reruns after sandbox recreation", async () => {
+    const value = fixture();
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "session-lazy",
+      state: null,
+    });
+    let runs = 0;
+    access.ensurePrepared?.(async () => {
+      runs += 1;
+    });
+
+    await access.settle();
+    expect(value.start).not.toHaveBeenCalled();
+    expect(runs).toBe(0);
+    expect(access.wasTouched?.()).toBe(false);
+
+    await access.get();
+    expect(value.start).toHaveBeenCalledTimes(1);
+    expect(runs).toBe(1);
+
+    await access.get();
+    expect(runs).toBe(1);
+
+    await access.delete?.();
+    await access.get();
+    expect(value.start).toHaveBeenCalledTimes(2);
+    expect(runs).toBe(2);
+    await access.release();
+  });
+
+  it("rotates existing sessions onto a new template when rotateOnTemplateChange is enabled", async () => {
+    const onSessionEnd = vi.fn(async () => {});
+    const start = vi.fn(
+      async (_ctx: unknown, _opts: unknown, artifact: Readonly<{ snapshotId: string }>) => ({
+        connection: mockSandbox().connection,
+        state: { snapshotId: artifact.snapshotId },
+      }),
+    );
+    const resume = vi.fn(async () => mockSandbox().connection);
+    const provider = defineSandboxProvider({
+      name: "rotatable",
+      environment: () => ({
+        onSessionEnd,
+        prepare: async () => ({ snapshotId: "v1" }),
+        resume,
+        start,
+      }),
+    });
+    const environment = provider.environment({ rotateOnTemplateChange: true });
+    const selector = defineSandbox(async () => await environment.open());
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment,
+          kind: "independent",
+          logicalPath: "sandbox.ts",
+          revisionHash: "hash",
+          selector,
+          sourceId: "sandbox",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+
+    let activeArtifact = { snapshotId: "v1" };
+    vi.mocked(loadSandboxPreparedArtifact).mockImplementation(async () => activeArtifact);
+    try {
+      const first = await ensureSandboxAccess({
+        nodeId: "__root__",
+        registry,
+        sessionId: "session-rotate",
+        state: null,
+      });
+      await first.get();
+      const stateAfterV1 = await first.captureState();
+      await first.release();
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stateAfterV1.session?.templateFingerprint).toBeTypeOf("string");
+
+      const unchanged = await ensureSandboxAccess({
+        nodeId: "__root__",
+        registry,
+        sessionId: "session-rotate",
+        state: stateAfterV1,
+      });
+      await unchanged.get();
+      await unchanged.release();
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(onSessionEnd).not.toHaveBeenCalled();
+
+      activeArtifact = { snapshotId: "v2" };
+      const nonOwner = await ensureSandboxAccess({
+        nodeId: "__root__",
+        ownsSandbox: false,
+        registry,
+        sessionId: "session-rotate",
+        state: stateAfterV1,
+      });
+      await nonOwner.get();
+      await nonOwner.release();
+      expect(onSessionEnd).not.toHaveBeenCalled();
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenCalledTimes(1);
+
+      const preFlagState = {
+        session: {
+          providerName: stateAfterV1.session!.providerName,
+          state: stateAfterV1.session!.state,
+          stateProtocolVersion: stateAfterV1.session!.stateProtocolVersion,
+        },
+      };
+      const adopted = await ensureSandboxAccess({
+        nodeId: "__root__",
+        registry,
+        sessionId: "session-rotate",
+        state: preFlagState,
+      });
+      await adopted.get();
+      const stateAfterAdopt = await adopted.captureState();
+      await adopted.release();
+      expect(onSessionEnd).not.toHaveBeenCalled();
+      expect(resume).toHaveBeenCalledTimes(3);
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(stateAfterAdopt.session?.templateFingerprint).toBeTypeOf("string");
+
+      const rotated = await ensureSandboxAccess({
+        nodeId: "__root__",
+        registry,
+        sessionId: "session-rotate",
+        state: stateAfterV1,
+      });
+      await rotated.get();
+      const stateAfterV2 = await rotated.captureState();
+      await rotated.release();
+      expect(onSessionEnd).toHaveBeenCalledTimes(1);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start).toHaveBeenLastCalledWith(expect.anything(), undefined, { snapshotId: "v2" });
+      expect(stateAfterV2.session?.templateFingerprint).not.toBe(
+        stateAfterV1.session?.templateFingerprint,
+      );
+    } finally {
+      vi.mocked(loadSandboxPreparedArtifact).mockImplementation(async () => null);
+    }
+  });
 });

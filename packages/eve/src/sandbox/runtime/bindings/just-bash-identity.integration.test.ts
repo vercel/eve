@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { createSandboxEnvironmentHarness } from "#testing/sandbox/sandbox-provider-harness.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import { JustBashSandbox, type JustBashEnvironmentOptions } from "#sandbox/providers/just-bash.js";
+import { executeReadFileOnSandbox } from "#sandbox/runtime/read-file.js";
+import { resolveSandboxSkillWritePath } from "#sandbox/skill-paths.js";
 
 const createScratchDirectory = useTemporaryDirectories();
 
@@ -96,5 +98,32 @@ describe("just-bash persisted identities", () => {
       sandboxName: "session_golden",
     });
     await expect(resumed.sandbox.readTextFile({ path: "kept.txt" })).resolves.toBe("kept\n");
+  });
+
+  it("reads skill reference files at the announced $EVE_SKILLS_DIR path in both bash and read_file", async () => {
+    const appRoot = await createScratchDirectory("eve-just-bash-skills-parity-");
+    const provider = createProvider();
+    await provider.prepare({ appRoot });
+    const opened = await provider.openSession({ appRoot, sandboxName: "session_skills" });
+
+    const writePath = await resolveSandboxSkillWritePath({
+      name: "demo",
+      relativePath: "references/x.md",
+      sandbox: opened.sandbox,
+    });
+    expect(writePath).toBe("/workspace/skills/demo/references/x.md");
+    await opened.sandbox.writeTextFile({ content: "reference body\n", path: writePath });
+
+    const announced = "$EVE_SKILLS_DIR/demo/references/x.md";
+    const viaBash = await opened.sandbox.run({ command: `cat "${announced}"` });
+    const viaReadFile = await executeReadFileOnSandbox(opened.sandbox, { filePath: announced });
+
+    expect(viaBash).toMatchObject({ exitCode: 0, stderr: "", stdout: "reference body\n" });
+    expect(viaReadFile).toMatchObject({
+      content: "1: reference body",
+      path: "/workspace/skills/demo/references/x.md",
+      totalLines: 1,
+      truncated: false,
+    });
   });
 });
