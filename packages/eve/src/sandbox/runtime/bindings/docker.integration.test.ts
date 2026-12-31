@@ -8,6 +8,8 @@ import {
   type DockerCli,
 } from "#sandbox/runtime/bindings/docker-cli.js";
 import { pruneDockerSandboxTemplates } from "#sandbox/runtime/bindings/docker.js";
+import { loginShellExecArgs } from "#sandbox/runtime/internal-shell.js";
+import { shellQuote } from "#shared/shell-quote.js";
 import { EVE_DEVELOPMENT_SANDBOX_RUN_ID_ENV } from "#sandbox/runtime/development-run.js";
 import {
   createDockerSandboxOptionsHash,
@@ -576,7 +578,9 @@ describe("Docker provider create", () => {
     ]);
     const wrapper = String(exec?.args.at(-1));
     expect(wrapper).toMatch(/^echo "\$\$" > '\/tmp\/\.eve-sbx-spawn-[0-9a-f-]+\.pid'; /);
-    expect(wrapper).toContain(`bash -lc 'echo "$DEPLOY_ENV"'`);
+    expect(wrapper).toContain(
+      `bash ${loginShellExecArgs('echo "$DEPLOY_ENV"').map(shellQuote).join(" ")}`,
+    );
     expect(wrapper).toMatch(/status=\$\?; rm -f '[^']+'; exit \$status$/);
   });
 
@@ -882,4 +886,58 @@ describe("Docker template prune", () => {
     expect(findCall(calls, (args) => args[0] === "build")).toBeDefined();
     expect([...images].filter((image) => image.startsWith("eve-sandbox-dockerfile:"))).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "preserves mode, symlinks, overwrites, 0-byte files, and binary bytes with batched base64 writes",
+    async () => {
+      const { chmod, lstat, readFile, symlink } = await import("node:fs/promises");
+      const { spawnSync } = await import("node:child_process");
+      const { createDockerConnection } =
+        await import("#sandbox/runtime/bindings/docker-connection.js");
+      const dir = await createScratchDirectory("eve-docker-b64-");
+      const scriptPath = join(dir, "run.sh");
+      const targetPath = join(dir, "target.txt");
+      const linkPath = join(dir, "link.txt");
+      await writeFile(scriptPath, "#!/bin/sh\necho old\n");
+      await chmod(scriptPath, 0o755);
+      await writeFile(targetPath, "old-target");
+      await symlink(targetPath, linkPath);
+      const cli: DockerCli = {
+        async run(args, opts) {
+          const script = String(args.at(-1));
+          const r = spawnSync("sh", ["-c", script], { input: opts?.stdin });
+          return {
+            exitCode: r.status ?? 1,
+            stderr: r.stderr?.toString("utf8") ?? "",
+            stdout: r.stdout?.toString("utf8") ?? "",
+            stdoutBytes: r.stdout ?? Buffer.alloc(0),
+          };
+        },
+        stream() {
+          throw new Error("unused");
+        },
+      };
+      const connection = createDockerConnection({ cli, containerIdentity: "sha256:test" });
+      const binary = new Uint8Array([0, 1, 2, 255, 10, 13, 0]);
+      await connection.writeFiles({
+        files: [
+          { content: Buffer.from("#!/bin/sh\necho new\n"), path: scriptPath },
+          { content: new Uint8Array(0), path: join(dir, "empty.txt") },
+          { content: binary, path: join(dir, "sub/raw.bin") },
+          { content: Buffer.from("via-link"), path: linkPath },
+          { content: Buffer.from("first"), path: join(dir, "dup.txt") },
+          { content: Buffer.from("second"), path: join(dir, "dup.txt") },
+        ],
+      });
+
+      const stats = await lstat(scriptPath);
+      expect(stats.mode & 0o111).toBe(0o111);
+      expect(await readFile(scriptPath, "utf8")).toBe("#!/bin/sh\necho new\n");
+      expect(await readFile(join(dir, "empty.txt"))).toEqual(Buffer.alloc(0));
+      expect(await readFile(join(dir, "sub/raw.bin"))).toEqual(Buffer.from(binary));
+      expect((await lstat(linkPath)).isSymbolicLink()).toBe(true);
+      expect(await readFile(targetPath, "utf8")).toBe("via-link");
+      expect(await readFile(join(dir, "dup.txt"), "utf8")).toBe("second");
+    },
+  );
 });

@@ -250,10 +250,7 @@ describe("Docker provider compatibility with the previous release", () => {
       fakeDockerContainerIdentity(buildContainer),
       golden.artifact,
     ]);
-    const seeded = calls
-      .filter(({ args }) => args[0] === "exec" && args[1] === "-i")
-      .map(({ args, stdin }) => [/cat > '(.+)'$/u.exec(String(args.at(-1)))?.[1], String(stdin)])
-      .sort();
+    const seeded = extractSeededEntries(calls).sort();
     expect(seeded).toEqual(golden.seeded ?? []);
     if (golden.dockerfile !== undefined) {
       expect(findCall(calls, (args) => args[0] === "build")?.args[4]).toBe(golden.baseImage);
@@ -261,3 +258,37 @@ describe("Docker provider compatibility with the previous release", () => {
     }
   });
 });
+
+function extractSeededEntries(
+  calls: readonly { readonly args: readonly string[]; readonly stdin?: Buffer }[],
+): [string, string][] {
+  const entries: [string, string][] = [];
+  for (const call of calls) {
+    if (call.args[0] !== "exec" || call.args[1] !== "-i") continue;
+    const script = String(call.args.at(-1));
+    const single = /cat > '(.+)'$/u.exec(script);
+    if (single !== null) {
+      entries.push([single[1]!, String(call.stdin ?? "")]);
+      continue;
+    }
+    const stdinLines = String(call.stdin ?? "")
+      .split("\n")
+      .filter((line) => line.length > 0);
+    let idx = 0;
+    for (const line of script.split("\n")) {
+      const b64Match = /base64 -d > '(.+)'$/u.exec(line);
+      if (b64Match !== null) {
+        entries.push([
+          b64Match[1]!,
+          Buffer.from(stdinLines[idx++] ?? "", "base64").toString("utf8"),
+        ]);
+        continue;
+      }
+      const emptyMatch = /^: > '(.+)'$/u.exec(line);
+      if (emptyMatch !== null) {
+        entries.push([emptyMatch[1]!, ""]);
+      }
+    }
+  }
+  return entries;
+}

@@ -27,6 +27,15 @@ export interface SandboxSpawnOptions extends SandboxRunOptions {
   stdin?: boolean;
 }
 
+/** Result of waiting for a spawned sandbox process to finish. */
+export interface SandboxProcessWaitResult {
+  readonly exitCode: number;
+  /** Number of stdout bytes omitted by the provider before streaming, when the provider truncated output itself. */
+  readonly stdoutOmittedBytes?: number;
+  /** Number of stderr bytes omitted by the provider before streaming, when the provider truncated output itself. */
+  readonly stderrOmittedBytes?: number;
+}
+
 /** A running process with byte streams and explicit lifecycle operations. */
 export interface SandboxProcess {
   readonly pid?: number;
@@ -34,8 +43,14 @@ export interface SandboxProcess {
   readonly stdin?: WritableStream<Uint8Array>;
   readonly stdout: ReadableStream<Uint8Array>;
   readonly stderr: ReadableStream<Uint8Array>;
-  wait(): PromiseLike<{ exitCode: number }>;
+  wait(): PromiseLike<SandboxProcessWaitResult>;
   kill(): PromiseLike<void>;
+}
+
+/** Options for resolving the public URL of an exposed sandbox port. */
+export interface SandboxPortUrlOptions {
+  readonly port: number;
+  readonly protocol?: "http" | "https";
 }
 
 /** Options for reading a file; relative paths resolve from `/workspace`. */
@@ -121,6 +136,10 @@ export interface SandboxSession {
    */
   resolvePath(path: string): string;
   removePath(options: SandboxRemovePathOptions): Promise<void>;
+  /** Exposed port numbers when the provider maps sandbox ports to reachable URLs. */
+  readonly ports?: readonly number[];
+  /** Resolves the reachable URL for an exposed sandbox port when supported by the provider. */
+  readonly getPortUrl?: (options: SandboxPortUrlOptions) => string | PromiseLike<string>;
 }
 
 /** A provider session plus the runtime's disposable-resource lifecycle. */
@@ -165,6 +184,7 @@ export interface SandboxEnvironment<
 
 export type SandboxSessionEndReason = "completed" | "expired" | "failed";
 
+/** Persisted provider state for one session's sandbox, stored in the session checkpoint. */
 export interface SandboxSessionState {
   readonly generation?: string;
   readonly providerName: string;

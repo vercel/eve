@@ -59,6 +59,9 @@ export type BashToolOutput =
     };
 
 export interface BashToolOptions {
+  readonly maxLineLength?: number;
+  readonly maxOutputBytes?: number;
+  readonly maxOutputLines?: number;
   readonly yieldSeconds?: number;
 }
 
@@ -122,6 +125,16 @@ export function createBashTool(
   options: BashToolOptions = {},
 ): ToolDefinition<BashToolInput, BashToolOutput> {
   const yieldSeconds = resolveBashYieldSeconds(options.yieldSeconds);
+  const outputBudget = {
+    ...(options.maxOutputBytes !== undefined && { maxBytes: options.maxOutputBytes }),
+    ...(options.maxLineLength !== undefined && { maxLineLength: options.maxLineLength }),
+    ...(options.maxOutputLines !== undefined && { maxLines: options.maxOutputLines }),
+  };
+  const executionBudget = {
+    ...(options.maxOutputBytes !== undefined && { maxOutputBytes: options.maxOutputBytes }),
+    ...(options.maxLineLength !== undefined && { maxLineLength: options.maxLineLength }),
+    ...(options.maxOutputLines !== undefined && { maxOutputLines: options.maxOutputLines }),
+  };
   return frameworkTool(
     Object.assign(
       defineResumableTool<
@@ -146,6 +159,7 @@ export function createBashTool(
           if (bridged !== undefined) return (await bridged(input)) as BashToolOutput;
           const bashInput = input as BashInput;
           return await executeBashOnSandbox(await ctx.getSandbox(), bashInput, {
+            ...executionBudget,
             abortSignal: ctx.abortSignal ?? (ctx as { readonly signal?: AbortSignal }).signal,
             onTimeout: bashOnTimeout(bashInput.timeout),
             yieldSeconds,
@@ -216,7 +230,7 @@ export function createBashTool(
         onSteer: "keep",
         resume: async (state, _event, ctx) => {
           const sandbox = await ctx.getSandbox!();
-          const polled = await pollBashJobOnSandbox(sandbox, state as BashJobHandoff);
+          const polled = await pollBashJobOnSandbox(sandbox, state as BashJobHandoff, outputBudget);
           if (polled.status === "completed") return { done: polled.result };
           const nowMs = ctx.now();
           const deadlineMs = state.deadlineMs ?? nowMs + MAX_BASH_TASK_MS;
@@ -226,6 +240,7 @@ export function createBashTool(
                 sandbox,
                 state as BashJobHandoff,
                 BASH_TASK_TIMEOUT_MESSAGE,
+                outputBudget,
               ),
               isError: true,
             };
@@ -267,6 +282,7 @@ export function createBashTool(
           const startedAtMs = ctx.now();
           const onTimeout = bashOnTimeout(bashInput.timeout);
           const result = await executeBashOnSandbox(await ctx.getSandbox!(), bashInput, {
+            ...executionBudget,
             abortSignal: ctx.signal,
             onTimeout,
             yieldSeconds,

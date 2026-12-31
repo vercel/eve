@@ -111,4 +111,17 @@ describe("skill path helpers", () => {
     ).resolves.toBe("/app/.eve/sandbox/host/skills/investigate/SKILL.md");
     expect(sandbox.commandLog).toEqual([]);
   });
+
+  it("uses declared connection homeDir without spawning a $HOME probe", async () => {
+    const sandbox = mockSandbox();
+    withSessionFastPaths(sandbox.session, { homeDir: "/home/static-user/" });
+
+    await expect(resolveSandboxSkillRoot({ sandbox: sandbox.session })).resolves.toBe(
+      "/home/static-user/.agents/skills",
+    );
+    await expect(
+      resolveSandboxModelPath({ path: "~/docs/guide.md", sandbox: sandbox.session }),
+    ).resolves.toBe("/home/static-user/docs/guide.md");
+    expect(sandbox.commandLog).toEqual([]);
+  });
 });
