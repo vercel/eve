@@ -90,9 +90,15 @@ export function createScheduleCollectionConsumer(runtime: HostRouteRuntime): {
           },
           runtime:
             inProcess?.runtime ??
-            (await workflowRuns.loadCreateRuntime())({
-              compiledArtifactsSource: source,
-            }),
+            (runtime.data.kind === "production" && runtime.data.host === "world"
+              ? (
+                  await (await import("#routes/world-runtime.js")).resolveProductionWorldRuntime(
+                    source,
+                  )
+                ).runtime
+              : (await workflowRuns.loadCreateRuntime())({
+                  compiledArtifactsSource: source,
+                })),
           collection,
           definition,
           occurrence,

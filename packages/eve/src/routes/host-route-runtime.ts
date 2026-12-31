@@ -7,9 +7,11 @@ import {
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
+import type { EveHostMode } from "#shared/host-mode.js";
 
 export interface ProductionRouteData {
   readonly agentId?: string;
+  readonly host?: EveHostMode;
   readonly kind: "production";
   readonly legacyAgentNames?: readonly string[];
   readonly sandboxScope: string;

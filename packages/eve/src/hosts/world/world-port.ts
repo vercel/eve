@@ -91,6 +91,7 @@ export interface WorldPort {
         readonly expectedSeqInBand?: number;
         readonly inBand?: boolean;
         readonly resumeId?: string;
+        readonly resumePayloadDigest?: string;
       },
     ): Promise<{
       readonly event?: WorldEvent;

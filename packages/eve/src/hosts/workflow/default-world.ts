@@ -1,6 +1,7 @@
 import {
   loadDefaultLocalWorld,
-  loadDefaultVercelWorld,
+  loadDefaultVercelWorldWithChannel,
+  type OpenEventsChannelFn,
 } from "#hosts/workflow/default-world-modules.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
@@ -26,6 +27,7 @@ interface LocalWorldSlot {
 }
 
 export interface AcquiredWorld {
+  readonly openEventsChannel?: OpenEventsChannelFn;
   readonly world: WorldPort;
   release(): Promise<void>;
 }
@@ -47,11 +49,14 @@ export async function acquireDefaultWorld(
 
   if (useVercel) {
     const cached = eveGlobal("eve.vercel-world", () => ({
-      promise: undefined as Promise<WorldPort> | undefined,
+      promise: undefined as
+        | Promise<{ readonly openEventsChannel?: OpenEventsChannelFn; readonly world: WorldPort }>
+        | undefined,
     }));
-    cached.promise ??= loadDefaultVercelWorld();
-    const world = await cached.promise;
+    cached.promise ??= loadDefaultVercelWorldWithChannel();
+    const { openEventsChannel, world } = await cached.promise;
     return {
+      ...(openEventsChannel !== undefined && { openEventsChannel }),
       async release() {},
       world,
     };

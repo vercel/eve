@@ -1,6 +1,7 @@
 import { classifyModelRouting, inspectApplication } from "#services/inspect-application.js";
 import { isDynamicModelDefinition } from "#shared/agent-definition.js";
 import { isChatGptModelRouting } from "#shared/chatgpt-model.js";
+import type { EveHostMode } from "#shared/host-mode.js";
 
 import { interactiveAsker, withAnswers } from "../ask.js";
 import { deployProject, type DeployProjectDeps } from "../boxes/deploy-project.js";
@@ -46,6 +47,7 @@ function productionUrlOf(project: ProjectResolution): string | undefined {
 
 export async function runDeployFlow(input: {
   appRoot: string;
+  host?: EveHostMode;
   prompter: Prompter;
   signal?: AbortSignal;
   traceSampling?: boolean;
@@ -108,7 +110,14 @@ export async function runDeployFlow(input: {
 
   const state = inProjectSetupState(appRoot, project, { deploymentPending: true });
   const boxes: AnySetupBox<SetupState>[] = linked
-    ? [deployProject({ prompter, headless: !interactive, deps: deps.deployProject })]
+    ? [
+        deployProject({
+          prompter,
+          headless: !interactive,
+          ...(input.host !== undefined && { host: input.host }),
+          deps: deps.deployProject,
+        }),
+      ]
     : [
         resolveProvisioning({
           asker: withAnswers({ deploy: "vercel" })(interactiveAsker(prompter)),
@@ -122,7 +131,12 @@ export async function runDeployFlow(input: {
           traceSampling: input.traceSampling,
           deps: deps.linkProject,
         }),
-        deployProject({ prompter, headless: !interactive, deps: deps.deployProject }),
+        deployProject({
+          prompter,
+          headless: !interactive,
+          ...(input.host !== undefined && { host: input.host }),
+          deps: deps.deployProject,
+        }),
       ];
 
   const sink = prompterSink(prompter);

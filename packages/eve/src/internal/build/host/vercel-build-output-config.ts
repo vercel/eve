@@ -7,6 +7,11 @@ import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-rout
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
 import {
+  createEveWorldQueueTrigger,
+  EVE_HOST_ENV,
+  type EveHostMode,
+} from "#shared/host-mode.js";
+import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
 } from "#shared/public-route-prefix.js";
@@ -24,6 +29,7 @@ export const VERCEL_SCHEDULES_FUNCTION_ROUTE = "/_vercel/tasks";
 
 const QUEUE_TRIGGERS = {
   "workflow-queue": createEveWorkflowQueueTrigger,
+  "world-queue": createEveWorldQueueTrigger,
   "schedule-queue": createEveScheduleQueueTrigger,
 } satisfies Record<HostRouteVercelFunction, (agentName: string) => object>;
 
@@ -31,6 +37,7 @@ export function createEveVercelOptions(input: {
   agentName: string;
   enabled: boolean;
   excludeQuickJSAssets?: boolean;
+  host?: EveHostMode;
   publicRoutePrefix?: string;
   routeTable: Pick<HostRouteTable, "routes" | "scheduleTasks">;
   workspaceMember?: boolean;
@@ -39,9 +46,10 @@ export function createEveVercelOptions(input: {
     return undefined;
   }
 
-  const environment: Record<string, string> = {
-    WORKFLOW_PRECONDITION_GUARD: "1",
-  };
+  const environment: Record<string, string> =
+    input.host === "world"
+      ? { [EVE_HOST_ENV]: "world" }
+      : { WORKFLOW_PRECONDITION_GUARD: "1" };
 
   const publicRoutePrefix = normalizePublicRoutePrefix(input.publicRoutePrefix);
   if (publicRoutePrefix !== undefined) {

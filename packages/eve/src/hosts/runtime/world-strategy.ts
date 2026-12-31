@@ -16,6 +16,7 @@ import {
   queuePrefixOf,
   registerWorldQueueHandler,
   requireFencedWorld,
+  resolveBareWakeFromRun,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
@@ -190,6 +191,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       let worldInit:
         | Promise<{
             readonly world: WorldPort;
+            readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
             readonly specVersion: number;
             readonly prefix: string;
             readonly io: ReturnType<typeof createRunIo>;
@@ -199,8 +201,20 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         | undefined;
 
       const handleQueueMessage: QueueMessageHandler = async (message, meta) => {
-        const input = (message as { readonly input?: unknown } | null)?.input;
-        if (!isWakeInput(input)) return undefined;
+        const rawInput = (message as { readonly input?: unknown } | null)?.input;
+        const { world: resolvedWorld } = await ensureWorld();
+        const input = isWakeInput(rawInput)
+          ? rawInput
+          : await resolveBareWakeFromRun(resolvedWorld, message);
+        if (input === undefined) return undefined;
+        const normalizedMessage = isWakeInput(rawInput)
+          ? message
+          : {
+              ...(typeof message === "object" && message !== null
+                ? (message as Record<string, unknown>)
+                : {}),
+              input,
+            };
         const rootId = input.sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
         let rt: WorldAgentRuntime = await cache.runtimeFor(rootId);
         for (const step of input.route ?? []) {
@@ -208,18 +222,20 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           if (child === undefined) return undefined;
           rt = child;
         }
-        return await rt.handleQueueMessage(message, meta as WorldQueueMeta);
+        return await rt.handleQueueMessage(normalizedMessage, meta as WorldQueueMeta);
       };
 
       const ensureWorld = () => {
         worldInit ??= (async () => {
           let resolvedWorld: WorldPort;
+          let openEventsChannel: ((runId: string) => (() => void) | undefined) | undefined;
           let release: (() => Promise<void>) | undefined;
           if (options.world !== undefined) {
             resolvedWorld = options.world as WorldPort;
           } else {
             const acquired = await acquireDefaultWorld({ dataDir: options.dataDir });
             resolvedWorld = acquired.world;
+            openEventsChannel = acquired.openEventsChannel;
             release = acquired.release;
           }
           try {
@@ -237,7 +253,15 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
             }
-            return { io, prefix, queueHandler, release, specVersion, world: resolvedWorld };
+            return {
+              io,
+              ...(openEventsChannel !== undefined && { openEventsChannel }),
+              prefix,
+              queueHandler,
+              release,
+              specVersion,
+              world: resolvedWorld,
+            };
           } catch (error) {
             await release?.().catch(() => undefined);
             throw error;
@@ -253,7 +277,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
       const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
-        const { world: resolvedWorld } = await ensureWorld();
+        const { openEventsChannel, world: resolvedWorld } = await ensureWorld();
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
           capabilities: init.capabilities,
@@ -262,6 +286,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           importPendingHistory: importRuntimePendingHistory,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
+          ...(openEventsChannel !== undefined && { openEventsChannel }),
           onShutdown: options.onShutdown,
           queueConsumerGroup:
             options.queueConsumerGroup ??

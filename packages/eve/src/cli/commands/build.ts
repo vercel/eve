@@ -1,11 +1,12 @@
 import { resolve } from "node:path";
 
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { resolveInternalVercelServiceOutput } from "#cli/vercel-service-output.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV } from "#internal/application/build-output-environment.js";
 import type { ApplicationBuildOptions } from "#internal/build/host/types.js";
+import { resolveEveHostMode, type EveHostMode } from "#shared/host-mode.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
@@ -18,6 +19,7 @@ interface BuildCommandLogger {
 }
 
 interface BuildCliOptions {
+  host?: string;
   profile?: string;
   skipSandboxPrewarm?: boolean;
 }
@@ -39,6 +41,11 @@ export function registerBuildCommand(input: {
     .description("Build the current eve application.")
     .option("--profile <path>", "Write best-effort timing and output-size profile JSON to a file")
     .option("--skip-sandbox-prewarm", "Skip sandbox preparation; output may not be deployable")
+    .addOption(
+      new Option("--host <host>", "Production session host runtime")
+        .choices(["workflow", "world"])
+        .hideHelp(),
+    )
     .action(async (options: BuildCliOptions) => {
       const { loadDevelopmentEnvironmentFiles } = await import("#cli/dev/environment.js");
 
@@ -71,7 +78,9 @@ export function registerBuildCommand(input: {
         options.profile === undefined
           ? undefined
           : resolve(input.applicationContext.root, options.profile);
+      const host = resolveEveHostMode(options.host);
       const buildOptions: {
+        host?: EveHostMode;
         profileOutputPath?: string;
         readonly publicRoutePrefix: ApplicationBuildOptions["publicRoutePrefix"];
         readonly skipSandboxPrewarm: boolean;
@@ -85,6 +94,9 @@ export function registerBuildCommand(input: {
           projectContext.kind === "workspace-member" ||
           process.env[EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV] === "1",
       };
+      if (host !== "workflow") {
+        buildOptions.host = host;
+      }
       if (profileOutputPath !== undefined) {
         buildOptions.profileOutputPath = profileOutputPath;
       }

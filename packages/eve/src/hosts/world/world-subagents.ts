@@ -35,6 +35,7 @@ import {
 } from "#hosts/fenced/child-sessions.js";
 import type { SessionRecord } from "#hosts/fenced/session-record.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { resolveBareWakeFromRun } from "./world-actor-io.js";
 import {
   CHILD_CUTOFF_MARGIN_MS,
   createWorldActorRuntime,
@@ -234,11 +235,23 @@ export function createWorldAgentRuntime(
       return base.end(sessionId, reason);
     },
     async handleQueueMessage(message, meta, driveOptions) {
-      const input = (message as { readonly input?: unknown } | null)?.input;
-      const next = isWakeInput(input) ? input.route?.[route.length] : undefined;
+      const rawInput = (message as { readonly input?: unknown } | null)?.input;
+      const input = isWakeInput(rawInput)
+        ? rawInput
+        : await resolveBareWakeFromRun(options.world, message);
+      if (input === undefined) return undefined;
+      const normalizedMessage = isWakeInput(rawInput)
+        ? message
+        : {
+            ...(typeof message === "object" && message !== null
+              ? (message as Record<string, unknown>)
+              : {}),
+            input,
+          };
+      const next = input.route?.[route.length];
       if (next === undefined) {
-        const result = await base.handleQueueMessage(message, meta, driveOptions);
-        if (isWakeInput(input) && input.agentKey === options.agentKey) {
+        const result = await base.handleQueueMessage(normalizedMessage, meta, driveOptions);
+        if (input.agentKey === options.agentKey) {
           await stopIfEnded(input.sessionId);
         }
         return result;
@@ -248,11 +261,11 @@ export function createWorldAgentRuntime(
         | undefined;
       if (!child) {
         log.warn("dropped a WorldActor queue message for an unknown subagent", {
-          route: isWakeInput(input) ? input.route : undefined,
+          route: input.route,
         });
         return undefined;
       }
-      return child.handleQueueMessage(message, meta, driveOptions);
+      return child.handleQueueMessage(normalizedMessage, meta, driveOptions);
     },
     registerQueueHandler: (handler = (message, meta) => self.handleQueueMessage(message, meta)) =>
       base.registerQueueHandler(handler),

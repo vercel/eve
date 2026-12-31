@@ -81,6 +81,7 @@ import {
   registerWorldQueueHandler,
   isSuperseded,
   requireFencedWorld,
+  resolveBareWakeFromRun,
   TOKEN_PREFIX,
   WORKFLOW_NAME,
   type Cursor,
@@ -1923,8 +1924,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       projectActiveTurnFromRecord(await readRecord(sessionId), now()),
 
     async handleQueueMessage(message, meta, options) {
-      const input = (message as { readonly input?: unknown } | null)?.input;
-      if (!isWakeInput(input)) return undefined;
+      const rawInput = (message as { readonly input?: unknown } | null)?.input;
+      const input = isWakeInput(rawInput)
+        ? rawInput
+        : await resolveBareWakeFromRun(world, message);
+      if (input === undefined) return undefined;
       if ((input.route ?? []).length > route.length) {
         log.warn(
           "dropped a WorldActor queue message for a subagent route this runtime does not serve",

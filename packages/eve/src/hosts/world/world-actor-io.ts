@@ -157,6 +157,7 @@ export interface WorldIoConfig {
   readonly inlinePayloadLimitBytes?: number;
   readonly isSessionPinned?: (sessionId: string) => boolean;
   readonly queueNamespace?: string;
+  readonly route?: readonly string[];
 }
 
 export interface LineWriter {
@@ -320,7 +321,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
   const inlineLimit = config.inlinePayloadLimitBytes ?? DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES;
-  const topic = `__${config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE}_wkf_workflow_session`;
+  const queueNamespace = config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE;
+  const topic = `__${queueNamespace}_wkf_workflow_session`;
   const encryption = resolveWorldEncryption(config, world);
   const blobs = config.blobStore ?? worldStreamBlobs(world);
 
@@ -443,7 +445,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           eventData: {
             deploymentId:
               config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve",
-            executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
+            executionContext: {
+              eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none",
+              queueNamespace,
+              replay: false,
+              ...(config.route !== undefined &&
+                config.route.length > 0 && { route: [...config.route] }),
+            },
             input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
             startHook: { token },
             workflowName: WORKFLOW_NAME,
@@ -733,15 +741,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   };
 
   const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
+    const payload = await seal(handle, entry, "mailbox");
+    const resumePayloadDigest = resumeId !== undefined ? await sha256Hex(payload) : undefined;
     await world.events.create(
       handle.runId,
       {
         correlationId: handle.hookId,
-        eventData: { payload: await seal(handle, entry, "mailbox"), token: handle.token },
+        eventData: { payload, token: handle.token },
         eventType: "hook_received",
         specVersion,
       },
-      { inBand: false, ...(resumeId !== undefined && { resumeId }) },
+      {
+        inBand: false,
+        ...(resumeId !== undefined && { resumeId, resumePayloadDigest }),
+      },
     );
   };
 
@@ -1182,6 +1195,31 @@ export type QueueMessageHandler = (
 ) => Promise<unknown>;
 
 export const queuePrefixOf = (topic: string) => topic.slice(0, topic.length - "session".length);
+
+export async function resolveBareWakeFromRun(
+  world: WorldPort,
+  message: unknown,
+): Promise<WakeInput | undefined> {
+  if (typeof message !== "object" || message === null) return undefined;
+  const runId = (message as { readonly runId?: unknown }).runId;
+  if (typeof runId !== "string" || runId.length === 0) return undefined;
+  const run = await world.runs.get(runId, { resolveData: "none" }).catch(() => undefined);
+  const token = run?.startHook?.token;
+  if (typeof token !== "string" || !token.startsWith(TOKEN_PREFIX)) return undefined;
+  const sessionId = token.slice(TOKEN_PREFIX.length);
+  if (sessionId.length === 0) return undefined;
+  const rawRoute = run?.executionContext?.route;
+  const route =
+    Array.isArray(rawRoute) && rawRoute.every((step): step is string => typeof step === "string")
+      ? rawRoute
+      : undefined;
+  return {
+    eve: 1,
+    reason: "backstop",
+    sessionId,
+    ...(route !== undefined && route.length > 0 && { route }),
+  };
+}
 
 export function httpQueueHandler(
   world: WorldPort,

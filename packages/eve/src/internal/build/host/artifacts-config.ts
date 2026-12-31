@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
 
 import type { ProductionRouteData } from "#routes/host-route-runtime.js";
+import type { EveHostMode } from "#shared/host-mode.js";
 
 export function createProductionNitroArtifactsConfig(
   appRoot: string,
   options: {
     readonly agentId?: string;
+    readonly host?: EveHostMode;
     readonly legacyAgentNames?: readonly string[];
   } = {},
 ): ProductionRouteData {
   return {
     ...(options.agentId !== undefined && { agentId: options.agentId }),
+    ...(options.host !== undefined && options.host !== "workflow" && { host: options.host }),
     kind: "production",
     ...(options.agentId !== undefined &&
       options.legacyAgentNames !== undefined &&
