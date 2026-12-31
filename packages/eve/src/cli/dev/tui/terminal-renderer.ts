@@ -1276,7 +1276,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const height = this.#host.height();
     const displayedId = this.#displayedAgentId();
 
-    if (displayedId !== ROOT_AGENT_ID) {
+    if (displayedId !== ROOT_AGENT_ID || this.#agentSwitcher !== undefined) {
       if (!this.#host.altScreen.active) {
         this.#host.altScreen.enter({ cursor: "hidden", mouse: true });
       }
@@ -1329,6 +1329,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #displayedAgentId(): string {
+    if (this.#agentSwitcher !== undefined) {
+      const filtered = filterAgentNodes(this.#agentTree, this.#agentSwitcher.query);
+      const target = filtered[clampAgentIndex(filtered, this.#agentSwitcher.selectedIndex)];
+      if (target !== undefined) return target.id;
+    }
     return this.#activeAgentId;
   }
 
