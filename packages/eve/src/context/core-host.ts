@@ -27,6 +27,7 @@ import type {
   ScopedAuthorizationRequiredError,
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -173,7 +174,7 @@ export interface StepLifecyclePort {
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;
     readonly session: HarnessSession;
@@ -182,7 +183,7 @@ export interface StepLifecyclePort {
     readonly abortSignal?: AbortSignal;
     readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly history: readonly ModelMessage[];
     readonly publication: SessionPublication;
     readonly view: SessionView;
@@ -234,7 +235,7 @@ export interface ModelErrorsPort {
 export interface GatewayModelPort {
   attributionHeaders?(
     profile: ModelProfile,
-    runtimeIdentity: import("#harness/types.js").KernelConfig["runtimeIdentity"],
+    runtimeIdentity: RuntimeIdentity | undefined,
   ): Record<string, string> | undefined;
   withTraceContext?(
     model: LanguageModel,

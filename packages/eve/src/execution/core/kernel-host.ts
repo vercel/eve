@@ -48,13 +48,8 @@ import {
   settle,
 } from "#harness/session-machine/transitions.js";
 import { committedEndingStep, endingStepKeys } from "#harness/session-machine/view.js";
-import type {
-  HarnessStepInput,
-  KernelConfig,
-  StepFn,
-  StepInstrumentation,
-  StepResult,
-} from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessStepInput, StepFn, StepInstrumentation, StepResult } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import {
   attachClientContext,

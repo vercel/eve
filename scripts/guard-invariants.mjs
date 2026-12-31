@@ -278,8 +278,7 @@
  *             `"workspace:*"` `devDependency` of `apps/package-artifacts/package.json`
  *             so Vercel affected-project builds trigger `eve-pkg` deployments.
  *   rule 86 — `context/` core purity: value imports leaving `packages/eve/src/context/`
- *             stay within core-safe domains (`context/`, `shared/`, `protocol/`,
- *             `approval/`, `kernel/`, `harness/`, `definitions/`, `execution/core/`,
+ *             stay within lower layers (`context/`, `shared/`, `protocol/`,
  *             `#compiled/`, and external packages).
  *   rule 87 — Extended leaf isolation: `acp/`, `source-change/`, `setup/`,
  *             `memory/`, and `framework/` are leaf domains reachable only from
@@ -340,6 +339,13 @@
  *             baseline): keep built-in layers composable through `defineHarness()`
  *             and demand-driven async context getters rather than private
  *             pre-execution side channels.
+ *   rule 99 — Compaction strategies stay independent of `execution/core/`:
+ *             files under `execution/compaction/strategies/` cannot import
+ *             `#execution/core/*`.
+ *   rule 100 — `definitions/harness/` internal modules stay acyclic with the
+ *              stack barrel: files under `definitions/harness/` cannot import
+ *              `#definitions/harness/stack.js` (import leaf primitives/types
+ *              from `#definitions/harness/stack-model.js`).
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
