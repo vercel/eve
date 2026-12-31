@@ -736,8 +736,6 @@ async function runSessionStepBody(
     try {
       await prepareDefinitions(initialSession);
     } catch (error) {
-      // A cancel that lands while definitions load settles the turn as
-      // cancelled below, instead of failing the step on every retry.
       if (!isTurnCancellation(error) || !abortSignal.aborted) throw error;
     }
 

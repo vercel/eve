@@ -123,8 +123,6 @@ describe("turnStep cancelled while it restores live definitions", () => {
         first.stateDelta,
       );
 
-      // The next step runs as if in a fresh process: live definitions are gone
-      // and are evaluated again. A cancel lands while they load.
       vi.stubEnv("EVE_DEFINITIONS_COLD", "1");
       gateLoads = true;
       const cancel = new AbortController();
