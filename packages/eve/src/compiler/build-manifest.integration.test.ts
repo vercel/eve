@@ -1,10 +1,13 @@
 // @linux-only: filesystem discovery + static AgentConfig build & load round-trip
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildStaticManifest, buildStaticManifestInWorkspace } from "#compiler/build-manifest.js";
+import {
+  buildStaticManifest,
+  buildStaticManifestInWorkspace,
+  loadAgentConfigFromDirectory,
+} from "#compiler/build-manifest.js";
 import { resolveCompiledRuntimeModelCatalogCachePath } from "#compiler/model-catalog.js";
 import { ContextContainer } from "#context/container.js";
 import { chooseModel } from "#definitions/harness/stack.js";
@@ -21,9 +24,10 @@ import { resolveRuntimeModelSelection } from "#models/resolve-model.js";
 import { loadResolvedCompiledSchedules } from "#schedules/runtime/resolve-schedule.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
 import { buildMemoryAgentProject } from "#testing/memory-agent-source.js";
-import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
+import { useTemporaryAppRoots, useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
+const createTempDir = useTemporaryDirectories();
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -486,15 +490,16 @@ describe("buildStaticManifest end-to-end", () => {
     ).resolves.toEqual({ city: "NYC", route: "@/ path alias", source: "alias-lib" });
   });
 
-  it("applies build.externalDependencies at compile time across root modules and subagents without triggering a fallback graph build", async () => {
+  it("applies build.externalDependencies at compile time across root modules and subagents without triggering a fallback graph build, preserving cacheBust and shared graph identity", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.stubEnv("EVE_TEST_EXTERNAL_MODEL", "openai/gpt-5.4");
 
     const app = await createAppRoot("eve-build-externals-", {
       files: {
         "agent/agent.ts": [
           'import { defineAgent } from "eve";',
-          'export default defineAgent({ model: "openai/gpt-5.4", build: { externalDependencies: ["native-cjs-db"] } });',
+          'export default defineAgent({ model: process.env.EVE_TEST_EXTERNAL_MODEL ?? "openai/gpt-5.4", build: { externalDependencies: ["native-cjs-db"] } });',
         ].join("\n"),
         "agent/instructions.md": "External dependency test.\n",
         "agent/channels/webhook.ts": [
@@ -521,66 +526,100 @@ describe("buildStaticManifest end-to-end", () => {
       packageName: "externals-agent",
     });
 
-    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-build-externals-ws-"));
-    try {
-      const dbPkgRoot = join(workspaceRoot, "packages", "db");
-      const nativeDepRoot = join(workspaceRoot, "node_modules", "native-cjs-db");
-      await mkdir(dbPkgRoot, { recursive: true });
-      await mkdir(nativeDepRoot, { recursive: true });
-      await Promise.all([
-        writeFile(
-          join(dbPkgRoot, "package.json"),
-          JSON.stringify({
-            exports: { ".": "./index.js" },
-            name: "@repro/db",
-            type: "module",
-          }),
-        ),
-        writeFile(
-          join(dbPkgRoot, "index.js"),
-          'import { connect } from "native-cjs-db";\nexport const client = () => connect();\n',
-        ),
-        writeFile(
-          join(nativeDepRoot, "package.json"),
-          JSON.stringify({ main: "index.js", name: "native-cjs-db" }),
-        ),
-        writeFile(
-          join(nativeDepRoot, "index.js"),
-          'const loadAddon = () => require("./native.node");\nmodule.exports = { connect: () => "connected", loadAddon };\n',
-        ),
-        writeFile(
-          join(nativeDepRoot, "native.node"),
-          Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0xff, 0xfe]),
-        ),
-      ]);
-      await mkdir(join(app.appRoot, "node_modules", "@repro"), { recursive: true });
-      await symlink(dbPkgRoot, join(app.appRoot, "node_modules", "@repro", "db"), "junction");
+    const workspaceRoot = await createTempDir("eve-build-externals-ws-");
+    const dbPkgRoot = join(workspaceRoot, "packages", "db");
+    const nativeDepRoot = join(workspaceRoot, "node_modules", "native-cjs-db");
+    await mkdir(dbPkgRoot, { recursive: true });
+    await mkdir(nativeDepRoot, { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(dbPkgRoot, "package.json"),
+        JSON.stringify({
+          exports: { ".": "./index.js" },
+          name: "@repro/db",
+          type: "module",
+        }),
+      ),
+      writeFile(
+        join(dbPkgRoot, "index.js"),
+        'import { connect } from "native-cjs-db";\nexport const client = () => connect();\n',
+      ),
+      writeFile(
+        join(nativeDepRoot, "package.json"),
+        JSON.stringify({ main: "index.js", name: "native-cjs-db" }),
+      ),
+      writeFile(
+        join(nativeDepRoot, "index.js"),
+        'const loadAddon = () => require("./native.node");\nmodule.exports = { connect: () => "connected", loadAddon };\n',
+      ),
+      writeFile(
+        join(nativeDepRoot, "native.node"),
+        Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0xff, 0xfe]),
+      ),
+    ]);
+    await mkdir(join(app.appRoot, "node_modules", "@repro"), { recursive: true });
+    await symlink(dbPkgRoot, join(app.appRoot, "node_modules", "@repro", "db"), "junction");
 
-      const artifactsRoot = join(app.appRoot, ".eve");
-      const { moduleGraph, result } = await buildStaticManifestInWorkspace({
-        artifactLocations: { publishedRoot: artifactsRoot, writeRoot: artifactsRoot },
-        startPath: app.appRoot,
-      });
-      moduleGraph.warnIfBundledPerModule();
+    const artifactsRoot = join(app.appRoot, ".eve");
+    const { moduleGraph, result } = await buildStaticManifestInWorkspace({
+      artifactLocations: { publishedRoot: artifactsRoot, writeRoot: artifactsRoot },
+      startPath: app.appRoot,
+    });
+    moduleGraph.warnIfBundledPerModule();
 
-      expect(warnSpy).not.toHaveBeenCalled();
-      expect(result.hostMetadata.externalDependencies).toEqual(["native-cjs-db"]);
-      expect(result.hostMetadata.nodes.__root__!.externalDependencies).toEqual(["native-cjs-db"]);
-      expect(result.hostMetadata.nodes.__root__!.remoteAgents).toContainEqual(
-        expect.objectContaining({ description: "Remote connected", name: "remote" }),
-      );
-      const workerSub = result.hostMetadata.subagents.find((s) => s.name === "worker")!;
-      expect(result.hostMetadata.nodes[workerSub.nodeId]!.externalDependencies).toEqual([
-        "native-cjs-db",
-      ]);
-      const workerTool = (
-        result.agentConfig.subagents?.worker as {
-          tools?: { query?: { execute: (i: unknown, c: unknown) => Promise<unknown> } };
-        }
-      )?.tools?.query;
-      await expect(workerTool!.execute({}, {})).resolves.toEqual({ status: "connected" });
-    } finally {
-      await rm(workspaceRoot, { force: true, recursive: true });
-    }
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(result.hostMetadata.externalDependencies).toEqual(["native-cjs-db"]);
+    expect(result.hostMetadata.nodes.__root__!.externalDependencies).toEqual(["native-cjs-db"]);
+    expect(result.hostMetadata.nodes.__root__!.remoteAgents).toContainEqual(
+      expect.objectContaining({ description: "Remote connected", name: "remote" }),
+    );
+    const workerSub = result.hostMetadata.subagents.find((s) => s.name === "worker")!;
+    expect(result.hostMetadata.nodes[workerSub.nodeId]!.externalDependencies).toEqual([
+      "native-cjs-db",
+    ]);
+    const workerTool = (
+      result.agentConfig.subagents?.worker as {
+        tools?: { query?: { execute: (i: unknown, c: unknown) => Promise<unknown> } };
+      }
+    )?.tools?.query;
+    await expect(workerTool!.execute({}, {})).resolves.toEqual({ status: "connected" });
+
+    const firstLoad = await loadAgentConfigFromDirectory(join(app.appRoot, "agent"), {
+      appRoot: app.appRoot,
+      cacheBust: "reload-1",
+    });
+    expect(firstLoad.config.model).toBe("openai/gpt-5.4");
+    vi.stubEnv("EVE_TEST_EXTERNAL_MODEL", "openai/gpt-5.4-mini");
+    const secondLoad = await loadAgentConfigFromDirectory(join(app.appRoot, "agent"), {
+      appRoot: app.appRoot,
+      cacheBust: "reload-2",
+    });
+    expect(secondLoad.config.model).toBe("openai/gpt-5.4-mini");
+
+    const sharedApp = await createAppRoot("eve-build-shared-graph-", {
+      files: {
+        "agent/lib/shared.ts": [
+          "export const token = Symbol('shared');",
+          "const key = '__eve_test_shared_graph_evals__';",
+          "(globalThis as Record<string, number>)[key] = ((globalThis as Record<string, number>)[key] ?? 0) + 1;",
+        ].join("\n"),
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'import { token } from "./lib/shared.js";',
+          'export default defineAgent({ model: "openai/gpt-5.4", description: String(token.description) });',
+        ].join("\n"),
+        "agent/instructions.md": "Shared graph test.\n",
+        "agent/tools/check.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { token } from "../lib/shared.js";',
+          'export default defineTool({ description: "Check shared", inputSchema: {}, execute: async () => ({ same: token }) });',
+        ].join("\n"),
+      },
+      packageName: "shared-graph-agent",
+    });
+    delete (globalThis as Record<string, unknown>).__eve_test_shared_graph_evals__;
+    await buildStaticManifest({ startPath: sharedApp.appRoot, writeToDisk: false });
+    expect((globalThis as Record<string, unknown>).__eve_test_shared_graph_evals__).toBe(1);
+    delete (globalThis as Record<string, unknown>).__eve_test_shared_graph_evals__;
   });
 });
