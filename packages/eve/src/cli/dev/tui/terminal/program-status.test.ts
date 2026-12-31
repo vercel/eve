@@ -30,10 +30,10 @@ describe("formatProgramStatus", () => {
     );
   });
 
-  it("strips control characters, flattens whitespace, and bounds UTF-8 msg bytes", () => {
+  it("strips ANSI and control characters, flattens whitespace, and bounds UTF-8 msg bytes", () => {
     const seq = formatProgramStatus({
       state: "error",
-      msg: "line1\n\t\x00line2\x7f\u009b",
+      msg: "\x1b[31mline1\x1b[0m\n\t\x00line2\x7f\u009b",
     });
     const encoded = seq.match(/msg=([A-Za-z0-9+/=]+)/u)?.[1];
     expect(Buffer.from(encoded!, "base64").toString("utf8")).toBe("line1 line2");

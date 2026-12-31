@@ -1,3 +1,5 @@
+import { stripAnsi } from "#shared/terminal-text.js";
+
 const OSC_7501_PREFIX = "\x1b]7501;";
 const ST = "\x1b\\";
 const APP_ID = "eve";
@@ -39,18 +41,7 @@ export function formatProgramStatus(report: ProgramStatusReport): string {
 }
 
 function encodeStatusMessage(raw: string): string | undefined {
-  let cleaned = "";
-  for (const ch of raw) {
-    const code = ch.codePointAt(0);
-    if (code === undefined) continue;
-    if (code === 0x09 || code === 0x0a || code === 0x0d) {
-      cleaned += " ";
-      continue;
-    }
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
-    cleaned += ch;
-  }
-  const normalized = cleaned.replace(/\s+/gu, " ").trim();
+  const normalized = stripAnsi(raw.replace(/\r/gu, " ")).replace(/\s+/gu, " ").trim();
   if (normalized.length === 0) return undefined;
   const truncated = truncateUtf8(normalized, MAX_MSG_BYTES);
   return Buffer.from(truncated, "utf8").toString("base64");

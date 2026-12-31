@@ -68,7 +68,7 @@ import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.j
 import {
   ProgramStatusReporter,
   supportsProgramStatus,
-  type ProgramStatusBlockedKind,
+  type ProgramStatusReport,
 } from "./terminal/program-status.js";
 import { createTheme, detectUnicode, type Theme } from "./terminal/theme.js";
 import {
@@ -179,7 +179,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #paintAgain = false;
 
   #hitlDrawer?: (width: number) => ReturnType<typeof renderTransientDrawer>;
-  #blockedStatus?: { readonly kind: ProgramStatusBlockedKind; readonly msg?: string };
+  #blockedStatus?: ProgramStatusReport;
   #settledStatus?: { readonly state: "done" | "error"; readonly msg?: string };
   #transientPanel?: (width: number) => ReturnType<typeof renderTransientDrawer>;
   #transientPanelClose?: () => void;
@@ -211,7 +211,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#onExitRequest = options?.onExitRequest;
 
     this.#programStatus = new ProgramStatusReporter(
-      (chunk) => output.write(chunk),
+      output.write.bind(output),
       Boolean(output.isTTY) && supportsProgramStatus(),
     );
 
@@ -597,12 +597,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#cancelRequested = false;
       if (cancelled) {
         this.#settledStatus = undefined;
-      } else if (view.data.sessionFailed || view.data.failures.length > 0) {
-        const failureMsg = view.data.failures.at(-1)?.error.message;
-        this.#settledStatus =
-          failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
       } else {
-        this.#settledStatus = { state: "done" };
+        const latestTurnId = view.data.view.session.latestTurnId;
+        const latestFailure =
+          latestTurnId === undefined
+            ? undefined
+            : view.data.failures.findLast((failure) => failure.turnId === latestTurnId);
+        if (view.data.sessionFailed || latestFailure !== undefined) {
+          const failureMsg =
+            latestFailure?.error.message ?? view.data.failures.at(-1)?.error.message;
+          this.#settledStatus =
+            failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+        } else {
+          this.#settledStatus = { state: "done" };
+        }
       }
       if (this.#inputActive) this.#commitTurnStats();
     }
@@ -616,7 +624,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     options?: AgentTUISessionOptions,
   ): Promise<AgentTUIToolApprovalResponse> {
     this.#start(options);
-    this.#blockedStatus = { kind: "permission", msg: request.toolName };
+    this.#blockedStatus = { state: "blocked", kind: "permission", msg: request.toolName };
     this.#syncProgramStatus();
     try {
       return await runToolApprovalModal(this.#modalContext(), request);
@@ -632,7 +640,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): Promise<AgentTUIInputQuestionResponse | undefined> {
     this.#start(options);
     this.#promptPlaceholderActive = false;
-    this.#blockedStatus = { kind: "question", msg: question.prompt };
+    this.#blockedStatus = { state: "blocked", kind: "question", msg: question.prompt };
     this.#syncProgramStatus();
     try {
       return await runInputQuestionModal(this.#modalContext(), question);
@@ -827,7 +835,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #stop(): void {
-    this.#programStatus.clear();
     this.#hitlDrawer = undefined;
     const closeTransientPanel = this.#transientPanelClose;
     if (closeTransientPanel !== undefined) {
@@ -856,6 +863,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#logCapture.remove();
       },
     });
+    this.#programStatus.clear();
   }
 
   #resumeStartupDraft(): void {
@@ -1054,11 +1062,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #syncProgramStatus(): void {
     if (!this.#host.isInteractive) return;
     if (this.#blockedStatus !== undefined) {
-      this.#programStatus.report(
-        this.#blockedStatus.msg === undefined
-          ? { state: "blocked", kind: this.#blockedStatus.kind }
-          : { state: "blocked", kind: this.#blockedStatus.kind, msg: this.#blockedStatus.msg },
-      );
+      this.#programStatus.report(this.#blockedStatus);
       return;
     }
     if (this.#setupFlowHost.active) {
