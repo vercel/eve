@@ -115,4 +115,18 @@ describe("AgentPager", () => {
     expect(pager.switcherOpen).toBe(false);
     expect(onSwitch).not.toHaveBeenCalled();
   });
+
+  it("opens focused on main when no live rail is visible", () => {
+    const pager = new AgentPager();
+    const rootOnly: ConversationState = {
+      view: emptySessionView(),
+      messages: [],
+      agents: {},
+    };
+    pager.setAgentTree(buildAgentTree(rootOnly, { rootName: "main" }));
+
+    expect(pager.openSwitcher()).toBe(true);
+    expect(pager.switcherOpen).toBe(true);
+    expect(pager.displayedAgentId()).toBe(ROOT_AGENT_ID);
+  });
 });

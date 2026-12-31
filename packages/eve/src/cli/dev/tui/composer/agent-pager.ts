@@ -115,14 +115,24 @@ export class AgentPager {
     return this.#activeAgentId === agentId;
   }
 
-  openSwitcher(): boolean {
+  get hasActiveSubagents(): boolean {
+    return this.#agentTree.some(
+      (node) =>
+        node.id !== ROOT_AGENT_ID && (node.status === "working" || node.status === "approval"),
+    );
+  }
+
+  openSwitcher(options?: { readonly railVisible?: boolean }): boolean {
     if (this.#agentTree.length === 0) return false;
     const activeIndex = Math.max(
       0,
       this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
     );
+    const railVisible = options?.railVisible ?? this.hasActiveSubagents;
     const selectedIndex =
-      this.#activeAgentId === ROOT_AGENT_ID && this.#agentTree.length > 1 ? 1 : activeIndex;
+      railVisible && this.#activeAgentId === ROOT_AGENT_ID && this.#agentTree.length > 1
+        ? 1
+        : activeIndex;
     this.#scrollByAgent.set(this.#activeAgentId, this.viewport.anchorTop);
     this.#switcher = { originId: this.#activeAgentId, query: "", selectedIndex };
     return true;

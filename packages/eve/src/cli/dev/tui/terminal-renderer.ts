@@ -542,7 +542,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               } else {
                 const next = this.#promptHistory.next();
                 if (next !== undefined) apply(lineOf(next));
-                else if (editor.text.length === 0 && this.#pager.hasMultipleAgents) {
+                else if (editor.text.length === 0) {
                   this.openAgentSwitcher();
                 }
               }
