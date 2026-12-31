@@ -19,7 +19,7 @@ import {
   type LocalDevRequestProvenance,
 } from "#context/keys.js";
 import { snapshotUrlGrants } from "#execution/core/seen-urls.js";
-import { LiveStepScopeKey } from "#execution/core/step-session.js";
+import { LiveStepScopeKey } from "#context/live-step-scope.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { UrlGrant } from "#shared/url-grant.js";
 import { readSerializedSessionSchedule, type SessionSchedule } from "#context/session-schedule.js";
