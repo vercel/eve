@@ -3,6 +3,7 @@ import type { ModelMessage, UserContent } from "ai";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 import type { Answer } from "#shared/input.js";
+import type { JsonObject } from "#shared/json.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import { TURN_ANCHOR_KEY, turnAnchorOf } from "#shared/turn-anchor.js";
 import type { HarnessStepInput } from "#harness/types.js";
@@ -55,6 +56,36 @@ export function createUserMessage(
 }
 
 export const IMPORTED_MESSAGE_METADATA_KEY = "eve.imported";
+
+export const DELEGATED_URL_PROVENANCE_KEY = "eve.delegatedUrlProvenance";
+
+export interface DelegatedUrlProvenance {
+  readonly user?: readonly string[];
+  readonly threadContext?: readonly string[];
+  readonly imported?: readonly string[];
+  readonly byTool?: Readonly<Record<string, readonly string[]>>;
+}
+
+export function serializeDelegatedUrlProvenance(provenance: DelegatedUrlProvenance): JsonObject {
+  const result: Record<string, JsonObject | readonly string[]> = {};
+  if (provenance.user !== undefined && provenance.user.length > 0) {
+    result.user = [...provenance.user];
+  }
+  if (provenance.threadContext !== undefined && provenance.threadContext.length > 0) {
+    result.threadContext = [...provenance.threadContext];
+  }
+  if (provenance.imported !== undefined && provenance.imported.length > 0) {
+    result.imported = [...provenance.imported];
+  }
+  if (provenance.byTool !== undefined) {
+    const byTool: Record<string, readonly string[]> = {};
+    for (const [toolName, urls] of Object.entries(provenance.byTool)) {
+      if (urls.length > 0) byTool[toolName] = [...urls];
+    }
+    if (Object.keys(byTool).length > 0) result.byTool = byTool;
+  }
+  return result;
+}
 
 export const IMPORTED_CALL_ID_PREFIX = "imported_";
 
@@ -333,7 +364,7 @@ export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
   const deliveries = coalesceList(a.deliveries, b.deliveries);
   const frameworkMessageKind = coalesceFrameworkMessageKind(a, b);
   const ephemeralContext = coalesceList(readClientContext(a), readClientContext(b));
-  const metadata = b.metadata ?? a.metadata;
+  const metadata = mergeStepMetadata(a.metadata, b.metadata);
   const outputSchema = b.outputSchema ?? a.outputSchema;
   const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
   const result = {
@@ -476,6 +507,59 @@ export function appendMessage(input: {
 function partsOf(value: MessageContent): readonly MessagePart[] {
   if (typeof value !== "string") return value;
   return value.length > 0 ? [{ text: value, type: "text" }] : [];
+}
+
+function dedupeStrings(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): readonly string[] | undefined {
+  const merged = [...new Set([...(a ?? []), ...(b ?? [])])];
+  return merged.length > 0 ? merged : undefined;
+}
+
+function readDelegatedProvenance(value: unknown): DelegatedUrlProvenance | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
+  return value as DelegatedUrlProvenance;
+}
+
+function mergeDelegatedUrlProvenance(
+  a: DelegatedUrlProvenance | undefined,
+  b: DelegatedUrlProvenance | undefined,
+): DelegatedUrlProvenance | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  const user = dedupeStrings(a.user, b.user);
+  const threadContext = dedupeStrings(a.threadContext, b.threadContext);
+  const imported = dedupeStrings(a.imported, b.imported);
+  const toolNames = new Set([...Object.keys(a.byTool ?? {}), ...Object.keys(b.byTool ?? {})]);
+  const byToolEntries: [string, readonly string[]][] = [];
+  for (const name of toolNames) {
+    const urls = dedupeStrings(a.byTool?.[name], b.byTool?.[name]);
+    if (urls !== undefined) byToolEntries.push([name, urls]);
+  }
+  return {
+    ...(user !== undefined && { user }),
+    ...(threadContext !== undefined && { threadContext }),
+    ...(imported !== undefined && { imported }),
+    ...(byToolEntries.length > 0 && { byTool: Object.fromEntries(byToolEntries) }),
+  };
+}
+
+function mergeStepMetadata(
+  a: TurnInput["metadata"],
+  b: TurnInput["metadata"],
+): TurnInput["metadata"] {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  const provA = readDelegatedProvenance(a[DELEGATED_URL_PROVENANCE_KEY]);
+  const provB = readDelegatedProvenance(b[DELEGATED_URL_PROVENANCE_KEY]);
+  if (provA === undefined || provB === undefined) return b;
+  const merged = mergeDelegatedUrlProvenance(provA, provB);
+  if (merged === undefined) return b;
+  return {
+    ...b,
+    [DELEGATED_URL_PROVENANCE_KEY]: serializeDelegatedUrlProvenance(merged),
+  };
 }
 
 export function userContentOf(message: MessageContent): string | UserContent {

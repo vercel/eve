@@ -1,11 +1,14 @@
 import { readStepToolProvenance } from "#execution/tool-port/step-provenance.js";
 import {
+  DELEGATED_URL_PROVENANCE_KEY,
   IMPORTED_CALL_ID_PREFIX,
   IMPORTED_MESSAGE_METADATA_KEY,
   MESSAGE_ORIGIN_KEY,
+  type DelegatedUrlProvenance,
 } from "#harness/messages.js";
 import { isObject } from "#shared/guards.js";
 import type { HistoryMessage } from "#shared/history-message.js";
+import type { MessageContent } from "#shared/message-content.js";
 import type { ToolContext } from "#tools/definition.js";
 
 const SLACK_THREAD_CONTEXT_OPEN = "<slack_thread_context>";
@@ -136,6 +139,7 @@ interface FlattenedToolOutput {
 }
 
 interface ClassifiedMessageRecord {
+  readonly delegatedProvenance?: DelegatedUrlProvenance;
   readonly directText: string;
   readonly entry: WebFetchContextMessage;
   readonly fileUrls: readonly string[];
@@ -243,7 +247,10 @@ export function createWebFetchPolicyEvaluator(
             : []),
         ]
       : ctx.messages;
-  const classified = sourceMessages.map(classifySingleMessage);
+  const isSubagentSession = ctx.session.parent !== undefined;
+  const classified = sourceMessages.map((message) =>
+    classifySingleMessage(message, isSubagentSession),
+  );
   const publicMessages = classified.map((record) => record.entry);
   const seenCache = new Map<string, SeenUrlIndex>();
 
@@ -303,12 +310,202 @@ export function isSameCanonicalUrl(first: URL, second: URL): boolean {
   );
 }
 
-function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord {
+export function extractDelegatedUrlProvenance(
+  parentMessages: readonly HistoryMessage[],
+  delegatedMessage: MessageContent,
+): DelegatedUrlProvenance {
+  const candidates = extractUrlsFromMessageContent(delegatedMessage);
+  if (candidates.length === 0) return {};
+
+  const classified = parentMessages.map((message) => classifySingleMessage(message, false));
+  const userIndex: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
+  const threadContextIndex: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
+  const importedIndex: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
+  const toolIndices = new Map<string, SeenUrlIndex>();
+
+  const toolIndexFor = (toolName: string): SeenUrlIndex => {
+    let existing = toolIndices.get(toolName);
+    if (existing === undefined) {
+      existing = { withHash: new Set(), withoutHash: new Set() };
+      toolIndices.set(toolName, existing);
+    }
+    return existing;
+  };
+
+  for (const record of classified) {
+    const { delegatedProvenance, entry } = record;
+    if (entry.role === "user") {
+      if (delegatedProvenance !== undefined) {
+        addDelegatedUrlsToCategories(
+          delegatedProvenance,
+          userIndex,
+          threadContextIndex,
+          importedIndex,
+          toolIndexFor,
+        );
+      }
+      if (!entry.untrusted) {
+        addTextUrls(record.directText, userIndex);
+        for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, userIndex);
+        if (entry.slackThreadContextText.length > 0) {
+          addTextUrls(entry.slackThreadContextText, threadContextIndex);
+        }
+      } else if (
+        entry.imported &&
+        !entry.injected &&
+        delegatedProvenance === undefined &&
+        (entry.kind === undefined || entry.kind === "user")
+      ) {
+        addTextUrls(record.directText, importedIndex);
+        for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, importedIndex);
+      }
+      if (isGenuineFlattenedToolRecord(record, false)) {
+        for (const flattened of record.flattenedToolOutputs) {
+          addStructuredJsonUrlsFromText(flattened.body, toolIndexFor(flattened.toolName));
+        }
+      }
+      continue;
+    }
+
+    if (
+      (entry.message.role === "tool" || entry.message.role === "assistant") &&
+      Array.isArray(entry.message.content)
+    ) {
+      for (const part of entry.message.content) {
+        if (part.type !== "tool-result") continue;
+        if (part.toolCallId.startsWith(IMPORTED_CALL_ID_PREFIX)) continue;
+        addToolResultUrls(part.output, toolIndexFor(part.toolName));
+      }
+    }
+  }
+
+  const user: string[] = [];
+  const threadContext: string[] = [];
+  const imported: string[] = [];
+  const byTool = new Map<string, string[]>();
+
+  for (const raw of candidates) {
+    const parsed = parseCandidateUrl(raw);
+    if (parsed === undefined) continue;
+    if (matchesSeenUrl(parsed, userIndex)) {
+      user.push(raw);
+      continue;
+    }
+    if (matchesSeenUrl(parsed, threadContextIndex)) {
+      threadContext.push(raw);
+    }
+    if (matchesSeenUrl(parsed, importedIndex)) {
+      imported.push(raw);
+    }
+    for (const [toolName, toolIndex] of toolIndices) {
+      if (!matchesSeenUrl(parsed, toolIndex)) continue;
+      let list = byTool.get(toolName);
+      if (list === undefined) {
+        list = [];
+        byTool.set(toolName, list);
+      }
+      list.push(raw);
+    }
+  }
+
+  return {
+    ...(user.length > 0 && { user }),
+    ...(threadContext.length > 0 && { threadContext }),
+    ...(imported.length > 0 && { imported }),
+    ...(byTool.size > 0 && { byTool: Object.fromEntries(byTool) }),
+  };
+}
+
+function addDelegatedUrlsToCategories(
+  provenance: DelegatedUrlProvenance,
+  userIndex: SeenUrlIndex,
+  threadContextIndex: SeenUrlIndex,
+  importedIndex: SeenUrlIndex,
+  toolIndexFor: (toolName: string) => SeenUrlIndex,
+): void {
+  for (const url of provenance.user ?? []) addRawUrl(url, userIndex);
+  for (const url of provenance.threadContext ?? []) addRawUrl(url, threadContextIndex);
+  for (const url of provenance.imported ?? []) addRawUrl(url, importedIndex);
+  for (const [toolName, urls] of Object.entries(provenance.byTool ?? {})) {
+    const toolIndex = toolIndexFor(toolName);
+    for (const url of urls) addRawUrl(url, toolIndex);
+  }
+}
+
+function extractUrlsFromMessageContent(content: MessageContent): string[] {
+  const seen = new Set<string>();
+  const add = (url: string) => {
+    if (!seen.has(url)) seen.add(url);
+  };
+  if (typeof content === "string") {
+    for (const url of extractUrlsFromText(content)) add(url);
+    return [...seen];
+  }
+  const fileUrls: string[] = [];
+  for (const part of content) {
+    if (part.type === "text") {
+      for (const url of extractUrlsFromText(part.text)) add(url);
+    } else if (part.type === "file") {
+      collectFilePartUrls(part.data, fileUrls);
+    }
+  }
+  for (const url of fileUrls) add(url);
+  return [...seen];
+}
+
+function parseDelegatedUrlProvenance(raw: unknown): DelegatedUrlProvenance | undefined {
+  if (!isObject(raw)) return undefined;
+  const readList = (value: unknown): readonly string[] | undefined => {
+    if (!Array.isArray(value)) return undefined;
+    const items = value.filter((item): item is string => typeof item === "string");
+    return items.length > 0 ? items : undefined;
+  };
+  const user = readList(raw.user);
+  const threadContext = readList(raw.threadContext);
+  const imported = readList(raw.imported);
+  const byToolEntries: [string, readonly string[]][] = [];
+  if (isObject(raw.byTool)) {
+    for (const [toolName, value] of Object.entries(raw.byTool)) {
+      const items = readList(value);
+      if (items !== undefined) byToolEntries.push([toolName, items]);
+    }
+  }
+  return {
+    ...(user !== undefined && { user }),
+    ...(threadContext !== undefined && { threadContext }),
+    ...(imported !== undefined && { imported }),
+    ...(byToolEntries.length > 0 && { byTool: Object.fromEntries(byToolEntries) }),
+  };
+}
+
+function isGenuineFlattenedToolRecord(
+  record: ClassifiedMessageRecord,
+  includeImported: boolean,
+): boolean {
+  const { entry } = record;
+  return (
+    (!entry.imported || includeImported) &&
+    !entry.injected &&
+    record.delegatedProvenance === undefined &&
+    entry.kind === undefined &&
+    record.directText.length === 0 &&
+    !entry.hasSlackThreadContext &&
+    record.fileUrls.length === 0
+  );
+}
+
+function classifySingleMessage(
+  message: HistoryMessage,
+  isSubagentSession: boolean,
+): ClassifiedMessageRecord {
   if (message.role === "user") {
     const kind = message.kind;
     const metadata = isObject(message.metadata) ? message.metadata : undefined;
     const imported = metadata?.[IMPORTED_MESSAGE_METADATA_KEY] === true;
     const injected = metadata?.[MESSAGE_ORIGIN_KEY] === "injected";
+    const delegatedProvenance = parseDelegatedUrlProvenance(
+      metadata?.[DELEGATED_URL_PROVENANCE_KEY],
+    );
     const isFrameworkKind = kind !== undefined && kind !== "user";
     const textParts: string[] = [];
     const fileUrls: string[] = [];
@@ -354,10 +551,17 @@ function classifySingleMessage(message: HistoryMessage): ClassifiedMessageRecord
       directParts.length === 0 &&
       slackThreadParts.length === 0 &&
       fileUrls.length === 0;
-    const untrusted = imported || injected || isFrameworkKind || onlyFlattenedOutputs;
+    const untrusted =
+      imported ||
+      injected ||
+      delegatedProvenance !== undefined ||
+      isSubagentSession ||
+      isFrameworkKind ||
+      onlyFlattenedOutputs;
     const directText = directParts.join("\n").trim();
 
     return {
+      ...(delegatedProvenance !== undefined && { delegatedProvenance }),
       directText,
       entry: {
         hasSlackThreadContext: slackThreadParts.length > 0,
@@ -457,11 +661,28 @@ function buildSeenUrlIndex(
   for (const record of records) {
     const { entry } = record;
     if (entry.role === "user") {
+      if (record.delegatedProvenance !== undefined) {
+        for (const url of record.delegatedProvenance.user ?? []) addRawUrl(url, index);
+        if (options.includeThreadContext) {
+          for (const url of record.delegatedProvenance.threadContext ?? []) addRawUrl(url, index);
+        }
+        if (options.includeImported) {
+          for (const url of record.delegatedProvenance.imported ?? []) addRawUrl(url, index);
+        }
+        if (options.trustedTools.size > 0 && record.delegatedProvenance.byTool !== undefined) {
+          for (const [toolName, urls] of Object.entries(record.delegatedProvenance.byTool)) {
+            if (!options.trustedTools.has(toolName)) continue;
+            for (const url of urls) addRawUrl(url, index);
+          }
+        }
+      }
+
       const admitUser =
         !entry.untrusted ||
         (options.includeImported &&
           entry.imported &&
           !entry.injected &&
+          record.delegatedProvenance === undefined &&
           (entry.kind === undefined || entry.kind === "user"));
       if (admitUser) {
         addTextUrls(record.directText, index);
@@ -471,14 +692,10 @@ function buildSeenUrlIndex(
         }
       }
 
-      const isGenuineFlattenedToolMessage =
-        (!entry.imported || options.includeImported) &&
-        !entry.injected &&
-        entry.kind === undefined &&
-        record.directText.length === 0 &&
-        !entry.hasSlackThreadContext &&
-        record.fileUrls.length === 0;
-      if (options.trustedTools.size > 0 && isGenuineFlattenedToolMessage) {
+      if (
+        options.trustedTools.size > 0 &&
+        isGenuineFlattenedToolRecord(record, options.includeImported)
+      ) {
         for (const flattened of record.flattenedToolOutputs) {
           if (!options.trustedTools.has(flattened.toolName)) continue;
           addStructuredJsonUrlsFromText(flattened.body, index);
@@ -562,6 +779,7 @@ function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
       return;
     }
     if (!isObject(node)) return;
+    if ("error" in node && node.error !== undefined) return;
     if (typeof node.url === "string") addRawUrl(node.url, index);
     for (const child of Object.values(node)) walk(child, depth - 1);
   };

@@ -1,6 +1,6 @@
 import type { AlsContext } from "#context/container.js";
 import { NOOP_ATTACHMENTS, type AttachmentStager } from "#context/core-host.js";
-import { UploadPolicyKey } from "#context/keys.js";
+import { ChannelInstrumentationKey, UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { toolOutputScope } from "#execution/tool-port/project-tool-output.js";
@@ -11,6 +11,7 @@ import {
   createFrameworkUserMessage,
   createImportedHistoryMessages,
   createUserMessage,
+  DELEGATED_URL_PROVENANCE_KEY,
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
   mergeUploadPolicies,
@@ -186,10 +187,18 @@ export async function prepareTurnInput(
     if (isContinuation(store, input)) {
       messages.push(anchorToTurn(note(CONTINUATION_NOTE), turnId));
     }
+    const delegatedProvenance =
+      ctx.get(ChannelInstrumentationKey)?.kind === "subagent"
+        ? input?.metadata?.[DELEGATED_URL_PROVENANCE_KEY]
+        : undefined;
+    const userMetadata =
+      delegatedProvenance !== undefined
+        ? { [DELEGATED_URL_PROVENANCE_KEY]: delegatedProvenance }
+        : undefined;
     messages.push(
       anchorToTurn(
         kind === undefined
-          ? createUserMessage("user", staged)
+          ? createUserMessage("user", staged, userMetadata)
           : createFrameworkUserMessage(kind, staged),
         turnId,
       ),

@@ -41,7 +41,12 @@ import {
   recordDelegatedUsage,
 } from "#harness/session-machine/transitions.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
+import { extractDelegatedUrlProvenance } from "#execution/web-fetch/url-policy.js";
+import {
+  DELEGATED_URL_PROVENANCE_KEY,
+  serializeDelegatedUrlProvenance,
+} from "#harness/messages.js";
+import type { JsonObject, JsonValue } from "#shared/json.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { isPositiveTokenUsage } from "#shared/token-usage-math.js";
@@ -315,6 +320,12 @@ export function createWorkflowChildSessionsHostPort(
           let context = rec.context;
           let deliveryId: string | undefined;
 
+          const delegatedMetadata: JsonObject = {
+            [DELEGATED_URL_PROVENANCE_KEY]: serializeDelegatedUrlProvenance(
+              extractDelegatedUrlProvenance(session.history, message),
+            ),
+          };
+
           if (isFirstSend) {
             const agentContext = captureAgentSessionContextFromContainer({
               callId: env.callId,
@@ -329,6 +340,7 @@ export function createWorkflowChildSessionsHostPort(
               context: agentContext,
               key: rec.key,
               message,
+              metadata: delegatedMetadata,
               ...(rec.model !== undefined && { model: rec.model }),
               name: rec.target,
               ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
@@ -393,6 +405,7 @@ export function createWorkflowChildSessionsHostPort(
               context: context!,
               key: rec.key,
               message,
+              metadata: delegatedMetadata,
               ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
               replyId,
               replyTo,
