@@ -1491,11 +1491,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/runtime/workflow-run-reader.ts": ["invocation/owned-run.js"],
     "hosts/runtime/workflow-tool-stubs.ts": ["tool-stub-submission.js", "world.js"],
     "hosts/runtime/world-strategy.ts": ["default-world.js"],
-    "services/provided-workflow-tools.ts": [
-      "dynamic-workflow/tool.js",
-      "subagents/workflow.js",
-      "tools/agent-router-workflow.js",
-    ],
+    "services/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
     "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
     "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
     "internal/nitro/host/host-routes.ts": ["flow-route.js", "queue.js"],
@@ -1652,14 +1648,24 @@ export function checkRule90(file, state) {
   }
   if (from.startsWith("cli/dev/tui/")) {
     let tuiOutbound = 0;
+    let tuiSetupCliOutbound = 0;
     for (const imp of imports) {
       const target = aliasOfSpecifier(file.posix, imp.specifier);
       if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
         tuiOutbound++;
+      } else if (
+        target.startsWith("#setup/") ||
+        target.startsWith("#cli/commands/") ||
+        (target.startsWith("#cli/dev/") && !target.startsWith("#cli/dev/tui/"))
+      ) {
+        tuiSetupCliOutbound++;
       }
     }
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
+    }
+    if (tuiSetupCliOutbound > 0) {
+      state.tuiSetupCliOutboundByFile.set(file.posix, tuiSetupCliOutbound);
     }
   }
 }

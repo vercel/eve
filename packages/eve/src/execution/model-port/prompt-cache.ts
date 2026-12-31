@@ -46,6 +46,7 @@ export interface ModelProfile {
   readonly rejectsAssistantFinalPrompt: boolean;
 }
 
+export const GEMINI_MODEL_ID = /(?:^|\/)gemini(?:[.-]|$)/i;
 const PRE_GEMINI_3_MODEL =
   /(^|\/)gemini-(?:[12](?:[.-]|$)|pro(?:-vision)?$|robotics-er-1\.5(?:[.-]|$))/i;
 

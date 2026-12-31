@@ -203,7 +203,7 @@ it("retires idle agent and serve tasks on a cross-deployment delivery handoff", 
       notesTaskId = started.find((event) => event.data.name === "notes")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
       const taskRuns = await taskRunsAfter(earlierRuns);
-      expect(taskRuns).toHaveLength(2);
+      expect(taskRuns).toHaveLength(1);
       expect(turn1.filter((event) => event.type === "task.ended")).toEqual([]);
 
       await workflowRuntime.dispatchSession({
@@ -278,7 +278,7 @@ it("retires idle resumable tasks on a cross-deployment prewarm handoff", async (
       const taskId = turn1.find((event) => event.type === "task.started")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
       const taskRuns = await taskRunsAfter(earlierRuns);
-      expect(taskRuns).toHaveLength(1);
+      expect(taskRuns).toHaveLength(0);
 
       await resumeHook(inboxToken, {
         expectedOwnerRunId: anchorRunId,

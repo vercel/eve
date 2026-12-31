@@ -1,10 +1,66 @@
 import type { RemoteChildBinding } from "#channel/types.js";
-import { readInProcessRemoteBinding } from "#execution/hosts.js";
-import { readFirstRunNamespaceValue, writeRunNamespaceValue } from "#hosts/workflow/run-storage.js";
+import {
+  childStreamPath,
+  parseRemoteReplySecretBinding,
+  REMOTE_REPLY_SECRET_PREFIX,
+  remoteChildBindingFrom,
+  type RemoteReplySecretBinding,
+} from "#execution/child-binding.js";
+import {
+  readInProcessRemoteBinding,
+  readInProcessRun,
+  registerInProcessRemoteBinding,
+} from "#execution/hosts.js";
+import {
+  readFirstRunNamespaceValue,
+  readLatestRunNamespaceValue,
+  writeRunNamespaceValue,
+} from "#hosts/workflow/run-storage.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 
-export type { RemoteChildBinding };
+export {
+  childStreamPath,
+  remoteChildBindingFrom,
+  type RemoteChildBinding,
+  type RemoteReplySecretBinding,
+};
+
+export async function recordRemoteReplySecret(
+  parentSessionId: string,
+  secret: string,
+  binding: Omit<RemoteReplySecretBinding, "active">,
+): Promise<void> {
+  const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
+  const stored: RemoteReplySecretBinding = {
+    active: true,
+    callId: binding.callId,
+    ...(binding.childSessionId !== undefined && { childSessionId: binding.childSessionId }),
+    name: binding.name,
+  };
+  if (readInProcessRun(parentSessionId) !== undefined) {
+    registerInProcessRemoteBinding(parentSessionId, key, stored);
+    return;
+  }
+  await writeRunNamespaceValue(parentSessionId, key, stored);
+  registerInProcessRemoteBinding(parentSessionId, key, stored);
+}
+
+export async function readRemoteReplySecret(
+  parentSessionId: string,
+  secret: string,
+): Promise<RemoteReplySecretBinding | undefined> {
+  const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
+  const inProcess = readInProcessRemoteBinding<unknown>(parentSessionId, key);
+  if (inProcess !== undefined) return parseRemoteReplySecretBinding(inProcess);
+  if (readInProcessRun(parentSessionId) !== undefined) return undefined;
+  try {
+    const value = await readLatestRunNamespaceValue(parentSessionId, key);
+    return parseRemoteReplySecretBinding(value);
+  } catch {
+    return undefined;
+  }
+}
 
 function namespaceOf(childSessionId: string): string {
   return `eve.child.${childSessionId}`;

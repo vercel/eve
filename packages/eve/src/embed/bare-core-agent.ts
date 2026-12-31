@@ -89,6 +89,7 @@ export interface CoreSubagentDefinition extends CoreAgentInput {
 export interface CoreAgentInput {
   readonly id?: string;
   readonly name?: string;
+  readonly description?: string;
   readonly nodeId?: string;
   readonly approval?: Approval;
   readonly model?: string | LanguageModel;

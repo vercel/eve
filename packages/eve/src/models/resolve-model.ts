@@ -17,6 +17,7 @@ import { resolveBootstrapRuntimeModel } from "#models/bootstrap-model.js";
 import { type DefinedModel, isDefinedModel } from "#models/definition.js";
 import { isMockModel } from "#internal/mock-model-identity.js";
 export { formatLanguageModelGatewayId, isMockModel };
+import { restoreDynamicAgentToolModels } from "#tools/agent-models.js";
 import { selectionModel } from "#models/options.js";
 import {
   type AgentModelOptionsDefinition,
@@ -27,7 +28,7 @@ import {
 } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
-import { eveGlobal } from "#shared/eve-global.js";
+import { liveRuntimeModelStore } from "#shared/live-models.js";
 import type { EveLanguageModel } from "#shared/agent-definition.js";
 import {
   lookupCatalogModelByProviderModelId,
@@ -60,6 +61,11 @@ export interface RuntimeModelResolutionScope {
             readonly dynamicModel?: RuntimeDynamicModelReference;
             readonly model?: RuntimeModelReference;
           };
+          readonly dynamicTools?: readonly {
+            readonly evaluate: (ctx: unknown) => unknown;
+            readonly logicalPath: string;
+            readonly sourceId: string;
+          }[];
           readonly tools: readonly {
             readonly agentToolModels?: import("#tools/agent-models.js").AgentToolModelsConfig;
             readonly sourceId: string;
@@ -77,23 +83,51 @@ export {
   type RuntimeModel,
 } from "#internal/runtime-model.js";
 
-const liveRuntimeModels = eveGlobal(
-  "eve.runtime.live-models",
-  () => new Map<string, EveLanguageModel | DefinedModel>(),
-);
+const MAX_LIVE_RUNTIME_MODELS = 256;
+
+const liveRuntimeModels = liveRuntimeModelStore<EveLanguageModel | DefinedModel>();
+
+const liveRuntimeModelIds = new WeakMap<object, string>();
+const ownerBoundLiveModelIds = new Set<string>();
 
 const liveModelFinalizers = new FinalizationRegistry<readonly string[]>((ids) => {
-  for (const id of ids) liveRuntimeModels.delete(id);
+  for (const id of ids) {
+    ownerBoundLiveModelIds.delete(id);
+    liveRuntimeModels.delete(id);
+  }
 });
+
+function touchLiveRuntimeModel(
+  id: string,
+  model: EveLanguageModel | DefinedModel,
+): EveLanguageModel | DefinedModel {
+  liveRuntimeModels.delete(id);
+  liveRuntimeModels.set(id, model);
+  if (liveRuntimeModels.size > MAX_LIVE_RUNTIME_MODELS) {
+    for (const candidate of liveRuntimeModels.keys()) {
+      if (liveRuntimeModels.size <= MAX_LIVE_RUNTIME_MODELS) break;
+      if (candidate === id || ownerBoundLiveModelIds.has(candidate)) continue;
+      liveRuntimeModels.delete(candidate);
+    }
+  }
+  return model;
+}
 
 export function bindLiveRuntimeModelsToOwner(owner: object, ids: readonly string[]): void {
   if (ids.length === 0) return;
+  for (const id of ids) ownerBoundLiveModelIds.add(id);
   liveModelFinalizers.register(owner, ids);
 }
 
 export function registerLiveRuntimeModel(model: EveLanguageModel | DefinedModel): string {
-  const id = `live-model:${randomUUID()}`;
-  liveRuntimeModels.set(id, model);
+  const existing = liveRuntimeModelIds.get(model);
+  if (existing !== undefined && liveRuntimeModels.has(existing)) {
+    touchLiveRuntimeModel(existing, model);
+    return existing;
+  }
+  const id = existing ?? `live-model:${randomUUID()}`;
+  liveRuntimeModelIds.set(model, id);
+  touchLiveRuntimeModel(id, model);
   return id;
 }
 
@@ -107,13 +141,16 @@ export async function resolveRuntimeModelReference(
   scope?: RuntimeModelResolutionScope,
 ): Promise<RuntimeModel> {
   if (reference.liveModelId !== undefined) {
-    const live = liveRuntimeModels.get(reference.liveModelId);
+    const rawLive = liveRuntimeModels.get(reference.liveModelId);
+    const live =
+      rawLive === undefined ? undefined : touchLiveRuntimeModel(reference.liveModelId, rawLive);
     if (live === undefined) {
-      throw new Error(
-        `Live runtime model "${reference.id}" (${reference.liveModelId}) is no longer registered in this process.`,
-      );
-    }
-    if (isMockModel(live) || !shouldMockAuthoredRuntimeModels()) {
+      if (reference.source === undefined) {
+        throw new Error(
+          `Live runtime model "${reference.id}" (${reference.liveModelId}) is no longer registered in this process.`,
+        );
+      }
+    } else if (isMockModel(live) || !shouldMockAuthoredRuntimeModels()) {
       return isDefinedModel(live) ? live : toAiSdkLanguageModel(live);
     }
   }
@@ -166,8 +203,13 @@ async function loadSourceBackedRuntimeModelReference(
     );
   }
   if (reference.sourceModelOption !== undefined) {
-    const tool = node.agent.tools.find((t) => t.sourceId === reference.source.sourceId);
-    const models = tool?.agentToolModels;
+    const models =
+      node.agent.tools.find((t) => t.sourceId === reference.source.sourceId)?.agentToolModels ??
+      (await restoreDynamicAgentToolModels({
+        dynamicTools: node.agent.dynamicTools ?? [],
+        purpose: "an agent({ models }) option",
+        reference,
+      }));
     const option =
       models?.kind === "static" ? models.options.get(reference.sourceModelOption) : undefined;
     if (option === undefined) {

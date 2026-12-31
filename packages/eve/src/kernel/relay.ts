@@ -46,10 +46,19 @@ export function resolveRelaySubjectCallId(
 
   const child = tables.children[childSessionId];
   if (child?.deliveries !== undefined && childOwnsCall(tables, child, callId)) {
+    const childTaskId =
+      "taskId" in child.owner ? child.owner.taskId : taskIdForCall(tables, child.owner.callId);
     for (let i = child.deliveries.length - 1; i >= 0; i -= 1) {
       const candidate = child.deliveries[i]!.callId;
       const row = tables.calls[candidate];
-      if (row !== undefined && (row.status !== "settled" || isRunningTask(row.taskId))) {
+      if (
+        row !== undefined &&
+        (row.status !== "settled" ||
+          isRunningTask(row.taskId ?? taskIdForCall(tables, candidate) ?? childTaskId))
+      ) {
+        if (row.taskId === undefined && childTaskId !== undefined) {
+          return tables.tasks[childTaskId]?.startedBy.callId ?? candidate;
+        }
         return candidate;
       }
     }

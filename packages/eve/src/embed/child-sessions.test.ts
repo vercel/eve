@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { defineTool, type ChildSessionEvent } from "#embed/core-entry.js";
+import { createCoreActorRuntime } from "#embed/core-actor.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -779,5 +780,192 @@ describe("ctx.sessions port & pure-harness persistent named subagents", () => {
       'Cannot downgrade live child session "guarded" from human approval relay.',
       expect.stringContaining('Child session "guarded" is already open for target'),
     ]);
+  });
+
+  it("releases dynamically bound child runtimes when parent sessions stop without evicting live children", async () => {
+    const runtime = createCoreActorRuntime(
+      {
+        defaultTools: false,
+        model: createScriptedModel(["ok"]).model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: memory() },
+    );
+    const dynamicOverride = (tag: string) => ({
+      model: {
+        dynamicBinding: { at: "2026-01-01T00:00:00.000Z", memos: { tag }, position: 0 },
+        id: "openai/gpt-5.4",
+      },
+    });
+
+    const p0ChildId = "parent-0::sub::task-0";
+    const first = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
+    expect(first).toBeDefined();
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).toBe(first);
+
+    await runtime.stopTasks("parent-0");
+    const rebuiltAfterStop = runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId);
+    expect(rebuiltAfterStop).toBeDefined();
+    expect(rebuiltAfterStop).not.toBe(first);
+
+    for (let i = 1; i <= 40; i++) {
+      const cid = `parent-${i}::sub::task-${i}`;
+      runtime.subagent?.("agent", dynamicOverride(`p${i}`), cid);
+    }
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).toBe(rebuiltAfterStop);
+
+    for (let i = 0; i <= 40; i++) {
+      await runtime.stopTasks(`parent-${i}`);
+    }
+    expect(runtime.subagent?.("agent", dynamicOverride("p0"), p0ChildId)).not.toBe(
+      rebuiltAfterStop,
+    );
+
+    const stableOverride = (idx: number) => ({
+      model: `openai/gpt-5.4-stable-${idx}`,
+      reasoning: "high" as const,
+    });
+    const stableChildId = "stable-parent-0::sub::task-0";
+    const stableFirst = runtime.subagent?.("agent", stableOverride(0), stableChildId);
+    expect(stableFirst).toBeDefined();
+    for (let i = 1; i <= 40; i++) {
+      runtime.subagent?.("agent", stableOverride(i), `stable-parent-${i}::sub::task-${i}`);
+    }
+    expect(runtime.subagent?.("agent", stableOverride(0), stableChildId)).toBe(stableFirst);
+
+    await runtime.stopTasks("stable-parent-0");
+    expect(runtime.subagent?.("agent", stableOverride(0), stableChildId)).not.toBe(stableFirst);
+    for (let i = 1; i <= 40; i++) {
+      await runtime.stopTasks(`stable-parent-${i}`);
+    }
+  });
+
+  it("keeps inline grandchildren under stable-override children reachable for approvals and teardown after LRU churn", async () => {
+    const storage = memory();
+    const grandchild = {
+      defaultTools: false as const,
+      description: "Inline grandchild requiring approval.",
+      model: createScriptedModel([{ toolCall: { id: "gc-1", input: {}, name: "gate" } }, "gc-ok"])
+        .model,
+      modelContextWindowTokens: 128_000,
+      tools: {
+        gate: defineTool({
+          approval: () => "user-approval",
+          description: "Gated action.",
+          execute: async () => "approved",
+          inputSchema: z.object({}),
+        }),
+      },
+    };
+    const harness = defineHarness({
+      tools: {
+        open_override_child: defineTool({
+          description: "Open a child with a stable model override.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("worker", {
+              agent: "worker",
+              onSettle: "deliver",
+              reasoning: "high",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send("worker", "spawn grandchild");
+            return "started";
+          },
+          inputSchema: z.object({}),
+        }),
+        spawn_inline_grandchild: defineTool({
+          description: "Open an inline grandchild.",
+          execute: async (_input, ctx) => {
+            await ctx.sessions!.open("leaf", {
+              agent: grandchild,
+              onSettle: "deliver",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send("leaf", "run gated tool");
+            return "spawned";
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness,
+        model: createScriptedModel([
+          { toolCall: { id: "p-1", input: {}, name: "open_override_child" } },
+          "waiting",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        subagents: {
+          worker: {
+            defaultTools: false,
+            description: "Worker that opens an inline grandchild.",
+            harness,
+            model: createScriptedModel([
+              { toolCall: { id: "w-1", input: {}, name: "spawn_inline_grandchild" } },
+              "worker-waiting",
+            ]).model,
+            modelContextWindowTokens: 128_000,
+          },
+        },
+      },
+      sessionId: "grandchild-parent",
+      storage,
+    });
+
+    await session.send("go");
+    const grandchildId = "grandchild-parent::sub::worker::sub::leaf";
+    await expect
+      .poll(async () => (await session.runtime.pending("grandchild-parent")).length)
+      .toBe(1);
+
+    for (let i = 1; i <= 40; i++) {
+      session.runtime.subagent?.(
+        "worker",
+        { model: `openai/gpt-5.4-stable-${i}`, reasoning: "high" },
+        `churn-${i}::sub::worker`,
+      );
+    }
+
+    const pendingAfterChurn = await session.runtime.pending("grandchild-parent");
+    expect(pendingAfterChurn).toHaveLength(1);
+    expect(pendingAfterChurn[0]?.sessionId).toBe(grandchildId);
+
+    const pinnedWorker = session.runtime.subagent?.(
+      "worker",
+      { reasoning: "high" },
+      "grandchild-parent::sub::worker",
+    );
+    const grandchildRt = pinnedWorker?.subagent?.("leaf", undefined, grandchildId);
+    expect(grandchildRt).toBeDefined();
+    const originalCancel = grandchildRt!.cancel;
+    grandchildRt!.cancel = async () => ({
+      cancelApplied: false,
+      fence: 1,
+      openInteractionIds: [],
+      queuedOnly: false,
+      sessionId: grandchildId,
+      status: "running",
+    });
+    expect(await session.runtime.stopTasks("grandchild-parent")).toBe(false);
+    grandchildRt!.cancel = originalCancel;
+
+    for (let i = 41; i <= 80; i++) {
+      session.runtime.subagent?.(
+        "worker",
+        { model: `openai/gpt-5.4-stable-${i}`, reasoning: "high" },
+        `churn-${i}::sub::worker`,
+      );
+    }
+    const pendingAfterIncompleteStop = await session.runtime.pending("grandchild-parent");
+    expect(pendingAfterIncompleteStop).toHaveLength(1);
+    expect(pendingAfterIncompleteStop[0]?.sessionId).toBe(grandchildId);
+
+    for (let i = 1; i <= 80; i++) {
+      await session.runtime.stopTasks(`churn-${i}`);
+    }
+    expect(await session.runtime.stopTasks("grandchild-parent")).toBe(true);
+    expect(await session.runtime.pending("grandchild-parent")).toEqual([]);
   });
 });
