@@ -66,6 +66,7 @@ export function createSessionWorkflowRunsPort(input: {
       const agentContext = captureAgentSessionContextFromContainer({
         callId: request.callId,
         ctx,
+        includeUrlGrants: true,
         sequence: request.sequence,
         session,
         turnId: request.turnId,

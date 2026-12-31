@@ -19,6 +19,7 @@ import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#context/conversation-identity.js";
 import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export type AgentSessionAddress =
   | {
@@ -59,6 +60,7 @@ export interface AgentSessionMessage {
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
   readonly replyTo: string;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export type AgentSessionOpenInput = AgentSessionMessage & {
@@ -105,6 +107,8 @@ export function localAgentSendCommand(
     payload: { message: input.message, outputSchema: input.outputSchema },
     ...(input.auth.steeredBy !== undefined &&
       input.auth.steeredBy.length > 0 && { steeredBy: input.auth.steeredBy }),
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   } as const satisfies SessionCommand;
 }
 
@@ -128,6 +132,7 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly target: Target;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
@@ -167,6 +172,8 @@ export function prepareLocalAgentSession(
     },
     source: target.source,
     steeredBy: auth.steeredBy,
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   });
   let childToolStubs = context.toolStubs;
   if (childToolStubs !== undefined) {
@@ -248,6 +255,8 @@ export async function resolveAgentSessionStart(
     roster,
     runtimeOverrides,
     target,
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   };
 }
 

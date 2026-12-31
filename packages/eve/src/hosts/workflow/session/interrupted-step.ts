@@ -412,5 +412,6 @@ export function withoutSettledInput(
     deliveries: withoutHistory(stepInput.deliveries),
     history: undefined,
     message: undefined,
+    urlGrants: undefined,
   };
 }

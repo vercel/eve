@@ -372,6 +372,7 @@ const PENDING_DELIVERY_KEYS = [
   "continuationWakes",
   "runtimeActionResults",
   "delegatedUsage",
+  "urlGrants",
   "deliveries",
   "auth",
   "initiator",

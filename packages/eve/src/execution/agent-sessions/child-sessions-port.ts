@@ -1,6 +1,13 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { ContextContainer } from "#context/container.js";
-import { AuthKey, InitiatorAuthKey, SteeredByKey } from "#context/keys.js";
+import {
+  AuthKey,
+  InitiatorAuthKey,
+  ParentSessionKey,
+  SessionCallbackKey,
+  SteeredByKey,
+} from "#context/keys.js";
+import { delegatedUrlGrants } from "#execution/core/seen-urls.js";
 import type { SessionAuth } from "#context/session-context.js";
 import { sessionAgent } from "#definitions/agent.js";
 import {
@@ -327,6 +334,19 @@ export function createWorkflowChildSessionsHostPort(
           let context = rec.context;
           let deliveryId: string | undefined;
 
+          const urlGrants = isRemote
+            ? undefined
+            : delegatedUrlGrants({
+                ctx,
+                isSubagent:
+                  ctx.get(ParentSessionKey) !== undefined ||
+                  ctx.get(SessionCallbackKey) !== undefined ||
+                  (session.rootSessionId !== undefined &&
+                    session.rootSessionId !== session.sessionId),
+                message,
+                messages: session.history,
+              });
+
           if (isFirstSend) {
             const agentContext = captureAgentSessionContextFromContainer({
               callId: env.callId,
@@ -348,6 +368,7 @@ export function createWorkflowChildSessionsHostPort(
               replyId,
               replyTo,
               ...(rec.toolName !== undefined && { toolName: rec.toolName }),
+              ...(urlGrants !== undefined && urlGrants.length > 0 && { urlGrants }),
             });
             address = started.address;
             context = agentContext;
@@ -408,6 +429,7 @@ export function createWorkflowChildSessionsHostPort(
               ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
               replyId,
               replyTo,
+              ...(urlGrants !== undefined && urlGrants.length > 0 && { urlGrants }),
             });
             deliveryId = receipt.deliveryId;
           }

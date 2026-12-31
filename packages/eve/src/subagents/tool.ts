@@ -12,6 +12,7 @@ import type { HarnessSession } from "#harness/types.js";
 import type { RuntimeSubagentDispatchRequest } from "#shared/action-types.js";
 import { mintSubagentContinuationToken } from "#execution/session.js";
 import type { ConversationContext } from "#context/conversation-context.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export type SubagentInputSource =
   | {
@@ -57,6 +58,7 @@ export function buildSubagentRunInput(input: {
   readonly session: Pick<HarnessSession, "continuationToken" | "sandboxState" | "sessionId">;
   readonly source: SubagentInputSource;
   readonly steeredBy?: readonly SessionAuthContext[];
+  readonly urlGrants?: readonly UrlGrant[];
 }): SubagentRunInputBuild {
   const {
     action,
@@ -115,6 +117,9 @@ export function buildSubagentRunInput(input: {
   };
   if (input.steeredBy !== undefined && input.steeredBy.length > 0) {
     runInput.steeredBy = input.steeredBy;
+  }
+  if (input.urlGrants !== undefined && input.urlGrants.length > 0) {
+    runInput.urlGrants = input.urlGrants;
   }
   return { childContinuationToken, runInput };
 }

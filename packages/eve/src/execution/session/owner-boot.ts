@@ -237,5 +237,7 @@ function createInitialDelivery(
       ),
     ],
     requestId: readChannelRequestId(serializedContext),
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   };
 }

@@ -502,6 +502,16 @@ async function runSessionStepBody(
       if (resolved !== undefined && delivery.auth !== undefined && resolved.auth === undefined) {
         resolved = { ...resolved, auth: delivery.auth };
       }
+      if (
+        resolved !== undefined &&
+        resolved.message !== undefined &&
+        (delivery.urlGrants?.length ?? 0) > 0
+      ) {
+        resolved = {
+          ...resolved,
+          urlGrants: [...(resolved.urlGrants ?? []), ...delivery.urlGrants!],
+        };
+      }
     }
     const open = openRequests(storedProjection(durableSession.state).view);
     const openIds = new Set(open.map((row) => row.interactionId));

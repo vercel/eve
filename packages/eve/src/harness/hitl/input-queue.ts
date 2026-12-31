@@ -28,12 +28,20 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
     message?: HarnessStepInput["message"];
     metadata?: HarnessStepInput["metadata"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
+    urlGrants?: HarnessStepInput["urlGrants"];
   } = {};
   if ((input.context?.length ?? 0) > 0) result.context = input.context;
   if ((input.history?.length ?? 0) > 0) result.history = input.history;
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
   if (input.metadata !== undefined && input.messageConsumed !== true)
     result.metadata = input.metadata;
+  if (
+    input.message !== undefined &&
+    input.messageConsumed !== true &&
+    (input.urlGrants?.length ?? 0) > 0
+  ) {
+    result.urlGrants = input.urlGrants;
+  }
   const turnInput: {
     auth?: HarnessStepInput["auth"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
@@ -72,6 +80,7 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
     outputSchema?: HarnessStepInput["outputSchema"];
     deliveries?: HarnessStepInput["deliveries"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
+    urlGrants?: HarnessStepInput["urlGrants"];
   } = {};
   if ((input.deliveries?.length ?? 0) > 0) result.deliveries = input.deliveries;
   if ((input.context?.length ?? 0) > 0) result.context = input.context;
@@ -82,6 +91,9 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if (input.metadata !== undefined) result.metadata = input.metadata;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
+  if (input.message !== undefined && (input.urlGrants?.length ?? 0) > 0) {
+    result.urlGrants = input.urlGrants;
+  }
   if (input.auth !== undefined && Object.keys(result).length > 0) result.auth = input.auth;
   return preserveFrameworkKind(
     preserveClientContext(result, input),
