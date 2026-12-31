@@ -309,6 +309,77 @@ describe("ensureSandboxAccess", () => {
     await access.release();
   });
 
+  it("captures state without throwing when a speculative open() fails", async () => {
+    let failStart!: (error: Error) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    const value = fixture();
+    value.start.mockImplementationOnce(() => {
+      markStarted();
+      return new Promise((_, reject) => {
+        failStart = reject;
+      });
+    });
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "speculative-capture-failure",
+      state: null,
+    });
+
+    const speculative = access.open();
+    speculative.catch(() => {});
+    await started;
+    const captured = access.captureState();
+    failStart(new Error("provider unavailable"));
+
+    await expect(captured).resolves.toEqual({ session: null });
+    await expect(speculative).rejects.toThrow("provider unavailable");
+  });
+
+  it("captures the replacement sandbox when a speculative open() replaces a gone one", async () => {
+    let goneResume!: (error: Error) => void;
+    let markResumed!: () => void;
+    const resumed = new Promise<void>((resolve) => {
+      markResumed = resolve;
+    });
+    const value = fixture();
+    value.resume.mockImplementationOnce(() => {
+      markResumed();
+      return new Promise((_, reject) => {
+        goneResume = reject;
+      });
+    });
+    const access = await ensureSandboxAccess({
+      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
+      nodeId: "__root__",
+      registry: value.registry,
+      sessionId: "session-1",
+      state: { session: { providerName: "test", state: { key: "old" }, stateProtocolVersion: 1 } },
+    });
+
+    const speculative = access.open();
+    await resumed;
+    const captured = access.captureState();
+    goneResume(new SandboxSessionGoneError("the old sandbox is gone"));
+
+    await expect(captured).resolves.toEqual({
+      session: {
+        generation: expect.any(String),
+        providerName: "test",
+        state: { key: "session-1" },
+        stateProtocolVersion: 1,
+      },
+    });
+    await speculative;
+    await access.get();
+    expect(value.start).toHaveBeenCalledOnce();
+    await access.release();
+  });
+
   it("keeps missing production artifacts fatal without starting a sandbox", async () => {
     vi.mocked(loadSandboxPreparedArtifact).mockResolvedValueOnce(undefined);
     const value = fixture();
