@@ -181,6 +181,7 @@ export class EveTUIRunner {
   readonly #readOnlyChildIds = new Set<string>();
   #agentTree: readonly AgentTreeNode[] = [];
   #renderedResuming = false;
+  #resumeTask?: Promise<void>;
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -245,9 +246,6 @@ export class EveTUIRunner {
       if (snapshot.status === "resuming") return false;
       const tables = sessionTables(snapshot.view);
       if ("taskId" in child.owner && tables.tasks[child.owner.taskId]?.status === "ended") {
-        return false;
-      }
-      if ("callId" in child.owner && tables.calls[child.owner.callId]?.closedAt !== undefined) {
         return false;
       }
       return true;
@@ -426,6 +424,10 @@ export class EveTUIRunner {
           initialDraft = text;
           continue;
         }
+        if (this.#resumeTask !== undefined) {
+          await this.#resumeTask;
+          if (this.#isStopped()) return;
+        }
         this.#submitMessage(text);
         continue;
       }
@@ -472,8 +474,14 @@ export class EveTUIRunner {
       showSuccessMessage: !initialAgentOnboarding,
     });
     if (this.#initialSessionId !== undefined && !this.#isStopped()) {
-      const resumed = await this.#resumeInitialSession(startupOutcome);
-      if (!resumed) return undefined;
+      this.#renderer.setStartupPhase?.("loading");
+      const task: Promise<void> = this.#resumeInitialSession(startupOutcome)
+        .then(() => undefined)
+        .finally(() => {
+          if (this.#resumeTask === task) this.#resumeTask = undefined;
+          if (!this.#isStopped()) this.#renderer.setStartupPhase?.(undefined);
+        });
+      this.#resumeTask = task;
     }
     return completed;
   }

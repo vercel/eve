@@ -66,8 +66,7 @@ export function buildAgentTree(
     for (const agent of Object.values(state.agents)) {
       if (agent.observation.status === "not-followed" || seen.has(agent.sessionId)) continue;
       const parentTask = agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId];
-      const parentCall = agent.callId === undefined ? undefined : parentTables.calls[agent.callId];
-      if (parentTask?.status === "ended" || parentCall?.closedAt !== undefined) continue;
+      if (parentTask?.status === "ended") continue;
       const child = agent.observation.conversation;
       const childTables = sessionTables(child.view);
       if (childTables.session.status === "ended") continue;

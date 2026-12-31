@@ -99,7 +99,7 @@ export function renderCompactTaskStrip(
     const glyph = activity.attention
       ? c.yellow(theme.glyph.warning)
       : c.dim(theme.glyph.connection);
-    const title = entry.name;
+    const title = truncate(entry.name, Math.min(60, Math.max(12, width - 16)));
     const detailText =
       activity.text.length > 0
         ? activity.text
