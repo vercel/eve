@@ -1494,8 +1494,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "tools/owner.js",
       "tools/withdraw-step.js",
     ],
-    "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
-    "hosts/local/runtime.ts": ["runtime/child-binding.js", "tools/apply-run-messages.js"],
     "hosts/runtime/subagent-adapter.ts": ["subagents/adapter.js"],
     "hosts/runtime/workflow-callbacks.ts": [
       "session-inbox/owner.js",

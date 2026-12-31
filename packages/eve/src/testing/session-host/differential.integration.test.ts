@@ -1,49 +1,44 @@
-// @linux-only: multi-host differential trajectory oracle (fenced memory/sqlite vs local immediate/workflowStepHost)
+// @linux-only: multi-host differential trajectory oracle (fenced memory/sqlite vs embedded)
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 
 import {
   generateTrajectory,
+  runOnEmbeddedHost,
   runOnFencedHost,
-  runOnLocalHost,
   shrinkDivergence,
   type TrajectoryCommand,
 } from "./differential-trajectory.js";
 
-async function runFourHosts(commands: readonly TrajectoryCommand[]) {
+async function runThreeHosts(commands: readonly TrajectoryCommand[]) {
   return await Promise.all([
     runOnFencedHost(commands, { storage: "memory" }),
     runOnFencedHost(commands, { storage: "sqlite" }),
-    runOnLocalHost(commands, { stepHost: "immediate" }),
-    runOnLocalHost(commands, { stepHost: "workflow" }),
+    runOnEmbeddedHost(commands),
   ]);
 }
 
 async function assertParity(commands: readonly TrajectoryCommand[], label: string): Promise<void> {
-  const [fencedMem, fencedSqlite, localImm, localWf] = await runFourHosts(commands);
+  const [fencedMem, fencedSqlite, embedded] = await runThreeHosts(commands);
   const allMatch =
-    isDeepStrictEqual(fencedMem, fencedSqlite) &&
-    isDeepStrictEqual(fencedMem, localImm) &&
-    isDeepStrictEqual(fencedMem, localWf);
+    isDeepStrictEqual(fencedMem, fencedSqlite) && isDeepStrictEqual(fencedMem, embedded);
   if (!allMatch) {
     const minimal = await shrinkDivergence(commands, async (candidate) => {
-      const [a, b, c, d] = await runFourHosts(candidate);
-      return !(isDeepStrictEqual(a, b) && isDeepStrictEqual(a, c) && isDeepStrictEqual(a, d));
+      const [a, b, c] = await runThreeHosts(candidate);
+      return !(isDeepStrictEqual(a, b) && isDeepStrictEqual(a, c));
     });
     const detail = `${label} (shrunk ${commands.length} -> ${minimal.length}): ${JSON.stringify(minimal)}`;
     expect(fencedSqlite, `fenced(sqlite) vs fenced(memory) on ${detail}`).toEqual(fencedMem);
-    expect(localImm, `local(immediate) vs fenced(memory) on ${detail}`).toEqual(fencedMem);
-    expect(localWf, `local(workflowStepHost) vs fenced(memory) on ${detail}`).toEqual(fencedMem);
+    expect(embedded, `embedded vs fenced(memory) on ${detail}`).toEqual(fencedMem);
   }
   expect(fencedMem.streamViolations).toEqual([]);
   expect(fencedSqlite.streamViolations).toEqual([]);
-  expect(localImm.streamViolations).toEqual([]);
-  expect(localWf.streamViolations).toEqual([]);
+  expect(embedded.streamViolations).toEqual([]);
 }
 
-describe("differential trajectory oracle: fenced(memory) === fenced(sqlite) === local(immediate) === local(workflowStepHost)", () => {
+describe("differential trajectory oracle: fenced(memory) === fenced(sqlite) === embedded", () => {
   it.each(Array.from({ length: 15 }, (_, i) => 20_261_900 + i * 101))(
-    "matches seeded randomized trajectory %i across all four hosts",
+    "matches seeded randomized trajectory %i across all three hosts",
     async (seed) => {
       await assertParity(generateTrajectory(seed), `seed=${seed}`);
     },

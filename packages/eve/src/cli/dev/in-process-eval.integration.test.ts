@@ -1,4 +1,4 @@
-// @linux-only: in-process eval harness over createAgent and hosts/local
+// @linux-only: in-process eval harness over createAgent
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";

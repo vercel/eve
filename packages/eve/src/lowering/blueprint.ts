@@ -126,6 +126,7 @@ export interface PreparedAgentNode {
   readonly sandboxProvider?: string;
   readonly schedules: readonly HarnessLayer[];
   readonly searchSources?: readonly SearchableSource[];
+  readonly skipCoreSubagentTools?: boolean;
   readonly staticInstructionsSystem: readonly string[];
   readonly staticInstructionsUser: readonly StaticInstructionEntry[];
   readonly staticSkills: readonly StaticSkillEntry[];
@@ -453,7 +454,9 @@ export function lowerAgentConfigNode(
 
   const localSubagents = prepared.subagents ?? {};
   const willMountCoreSubagentsHarness =
-    def.tool !== false && Object.values(localSubagents).some((subDef) => subDef.tool !== false);
+    prepared.skipCoreSubagentTools !== true &&
+    def.tool !== false &&
+    Object.values(localSubagents).some((subDef) => subDef.tool !== false);
 
   const { harness, postLayers, preLayers } = assembleAgentPlanLayers(
     definedFields<AgentPlan>({

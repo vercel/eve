@@ -11,6 +11,8 @@ import {
   type ActorAccepted,
   type FencedActorRuntime,
 } from "#hosts/fenced/fenced-actor.js";
+import { fromPendingDelivery } from "#hosts/fenced/session-record.js";
+import { readAnswerText } from "#shared/input-text.js";
 import {
   canAdmitDuringActiveTurn,
   createInitialSessionRecord,
@@ -2220,5 +2222,127 @@ describe("FencedActor + chunked SessionRecord", () => {
     });
     expect(next.pendingInputs).toEqual([]);
     expect(next.deliveredIds).toEqual(expect.arrayContaining(["d1", "k1", "d2", "k2"]));
+  });
+
+  it("clears stale inputText when batching startup messages", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "alice",
+    };
+    const local = {
+      cancelling: { kind: "none" as const },
+      controls: [],
+      driving: 1,
+      fence: 1,
+      interruptWaiters: [],
+      waiters: new Map(),
+    };
+    const state = {
+      fence: 1,
+      local,
+      record: {
+        fence: 1,
+        historyChunkIds: [],
+        pendingInputs: [
+          {
+            auth: alice,
+            deliveries: [{ deliveryId: "d1", parts: [{ kind: "text" as const, text: "approve" }] }],
+            inputText: "approve",
+            message: "approve",
+          },
+          {
+            auth: alice,
+            deliveries: [
+              { deliveryId: "d2", parts: [{ kind: "text" as const, text: "actually wait" }] },
+            ],
+            inputText: "actually wait",
+            message: "actually wait",
+          },
+        ],
+        sessionId: "sess-batch-input-text",
+        updatedAt: 1_000,
+      },
+      settledOf: new Map(),
+      takenIds: new Set<string>(),
+    };
+    planActorSlice(
+      state as never,
+      { compaction: {}, continuationToken: "t", history: [], sessionId: "sess-batch-input-text" },
+      10,
+    );
+    const taken = (state as { taken?: Parameters<typeof fromPendingDelivery>[0] }).taken;
+    expect(taken).toBeDefined();
+    expect(taken?.inputText).toBeUndefined();
+    const hydrated = fromPendingDelivery(taken);
+    expect(readAnswerText(hydrated)).toBe("approve\n\nactually wait");
+  });
+
+  it("preserves raw answer text when batching a message with a context-only follow-up and stops before toolStubs", () => {
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      issuer: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "alice",
+    };
+    const local = {
+      activeTurnId: undefined,
+      cancelling: { kind: "none" as const },
+      controls: [],
+      driving: 0,
+      steering: new AbortController(),
+      waiters: new Map(),
+    };
+    const state = {
+      fence: 1,
+      local,
+      record: {
+        fence: 1,
+        historyChunkIds: [],
+        pendingInputs: [
+          {
+            auth: alice,
+            deliveries: [
+              { deliveryId: "d1", parts: [{ kind: "text" as const, text: "Alice: approve" }] },
+            ],
+            inputText: "approve",
+            message: "Alice: approve",
+          },
+          {
+            auth: alice,
+            context: ["extra background"],
+            deliveries: [{ deliveryId: "d2", parts: [] }],
+          },
+          {
+            auth: alice,
+            deliveries: [{ deliveryId: "d3", parts: [{ kind: "text" as const, text: "stubbed" }] }],
+            message: "stubbed",
+            toolStubs: { rules: [], token: "stub-tok" },
+          },
+        ],
+        sessionId: "sess-batch-context-and-stubs",
+        updatedAt: 1_000,
+      },
+      settledOf: new Map(),
+      takenIds: new Set<string>(),
+    };
+    const plan = planActorSlice(
+      state as never,
+      {
+        compaction: {},
+        continuationToken: "t",
+        history: [],
+        sessionId: "sess-batch-context-and-stubs",
+      },
+      10,
+    );
+    const taken = (state as { taken?: Parameters<typeof fromPendingDelivery>[0] }).taken;
+    expect(plan.takenIds).toEqual(["d1", "d2"]);
+    expect(taken?.inputText).toBe("approve");
+    expect(readAnswerText(fromPendingDelivery(taken))).toBe("approve");
   });
 });

@@ -16,8 +16,6 @@ import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
-import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
-import type { TestHostKind } from "#testing/test-host-kind.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
@@ -111,7 +109,7 @@ describe("one sign-in answer for parallel children", () => {
     const app = await createApp("sign-in-fan-in-retry", { grant: "oauth/weather" });
 
     await app.runtime.run(async () => {
-      const run = await startParent(app.name, "workflow");
+      const run = await startParent(app.name);
       const stream = captureEvents(run);
       try {
         const before = await signInCards(stream, CHILDREN);
@@ -848,7 +846,7 @@ async function createApp(
   };
 }
 
-async function startParent(name: string, host: TestHostKind = "in-process") {
+async function startParent(name: string) {
   const entry = {
     kind: "initial" as const,
     ownerDeploymentId: "dpl_inline",
@@ -862,9 +860,7 @@ async function startParent(name: string, host: TestHostKind = "in-process") {
       "eve.capabilities": { requestInput: true },
     },
   };
-  return host === "workflow"
-    ? await startSessionOwner(workflowEntry, [entry])
-    : await startInProcessEntry(entry);
+  return await startSessionOwner(workflowEntry, [entry]);
 }
 
 async function completeSignIn(

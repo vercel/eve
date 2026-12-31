@@ -5,6 +5,7 @@ import { subagentToolsHarness } from "#embed/subagents-harness.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { pendingApprovalsNote } from "#harness/hitl/approval-prompt.js";
+import { resolveHarnessMount } from "#shared/harness-definition.js";
 
 export const approvalsLayer: HarnessLayer = {
   id: "eve.approvals",
@@ -41,9 +42,29 @@ export function assembleApprovalCoreAgent(
     "extraBaseLayers" | "implicitHarness"
   >,
 ): CoreAgent {
+  const compiledToolNames = new Set<string>();
+  const { harness: mountedHarness } = resolveHarnessMount(input.harness);
+  const mountedLayers =
+    mountedHarness !== undefined
+      ? stackOf([{ harness: mountedHarness, label: "eve.harness" }]).layers
+      : [];
+  for (const layer of [...(input.preLayers ?? []), ...(input.postLayers ?? []), ...mountedLayers]) {
+    for (const name of layer.staticTools?.keys() ?? []) {
+      compiledToolNames.add(name);
+    }
+  }
   const subagentLayers =
     input.subagents !== undefined && Object.keys(input.subagents).length > 0
-      ? stackOf([{ harness: subagentToolsHarness(input.subagents), label: "eve.subagents" }]).layers
+      ? stackOf([
+          {
+            harness: subagentToolsHarness(
+              input.subagents,
+              undefined,
+              compiledToolNames.size > 0 ? compiledToolNames : undefined,
+            ),
+            label: "eve.subagents",
+          },
+        ]).layers
       : [];
   const extraLayers = [...subagentLayers, ...(defaults?.extraBaseLayers ?? [])];
   const core = assembleCoreAgent(input, {
