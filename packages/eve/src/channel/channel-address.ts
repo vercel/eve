@@ -30,6 +30,7 @@ import { controlCommand, DEFAULT_TURN_POLICY, storedTurnPolicy } from "#channel/
 import type { SessionControlOptions } from "#channel/types.js";
 import { isReservedSessionCommandToken } from "#shared/session-inbox-address.js";
 import { contextStorage } from "#context/container.js";
+import { ScheduleNamespaceKey } from "#context/keys.js";
 import { readSessionSchedule } from "#context/session-schedule.js";
 
 interface BaseChannelAddressCreateOptions {
@@ -128,9 +129,11 @@ export function createChannelAddress<TState = undefined>(input: {
       const caller = sessionCallbackToTurnCaller(options.callback);
       const store = contextStorage.getStore();
       const schedule = store === undefined ? undefined : readSessionSchedule(store);
+      const scheduleNamespace = store?.get(ScheduleNamespaceKey);
       const preserveAuthAttributes = input.adapter.preserveAuthAttributes;
       const commandWithoutCaller = {
         ...(schedule !== undefined && { schedule }),
+        ...(scheduleNamespace !== undefined && { scheduleNamespace }),
         idempotencyKey: options.idempotencyKey,
         auth: options.auth,
         delivery,
@@ -155,6 +158,8 @@ export function createChannelAddress<TState = undefined>(input: {
       };
       const runInput: RunInput = {
         idempotencyKey: options.idempotencyKey,
+        ...(schedule !== undefined && { schedule }),
+        ...(scheduleNamespace !== undefined && { scheduleNamespace }),
         adapter,
         auth: options.auth,
         capabilities: { requestInput: true },

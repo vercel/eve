@@ -16,9 +16,16 @@ import type {
   SessionCommandResult,
 } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, OccurrenceIdKey, ScheduleIdKey, ScheduleInstanceKey } from "#context/keys.js";
+import {
+  AuthKey,
+  OccurrenceIdKey,
+  ScheduleIdKey,
+  ScheduleInstanceKey,
+  ScheduleNamespaceKey,
+} from "#context/keys.js";
 import { createLogger, logError } from "#context/logging.js";
 import { PermanentScheduleMessageError } from "#schedules/internal/verify-delivery.js";
+import { deriveScheduleNamespace } from "#schedules/runtime/queue-namespace.js";
 import type { ScheduleHandlerArgs, ScheduleRunHandler } from "#definitions/authoring/schedule.js";
 import type {
   DynamicSchedulesDefinition,
@@ -53,6 +60,7 @@ export interface ScheduleDispatchResult {
 export interface ScheduleCollectionDispatchInput {
   readonly collectionId: string;
   readonly definition: DynamicSchedulesDefinition<any, any, any>;
+  readonly namespace?: string;
   readonly payload: ScheduleCollectionPayload<unknown>;
   readonly occurrence: ScheduleOccurrenceIdentity;
   readonly schedule: DynamicSchedulesRunArgs<unknown>["schedule"];
@@ -113,6 +121,11 @@ export class ScheduleDispatcher {
     scope.set(AuthKey, auth);
     scope.set(OccurrenceIdKey, occurrence.executionId);
     scope.set(ScheduleInstanceKey, occurrence.name);
+    scope.set(
+      ScheduleNamespaceKey,
+      input.namespace ??
+        deriveScheduleNamespace(input.payload.eve.application, input.collectionId, envelope.scope),
+    );
     const scheduledToken = (run: RunInput) =>
       `${run.channelName ? `${run.channelName}:` : ""}eve-scheduled-send:${
         run.idempotencyKey === undefined

@@ -6,6 +6,7 @@ import type {
   SessionCommand,
 } from "#channel/types.js";
 import { readSerializedSessionSchedule } from "#context/session-schedule.js";
+import { ScheduleNamespaceKey } from "#context/keys.js";
 import { closeSessionStreamStep } from "#hosts/workflow/runtime/close-session-stream-step.js";
 import { createInitialSessionValues } from "#execution/initial-session-values.js";
 import { hasDelegatedSessionContext } from "#execution/delegated-session-context.js";
@@ -206,10 +207,13 @@ function createInitialDelivery(
   serializedContext: Record<string, unknown>,
 ): DeliverHookPayload | undefined {
   if (input.input.message === undefined) return undefined;
+  const rawNamespace = serializedContext[ScheduleNamespaceKey.name];
+  const scheduleNamespace = typeof rawNamespace === "string" ? rawNamespace : undefined;
   return {
     auth: serializedContext["eve.auth"] as SessionAuthContext | null | undefined,
     idempotencyKey: input.idempotencyKey,
     schedule: readSerializedSessionSchedule(serializedContext),
+    ...(scheduleNamespace !== undefined && { scheduleNamespace }),
     deliveryMetadata:
       serializedContext["eve.channelDelivery"] === undefined
         ? undefined

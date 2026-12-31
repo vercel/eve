@@ -39,6 +39,7 @@ import {
   AuthKey,
   ScheduleIdKey,
   ScheduleInstanceKey,
+  ScheduleNamespaceKey,
   OccurrenceIdKey,
   InitiatorAuthKey,
   SessionTitleKey,
@@ -340,7 +341,9 @@ async function runSessionStepBody(
 
   const hasMessagePayload =
     delivery?.payloads.some((payload) => payload.message !== undefined) === true;
-  if (hasMessagePayload && delivery !== undefined) applyScheduleContext(ctx, delivery.schedule);
+  if (hasMessagePayload && delivery !== undefined) {
+    applyScheduleContext(ctx, delivery.schedule, delivery.scheduleNamespace);
+  }
 
   const previousAuth = ctx.get(AuthKey);
   const previousSteeredBy = ctx.get(SteeredByKey);
@@ -1053,13 +1056,16 @@ function applyScheduleContext(
   schedule:
     | { readonly definition: string; readonly instance?: string; readonly occurrenceId?: string }
     | undefined,
+  scheduleNamespace?: string,
 ): void {
   ctx.delete(ScheduleIdKey);
   ctx.delete(ScheduleInstanceKey);
+  ctx.delete(ScheduleNamespaceKey);
   ctx.delete(OccurrenceIdKey);
   if (schedule === undefined) return;
   ctx.set(ScheduleIdKey, schedule.definition);
   if (schedule.instance !== undefined) ctx.set(ScheduleInstanceKey, schedule.instance);
+  if (scheduleNamespace !== undefined) ctx.set(ScheduleNamespaceKey, scheduleNamespace);
   if (schedule.occurrenceId !== undefined) ctx.set(OccurrenceIdKey, schedule.occurrenceId);
 }
 
