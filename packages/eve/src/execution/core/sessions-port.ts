@@ -5,7 +5,11 @@ import type { ResumableStepEnv, ResumableWaitResult } from "#hosts/fenced/durabl
 import type { ContinuationSummary } from "#kernel/continuation.js";
 import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  ChildSandboxMode,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -19,11 +23,16 @@ export const rootSessionIdOf = (sessionId: string): string | undefined => {
   return index > 0 ? sessionId.slice(0, index) : undefined;
 };
 
+/** Where approval requests opened by a child session are routed (`"human"` or `"parent"`). */
 export type ChildApprovalRelay = "human" | "parent";
+/** Whether a child session's turn runs asynchronously (`"deliver"`) or only when awaited (`"manual"`). */
 export type ChildSettlePolicy = "deliver" | "manual";
 
-export interface OpenChildSessionOptions {
-  readonly agent: CoreSubagentDefinition | string;
+export type { ChildSandboxMode };
+
+/** Common options accepted when opening a child session through {@link ChildSessionsPort.open}. */
+export interface BaseOpenChildSessionOptions {
+  readonly displayName?: string;
   readonly metadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
   readonly onSettle?: ChildSettlePolicy;
@@ -31,10 +40,23 @@ export interface OpenChildSessionOptions {
   readonly reasoning?: AgentReasoningDefinition;
   readonly relayApprovals?: ChildApprovalRelay;
   readonly resumable?: boolean;
-  readonly target?: string;
+  readonly sandbox?: ChildSandboxMode;
   readonly toolName?: string;
 }
 
+/** Options for opening a child session against a named target, inline definition, or `{ inherit: "parent" }`. */
+export type OpenChildSessionOptions =
+  | (BaseOpenChildSessionOptions & {
+      readonly agent: CoreSubagentDefinition | string;
+      readonly inherit?: never;
+      readonly target?: string;
+    })
+  | (BaseOpenChildSessionOptions & {
+      readonly inherit: "parent";
+      readonly agent?: never;
+    });
+
+/** Pending approval or interaction request relayed from a child session to its parent. */
 export interface ChildSessionApprovalRequest {
   readonly call?: { readonly callId?: string; readonly input?: JsonValue; readonly name: string };
   readonly interactionId: string;
@@ -43,6 +65,7 @@ export interface ChildSessionApprovalRequest {
   readonly request: InteractionRow["request"];
 }
 
+/** Current lifecycle snapshot of a named child session managed via {@link ChildSessionsPort}. */
 export interface ChildSessionStatus {
   readonly childSessionId: string;
   readonly error?: string;
@@ -66,6 +89,7 @@ export interface ChildSessionStatus {
   readonly wakeAt?: number;
 }
 
+/** Wake event emitted when a child session settles, fails, cancels, or requests approval. */
 export interface ChildSessionEvent {
   readonly approval?: ChildSessionApprovalRequest;
   readonly childSessionId: string;
@@ -88,6 +112,7 @@ export interface CoreSubagentDriverOptions {
   readonly storage: import("#hosts/fenced/storage.js").SessionStorage;
 }
 
+/** Incremental token usage delta attributed from a child session to its parent and root sessions. */
 export interface ChildUsageAttribution {
   readonly childSessionId: string;
   readonly delta: TokenUsage;
@@ -95,6 +120,7 @@ export interface ChildUsageAttribution {
   readonly rootSessionId: string;
 }
 
+/** Durable host port for opening, messaging, waiting on, and closing named child sessions from resumable tools. */
 export interface ChildSessionsPort {
   open(name: string, options: OpenChildSessionOptions): Promise<ChildSessionStatus>;
   send(name: string, message: string): Promise<ChildSessionStatus>;

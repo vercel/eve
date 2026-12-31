@@ -562,7 +562,12 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
       }
   );
 
+/** Controls whether a child session shares the parent's live sandbox or opens an isolated sandbox from the parent's prepared template. */
+export type ChildSandboxMode = "shared" | "isolated";
+
 export interface AgentSessionRuntimeOverrides {
+  readonly childMetadata?: JsonObject;
   readonly model?: RuntimeModelReference;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly sandbox?: ChildSandboxMode;
 }

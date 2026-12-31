@@ -1,6 +1,7 @@
 import type { MessageContent } from "#shared/message-content.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 import { formatSubagentInput, type SubagentParentContext } from "#subagents/invocation.js";
+import type { ChildSandboxMode } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
   ChannelInstrumentationProjection,
@@ -46,11 +47,13 @@ export function buildSubagentRunInput(input: {
   readonly capabilities?: SessionCapabilities;
   readonly schedule?: import("#context/session-schedule.js").SessionSchedule;
   readonly channelMetadata?: ChannelInstrumentationProjection;
+  readonly childMetadata?: JsonObject;
   readonly continuationKey: string;
   readonly inheritedConversation?: ConversationContext;
   readonly initiatorAuth: SessionAuthContext | null;
   readonly graph?: SubagentSandboxGraph;
   readonly replyId?: string;
+  readonly sandboxMode?: ChildSandboxMode;
   readonly sandboxSessionId?: string;
   readonly selfAgent: boolean;
   readonly parent: SubagentParentContext;
@@ -78,13 +81,19 @@ export function buildSubagentRunInput(input: {
     subagentName: action.subagentName,
   };
   const reusesOwnerSandbox =
-    input.graph?.nodesByNodeId.get(action.nodeId)?.sandboxRegistry.sandbox?.definition.kind ===
-      "parent" || input.selfAgent;
+    input.sandboxMode === "isolated"
+      ? false
+      : input.sandboxMode === "shared"
+        ? true
+        : input.graph?.nodesByNodeId.get(action.nodeId)?.sandboxRegistry.sandbox?.definition
+            .kind === "parent" || input.selfAgent;
   if (reusesOwnerSandbox) {
     if (session.sandboxState !== undefined) {
       adapterState.parentSandboxState = session.sandboxState;
     }
     adapterState.sandboxSessionId = input.sandboxSessionId ?? session.sessionId;
+  } else if (input.childMetadata !== undefined) {
+    adapterState.childSandboxMetadata = input.childMetadata;
   }
 
   const runInput: {

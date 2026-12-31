@@ -74,8 +74,8 @@ export async function openAgentSessionStep(
 ): Promise<StartedAgentSession> {
   "use step";
 
-  const { model, name, reasoning } = input;
-  const openDigest = messageDigest(input, { model, name, reasoning });
+  const { metadata, model, name, reasoning, sandbox } = input;
+  const openDigest = messageDigest(input, { metadata, model, name, reasoning, sandbox });
   return await workflowAgentSessions.open({ ...input, key: `${input.key}:${openDigest}` });
 }
 
