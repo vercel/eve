@@ -84,6 +84,7 @@ export interface ExtensionMountEntry {
 
 export interface AuthoredModuleLoadOptions {
   readonly appRoot?: string;
+  readonly evaluationId?: string;
   readonly externalDependencies?: readonly string[];
   readonly extension?: {
     readonly mountId: string;
@@ -734,7 +735,7 @@ async function writeAuthoredModuleBundle(
     AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH,
   );
   const bundlePath = writeAuthoredModuleCacheFile(bundleDirectoryPath, `${bundleHash}.mjs`, code);
-  const instance = options.extension?.evaluationId ?? "";
+  const instance = options.evaluationId ?? options.extension?.evaluationId ?? "";
   return `${createFileImportSpecifier(bundlePath)}?v=${bundleHash}&instance=${encodeURIComponent(instance)}`;
 }
 
@@ -743,6 +744,7 @@ function createInFlightModuleLoadKey(
   options: AuthoredModuleLoadOptions,
 ): string {
   const externalDependencies = normalizeExternalDependencies(options.externalDependencies);
+  const evaluationId = options.evaluationId ?? options.extension?.evaluationId ?? "";
 
-  return `${modulePath}\0${externalDependencies.join("\0")}\0${options.extension?.mountId ?? ""}\0${options.extension?.evaluationId ?? ""}\0${options.appRoot ?? ""}`;
+  return `${modulePath}\0${externalDependencies.join("\0")}\0${options.extension?.mountId ?? ""}\0${evaluationId}\0${options.appRoot ?? ""}`;
 }
