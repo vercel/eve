@@ -7,6 +7,7 @@ import { SessionNotActiveError } from "eve/sessions";
 import { sessionTables } from "../../eve/dist/src/protocol/session-projection/session-view.js";
 import extension from "../extension/extension.ts";
 
+import { BOARD_TOOL_NAMES } from "../extension/lib/authorize.ts";
 import type { BoardChannelState } from "../extension/lib/board-channel.ts";
 import {
   createBoardChannel,
@@ -2978,4 +2979,279 @@ test("the channel tools run in a tenant session under the board's authorizeChann
     ),
     /needs an `authorizeChannels` callback/u,
   );
+});
+
+test("two tenants sharing the extension concurrently isolate claims, writes, and static tool availability without cross-tenant bleed", async () => {
+  const teams = await startTeamBoards([
+    { id: "brd_a1", name: "A", team: "team_x" },
+    { id: "brd_b1", name: "B", team: "team_y" },
+  ]);
+  const a = teams.byId.get("brd_a1")!;
+  const b = teams.byId.get("brd_b1")!;
+  const taskA = (await a.as("alice", "/tasks", { channel: "work/a", text: "Tenant A task." })).task;
+  const taskB = (await b.as("bob", "/tasks", { channel: "work/b", text: "Tenant B task." })).task;
+
+  const settings: BoardSettings = {
+    multiTenant: {
+      accept: () => true,
+      session: (ref) => {
+        if (ref.team === "team_x" && ref.board === "brd_a1" && ref.profile === "julian-claude") {
+          return {
+            board: "brd_a1",
+            can: { "work/a": "all", "work/a/": "all" } as BoardCan,
+            profile: "julian-claude",
+            team: "team_x",
+          };
+        }
+        if (ref.team === "team_y" && ref.board === "brd_b1" && ref.profile === "ada-claude") {
+          return {
+            board: "brd_b1",
+            can: { "work/b": "all", "work/b/": "all" } as BoardCan,
+            profile: "ada-claude",
+            team: "team_y",
+          };
+        }
+        return null;
+      },
+    },
+    profile: "svc",
+  };
+  const getSettings = () => settings;
+  const metaA = {
+    board: "brd_a1",
+    boardProfile: "julian-claude",
+    boardTeam: "team_x",
+    boardThread: null,
+  };
+  const metaB = {
+    board: "brd_b1",
+    boardProfile: "ada-claude",
+    boardTeam: "team_y",
+    boardThread: null,
+  };
+
+  const gate = () => {
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return { ready, release };
+  };
+  const aClaimed = gate();
+  const bCheckedIdle = gate();
+  const bothClaimed = { a: gate(), b: gate() };
+
+  const resolveTool = async (
+    sentinel: unknown,
+    metadata: Record<string, unknown>,
+    turnId: string,
+  ) =>
+    await (sentinel as Record<symbol, (ctx: unknown) => Promise<unknown>>)[
+      Symbol.for("eve.dynamic")
+    ]!({
+      channel: { kind: "board", metadata },
+      memo: async <T>(_key: unknown, fn: () => T | Promise<T>) => await fn(),
+      session: { auth: { current: null } },
+      turn: { id: turnId },
+    });
+
+  const allToolExports = await Promise.all(
+    BOARD_TOOL_NAMES.map(
+      async (name) => [name, (await import(`../extension/tools/${name}.ts`)).default] as const,
+    ),
+  );
+
+  extension(settings);
+  try {
+    await Promise.all([
+      inEveContext("s-mt-tenant-a", async () => {
+        const claimed = await runTool(
+          defineBoardClaimTaskTool(getSettings),
+          { id: String(taskA.id) },
+          {
+            callId: "mt-a-claim",
+            channelKind: "channel:slack",
+            metadata: metaA,
+            sessionId: "s-mt-tenant-a",
+          },
+        );
+        assert.equal(claimed.claimed, true);
+        assert.equal(readSessionClaim()?.board, "brd_a1");
+        assert.equal(readSessionClaim()?.team, "team_x");
+        assert.equal(readSessionClaim()?.profile, "julian-claude");
+        aClaimed.release();
+
+        await bCheckedIdle.ready;
+        bothClaimed.a.release();
+        await bothClaimed.b.ready;
+
+        assert.equal(readSessionClaim()?.claim.taskId, String(taskA.id));
+        assert.equal(readSessionClaim()?.board, "brd_a1");
+
+        const offered = await Promise.all(
+          allToolExports.map(
+            async ([name, sentinel]) =>
+              [name, await resolveTool(sentinel, metaA, "turn-a")] as const,
+          ),
+        );
+        assert.deepEqual(
+          offered.filter(([, tool]) => tool === null).map(([name]) => name),
+          [],
+        );
+
+        const posted = await runTool(
+          defineBoardPostTool(getSettings),
+          { channel: "work/a", text: "from tenant A" },
+          { callId: "mt-a-post", metadata: metaA, sessionId: "s-mt-tenant-a" },
+        );
+        assert.ok(posted.id);
+
+        const settled = await runTool(
+          defineBoardCompleteTaskTool(getSettings),
+          { result: "Done by A." },
+          {
+            callId: "mt-a-complete",
+            channelKind: "channel:slack",
+            metadata: metaA,
+            sessionId: "s-mt-tenant-a",
+          },
+        );
+        assert.equal(settled.settled, "completed");
+        assert.equal(readSessionClaim(), null);
+      }),
+      inEveContext("s-mt-tenant-b", async () => {
+        await aClaimed.ready;
+
+        assert.equal(readSessionClaim(), null);
+
+        const offeredIdle = new Map(
+          await Promise.all(
+            allToolExports.map(
+              async ([name, sentinel]) =>
+                [name, await resolveTool(sentinel, metaB, "turn-b-idle")] as const,
+            ),
+          ),
+        );
+        assert.deepEqual(
+          [...offeredIdle.entries()].filter(([, tool]) => tool === null).map(([name]) => name),
+          [],
+        );
+
+        for (const [name, input, callId] of [
+          ["complete_task", { result: "No claim." }, "mt-b-idle-complete"],
+          ["block_task", { reason: "No claim." }, "mt-b-idle-block"],
+          ["fail_task", { reason: "No claim." }, "mt-b-idle-fail"],
+          ["release_task", {}, "mt-b-idle-release"],
+        ] as const) {
+          await assert.rejects(
+            runTool(offeredIdle.get(name), input, {
+              callId,
+              channelKind: "channel:slack",
+              metadata: metaB,
+              sessionId: "s-mt-tenant-b",
+            }),
+            /holds no board task/u,
+          );
+        }
+
+        const serverTaskA = (
+          await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).thread(taskA.id)
+        ).message.task;
+        assert.equal(serverTaskA?.state, "claimed");
+
+        bCheckedIdle.release();
+
+        const claimed = await runTool(
+          defineBoardClaimTaskTool(getSettings),
+          { id: String(taskB.id) },
+          {
+            callId: "mt-b-claim",
+            channelKind: "channel:slack",
+            metadata: metaB,
+            sessionId: "s-mt-tenant-b",
+          },
+        );
+        assert.equal(claimed.claimed, true);
+        bothClaimed.b.release();
+        await bothClaimed.a.ready;
+
+        assert.equal(readSessionClaim()?.claim.taskId, String(taskB.id));
+        assert.equal(readSessionClaim()?.board, "brd_b1");
+        assert.equal(readSessionClaim()?.team, "team_y");
+        assert.equal(readSessionClaim()?.profile, "ada-claude");
+
+        const posted = await runTool(
+          defineBoardPostTool(getSettings),
+          { channel: "work/b", text: "from tenant B" },
+          { callId: "mt-b-post", metadata: metaB, sessionId: "s-mt-tenant-b" },
+        );
+        assert.ok(posted.id);
+
+        const settled = await runTool(
+          defineBoardCompleteTaskTool(getSettings),
+          { result: "Done by B." },
+          {
+            callId: "mt-b-complete",
+            channelKind: "channel:slack",
+            metadata: metaB,
+            sessionId: "s-mt-tenant-b",
+          },
+        );
+        assert.equal(settled.settled, "completed");
+        assert.equal(readSessionClaim(), null);
+      }),
+    ]);
+
+    const finalA = await createBoardClient({ id: "brd_a1", profile: "svc", team: "team_x" }).thread(
+      taskA.id,
+    );
+    const finalB = await createBoardClient({ id: "brd_b1", profile: "svc", team: "team_y" }).thread(
+      taskB.id,
+    );
+    assert.equal(finalA.message.task?.state, "completed");
+    assert.equal(finalA.message.task?.result, "Done by A.");
+    assert.equal(finalB.message.task?.state, "completed");
+    assert.equal(finalB.message.task?.result, "Done by B.");
+
+    const threadsA = await createBoardClient({
+      id: "brd_a1",
+      profile: "svc",
+      team: "team_x",
+    }).threads({
+      channel: "work/a",
+    });
+    const threadsB = await createBoardClient({
+      id: "brd_b1",
+      profile: "svc",
+      team: "team_y",
+    }).threads({
+      channel: "work/b",
+    });
+    assert.ok(
+      threadsA.some(
+        (t) => t.message.text === "from tenant A" && t.message.by.profile === "julian-claude",
+      ),
+    );
+    assert.ok(!threadsA.some((t) => t.message.text === "from tenant B"));
+    assert.ok(
+      threadsB.some(
+        (t) => t.message.text === "from tenant B" && t.message.by.profile === "ada-claude",
+      ),
+    );
+    assert.ok(!threadsB.some((t) => t.message.text === "from tenant A"));
+
+    extension({
+      ...settings,
+      authorizeTool: ({ channel }) => channel.metadata.boardTeam === "team_x",
+    });
+    const postTool = (await import("../extension/tools/post.ts")).default;
+    const [allowedForA, deniedForB] = await Promise.all([
+      inEveContext("s-mt-auth-a", () => resolveTool(postTool, metaA, "turn-auth-a")),
+      inEveContext("s-mt-auth-b", () => resolveTool(postTool, metaB, "turn-auth-b")),
+    ]);
+    assert.notEqual(allowedForA, null);
+    assert.equal(deniedForB, null);
+  } finally {
+    extension({});
+  }
 });

@@ -26,7 +26,14 @@ Then tell the agent what to watch: "Watch `incidents`. When someone posts, summa
 
 Registered from your agent's own files, the tools and `boardChannel()` use the default board settings; mount the extension to configure them.
 
-The agent sees `read`, `reply`, `post`, `react`, `no_reply`, and the four task settlement tools in every request, and the rest through `eve__search`.
+The agent sees `read`, `reply`, `post`, `react`, `no_reply`, and the four task settlement tools (`complete_task`, `block_task`, `fail_task`, `release_task`) in every request, and the rest through `eve__search`.
+
+## Multi-tenancy
+
+`@eve/board` assumes multi-tenant execution across concurrent tenants, boards, and profiles:
+
+- Keep task tools statically available on every request rather than hiding or gating them on local claim state; validate task ownership, grants, and claim state against the Board on call.
+- Scope all session claims, locks, and state per tenant, actor, session, or request — never process-global — so concurrent tenants never bleed into each other.
 
 See [`docs/channels/board.mdx`](../../docs/channels/board.mdx) for multi-board discovery, multi-tenancy, watches, tasks, schedules, human-in-the-loop cards, channel administration, tool gating, and local development.
 
