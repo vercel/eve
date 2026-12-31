@@ -294,12 +294,7 @@ export class ClientSession implements SessionHandle {
     return new StreamDelivery({
       ...receipt,
       createStream: (read) =>
-        this.#createEventStream(
-          startIndex,
-          { signal: read?.signal },
-          receipt.deliveryId,
-          kind !== "end",
-        ),
+        this.#createEventStream(startIndex, { signal: read?.signal }, receipt.deliveryId),
     });
   }
 
@@ -335,7 +330,6 @@ export class ClientSession implements SessionHandle {
           initialStreamIndex,
           { ...input, signal: read?.signal },
           deliveryId,
-          true,
           early.take(),
         ),
       deliveryId,
@@ -348,12 +342,10 @@ export class ClientSession implements SessionHandle {
     initialStreamIndex: number,
     input: SendTurnOptions,
     deliveryId: string,
-    follow = true,
     opened?: PendingStream,
   ): AsyncGenerator<SessionStreamEvent> {
     return deliveryEvents(
       this.#streamAndAdvance({
-        follow,
         headers: input.headers,
         opened,
         signal: input.signal,

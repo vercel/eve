@@ -392,13 +392,92 @@ describe("layoutPromptInput", () => {
     expect(layout.caretRow).toBe(2);
   });
 
-  it("does not wrap a long line; it stays one row for the renderer to clip", () => {
+  it("does not wrap a long line when maxWidth is omitted", () => {
     const layout = layoutPromptInput({ text: "abcdefgh", cursor: 5 });
     expect(layout.rows).toEqual([{ text: "abcdefgh", start: 0 }]);
     expect({ caretRow: layout.caretRow, caretOffset: layout.caretOffset }).toEqual({
       caretRow: 0,
       caretOffset: 5,
     });
+  });
+
+  it.each([
+    {
+      name: "wraps long lines at word boundaries",
+      state: { text: "hello world again", cursor: 17 },
+      maxWidth: 10,
+      rows: [
+        { text: "hello ", start: 0 },
+        { text: "world ", start: 6 },
+        { text: "again", start: 12 },
+      ],
+      caret: { caretRow: 2, caretOffset: 5 },
+    },
+    {
+      name: "places the caret at the start of the continuation row at a wrap boundary",
+      state: { text: "hello world", cursor: 6 },
+      maxWidth: 10,
+      rows: [
+        { text: "hello ", start: 0 },
+        { text: "world", start: 6 },
+      ],
+      caret: { caretRow: 1, caretOffset: 0 },
+    },
+    {
+      name: "keeps a break space after a full-width word on the current row",
+      state: { text: "abcdefghijkl mnopqrstuvwx", cursor: 13 },
+      maxWidth: 12,
+      rows: [
+        { text: "abcdefghijkl ", start: 0 },
+        { text: "mnopqrstuvwx", start: 13 },
+      ],
+      caret: { caretRow: 1, caretOffset: 0 },
+    },
+    {
+      name: "opens a continuation row for a trailing space after a full-width word",
+      state: { text: "abcdefghijkl ", cursor: 13 },
+      maxWidth: 12,
+      rows: [
+        { text: "abcdefghijkl ", start: 0 },
+        { text: "", start: 13 },
+      ],
+      caret: { caretRow: 1, caretOffset: 0 },
+    },
+    {
+      name: "hard-wraps oversized ASCII tokens",
+      state: { text: "abcdefghijk", cursor: 11 },
+      maxWidth: 5,
+      rows: [
+        { text: "abcde", start: 0 },
+        { text: "fghij", start: 5 },
+        { text: "k", start: 10 },
+      ],
+      caret: { caretRow: 2, caretOffset: 1 },
+    },
+    {
+      name: "hard-wraps wide graphemes without splitting them",
+      state: { text: "界界界", cursor: 3 },
+      maxWidth: 5,
+      rows: [
+        { text: "界界", start: 0 },
+        { text: "界", start: 2 },
+      ],
+      caret: { caretRow: 1, caretOffset: 1 },
+    },
+    {
+      name: "advances past a single grapheme wider than maxWidth",
+      state: { text: "界a", cursor: 2 },
+      maxWidth: 1,
+      rows: [
+        { text: "界", start: 0 },
+        { text: "a", start: 1 },
+      ],
+      caret: { caretRow: 1, caretOffset: 1 },
+    },
+  ])("$name", ({ state, maxWidth, rows, caret }) => {
+    const layout = layoutPromptInput(state, maxWidth);
+    expect(layout.rows).toEqual(rows);
+    expect({ caretRow: layout.caretRow, caretOffset: layout.caretOffset }).toEqual(caret);
   });
 
   it("moves between rows by terminal column without splitting graphemes", () => {
@@ -410,5 +489,17 @@ describe("layoutPromptInput", () => {
       text: "e\u0301x\nab",
       cursor: 3,
     });
+  });
+
+  it("moves vertically across soft-wrapped rows and clamps onto shorter wrapped rows", () => {
+    const text = "hi everyone";
+    const up = movePromptLine({ text, cursor: 9 }, "up", 10);
+    expect(up).toEqual({ text, cursor: 2 });
+    expect(layoutPromptInput(up!, 10)).toMatchObject({ caretRow: 0, caretOffset: 2 });
+    expect(movePromptLine(up!, "up", 10)).toBeUndefined();
+
+    const down = movePromptLine(up!, "down", 10);
+    expect(down).toEqual({ text, cursor: 5 });
+    expect(layoutPromptInput(down!, 10)).toMatchObject({ caretRow: 1, caretOffset: 2 });
   });
 });

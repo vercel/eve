@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClientSessionStrandedError } from "#client/client-error.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 
 import { EveTUIRunner, type AgentTUIRenderer, type AgentTUISessionOptions } from "./runner.js";
 import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
@@ -86,6 +87,64 @@ describe("EveTUIRunner with a stranded session", () => {
     expect(clearsOnFirst).toBe(1);
     expect(endsOnFirst).toBe(1);
     expect(lastSessionId).toBe("session_2");
+  });
+
+  it("still starts a fresh session on /new when the previous session is already inactive", async () => {
+    let sessions = 0;
+    let lastSessionId: string | undefined;
+    const outcomes: unknown[] = [];
+    const reset = vi.fn();
+
+    await new EveTUIRunner({
+      createSession: async () => {
+        const id = `session_${++sessions}`;
+        lastSessionId = id;
+        return createStubSessionHandle({
+          id,
+          onEnd: () => {
+            if (id === "session_1") throw new SessionNotActiveError();
+          },
+        });
+      },
+      renderer: turnTaking(["Hello.", "/new", "Fresh start.", undefined], {
+        finishCommand: (outcome) => outcomes.push(outcome),
+        reset,
+      }).renderer,
+    }).run();
+
+    expect(outcomes).toEqual([{ kind: "dismiss" }]);
+    expect(reset).toHaveBeenCalledOnce();
+    expect(lastSessionId).toBe("session_2");
+  });
+
+  it("does not swallow retryable SessionNotActiveError on /new", async () => {
+    let sessions = 0;
+    const outcomes: unknown[] = [];
+    const reset = vi.fn();
+
+    await new EveTUIRunner({
+      createSession: async () =>
+        createStubSessionHandle({
+          id: `session_${++sessions}`,
+          onEnd: () => {
+            throw new SessionNotActiveError({ retryable: true });
+          },
+        }),
+      renderer: turnTaking(["Hello.", "/new", undefined], {
+        finishCommand: (outcome) => outcomes.push(outcome),
+        reset,
+      }).renderer,
+    }).run();
+
+    expect(outcomes).toEqual([
+      {
+        kind: "result",
+        message:
+          "Couldn't end the session: The session is not ready to accept commands. Retry shortly.",
+      },
+    ]);
+    expect(reset).not.toHaveBeenCalled();
+    expect(sessions).toBe(1);
   });
 });
 

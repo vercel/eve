@@ -15,7 +15,12 @@ import {
   formatTokenFlow,
   formatTurnDuration,
 } from "./format-metrics.js";
-import { layoutPromptInput, visibleLine, type LineState } from "../terminal/line-editor.js";
+import {
+  layoutPromptInput,
+  promptInputBudget,
+  visibleLine,
+  type LineState,
+} from "../terminal/line-editor.js";
 import { renderMessageQueueRows, type MessageQueue } from "../composer/message-queue.js";
 import type { RemoteConnectionSnapshot } from "./remote-connection-types.js";
 import { flowMessageRows, type FlowPanelLine } from "../setup/setup-panel.js";
@@ -55,14 +60,11 @@ export function promptInputRows({
   inert,
 }: PromptInputRowsInput): string[] {
   const c = theme.colors;
+  const budget = promptInputBudget(width);
 
   if (text.length === 0 && placeholder !== undefined) {
     const body = renderInputWithBlockCursor({
-      ...visibleLine(
-        { text: placeholder, cursor: 0 },
-        Math.max(1, width - 3),
-        theme.glyph.ellipsis,
-      ),
+      ...visibleLine({ text: placeholder, cursor: 0 }, budget, theme.glyph.ellipsis),
       visible: caretVisible,
       inverse: c.inverse,
       render: (segment) => c.dim(renderInputText(segment)),
@@ -70,7 +72,7 @@ export function promptInputRows({
     return [clipVisible(`${theme.glyph.prompt} ${body}`, width), ""];
   }
 
-  const layout = layoutPromptInput({ text, cursor });
+  const layout = layoutPromptInput({ text, cursor }, budget);
   const visibleCount = Math.min(Math.max(1, maxRows), layout.rows.length);
   const top = Math.max(
     0,
@@ -83,7 +85,6 @@ export function promptInputRows({
         ? theme.glyph.user
         : theme.glyph.prompt;
   const ellipsis = c.dim(theme.glyph.ellipsis);
-  const budget = Math.max(1, width - 3);
   const out: string[] = [];
   for (let r = top; r < top + visibleCount; r += 1) {
     const row = layout.rows[r]!;
@@ -95,9 +96,10 @@ export function promptInputRows({
 
     let body: string;
     if (r === layout.caretRow) {
+      const lineBudget = layout.caretOffset < row.text.length ? Math.max(1, width - 2) : budget;
       const { before, under, after } = visibleLine(
         { text: row.text, cursor: layout.caretOffset },
-        budget,
+        lineBudget,
         theme.glyph.ellipsis,
       );
       body = renderInputWithBlockCursor({

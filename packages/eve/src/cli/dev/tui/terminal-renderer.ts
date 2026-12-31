@@ -44,6 +44,7 @@ import {
   KillRing,
   lineOf,
   movePromptLine,
+  promptInputBudget,
   PromptHistory,
   type LineState,
 } from "./terminal/line-editor.js";
@@ -337,6 +338,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
         apply(edited);
         return;
       }
+      if (key.type === "up" || key.type === "down") {
+        const moved = movePromptLine(editor, key.type, promptInputBudget(this.#host.width()));
+        if (moved !== undefined) apply(moved);
+        return;
+      }
       if (key.type === "enter" && editor.text.trim().length > 0) {
         if (this.#startupQueue.enqueue(editor.text)) apply(EMPTY_LINE);
         return;
@@ -462,7 +468,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               break;
             }
             {
-              const moved = movePromptLine(editor, "up");
+              const moved = movePromptLine(editor, "up", promptInputBudget(this.#host.width()));
               if (moved !== undefined) apply(moved);
               else recall(this.#promptHistory.previous(editor.text));
             }
@@ -474,7 +480,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               break;
             }
             {
-              const moved = movePromptLine(editor, "down");
+              const moved = movePromptLine(editor, "down", promptInputBudget(this.#host.width()));
               if (moved !== undefined) apply(moved);
               else recall(this.#promptHistory.next());
             }
@@ -618,6 +624,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#clearConversationState();
     this.#hasUserMessage = false;
     this.#logCapture.resetRebuild();
+    if (this.#agentHeader !== undefined) {
+      this.#blocks.recordAgentHeader(this.#renderAgentHeaderRows(), (block) =>
+        this.#beforePushBlock(block),
+      );
+    }
     if (this.#host.isInteractive) {
       this.#host.live.clearAll();
       this.#paint();

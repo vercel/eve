@@ -22,6 +22,7 @@ import { promptInputRows } from "../session/footer.js";
 import {
   EMPTY_LINE,
   movePromptLine,
+  promptInputBudget,
   type KillRing,
   type LineState,
 } from "../terminal/line-editor.js";
@@ -379,7 +380,11 @@ export async function runInputQuestionModal(
       switch (key.type) {
         case "up":
         case "down": {
-          const moved = movePromptLine(editor, key.type);
+          const moved = movePromptLine(
+            editor,
+            key.type,
+            promptInputBudget(Math.max(1, ctx.host.width() - 2)),
+          );
           if (moved !== undefined) {
             editor = moved;
             ctx.host.showCaret();
