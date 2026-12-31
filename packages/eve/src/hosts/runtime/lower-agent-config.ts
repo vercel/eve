@@ -1150,7 +1150,8 @@ function createServerLoweringHooks(
           }
         }
         const resolvedTool =
-          lowerPortableTool(toolName, entry, true) ?? (entry as ToolDefinition<any, any>);
+          lowerPortableTool(toolName, entry, workflowRuns || durableWorkflow) ??
+          (entry as ToolDefinition<any, any>);
         registerStaticToolSource(toolName, entry);
         staticTools[toolName] = resolvedTool;
         if (workflowRuns)
