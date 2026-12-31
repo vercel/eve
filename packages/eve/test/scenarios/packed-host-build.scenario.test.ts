@@ -87,6 +87,15 @@ export default defineSandbox(() => environment.open());`,
       maxBuffer: 20 * 1024 * 1024,
     });
 
+    const flowConfig = JSON.parse(
+      await readFile(
+        join(
+          app.appRoot,
+          ".vercel/output/functions/.well-known/workflow/v1/flow.func/.vc-config.json",
+        ),
+        "utf8",
+      ),
+    ) as { readonly environment?: Record<string, string> };
     const functionRoot = await scratchDirectory("eve-just-bash-function-");
     await cp(join(app.appRoot, ".vercel/output/functions/__server.func"), functionRoot, {
       recursive: true,
@@ -133,6 +142,7 @@ process.exit();
         cwd: functionRoot,
         env: {
           ...env,
+          ...flowConfig.environment,
           NODE_PATH: "",
           NODE_OPTIONS: "",
           VERCEL_DEPLOYMENT_ID: "dpl_just_bash_fixture",

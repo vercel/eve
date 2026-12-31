@@ -6,11 +6,8 @@ import { stackOf } from "#definitions/harness/stack.js";
 import { bindCoreAgentStepLifecycle, createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import { attachClientContext } from "#shared/client-context.js";
-import {
-  AnswerRespondersKey,
-  runCoreStep,
-  stripResponderSteerInput,
-} from "#execution/core/core-step.js";
+import { AnswerRespondersKey } from "#context/keys.js";
+import { runCoreStep, stripResponderSteerInput } from "#execution/core/core-step.js";
 import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";

@@ -9,6 +9,7 @@ minimumReleaseAgeExclude:
   - chat
   - eve
   - workflow
+  - nitro@3.0.26123000
 
 overrides:
   "@mongodb-js/zstd:optional": "-"

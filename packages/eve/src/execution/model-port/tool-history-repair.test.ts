@@ -161,17 +161,154 @@ describe("saved tool history", () => {
     });
   });
 
+  it.each(["late result", "parallel late results", "inline local result"])(
+    "moves misplaced local result across followups: %s",
+    async (kind) => {
+      const execute = vi.fn(async () => ({ saved: true }));
+      const doStream = vi.fn<MockLanguageModelV4["doStream"]>(async () =>
+        textStreamResult("Continuing safely."),
+      );
+      const callB = { ...call, toolCallId: "call-b" };
+      const callC = { ...call, toolCallId: "call-c" };
+      const resultB = {
+        ...result,
+        toolCallId: callB.toolCallId,
+        output: { type: "json" as const, value: { saved: "b" } },
+      };
+      const resultC = {
+        ...result,
+        toolCallId: callC.toolCallId,
+        output: { type: "json" as const, value: { saved: "c" } },
+      };
+      const history: HarnessSession["history"] =
+        kind === "parallel late results"
+          ? [
+              { role: "assistant", content: [call, callB, callC] },
+              { role: "tool", content: [result] },
+              user,
+              { role: "tool", content: [resultB, resultC] },
+            ]
+          : kind === "inline local result"
+            ? [{ role: "assistant", content: [call, result] }, user]
+            : [calling, user, { role: "tool", content: [result] }];
+      const expectedResults =
+        kind === "parallel late results" ? [result, resultB, resultC] : [result];
+
+      const step = createBareStepRunner({
+        agent: { model: { id: "repair-test" } },
+        handleEvent: foldingHandler(),
+        resolveModel: async () => new MockLanguageModelV4({ doStream }),
+        tools: new Map([
+          [
+            "work",
+            {
+              name: "work",
+              description: "Save work",
+              inputSchema: jsonSchema({ type: "object" }),
+              execute,
+            },
+          ],
+        ]),
+      });
+      const run = (session: HarnessSession) => {
+        const ctx = new ContextContainer();
+        enterSessionProjection(ctx, session.state);
+        return contextStorage.run(ctx, () => step(session, { message: "Continue" }));
+      };
+      const initial = setTurnClientContextState(
+        withOpenTurn(
+          {
+            compaction: {},
+            continuationToken: "http:repair-test",
+            sessionId: "repair-test",
+            history,
+          },
+          { sequence: 1, turnId: "misplaced-turn" },
+        ),
+        {
+          turnId: "misplaced-turn",
+          insertionIndex: kind === "parallel late results" ? 2 : 1,
+          messages: ["Client context"],
+        },
+      );
+
+      const first = await run(initial);
+      expect(first.outcome.kind).toBe("settled");
+      expect(results(first.session.history)).toEqual(expectedResults);
+      expect(
+        first.session.history.some(
+          (message) =>
+            message.role === "assistant" &&
+            Array.isArray(message.content) &&
+            message.content.some((part) => part.type === "tool-result"),
+        ),
+      ).toBe(false);
+      const prompt = doStream.mock.calls[0]![0].prompt;
+      const contextIndex = prompt.findIndex(
+        (message) =>
+          message.role === "user" &&
+          message.content.some((part) => part.type === "text" && part.text === "Client context"),
+      );
+      expect(contextIndex).toBeGreaterThan(0);
+      expect(prompt[contextIndex - 1]).toMatchObject({
+        role: "tool",
+        content: expectedResults.map((part) =>
+          expect.objectContaining({ toolCallId: part.toolCallId }),
+        ),
+      });
+      expect(prompt[contextIndex + 1]).toMatchObject({
+        role: "user",
+        content: [{ type: "text", text: "What happened?" }],
+      });
+
+      const next = await run(first.session);
+      expect(next.outcome.kind).toBe("settled");
+      expect(doStream).toHaveBeenCalledTimes(2);
+      expect(results(next.session.history)).toEqual(expectedResults);
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
+
+  it("adjusts insertionIndex when removing a late tool block before it", () => {
+    const callB = { ...call, toolCallId: "call-b" };
+    const resultB = { ...result, toolCallId: callB.toolCallId };
+    const laterUser = createUserMessage("user", "Next turn");
+    const messages: ModelMessage[] = [
+      { role: "assistant", content: [call, callB] },
+      { role: "tool", content: [result] },
+      user,
+      { role: "tool", content: [resultB] },
+      laterUser,
+    ];
+    expect(repairToolHistory({ messages, insertionIndex: 4 })).toEqual({
+      insertionIndex: 3,
+      messages: [
+        { role: "assistant", content: [call, callB] },
+        { role: "tool", content: [result, resultB] },
+        user,
+        laterUser,
+      ],
+    });
+  });
+
   it.each([
-    "inline-result",
+    "provider-inline-result",
     "sdk-approval",
     "duplicate-call",
-    "late-result",
+    "ambiguous-late-result",
+    "mismatched-tool-name",
+    "earlier-inline-result",
     "earlier-result",
     "nested-provider-call",
     "provider-approval",
   ])("leaves %s history untouched", (kind) => {
     let messages: ModelMessage[] = [calling, user];
-    if (kind === "inline-result") messages = [{ role: "assistant", content: [call, result] }, user];
+    if (kind === "provider-inline-result") {
+      messages = [
+        { role: "assistant", content: [{ ...call, providerExecuted: true }, result] },
+        user,
+      ];
+    }
     if (kind === "sdk-approval") {
       messages = [
         {
@@ -185,7 +322,15 @@ describe("saved tool history", () => {
       ];
     }
     if (kind === "duplicate-call") messages.push(calling);
-    if (kind === "late-result") messages.push({ role: "tool", content: [result] });
+    if (kind === "ambiguous-late-result") {
+      messages.push({ role: "tool", content: [result] }, { role: "tool", content: [result] });
+    }
+    if (kind === "mismatched-tool-name") {
+      messages.push({ role: "tool", content: [{ ...result, toolName: "other" }] });
+    }
+    if (kind === "earlier-inline-result") {
+      messages = [{ role: "assistant", content: [result, call] }, user];
+    }
     if (kind === "earlier-result") messages.unshift({ role: "tool", content: [result] });
     if (kind === "nested-provider-call") {
       const run = { ...call, providerExecuted: true, toolCallId: "srvtoolu_run" };

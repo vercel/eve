@@ -8,7 +8,6 @@ import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
   AgentIdentityKey,
-  AnswerRespondersKey,
   AuthKey,
   CapabilitiesKey,
   InitiatorAuthKey,
@@ -22,43 +21,7 @@ import {
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
-import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
-
-export { AnswerRespondersKey };
-
-export const RelayedAuthorizationCallbacksKey = new ContextKey<
-  readonly AuthorizationCallbackInput[]
->("eve.relayedAuthorizationCallbacks");
-
-export function recordAnswerResponders(
-  ctx: Pick<ContextContainer, "get" | "set">,
-  view: Pick<ReturnType<typeof currentProjection>["view"], "interactions" | "responses">,
-  answers: readonly {
-    readonly interactionId: string;
-    readonly responder?: SessionAuthContext | null;
-    readonly responseId: string;
-  }[],
-  defaultResponder: SessionAuthContext | null,
-): void {
-  if (answers.length === 0) return;
-  const map = new Map<string, SessionAuthContext | null>(
-    Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
-  );
-  const liveIds = new Set(
-    Object.values(view.responses)
-      .filter((r) => view.interactions[r.interactionId]?.status === "open")
-      .map((r) => r.responseId),
-  );
-  for (const a of answers) {
-    map.set(a.responseId, a.responder !== undefined ? a.responder : defaultResponder);
-    if (view.interactions[a.interactionId]?.status === "open") liveIds.add(a.responseId);
-  }
-  const kept: [string, SessionAuthContext | null][] = [];
-  const closed: [string, SessionAuthContext | null][] = [];
-  for (const entry of map) (liveIds.has(entry[0]) ? kept : closed).push(entry);
-  ctx.set(AnswerRespondersKey, Object.fromEntries([...kept, ...closed.slice(-32)]));
-}
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -67,6 +30,7 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { recordAnswerResponders } from "#execution/core/answer-responders.js";
 import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
@@ -157,6 +121,10 @@ import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = /*#__PURE__*/ createLogger("execution.core-step");
+
+export const RelayedAuthorizationCallbacksKey = new ContextKey<
+  readonly AuthorizationCallbackInput[]
+>("eve.relayedAuthorizationCallbacks");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 

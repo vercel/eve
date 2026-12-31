@@ -96,6 +96,7 @@ export const BOARD_TOOL_NAMES = [
   "block_task",
   "boards",
   "cancel_schedule",
+  "cancel_task",
   "channels",
   "claim_task",
   "complete_task",

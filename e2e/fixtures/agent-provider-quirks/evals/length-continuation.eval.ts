@@ -18,8 +18,8 @@ export default defineEval({
       [
         LENGTH_CONTINUATION_CASE,
         "Alice is formatting a numbered release checklist for Bob.",
-        "Without calling any tool, write exactly 20 lines formatted as `ITEM-01: Release check number 1 verified for staging handoff.` through `ITEM-20: Release check number 20 verified for staging handoff.`.",
-        "Include every line from ITEM-01 through ITEM-20 in order.",
+        "Without calling any tool, write exactly 30 lines formatted as `ITEM-01: Release check number 1 verified for staging handoff.` through `ITEM-30: Release check number 30 verified for staging handoff.`.",
+        "Include every line from ITEM-01 through ITEM-30 in order.",
       ].join("\n"),
     );
 
@@ -40,10 +40,10 @@ export default defineEval({
           ? [event.data.value]
           : [],
       )
-      .join("\n");
+      .join("");
     assert(
-      combinedText.includes("ITEM-01") && combinedText.includes("ITEM-20"),
-      `expected combined continuation output to include ITEM-01 and ITEM-20, got ${combinedText.slice(0, 300)}...${combinedText.slice(-300)}`,
+      combinedText.includes("ITEM-01") && combinedText.includes("ITEM-30"),
+      `expected combined continuation output to include ITEM-01 and ITEM-30, got ${combinedText.slice(0, 300)}...${combinedText.slice(-300)}`,
     );
   },
 });
