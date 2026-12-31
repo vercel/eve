@@ -19,6 +19,7 @@ import type {
 import type { SubscriptionSourceRuntime } from "#execution/subscriptions/sources/types.js";
 import { parseTurnMetadataValue } from "#protocol/session-http.js";
 import type { ChannelEvent, ChannelSubscription } from "#shared/channel-subscriptions.js";
+import { isNonEmptyString, isPlainRecord } from "#shared/guards.js";
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 function channelOf(binding: SubscriptionBinding): ChannelSubscriptionSource {
@@ -41,63 +42,33 @@ function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
   };
 }
 
-type ResolvedChannelEventDecision =
-  | { readonly kind: "drop" }
-  | { readonly kind: "retire" }
-  | { readonly kind: "send"; readonly message: string; readonly metadata?: JsonObject };
-
-function invalidDecisionError(channelName: string, received: string): Error {
-  return new Error(
-    `The "${channelName}" channel's onEvent must return a message, { message, metadata? }, null, or { retire: true }, not ${received}.`,
-  );
-}
-
-function resolveChannelEventDecision(
+function parseDecision(
   channelName: string,
   decision: unknown,
-): ResolvedChannelEventDecision {
-  if (decision === null) return { kind: "drop" };
-  if (typeof decision === "string") {
-    if (decision === "") throw invalidDecisionError(channelName, "an empty string");
-    return { kind: "send", message: decision };
-  }
-  if (typeof decision === "object" && !Array.isArray(decision)) {
-    const record = decision as Record<string, unknown>;
-    if (record.retire === true) {
-      if (record.message !== undefined || record.metadata !== undefined) {
-        throw invalidDecisionError(
-          channelName,
-          "an object combining retire with message or metadata",
-        );
-      }
-      return { kind: "retire" };
-    }
-    if (typeof record.message === "string" && record.message !== "") {
-      if (record.retire !== undefined) {
-        throw invalidDecisionError(channelName, "an object with retire and message");
-      }
-      const parsedMeta = parseTurnMetadataValue(record.metadata);
-      if (!parsedMeta.ok) {
+): { readonly message: string; readonly metadata?: JsonObject } | "drop" | "retire" {
+  if (decision === null) return "drop";
+  if (isNonEmptyString(decision)) return { message: decision };
+  if (isPlainRecord(decision)) {
+    const keys = Object.keys(decision);
+    if (keys.length === 1 && keys[0] === "retire" && decision.retire === true) return "retire";
+    if (
+      isNonEmptyString(decision.message) &&
+      keys.every((key) => key === "message" || key === "metadata")
+    ) {
+      const parsed = parseTurnMetadataValue(decision.metadata);
+      if (!parsed.ok) {
         throw new Error(
-          `The "${channelName}" channel's onEvent returned invalid metadata: ${parsedMeta.error}`,
+          `The "${channelName}" channel's onEvent returned invalid metadata: ${parsed.error}`,
         );
       }
-      return {
-        kind: "send",
-        message: record.message,
-        ...(parsedMeta.value !== undefined && { metadata: parsedMeta.value }),
-      };
-    }
-    if ("message" in record) {
-      throw invalidDecisionError(
-        channelName,
-        record.message === ""
-          ? "an object with an empty message"
-          : "an object with a non-string message",
-      );
+      return { message: decision.message, metadata: parsed.value };
     }
   }
-  throw invalidDecisionError(channelName, Array.isArray(decision) ? "an array" : typeof decision);
+  const received =
+    decision === "" ? "an empty string" : Array.isArray(decision) ? "an array" : typeof decision;
+  throw new Error(
+    `The "${channelName}" channel's onEvent must return a message, { message, metadata? }, null, or { retire: true }, not ${received}.`,
+  );
 }
 
 async function retire(bindingId: string): Promise<void> {
@@ -137,9 +108,9 @@ export const channelSource: SubscriptionSourceRuntime = {
       event: channelEvent,
       subscription: subscriptionOf(binding),
     });
-    const resolved = resolveChannelEventDecision(source.name, decision);
-    if (resolved.kind === "drop") return;
-    if (resolved.kind === "retire") return retire(binding.id);
+    const resolved = parseDecision(source.name, decision);
+    if (resolved === "drop") return;
+    if (resolved === "retire") return retire(binding.id);
     if (
       installedInProcessRuntime() === undefined &&
       (target.compiledArtifactsSource === undefined ||

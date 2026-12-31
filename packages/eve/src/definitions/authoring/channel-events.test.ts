@@ -94,7 +94,7 @@ describe("defineChannel delivery", () => {
     const adapter = adapterOf(
       defineChannel({
         routes: [],
-        deliver: () => ({ message: "Transformed message" }),
+        deliver: () => ({ message: "Transformed message", metadata: undefined }) as never,
       }),
     );
     const payload = attachClientContext(

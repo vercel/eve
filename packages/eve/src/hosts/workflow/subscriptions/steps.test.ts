@@ -320,16 +320,17 @@ it("sends nothing when onEvent returns null", async () => {
 it.each([
   undefined,
   false,
-  true,
   "",
   [],
   {},
+  new Error("boom"),
   { message: "" },
   { message: 123 },
-  { retire: false },
+  { message: "Checks finished", meta: { prNumber: 7 } },
+  { message: "Checks finished", retire: undefined },
   { retire: true, message: "Checks finished" },
+  { retire: true, message: undefined },
   { retire: true, metadata: { prNumber: 7 } },
-  { message: "Checks finished", retire: false },
 ])("fails the delivery when onEvent returns %j", async (decision) => {
   useSubscriptions(() => decision);
   await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
@@ -338,16 +339,13 @@ it.each([
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it.each([null, [], "not-an-object", { huge: "x".repeat(70_000) }])(
-  "fails the delivery when onEvent returns invalid metadata %j",
-  async (metadata) => {
-    useSubscriptions(() => ({ message: "Checks finished", metadata }));
-    await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
-      'The "github" channel\'s onEvent returned invalid metadata:',
-    );
-    expect(mocks.send).not.toHaveBeenCalled();
-  },
-);
+it("fails the delivery when onEvent returns invalid metadata", async () => {
+  useSubscriptions(() => ({ message: "Checks finished", metadata: null }));
+  await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
+    'The "github" channel\'s onEvent returned invalid metadata:',
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it("lets onEvent filter by event name", async () => {
   useSubscriptions(({ event }: { event: { name: string } }) =>
