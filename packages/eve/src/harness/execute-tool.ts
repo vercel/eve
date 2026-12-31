@@ -15,10 +15,13 @@ import type {
 } from "#tools/definition.js";
 
 export interface HarnessToolDefinition {
-  readonly agentApprovalIncluded?: boolean;
   readonly approval?: Approval;
   readonly availableInSubagents?: boolean;
   readonly behavior?: PreparedToolBehavior;
+  readonly composeAgentApproval?: (agentApproval: Approval) => {
+    readonly approval?: Approval;
+    readonly execute?: HarnessToolDefinition["execute"];
+  };
   readonly deferred?: boolean;
   readonly description: string;
   readonly endsTurn?: InternalToolDefinition["endsTurn"];
