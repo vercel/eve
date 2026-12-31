@@ -284,7 +284,7 @@ export async function ensureChannel(options: EnsureChannelOptions): Promise<Chan
       return ensureSlackChannel({ ...options, kind: "slack" });
     case "web": {
       const { ensureWebChannel } = await import("./web-channel.js");
-      return ensureWebChannel({ ...options, kind: "web" });
+      return ensureWebChannel({ ...options, isNextJsProject, kind: "web" });
     }
   }
 }

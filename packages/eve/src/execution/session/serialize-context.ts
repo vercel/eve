@@ -10,7 +10,7 @@ import {
   STATE_LAYOUT_KEY,
   STATE_LAYOUT_VERSION,
 } from "#context/serialize.js";
-import { resolveSessionAgent } from "#execution/session/runtime-context-keys.js";
+import { resolveSessionAgent } from "#execution/session/session-agent-resolution.js";
 import {
   readAgentReference,
   SessionAgentKey,

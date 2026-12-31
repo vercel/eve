@@ -24,12 +24,12 @@ import {
 } from "#shared/agent-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { resolveAgentToolModelsOverride } from "#tools/agent-models-override.js";
 import {
   attachAgentToolModels,
   EMPTY_AGENT_MODEL_METADATA,
   readAgentToolOrigin,
   readAgentToolStaticSource,
-  resolveAgentToolModelsOverride,
   type AgentToolModelsConfig,
 } from "#tools/agent-models.js";
 import type { ToolDefinition } from "#tools/definition.js";

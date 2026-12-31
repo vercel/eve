@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import type { SessionAuthContext } from "#channel/types.js";
 
-vi.mock("#ai/decide.js", () => ({
+vi.mock("#ai/decide-core.js", () => ({
   decideFor: vi.fn(async () => ({
     answers: { route: { choice: "specialist", type: "choice" } },
   })),

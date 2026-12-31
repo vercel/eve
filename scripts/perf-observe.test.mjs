@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 import {
@@ -7,6 +9,7 @@ import {
   buildProfileSubprocessArgs,
   compareProfiles,
   isEveProfileLocation,
+  loadEveModules,
   normalizeProfileUrl,
   parseCliArgs,
   renderCompareMarkdown,
@@ -288,4 +291,97 @@ test("buildProfileSubprocessArgs forwards and resolves relative --eve-root when 
     label: "HEAD",
   });
   assert.equal(withoutCustom.includes("--eve-root"), false);
+});
+
+test("loadEveModules supports both runtime-stack and legacy compiler/stack layouts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "eve-perf-observe-loader-"));
+  const writeStub = async (relPath, content) => {
+    const fullPath = join(root, relPath);
+    await mkdir(dirname(fullPath), { recursive: true });
+    await writeFile(fullPath, content, "utf8");
+  };
+  const writeShared = async (prefix) => {
+    await writeStub(`${prefix}/node_modules/zod/index.js`, "export const z = 'z';\n");
+    await writeStub(
+      `${prefix}/dist/src/embed/core-session.js`,
+      "export const createCoreSession = 'cs'; export const memory = 'm';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/embed/core-agent.js`,
+      "export const createCoreAgent = 'ca'; export const defineTool = 'dt';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/execution/instructions/layer.js`,
+      "export const dynamicInstructionsLayer = 'dil';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/definitions/authoring/instructions.js`,
+      "export const defineInstructions = 'di';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/definitions/authoring/state.js`,
+      "export const defineState = 'ds';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/memory/definition.js`,
+      "export const memoryLayer = 'ml';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/public/memory/index.js`,
+      "export const defineMemory = 'dm'; export const defineMemoryProvider = 'dmp';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/shared/harness-definition.js`,
+      "export const defineHarness = 'dh';\n",
+    );
+    await writeStub(
+      `${prefix}/dist/src/execution/compaction/strategies/text.js`,
+      "export const textCompaction = 'tc';\n",
+    );
+    await writeStub(`${prefix}/dist/src/evals/mock-model.js`, "export const mockModel = 'mm';\n");
+  };
+
+  try {
+    await writeShared("head");
+    await writeStub(
+      "head/dist/src/runtime-stack/agent-plan.js",
+      "export const assembleAgentPlanLayers = 'head-plan';\n",
+    );
+    await writeStub(
+      "head/dist/src/runtime-stack/tools.js",
+      "export const toolLayerFor = 'head-tools';\n",
+    );
+    await writeStub(
+      "head/dist/src/runtime-stack/runtime-effects.js",
+      "export const runEffects = 'head-effects';\n",
+    );
+    await writeStub(
+      "head/dist/src/definitions/cached-slot.js",
+      "export const forgetSessionLive = 'head-forget';\n",
+    );
+    const headMods = await loadEveModules(join(root, "head", "dist", "src"));
+    assert.equal(headMods.assembleAgentPlanLayers, "head-plan");
+    assert.equal(headMods.toolLayerFor, "head-tools");
+    assert.equal(headMods.runEffects, "head-effects");
+
+    await writeShared("base");
+    await writeStub(
+      "base/dist/src/compiler/stack/agent-plan.js",
+      "export const assembleAgentPlanLayers = 'base-plan';\n",
+    );
+    await writeStub(
+      "base/dist/src/compiler/stack/tools.js",
+      "export const toolLayerFor = 'base-tools';\n",
+    );
+    await writeStub(
+      "base/dist/src/definitions/cached-slot.js",
+      "export const forgetSessionLive = 'base-forget'; export const runEffects = 'base-effects';\n",
+    );
+    const baseMods = await loadEveModules(join(root, "base", "dist", "src"));
+    assert.equal(baseMods.assembleAgentPlanLayers, "base-plan");
+    assert.equal(baseMods.toolLayerFor, "base-tools");
+    assert.equal(baseMods.runEffects, "base-effects");
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });

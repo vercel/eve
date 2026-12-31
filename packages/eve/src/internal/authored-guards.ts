@@ -9,18 +9,6 @@ import {
   type AgentPromptCacheDefinition,
   type AnthropicPromptCacheTtl,
 } from "#shared/agent-definition.js";
-import { isObject } from "#shared/guards.js";
-import type { JsonObject } from "#shared/json.js";
-
-const TASK_ID_INPUT = "taskId";
-
-export function assertNoOwnTaskIdInput(inputSchema: JsonObject | null, message: string): void {
-  const properties = inputSchema?.properties;
-  if (!isObject(properties) || !(TASK_ID_INPUT in properties)) return;
-  throw new Error(
-    `${message} inputSchema declares "${TASK_ID_INPUT}", which eve adds to a serve tool's model input to send a call to a running task. Rename the field.`,
-  );
-}
 
 export function normalizeInstructionsDefinition(
   value: unknown,

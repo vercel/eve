@@ -39,6 +39,7 @@ function session(
   const heard: InstrumentationEvent[] = [];
   const handle = createInstrumentationHandleEvent({
     channelAudience: options.audience,
+    ctx,
     functionId: "assistant",
     handleEvent: async (publication) => {
       const facts = cascade(currentView(ctx), eventsOf(publication));

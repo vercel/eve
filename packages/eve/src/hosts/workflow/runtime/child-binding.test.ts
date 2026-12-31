@@ -3,16 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const writeRunNamespaceValue = vi.hoisted(() => vi.fn());
 const readLatestRunNamespaceValue = vi.hoisted(() => vi.fn());
 
-vi.mock("#hosts/runtime/workflow-host.js", () => ({
-  workflowStorage: {
-    readFirstRunNamespaceValue: vi.fn(),
-    readLatestRunNamespaceValue,
-    writeRunNamespaceValue,
-  },
+vi.mock("#hosts/workflow/run-storage.js", () => ({
+  readFirstRunNamespaceValue: vi.fn(),
+  readLatestRunNamespaceValue,
+  writeRunNamespaceValue,
 }));
 
-import { readRemoteReplySecret, recordRemoteReplySecret } from "#execution/child-binding.js";
 import { registerInProcessRun } from "#execution/hosts.js";
+import {
+  readRemoteReplySecret,
+  recordRemoteReplySecret,
+} from "#hosts/workflow/runtime/child-binding.js";
 
 describe("remote reply secret bindings", () => {
   beforeEach(() => {

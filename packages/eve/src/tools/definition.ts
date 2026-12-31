@@ -18,7 +18,7 @@ import {
 import {
   registerDefinitionSource,
   stampDefinitionKey,
-} from "#internal/authored-definition/source-identity.js";
+} from "#definitions/authoring/source-identity.js";
 import { isObject, isPlainRecord } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import type { ToolDirectory } from "#shared/harness-definition.js";

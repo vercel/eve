@@ -1,9 +1,7 @@
 import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { createLogger, formatError } from "#context/logging.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationProviderDefinition,
-} from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
+import type { InstrumentationProviderDefinition } from "#instrumentation/lifecycle.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";

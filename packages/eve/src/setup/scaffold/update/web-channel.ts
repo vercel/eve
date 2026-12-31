@@ -17,12 +17,11 @@ import {
   WEB_APP_TEMPLATE_PACKAGE_JSON,
   WEB_CHANNEL_TEMPLATES,
 } from "../create/web-template.js";
-import {
-  isNextJsProject,
-  type EnsureChannelOptions,
-  type PackageJsonMutation,
-  type WebChannelMutationResult,
-  type WebChannelWrittenResult,
+import type {
+  EnsureChannelOptions,
+  PackageJsonMutation,
+  WebChannelMutationResult,
+  WebChannelWrittenResult,
 } from "./channels.js";
 import { patchPackageJson, type PackageJsonPatch } from "./package-json.js";
 import {
@@ -129,7 +128,10 @@ async function ensureWebVercelJson(filePath: string): Promise<"skipped" | "writt
 }
 
 export async function ensureWebChannel(
-  options: Omit<EnsureChannelOptions, "kind"> & { kind: "web" },
+  options: Omit<EnsureChannelOptions, "kind"> & {
+    kind: "web";
+    isNextJsProject?: (projectRoot: string) => Promise<boolean>;
+  },
 ): Promise<WebChannelMutationResult> {
   const packageJsonPath = join(options.projectRoot, "package.json");
   const webEntryPath = join(options.projectRoot, "app/page.tsx");
@@ -137,7 +139,8 @@ export async function ensureWebChannel(
   if (
     !options.force &&
     !options.skipDependencyMutation &&
-    (await isNextJsProject(options.projectRoot))
+    options.isNextJsProject !== undefined &&
+    (await options.isNextJsProject(options.projectRoot))
   ) {
     return {
       kind: "web",

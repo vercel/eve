@@ -7,7 +7,7 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding, RemoteReplySecretBinding } from "#execution/child-binding.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
 import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
@@ -130,11 +130,11 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
-  forgetSessionLive,
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
-} from "#definitions/cached-slot.js";
+} from "#runtime-stack/runtime-effects.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
 import { PendingAuthorizationResultKey } from "#harness/authorization.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
@@ -249,6 +249,11 @@ export interface SessionStepHost {
   readonly recordRemoteBinding?: (
     parentSessionId: string,
     binding: RemoteChildBinding,
+  ) => Promise<void>;
+  readonly recordRemoteReplySecret?: (
+    parentSessionId: string,
+    secret: string,
+    binding: Omit<RemoteReplySecretBinding, "active">,
   ) => Promise<void>;
   readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
@@ -782,6 +787,7 @@ async function runSessionStepBody(
                 startedWorkflowRun = true;
               },
               recordRemoteBinding: host.recordRemoteBinding,
+              recordRemoteReplySecret: host.recordRemoteReplySecret,
             });
       const hostOverrides =
         workflowRuns === undefined && sessions === undefined

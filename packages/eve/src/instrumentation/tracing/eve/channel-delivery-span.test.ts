@@ -10,6 +10,8 @@ import { eventTracing } from "#testing/event-tracing.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
+import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 
 const reply = {
   data: { kind: "text", partId: "part_0", phase: "reply", value: "It's sunny in Oslo." },
@@ -117,5 +119,61 @@ describe("agent.channel.deliver", () => {
       "error.type": "reply_undelivered",
       "eve.error.id": expect.any(String),
     });
+  });
+
+  it("attaches to the selected turn trace and preserves vercel.session_id outside an active operation", async () => {
+    const previousVercelEnv = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = "production";
+    const runtime = getInstrumentationRuntime()! as {
+      readTurnTraceContext?: (
+        sessionId: string,
+        turnId: string,
+        readCtx?: unknown,
+      ) => Promise<
+        | { readonly spanId: string; readonly traceFlags: number; readonly traceId: string }
+        | undefined
+      >;
+    };
+    const previousReadTurn = runtime.readTurnTraceContext;
+    let passedCtx: unknown;
+    runtime.readTurnTraceContext = async (sessionId, turnId, readCtx) => {
+      passedCtx = readCtx;
+      if (readCtx === undefined) return undefined;
+      return new ContextAgentTraceStateStore(readCtx as ContextContainer).get(
+        "turn",
+        JSON.stringify([sessionId, turnId]),
+      )?.context;
+    };
+    try {
+      const store = new ContextAgentTraceStateStore(ctx);
+      const sessionTraceId = "1".repeat(32);
+      const turnTraceId = "2".repeat(32);
+      store.set("session", "session-1", {
+        context: { spanId: "a".repeat(16), traceFlags: 1, traceId: sessionTraceId },
+        rootSessionId: "root-session-1",
+        traceSessionId: "trace-session-99",
+      });
+      store.set("turn", JSON.stringify(["session-1", "turn_2"]), {
+        context: { spanId: "b".repeat(16), traceFlags: 1, traceId: turnTraceId },
+        rootSessionId: "root-session-1",
+        sequence: 2,
+        startTimeMs: 1_700_000_000_000,
+        traceSessionId: "trace-session-99",
+      });
+
+      const spans = await deliver({ "content.completed": async () => {} }, {
+        ...reply,
+        scope: { turnId: "turn_2" },
+      } as SessionEvent);
+
+      expect(passedCtx).toBe(ctx);
+      expect(spans).toHaveLength(1);
+      expect(spans[0]?.spanContext().traceId).toBe(turnTraceId);
+      expect(spans[0]?.attributes["vercel.session_id"]).toBe("trace-session-99");
+    } finally {
+      runtime.readTurnTraceContext = previousReadTurn;
+      if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousVercelEnv;
+    }
   });
 });

@@ -1,5 +1,5 @@
 import { createConnectionInstanceId } from "#connections/runtime/instance-identity.js";
-import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#compiler/types.js";
+import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "./types.js";
 import { readStampedConnectionProtocol } from "#definitions/authoring/connections/protocol.js";
 import type { ConnectionToolCallDefinition } from "#definitions/authoring/connections/tool-call.js";
 import type { ConnectionSourceRef } from "#discover/manifest.js";
@@ -11,12 +11,12 @@ import {
 import {
   normalizeMcpClientConnectionDefinition,
   normalizeOpenApiConnectionDefinition,
-} from "#internal/authored-definition/connection.js";
+} from "./connection-normalize.js";
 import {
   connectionDefinitionKey,
   registerDefinitionSource,
-} from "#internal/authored-definition/source-identity.js";
-import { expectObjectRecord } from "#internal/authored-module.js";
+} from "#definitions/authoring/source-identity.js";
+import { expectObjectRecord } from "./object-record.js";
 import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import type { AgentSourceOwner } from "#shared/agent-source.js";
 import type {

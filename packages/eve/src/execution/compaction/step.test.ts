@@ -37,7 +37,7 @@ import type {
 } from "#shared/harness-definition.js";
 import { filterEventsByType } from "#testing/events.js";
 import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
-import { createRuntimeDirectoryHarness } from "#compiler/stack/default-runtime-harness.js";
+import { createRuntimeDirectoryHarness } from "#runtime-stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { createBareStepRunner, type BareStepRunnerConfig } from "#testing/bare-core-session.js";
 import { streamChunks, textStreamResult, type EdgeStreamResult } from "#testing/scripted-model.js";

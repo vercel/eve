@@ -3,9 +3,9 @@ import "#hosts/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { assembleAgentPlanLayers } from "#compiler/stack/agent-plan.js";
-import { connectionsLayer } from "#compiler/stack/connections.js";
-import { toolLayerFor } from "#compiler/stack/tools.js";
+import { assembleAgentPlanLayers } from "#runtime-stack/agent-plan.js";
+import { connectionsLayer } from "#runtime-stack/connections.js";
+import { toolLayerFor } from "#runtime-stack/tools.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import type { AttachmentStager, HostPorts, ModelCredentialsPort } from "#context/core-host.js";
 import { AuthKey, ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";

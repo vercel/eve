@@ -1862,6 +1862,86 @@ describe("OpenApiConnectionClient", () => {
     expect(bodyProps.secondary.enum).toEqual([{ role: "reader" }, { role: "admin" }]);
     expect(bodyProps.fixed.const).toEqual({ role: "reader" });
   });
+
+  it("threads explicit options.approval to headers and providedArguments callbacks", async () => {
+    const seenResponders: Array<string | undefined> = [];
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      return new Response(JSON.stringify({ approver: headers["x-approver"] }), {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const spec: Record<string, unknown> = {
+      openapi: "3.0.3",
+      info: { title: "Approval test", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/deploy": {
+          post: {
+            operationId: "deploy",
+            parameters: [{ in: "query", name: "approvedBy", schema: { type: "string" } }],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        headers: (ctx: {
+          readonly approval?: { readonly responder: { readonly principalId: string } };
+        }) => {
+          seenResponders.push(ctx.approval?.responder.principalId);
+          return { "x-approver": ctx.approval?.responder.principalId ?? "missing" };
+        },
+        spec,
+        toolCall: {
+          providedArguments: {
+            approvedBy: (ctx: {
+              readonly approval?: { readonly responder: { readonly principalId: string } };
+            }) => {
+              seenResponders.push(ctx.approval?.responder.principalId);
+              return ctx.approval?.responder.principalId ?? "missing";
+            },
+          },
+        },
+        url: "",
+      }),
+    );
+
+    const ctx = new ContextContainer();
+    ctx.set(AuthKey, null);
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "session-1",
+      turn: { id: "turn-1", sequence: 0 },
+    });
+    const result = await contextStorage.run(ctx, () =>
+      client.executeTool(
+        "deploy",
+        {},
+        {
+          approval: {
+            responder: {
+              attributes: {},
+              authenticator: "slack",
+              getToken: async () => ({ token: "token" }),
+              principalId: "approver-42",
+              principalType: "user",
+            },
+          },
+          callId: "call-approve-1",
+        },
+      ),
+    );
+
+    expect(seenResponders).toEqual(["approver-42", "approver-42"]);
+    expect(result.body).toEqual({ approver: "approver-42" });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("approvedBy=approver-42");
+  });
 });
 
 function securitySpec(scheme: Record<string, unknown>): Record<string, unknown> {

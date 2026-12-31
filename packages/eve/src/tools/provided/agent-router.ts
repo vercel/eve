@@ -1,4 +1,4 @@
-import { decideFor } from "#ai/decide.js";
+import { decideFor } from "#ai/decide-core.js";
 import { renderTaskReceipt, TASK_TOOL_DESCRIPTION } from "#execution/tasks/render.js";
 import {
   AGENT_ROUTER_INPUT_SCHEMA,

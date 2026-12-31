@@ -7,7 +7,7 @@ import {
   INVOCATION_TOKEN_ATTRIBUTE,
   invocationOwnerKey,
 } from "#execution/invocation/metadata.js";
-import { requestMayReachLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/index.js";
+import { requestMayReachLoadedLegacyHostedRun } from "#backcompat/pre-1-28-hosted-agent/run-check.js";
 import { SESSION_AGENT_ATTRIBUTE, requestMayReachSessionAgent } from "#execution/request-agent.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 
@@ -25,7 +25,7 @@ export async function readOwnedInvocationRun(
   if (
     !requestMayReachSessionAgent(request, run.attributes[SESSION_AGENT_ATTRIBUTE]) &&
     (worldRun === undefined ||
-      !(await requestMayReachLegacyHostedRun(request, sessionId, worldRun)))
+      !(await requestMayReachLoadedLegacyHostedRun(request, sessionId, worldRun)))
   ) {
     return undefined;
   }

@@ -5,7 +5,7 @@ import { conversationOf } from "#client/conversation.js";
 import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { SessionIdKey } from "#context/keys.js";
 import { contextStorage } from "#context/container.js";
-import { hookLayer, runHookLayer } from "#compiler/stack/hooks.js";
+import { hookLayer, runHookLayer } from "#runtime-stack/hooks.js";
 import { ContextContainer } from "#context/container.js";
 import { HandleEventKey, SessionKey } from "#context/keys.js";
 import { createToolExecuteWithAuth } from "#execution/tool-auth.js";

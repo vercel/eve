@@ -15,9 +15,10 @@ import { captureAgentSessionContextFromContainer } from "#execution/agent-sessio
 import { directSessionReplyHookToken } from "#execution/callback-hook-tokens.js";
 import {
   childStreamPath,
-  recordRemoteReplySecret,
+  recordInProcessRemoteReplySecret,
   remoteChildBindingFrom,
   type RemoteChildBinding,
+  type RemoteReplySecretBinding,
 } from "#execution/child-binding.js";
 import {
   consumeContinuationWakes,
@@ -53,6 +54,11 @@ export interface WorkflowChildSessionsHostOptions {
   readonly recordRemoteBinding?: (
     parentSessionId: string,
     binding: RemoteChildBinding,
+  ) => Promise<void>;
+  readonly recordRemoteReplySecret?: (
+    parentSessionId: string,
+    secret: string,
+    binding: Omit<RemoteReplySecretBinding, "active">,
   ) => Promise<void>;
 }
 
@@ -179,7 +185,13 @@ function writeChildRecord(
 export function createWorkflowChildSessionsHostPort(
   options: WorkflowChildSessionsHostOptions,
 ): ChildSessionsHostPort {
-  const { agentSessions, ctx: stepCtx, onActivity, recordRemoteBinding } = options;
+  const {
+    agentSessions,
+    ctx: stepCtx,
+    onActivity,
+    recordRemoteBinding,
+    recordRemoteReplySecret = recordInProcessRemoteReplySecret,
+  } = options;
 
   return {
     createPort(env) {

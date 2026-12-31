@@ -4,7 +4,7 @@ import { readInProcessRun } from "#execution/hosts.js";
 import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
-import { workflowRuns } from "#hosts/runtime/workflow-host.js";
+import { readWorkflowWorldRun } from "#hosts/runtime/workflow-run-reader.js";
 import { EVE_ATTRIBUTE_VALUE_MAX_BYTES } from "#shared/normalize-attributes.js";
 
 export const SESSION_MEMBERS_ATTRIBUTE = "$eve.session_readers";
@@ -63,7 +63,7 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
       ? { kind: "denied" }
       : sessionMembers(attribute, inProcess.attributes);
   }
-  const run = await workflowRuns.readWorldRun(sessionId, { resolveData: "none" });
+  const run = await readWorkflowWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return { kind: "denied" };
   const attribute = run.attributes?.[SESSION_MEMBERS_ATTRIBUTE];
   if (attribute !== undefined) {

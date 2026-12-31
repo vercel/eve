@@ -6,9 +6,9 @@ import { coreTestSession } from "#testing/core-session.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import { agentRouter } from "#tools/provided/agent-router.js";
-import { decideFor } from "#ai/decide.js";
+import { decideFor } from "#ai/decide-core.js";
 
-vi.mock("#ai/decide.js", () => ({ decideFor: vi.fn() }));
+vi.mock("#ai/decide-core.js", () => ({ decideFor: vi.fn() }));
 
 describe("agentRouter", () => {
   beforeEach(() => vi.clearAllMocks());

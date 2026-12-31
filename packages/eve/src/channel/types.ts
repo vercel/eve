@@ -3,8 +3,19 @@ import type { ActiveTurnSnapshot } from "#shared/active-turn.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { JsonValue } from "#shared/json.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
+
+export interface RemoteChildBinding {
+  readonly callId: string;
+  readonly childSessionId: string;
+  readonly name: string;
+  readonly streamPath: string;
+  readonly url: string;
+  readonly resolverId?: string;
+  readonly dynamicBinding?: JsonValue;
+  readonly earlierProtocol?: number;
+}
 import type { CancelTurnResult as ProtocolCancelTurnResult } from "#protocol/cancel-turn.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type {
