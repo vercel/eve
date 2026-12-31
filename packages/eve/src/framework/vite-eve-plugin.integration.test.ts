@@ -4,11 +4,12 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppType, ConfigEnv, Plugin, UserConfig } from "vite";
+import type { AppType, ConfigEnv, Plugin, PreviewServer, UserConfig } from "vite";
 
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { resolveSharedEveDevServer } from "#framework/eve-server.js";
+import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE } from "#shared/eve-route-path.js";
 
 import { createEveVitePlugin } from "./vite-eve-plugin.js";
 
@@ -27,7 +28,13 @@ const buildEnv: ConfigEnv = { command: "build", mode: "production" };
 
 type EveVitePlugin = Plugin & {
   nitro: {
-    setup(nitro: { options: { vercel?: { config?: VercelServicesConfig } } }): Promise<void>;
+    setup(nitro: {
+      options: {
+        plugins?: string[];
+        routeRules?: Record<string, { readonly proxy?: unknown }>;
+        vercel?: { config?: VercelServicesConfig };
+      };
+    }): Promise<void>;
   };
 };
 
@@ -135,7 +142,7 @@ describe("createEveVitePlugin", () => {
 
     expect(resolveSharedEveDevServerMock).not.toHaveBeenCalled();
     expect(result.server?.proxy).toEqual({
-      "/eve/v1": expect.objectContaining({ target: "https://agent.example.com" }),
+      "^\\/eve\\/v1(?:/|\\?|$)": expect.objectContaining({ target: "https://agent.example.com" }),
     });
   });
 
@@ -156,7 +163,109 @@ describe("createEveVitePlugin", () => {
     const result = await runConfig(createEveVitePlugin({ host, options: {} }), root, serveEnv);
 
     expect(resolveSharedEveDevServerMock).not.toHaveBeenCalled();
-    expect(result.server?.proxy?.["/eve/v1"]).toBeDefined();
+    expect(result.server?.proxy?.["^\\/eve\\/v1(?:/|\\?|$)"]).toBeDefined();
+  });
+
+  it("enforces a slash boundary on proxy keys and rejects disallowed path segments before proxying", async () => {
+    vi.stubEnv("EVE_BASE_URL", "https://agent.example.com");
+    const root = await createAgentProject();
+    const plugin = createEveVitePlugin({ host, options: {} });
+    const result = await runConfig(plugin, root, serveEnv);
+    const proxyKey = "^\\/eve\\/v1(?:/|\\?|$)";
+    const proxyRegex = new RegExp(proxyKey);
+    const proxyEntry = result.server?.proxy?.[proxyKey] as {
+      bypass?: (req: { url?: string }, res: undefined, options: unknown) => unknown;
+    };
+
+    expect(proxyRegex.test("/eve/v1")).toBe(true);
+    expect(proxyRegex.test("/eve/v1?x=1")).toBe(true);
+    expect(proxyRegex.test("/eve/v1/session")).toBe(true);
+    expect(proxyRegex.test("/eve/v1foo")).toBe(false);
+    expect(proxyRegex.test("/eve/v1-docs")).toBe(false);
+
+    for (const unsafe of [
+      "/eve/v1/../../secret",
+      "/eve/v1/%2e%2e/%2e%2e/secret",
+      "/eve/v1/%2e%2e%2fsecret",
+      "/eve/v1/..\\..\\secret",
+      "/eve/v1/foo%5cbar",
+      "/eve/v1/foo%00bar",
+      "/eve/v1/.%09./.%09./secret",
+      "/eve/v1/.%0a./secret",
+      "/eve/v1/.%0A./secret",
+      "/eve/v1/.%0d./secret",
+      "/eve/v1/.%0D./secret",
+      "/eve/v1/.\t./.\t./secret",
+      "/eve/v1/.\r./.\r./secret",
+      "/eve/v1/.\n./.\n./secret",
+    ]) {
+      expect(proxyEntry.bypass?.({ url: unsafe }, undefined, proxyEntry), unsafe).toBe(false);
+    }
+    for (const safe of [
+      "/eve/v1/session",
+      "/eve/v1/sessions/a..b",
+      "/eve/v1/sessions/.hidden",
+      "/eve/v1/connections/extensions%2Fcrm/callback",
+    ]) {
+      expect(proxyEntry.bypass?.({ url: safe }, undefined, proxyEntry), safe).toBeUndefined();
+    }
+
+    const middlewares: ((
+      req: { headers: Record<string, string>; url?: string },
+      res: { end: () => void; statusCode: number },
+      next: () => void,
+    ) => void)[] = [];
+    const configureServer = plugin.configureServer as {
+      handler: (server: {
+        httpServer: null;
+        middlewares: { use: (fn: (typeof middlewares)[number]) => void };
+      }) => void;
+    };
+    configureServer.handler({
+      httpServer: null,
+      middlewares: { use: (fn) => middlewares.push(fn) },
+    });
+    expect(middlewares).toHaveLength(1);
+    const guard = middlewares[0]!;
+
+    for (const unsafe of [
+      "/eve/v1/../../secret",
+      "/eve/v1/%2e%2e/secret",
+      "/eve/v1\\..\\secret",
+      "/eve/v1%5c..%5csecret",
+      "/eve/v1/foo%00bar",
+      "/eve/v1/.%09./.%09./secret",
+      "/eve/v1/.%0a./secret",
+      "/eve/v1/.%0A./secret",
+      "/eve/v1/.%0d./secret",
+      "/eve/v1/.%0D./secret",
+      "/eve/v1/.\t./.\t./secret",
+      "/eve/v1/.\r./.\r./secret",
+      "/eve/v1/.\n./.\n./secret",
+    ]) {
+      const next = vi.fn();
+      const end = vi.fn();
+      const res = { end, statusCode: 200 };
+      guard({ headers: {}, url: unsafe }, res, next);
+      expect(res.statusCode, unsafe).toBe(404);
+      expect(end, unsafe).toHaveBeenCalledOnce();
+      expect(next, unsafe).not.toHaveBeenCalled();
+    }
+
+    for (const safe of [
+      "/eve/v1/sessions/a..b",
+      "/eve/v1/sessions/.hidden",
+      "/eve/v1-docs/..",
+      "/eve/v1foo/..",
+      "/hello.txt",
+    ]) {
+      const next = vi.fn();
+      const end = vi.fn();
+      const res = { end, statusCode: 200 };
+      guard({ headers: {}, url: safe }, res, next);
+      expect(next, safe).toHaveBeenCalledOnce();
+      expect(end, safe).not.toHaveBeenCalled();
+    }
   });
 
   it("skips agent discovery for builds", async () => {
@@ -229,8 +338,8 @@ describe("createEveVitePlugin", () => {
 
     expect(resolveSharedEveDevServerMock).toHaveBeenCalledTimes(2);
     expect(result.preview?.proxy).toEqual({
-      "/eve/a/v1": expect.objectContaining({ target: "http://127.0.0.1:1111" }),
-      "/eve/b/v1": expect.objectContaining({ target: "http://127.0.0.1:2222" }),
+      "^\\/eve\\/a\\/v1(?:/|\\?|$)": expect.objectContaining({ target: "http://127.0.0.1:1111" }),
+      "^\\/eve\\/b\\/v1(?:/|\\?|$)": expect.objectContaining({ target: "http://127.0.0.1:2222" }),
     });
   });
 
@@ -381,7 +490,8 @@ describe("createEveVitePlugin", () => {
       await readFile(join(root, ".vercel", "output", "config.json"), "utf8"),
     ) as { routes: unknown[]; services: Record<string, { framework?: string }> };
     expect(existsSync(join(root, ".vercel", "output", "static", "index.html"))).toBe(true);
-    expect(config.routes[0]).toEqual(expect.objectContaining({ src: "^/eve/v1/(.*)$" }));
+    expect(config.routes[0]).toEqual(EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE);
+    expect(config.routes[1]).toEqual(expect.objectContaining({ src: "^/eve/v1/(.*)$" }));
     expect(config.services.eve?.framework).toBe("eve");
   });
 
@@ -402,6 +512,7 @@ describe("createEveVitePlugin", () => {
     await buildWithAdapterForVercel(root, row.isBuilt, writeAdapterOutput);
 
     expect((await readOutputRoutes(root)).map((route) => (route as { src?: string }).src)).toEqual([
+      EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE.src,
       "^/eve/v1/(.*)$",
       undefined,
     ]);
@@ -429,6 +540,7 @@ describe("createEveVitePlugin", () => {
       Object.values(options.vercel.config?.services ?? {}).map((service) => service.framework),
     ).toContain("eve");
     expect(options.vercel.config?.routes?.map((route) => route.src)).toEqual([
+      EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE.src,
       "^/eve/v1/(.*)$",
       "/(.*)",
     ]);
@@ -448,4 +560,122 @@ describe("createEveVitePlugin", () => {
     await expect(plugin.nitro.setup({ options })).rejects.toThrow(/already defines services/);
     expect(options.vercel).toBeUndefined();
   });
+
+  it("registers the Nitro path guard plugin for nitroOnly hosts in dev and non-Vercel routeRules builds", async () => {
+    vi.stubEnv("EVE_BASE_URL", "https://agent.example.com");
+    const root = await createAgentProject();
+    const devPlugin = createEveVitePlugin({ host, nitroOnly: true, options: {} }) as EveVitePlugin;
+    await runConfig(devPlugin, root, serveEnv);
+
+    const devNitroOptions: {
+      plugins?: string[];
+      routeRules?: Record<string, { readonly proxy?: unknown }>;
+    } = {};
+    await devPlugin.nitro.setup({ options: devNitroOptions });
+    await devPlugin.nitro.setup({ options: devNitroOptions });
+    expect(devNitroOptions.plugins).toEqual([
+      expect.stringMatching(/route-path-guard-plugin\.(?:ts|js)$/),
+    ]);
+
+    const devMiddlewares: ((
+      req: { headers: Record<string, string>; url?: string },
+      res: { end: () => void; statusCode: number },
+      next: () => void,
+    ) => void)[] = [];
+    const configureServer = devPlugin.configureServer as {
+      handler: (server: {
+        httpServer: null;
+        middlewares: { use: (fn: (typeof devMiddlewares)[number]) => void };
+      }) => void;
+    };
+    configureServer.handler({
+      httpServer: null,
+      middlewares: { use: (fn) => devMiddlewares.push(fn) },
+    });
+    expect(devMiddlewares).toHaveLength(1);
+    const blockedDevRes = { end: vi.fn(), statusCode: 200 };
+    const blockedDevNext = vi.fn();
+    devMiddlewares[0]!({ headers: {}, url: "/eve/v1/../../secret" }, blockedDevRes, blockedDevNext);
+    expect(blockedDevRes.statusCode).toBe(404);
+    expect(blockedDevRes.end).toHaveBeenCalledOnce();
+    expect(blockedDevNext).not.toHaveBeenCalled();
+
+    const buildPlugin = createEveVitePlugin({
+      host,
+      nitroOnly: true,
+      options: {},
+    }) as EveVitePlugin;
+    await runConfig(buildPlugin, root, buildEnv);
+    const buildWithoutProxy: {
+      plugins?: string[];
+      routeRules?: Record<string, { readonly proxy?: unknown }>;
+    } = {};
+    await buildPlugin.nitro.setup({ options: buildWithoutProxy });
+    expect(buildWithoutProxy.plugins).toBeUndefined();
+
+    const buildWithProxy: {
+      plugins?: string[];
+      routeRules?: Record<string, { readonly proxy?: unknown }>;
+    } = {
+      routeRules: { "/eve/v1/**": { proxy: "https://agent.example.com/eve/v1/**" } },
+    };
+    await buildPlugin.nitro.setup({ options: buildWithProxy });
+    expect(buildWithProxy.plugins).toEqual([
+      expect.stringMatching(/route-path-guard-plugin\.(?:ts|js)$/),
+    ]);
+  });
+
+  it.each([
+    { label: "nitroOnly preview", nitroOnly: true, plugins: [] as UserConfig["plugins"] },
+    { label: "nitro:preview", nitroOnly: false, plugins: [{ name: "nitro:preview" }] },
+  ])(
+    "blocks disallowed eve path segments in preview mode when $label serves preview",
+    async (row) => {
+      const root = await createAgentProject();
+      const plugin = createEveVitePlugin({
+        host,
+        nitroOnly: row.nitroOnly,
+        options: {},
+      });
+      await expect(runConfig(plugin, root, previewEnv, row.plugins)).resolves.toEqual({});
+
+      const middlewares: ((
+        req: { headers: Record<string, string>; url?: string },
+        res: { end: () => void; statusCode: number },
+        next: () => void,
+      ) => void)[] = [];
+      const configurePreviewServer = plugin.configurePreviewServer as {
+        handler: (
+          server: Partial<Omit<PreviewServer, "middlewares">> & {
+            middlewares: { use: (fn: (typeof middlewares)[number]) => void };
+          },
+        ) => void;
+      };
+      configurePreviewServer.handler({
+        middlewares: { use: (fn) => middlewares.push(fn) },
+      });
+      expect(middlewares).toHaveLength(1);
+      const guard = middlewares[0]!;
+
+      for (const unsafe of ["/eve/v1/../../secret", "/eve/v1/%2e%2e/secret", "/eve/v1/foo%5cbar"]) {
+        const res = { end: vi.fn(), statusCode: 200 };
+        const next = vi.fn();
+        guard({ headers: {}, url: unsafe }, res, next);
+        expect(res.statusCode, unsafe).toBe(404);
+        expect(res.end, unsafe).toHaveBeenCalledOnce();
+        expect(next, unsafe).not.toHaveBeenCalled();
+      }
+
+      const safeReq: { headers: Record<string, string>; url?: string } = {
+        headers: {},
+        url: "/eve/v1/health",
+      };
+      const safeRes = { end: vi.fn(), statusCode: 200 };
+      const safeNext = vi.fn();
+      guard(safeReq, safeRes, safeNext);
+      expect(safeNext).toHaveBeenCalledOnce();
+      expect(safeRes.end).not.toHaveBeenCalled();
+      expect(safeReq.headers).toEqual({});
+    },
+  );
 });

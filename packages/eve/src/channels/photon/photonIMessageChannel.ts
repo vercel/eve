@@ -178,14 +178,9 @@ export interface PhotonIMessageChannel extends ChatSdkChannel {
  * ```
  */
 export function photonIMessageChannel(config: PhotonIMessageChannelConfig): PhotonIMessageChannel {
-  const webhookSecret = config.webhookSecret ?? process.env.IMESSAGE_WEBHOOK_SECRET;
   const base = createiMessageAdapter({
     credentials: config.credentials,
-    ...(config.webhookVerifier
-      ? { webhookVerifier: config.webhookVerifier }
-      : webhookSecret
-        ? { webhookSecret }
-        : { webhookVerifier: sameEnvironmentVercelOidc() }),
+    ...resolvePhotonWebhookAuth(config),
   });
   const imessage = config.adapter?.(base) ?? base;
   addPhotonAttachmentRehydration(imessage);
@@ -222,6 +217,30 @@ export function photonIMessageChannel(config: PhotonIMessageChannelConfig): Phot
       }),
   });
   return channel;
+}
+
+function resolvePhotonWebhookAuth(
+  config: Pick<PhotonIMessageChannelConfig, "webhookSecret" | "webhookVerifier">,
+):
+  | { readonly webhookSecret: string }
+  | { readonly webhookVerifier: PhotonIMessageWebhookVerifier } {
+  if (config.webhookVerifier !== undefined) {
+    return { webhookVerifier: config.webhookVerifier };
+  }
+  if (config.webhookSecret !== undefined) {
+    if (config.webhookSecret.trim().length === 0) {
+      throw new Error("photonIMessageChannel: webhookSecret must not be empty.");
+    }
+    return { webhookSecret: config.webhookSecret };
+  }
+  const envSecret = process.env.IMESSAGE_WEBHOOK_SECRET;
+  if (envSecret !== undefined) {
+    if (envSecret.trim().length === 0) {
+      throw new Error("photonIMessageChannel: IMESSAGE_WEBHOOK_SECRET must not be empty.");
+    }
+    return { webhookSecret: envSecret };
+  }
+  return { webhookVerifier: sameEnvironmentVercelOidc() };
 }
 
 async function sendPhotonEmojiTapback(

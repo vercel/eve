@@ -127,7 +127,7 @@ export async function verifyJwtHmac(
   token: string | null,
   config: VerifyJwtHmacConfig,
 ): Promise<VerifyResult> {
-  if (token === null || token.length === 0) {
+  if (token === null || token.length === 0 || config === null || config === undefined) {
     return { ok: false };
   }
 

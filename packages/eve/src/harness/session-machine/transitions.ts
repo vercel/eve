@@ -882,9 +882,9 @@ function signInCallbackFacts(
   ];
 }
 
-export function callSignInsSettledCommit(
+export function signInsSettledCommit(
   view: Pick<SessionView, "projection">,
-  call: ApprovedCall,
+  challenges: readonly AuthorizationChallenge[],
   failure?: { readonly reason?: string; readonly retryable?: boolean },
 ): Commit | undefined {
   const tables = view.projection.view;
@@ -896,10 +896,16 @@ export function callSignInsSettledCommit(
           outcome:
             failure.reason === SIGN_IN_DECLINED ? ("declined" as const) : ("failed" as const),
         };
-  const events = (call.signIns ?? []).flatMap((challenge) =>
-    signInCallbackFacts(tables, challenge, settled),
-  );
+  const events = challenges.flatMap((challenge) => signInCallbackFacts(tables, challenge, settled));
   return events.length === 0 ? undefined : commitOf(events);
+}
+
+export function callSignInsSettledCommit(
+  view: Pick<SessionView, "projection">,
+  call: ApprovedCall,
+  failure?: { readonly reason?: string; readonly retryable?: boolean },
+): Commit | undefined {
+  return signInsSettledCommit(view, call.signIns ?? [], failure);
 }
 
 export function completeSignIn(
@@ -907,6 +913,7 @@ export function completeSignIn(
   input: {
     readonly completions: readonly AuthorizationChallenge[];
     readonly declined: ReadonlySet<string>;
+    readonly deferred?: ReadonlySet<string>;
   },
 ): Transition {
   const tables = view.projection.view;
@@ -914,6 +921,9 @@ export function completeSignIn(
   return unchanged(
     view,
     input.completions.flatMap((challenge) => {
+      if (challenge.attemptId !== undefined && input.deferred?.has(challenge.attemptId) === true) {
+        return [];
+      }
       const declined = challenge.attemptId !== undefined && input.declined.has(challenge.attemptId);
       if (!declined && reportedByCalls.has(signInAttemptKey(challenge))) return [];
       return signInCallbackFacts(

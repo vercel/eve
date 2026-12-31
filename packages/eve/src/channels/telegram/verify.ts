@@ -30,7 +30,11 @@ export async function resolveTelegramWebhookSecretToken(
 ): Promise<string> {
   const source = secretToken ?? process.env.TELEGRAM_WEBHOOK_SECRET_TOKEN;
   if (!source) throw new Error("TELEGRAM_WEBHOOK_SECRET_TOKEN is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) {
+    throw new Error("TELEGRAM_WEBHOOK_SECRET_TOKEN is required.");
+  }
+  return value;
 }
 
 export async function verifyTelegramRequest(

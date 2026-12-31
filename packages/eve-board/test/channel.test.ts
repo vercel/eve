@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
 import type { ChannelFrom } from "eve/channels";
+import { ForbiddenError, localDev } from "eve/channels/auth";
 import { emptySessionView, foldEvents } from "eve/events";
 
 import {
@@ -38,6 +39,7 @@ interface CompiledBoardChannel {
       request: Request,
       args: {
         from: ChannelFrom<BoardChannelState>;
+        params?: Readonly<Record<string, string>>;
         waitUntil(promise: Promise<unknown>): void;
       },
     ): Promise<Response>;
@@ -723,4 +725,139 @@ test("with omitReply an explicit reply posts once and the final message adds no 
   );
   await emit("content.completed", { kind: "text", phase: "reply", value: "Explicit answer." });
   assert.deepEqual(await texts(), ["Explicit answer."]);
+});
+
+test("wake routes allow unauthenticated requests by default for Vercel Board deliveries", async () => {
+  await startBoard();
+  const channel = compiledOf(createBoardChannel(settings));
+  const wake = channel.routes.find((route) => route.path === "/eve/v1/board/wake")!;
+  const pending: Promise<unknown>[] = [];
+  const response = await wake.handler(
+    new Request("https://agent.test/eve/v1/board/wake", { method: "POST" }),
+    { from: recorder().from, waitUntil: (promise) => void pending.push(promise) },
+  );
+  assert.equal(response.status, 202);
+  await Promise.all(pending);
+});
+
+test("explicit wakeAuth rejects unauthenticated external requests with 401 without waking or enumerating boards", async () => {
+  const { calls } = await startBoard();
+  let acceptCalls = 0;
+  const channel = compiledOf(
+    createBoardChannel(
+      () => ({
+        boards: { "*": false, alpha: { name: "alpha", url: process.env.BOARD_URL! } },
+        multiTenant: {
+          accept: () => {
+            acceptCalls += 1;
+            return true;
+          },
+        },
+        profile: "helper",
+      }),
+      { wakeAuth: localDev() },
+    ),
+  );
+  const { from } = recorder();
+  const pending: Promise<unknown>[] = [];
+  const waitUntil = (promise: Promise<unknown>) => void pending.push(promise);
+  const { routes } = channel;
+
+  const cases: readonly {
+    readonly path: string;
+    readonly url: string;
+    readonly params?: Readonly<Record<string, string>>;
+  }[] = [
+    { path: "/eve/v1/board/wake", url: "https://agent.test/eve/v1/board/wake" },
+    {
+      path: "/eve/v1/board/:board/wake",
+      url: "https://agent.test/eve/v1/board/alpha/wake",
+      params: { board: "alpha" },
+    },
+    {
+      path: "/eve/v1/board/:board/wake",
+      url: "https://agent.test/eve/v1/board/missing/wake",
+      params: { board: "missing" },
+    },
+    { path: "/board/wake", url: "https://agent.test/board/wake" },
+    {
+      path: "/eve/v1/board/:team/:board/wake",
+      url: "https://agent.test/eve/v1/board/team_x/brd_a1/wake",
+      params: { board: "brd_a1", team: "team_x" },
+    },
+  ];
+
+  const callsBefore = calls.length;
+  for (const entry of cases) {
+    const route = routes.find((candidate) => candidate.path === entry.path)!;
+    const response = await route.handler(new Request(entry.url, { method: "POST" }), {
+      from,
+      params: entry.params,
+      waitUntil,
+    });
+    assert.equal(response.status, 401, entry.url);
+  }
+  assert.equal(pending.length, 0);
+  assert.equal(acceptCalls, 0);
+  assert.equal(calls.length, callsBefore);
+});
+
+test("explicit wakeAuth allows matching callers and returns 403 on ForbiddenError", async () => {
+  await startBoard();
+  const previousEveDev = process.env.EVE_DEV;
+  process.env.EVE_DEV = "1";
+  try {
+    const channel = compiledOf(
+      createBoardChannel(() => ({
+        ...settings(),
+        wakeAuth: [localDev()],
+      })),
+    );
+    const wake = channel.routes.find((route) => route.path === "/eve/v1/board/wake")!;
+    const { from } = recorder();
+    const pending: Promise<unknown>[] = [];
+    const args = { from, waitUntil: (promise: Promise<unknown>) => void pending.push(promise) };
+
+    const localResponse = await wake.handler(
+      new Request("http://127.0.0.1:3000/eve/v1/board/wake", { method: "POST" }),
+      args,
+    );
+    assert.equal(localResponse.status, 202);
+    await Promise.all(pending);
+
+    const crossSite = await wake.handler(
+      new Request("http://127.0.0.1:3000/eve/v1/board/wake", {
+        headers: { origin: "https://other.example" },
+        method: "POST",
+      }),
+      args,
+    );
+    assert.equal(crossSite.status, 401);
+
+    const externalHost = await wake.handler(
+      new Request("https://agent.test/eve/v1/board/wake", { method: "POST" }),
+      args,
+    );
+    assert.equal(externalHost.status, 401);
+  } finally {
+    if (previousEveDev === undefined) delete process.env.EVE_DEV;
+    else process.env.EVE_DEV = previousEveDev;
+  }
+
+  const forbiddenChannel = compiledOf(
+    createBoardChannel(() => ({
+      ...settings(),
+      wakeAuth: () => {
+        throw new ForbiddenError({ message: "Forbidden wake caller." });
+      },
+    })),
+  );
+  const forbiddenWake = forbiddenChannel.routes.find(
+    (route) => route.path === "/eve/v1/board/wake",
+  )!;
+  const forbidden = await forbiddenWake.handler(
+    new Request("https://agent.test/eve/v1/board/wake", { method: "POST" }),
+    { from: recorder().from, waitUntil: () => undefined },
+  );
+  assert.equal(forbidden.status, 403);
 });

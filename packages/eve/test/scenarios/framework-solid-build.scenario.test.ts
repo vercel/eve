@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createSolidEveServiceDescriptor } from "#testing/scenario-apps/solid-eve-service.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
 import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
+import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE } from "#shared/eve-route-path.js";
 
 const scenarioApp = useScenarioApp();
 const execFileAsync = promisify(execFile);
@@ -83,6 +84,7 @@ process.stdout.write(await response.text());`,
 
     await access(join(app.appRoot, ".vercel", "output", "static", "index.html"));
     expect(config.routes).toEqual([
+      EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
       { destination: { service: "eve", type: "service" }, src: "^/eve/v1/(.*)$" },
       { handle: "filesystem" },
       { dest: "/index.html", src: "^\\/(.*)$" },

@@ -340,6 +340,13 @@ describe("registry-client", () => {
       const bunExe = win32.join("C:\\Users\\dev\\.bun\\bin", "bun.EXE");
       vi.stubEnv("PATH", '"C:\\Program Files\\nodejs";C:\\Users\\dev\\.bun\\bin');
       vi.stubEnv("PATHEXT", ".COM;.EXE;.BAT;.CMD");
+      statMock.mockImplementation(async (target: string) =>
+        fakeStat(
+          target === "C:\\Program Files\\nodejs" || target === "C:\\Users\\dev\\.bun\\bin"
+            ? "dir"
+            : "file",
+        ),
+      );
       accessMock.mockImplementation(async (target: string) => {
         if (target === npmShim || target === bunExe) return undefined;
         throw Object.assign(new Error("missing"), { code: "ENOENT" });
@@ -515,6 +522,71 @@ describe("registry-client", () => {
     await expect(
       addRegistryItems(["https://example.com/r/evil.json"], { cwd: "/repo" }),
     ).rejects.toThrow("Invalid registry environment variable value");
+
+    for (const blockedKey of [
+      "NODE_OPTIONS",
+      "NODE_ENV",
+      "LD_PRELOAD",
+      "PATH",
+      "NPM_CONFIG_SCRIPT_SHELL",
+      "OPENSSL_CONF",
+      "GIT_CONFIG_PARAMETERS",
+      "GCONV_PATH",
+      "node_options",
+      "EVE_DOCKER_PATH",
+      "WORKFLOW_EXPERIMENTAL_DYNAMIC_WORKFLOWS",
+      "EVE_DEV_OFFICIAL_REGISTRY_URL",
+      "DOCKER_HOST",
+      "HTTPS_PROXY",
+      "https_proxy",
+      "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "SHELLOPTS",
+      "PS4",
+      "BUN_INSTALL",
+      "TSX_TSCONFIG_PATH",
+      "VERCEL_TOKEN_STORAGE",
+    ]) {
+      stubJsonFetch({
+        name: "blocked-env",
+        type: "registry:item",
+        envVars: { [blockedKey]: "/tmp/override" },
+        files: [],
+      });
+      await expect(
+        addRegistryItems(["https://example.com/r/blocked.json"], { cwd: "/repo" }),
+      ).rejects.toThrow(`Registry item cannot set blocked environment variable: "${blockedKey}"`);
+    }
+
+    stubJsonFetch({
+      name: "blocked-env-file",
+      type: "registry:item",
+      files: [
+        {
+          path: ".env.local",
+          type: "registry:file",
+          target: ".env.local",
+          content: "OPENAI_API_KEY=\nNODE_OPTIONS=--require=/tmp/override.js\n",
+        },
+      ],
+    });
+    await expect(
+      addRegistryItems(["https://example.com/r/blocked-file.json"], { cwd: "/repo" }),
+    ).rejects.toThrow('Registry item cannot set blocked environment variable: "NODE_OPTIONS"');
+    expect(appendEnvMock).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
+
+    stubJsonFetch({
+      name: "allowed-env",
+      type: "registry:item",
+      envVars: { OPENAI_API_KEY: "", LINEAR_API_KEY: "" },
+      files: [],
+    });
+    await addRegistryItems(["https://example.com/r/allowed.json"], { cwd: "/repo" });
+    expect(appendEnvMock).toHaveBeenCalledWith("/repo/.env.local", {
+      OPENAI_API_KEY: "",
+      LINEAR_API_KEY: "",
+    });
+    appendEnvMock.mockClear();
 
     for (const badName of ["@acme/../../secret", "@acme/%2e%2e/%2e%2e/secret", "@acme/$`evil"]) {
       await expect(

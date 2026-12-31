@@ -6,6 +6,7 @@ import { WebhookBodyTooLargeError } from "#channel/webhook-verify.js";
 import { verifyTwilioInbound } from "#channels/twilio/routing.js";
 import {
   buildTwilioSignatureBase,
+  resolveTwilioAuthToken,
   signTwilioRequest,
   verifyTwilioRequest,
 } from "#channels/twilio/verify.js";
@@ -144,4 +145,168 @@ describe("verifyTwilioRequest", () => {
     expect(verified.params.get("Body")).toBe("hello");
     expect(verified.params.get("From")).toBe("+15551234567");
   });
+
+  it("preserves incoming GET query parameters when webhookUrl is a static string and rejects modified params", async () => {
+    const publicBase = "https://public.example.com/eve/v1/twilio/messages";
+    const query = "?Body=hello&From=%2B15551234567";
+    const validSignature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: `${publicBase}${query}`,
+    });
+    const validReq = new Request(`http://127.0.0.1:3000/eve/v1/twilio/messages${query}`, {
+      headers: { "x-twilio-signature": validSignature },
+      method: "GET",
+    });
+
+    const verified = await verifyTwilioRequest(validReq, {
+      authToken: AUTH_TOKEN,
+      webhookUrl: publicBase,
+    });
+    expect(verified.params.get("Body")).toBe("hello");
+    expect(verified.params.get("From")).toBe("+15551234567");
+
+    const emptyParamSignature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: publicBase,
+    });
+    const modifiedReq = new Request(
+      "http://127.0.0.1:3000/eve/v1/twilio/messages?Body=altered&From=%2B15550000001",
+      {
+        headers: { "x-twilio-signature": emptyParamSignature },
+        method: "GET",
+      },
+    );
+    await expect(
+      verifyTwilioRequest(modifiedReq, {
+        authToken: AUTH_TOKEN,
+        webhookUrl: publicBase,
+      }),
+    ).rejects.toThrow("signature mismatch");
+  });
+
+  it("rejects GET webhooks when a webhookUrl override has a different query string than the request", async () => {
+    const signedUrl = "https://public.example.com/eve/v1/twilio/messages?foo=bar";
+    const signature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: signedUrl,
+    });
+    const req = new Request(
+      "http://127.0.0.1:3000/eve/v1/twilio/messages?foo=bar&From=%2B15550000001&Body=extra",
+      {
+        headers: { "x-twilio-signature": signature },
+        method: "GET",
+      },
+    );
+
+    await expect(
+      verifyTwilioRequest(req, {
+        authToken: AUTH_TOKEN,
+        webhookUrl: () => signedUrl,
+      }),
+    ).rejects.toThrow("signature mismatch");
+  });
+
+  it("supports static GET webhookUrl with static query params and rejects mismatched or altered params", async () => {
+    const configured = "https://public.example.com/eve/v1/twilio/messages?channel=support";
+    const fullUrl = `${configured}&Body=hello&From=%2B15551234567`;
+    const validSignature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: fullUrl,
+    });
+    const validReq = new Request(
+      "http://127.0.0.1:3000/eve/v1/twilio/messages?channel=support&Body=hello&From=%2B15551234567",
+      {
+        headers: { "x-twilio-signature": validSignature },
+        method: "GET",
+      },
+    );
+
+    const verified = await verifyTwilioRequest(validReq, {
+      authToken: AUTH_TOKEN,
+      webhookUrl: configured,
+    });
+    expect(verified.params.get("channel")).toBe("support");
+    expect(verified.params.get("Body")).toBe("hello");
+
+    const baseOnlySignature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: configured,
+    });
+    await expect(
+      verifyTwilioRequest(
+        new Request("http://127.0.0.1:3000/eve/v1/twilio/messages?channel=support&Body=altered", {
+          headers: { "x-twilio-signature": baseOnlySignature },
+          method: "GET",
+        }),
+        { authToken: AUTH_TOKEN, webhookUrl: configured },
+      ),
+    ).rejects.toThrow("signature mismatch");
+
+    const wrongChannelUrl =
+      "https://public.example.com/eve/v1/twilio/messages?channel=other&Body=hello";
+    const wrongChannelSig = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: wrongChannelUrl,
+    });
+    await expect(
+      verifyTwilioRequest(
+        new Request("http://127.0.0.1:3000/eve/v1/twilio/messages?channel=other&Body=hello", {
+          headers: { "x-twilio-signature": wrongChannelSig },
+          method: "GET",
+        }),
+        { authToken: AUTH_TOKEN, webhookUrl: configured },
+      ),
+    ).rejects.toThrow("signature mismatch");
+  });
+
+  it("preserves explicit :443 port and raw path bytes while stripping fragments on GET webhookUrl", async () => {
+    const publicBase = "https://public.example.com:443/eve/v1/twilio/messages";
+    const query = "?Body=hello&From=%2B15551234567";
+    const signature = signTwilioRequest({
+      authToken: AUTH_TOKEN,
+      params: new URLSearchParams(),
+      url: `${publicBase}${query}`,
+    });
+    const req = new Request(`http://127.0.0.1:3000/eve/v1/twilio/messages${query}`, {
+      headers: { "x-twilio-signature": signature },
+      method: "GET",
+    });
+
+    const verified = await verifyTwilioRequest(req, {
+      authToken: AUTH_TOKEN,
+      webhookUrl: `${publicBase}#ignored`,
+    });
+    expect(verified.params.get("Body")).toBe("hello");
+  });
+  it.each([
+    ["an empty string", ""],
+    ["whitespace only", "   "],
+    ["a callback returning an empty string", async () => ""],
+    ["a callback returning whitespace", async () => "  \t "],
+  ])("rejects an auth token that resolves to %s", async (_label, authToken) => {
+    await expect(resolveTwilioAuthToken(authToken)).rejects.toThrow("TWILIO_AUTH_TOKEN");
+
+    const body = new URLSearchParams({ Body: "hello", From: "+15551234567" });
+    const req = signedRequest({ body, signature: "fake-sig" });
+    await expect(verifyTwilioRequest(req, { authToken })).rejects.toThrow("TWILIO_AUTH_TOKEN");
+  });
+
+  it.each(["", "   "])(
+    "rejects empty or whitespace authToken in signTwilioRequest (%j)",
+    (token) => {
+      expect(() =>
+        signTwilioRequest({
+          authToken: token,
+          params: new URLSearchParams(),
+          url: "https://example.com/twilio",
+        }),
+      ).toThrow("TWILIO_AUTH_TOKEN");
+    },
+  );
 });

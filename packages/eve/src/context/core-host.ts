@@ -459,7 +459,9 @@ export function coreHost(ctx?: Pick<ContextReader, "get">): CoreHost {
   return selectCoreHostState(ctx).raw;
 }
 
-export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost");
+export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost", {
+  persistence: "virtual",
+});
 
 export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
   return selectCoreHostState(ctx).raw;

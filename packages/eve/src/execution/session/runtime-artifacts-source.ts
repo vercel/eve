@@ -1,4 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
+import { isAbsolute } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { hydrateLegacyBundledSource } from "#backcompat/pre-1-28-hosted-agent/source.js";
 import { parseModelMetadata, type ModelMetadata } from "#compiler/model-catalog.js";
@@ -114,9 +116,126 @@ export const installCompiledArtifactsOverride = (override: CompiledArtifactsOver
 export const readCompiledArtifactsOverride = (): CompiledArtifactsOverride | undefined =>
   (globalThis as OverrideHolder)[OVERRIDE_KEY];
 
+const UNC_PATH_PREFIX = /^(?:\\\\|\/\/)/;
+
+export function assertAllowedCompiledArtifactsSource(
+  source: unknown,
+  origin: "direct" | "serialized" = "serialized",
+): RuntimeCompiledArtifactsSource {
+  return assertAllowedCompiledArtifactsSourceAtDepth(source, origin, 0);
+}
+
+function assertAllowedCompiledArtifactsSourceAtDepth(
+  source: unknown,
+  origin: "direct" | "serialized",
+  depth: number,
+): RuntimeCompiledArtifactsSource {
+  if (typeof source !== "object" || source === null || Array.isArray(source)) {
+    throw new LoadAgentEntryError(
+      "Expected compiled artifacts source to be an object.",
+      "compiled artifacts source",
+    );
+  }
+  const candidate = source as Partial<RuntimeCompiledArtifactsSource>;
+  if (candidate.kind !== "bundled" && candidate.kind !== "disk" && candidate.kind !== "memory") {
+    throw new LoadAgentEntryError(
+      `Unsupported compiled artifacts source kind: ${JSON.stringify(candidate.kind)}.`,
+      "compiled artifacts source",
+    );
+  }
+  const isBundledHost = readBundledCompiledArtifacts() !== null;
+  if (candidate.kind === "disk") {
+    const disk = candidate as Partial<RuntimeDiskCompiledArtifactsSource>;
+    assertAbsoluteFilesystemPath(disk.appRoot, "compiled artifacts appRoot");
+    if (disk.sandboxAppRoot !== undefined) {
+      assertAbsoluteFilesystemPath(disk.sandboxAppRoot, "compiled artifacts sandboxAppRoot");
+    }
+    if (
+      disk.materializationRef !== undefined &&
+      (typeof disk.materializationRef !== "string" || disk.materializationRef.length === 0)
+    ) {
+      throw new LoadAgentEntryError(
+        "Expected compiled artifacts materializationRef to be a non-empty string.",
+        disk.appRoot,
+      );
+    }
+    if (disk.scheduleCollectionsSource !== undefined) {
+      if (depth > 0) {
+        throw new LoadAgentEntryError(
+          "A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.",
+          disk.appRoot,
+        );
+      }
+      if (
+        typeof disk.scheduleCollectionsSource !== "object" ||
+        disk.scheduleCollectionsSource === null ||
+        Array.isArray(disk.scheduleCollectionsSource)
+      ) {
+        throw new LoadAgentEntryError(
+          "Expected compiled artifacts scheduleCollectionsSource to be an object.",
+          disk.appRoot,
+        );
+      }
+      if (Reflect.get(disk.scheduleCollectionsSource, "scheduleCollectionsSource") !== undefined) {
+        throw new LoadAgentEntryError(
+          "A scheduleCollectionsSource cannot itself name a scheduleCollectionsSource.",
+          disk.appRoot,
+        );
+      }
+      if (!isBundledHost) {
+        assertAllowedCompiledArtifactsSourceAtDepth(
+          disk.scheduleCollectionsSource,
+          origin,
+          depth + 1,
+        );
+      }
+    }
+  }
+
+  if (!isBundledHost) return candidate as RuntimeCompiledArtifactsSource;
+  const override = readCompiledArtifactsOverride();
+
+  if (candidate.kind === "bundled") return candidate as RuntimeBundledCompiledArtifactsSource;
+  if (candidate.kind === "memory") {
+    if (origin === "serialized" || override === undefined) {
+      throw new LoadAgentEntryError(
+        "Bundled host rejected memory compiled artifacts source.",
+        "memory compiled artifacts",
+      );
+    }
+    return candidate as RuntimeMemoryCompiledArtifactsSource;
+  }
+
+  const disk = candidate as RuntimeDiskCompiledArtifactsSource;
+  if (override === undefined) {
+    throw new LoadAgentEntryError(
+      "Bundled host rejected disk compiled artifacts source without an installed materializer.",
+      disk.appRoot,
+    );
+  }
+  if (typeof disk.materializationRef !== "string" || disk.materializationRef.length === 0) {
+    throw new LoadAgentEntryError(
+      "Bundled host requires a materializationRef for disk compiled artifacts sources.",
+      disk.appRoot,
+    );
+  }
+  if (
+    disk.scheduleCollectionsSource !== undefined &&
+    disk.scheduleCollectionsSource.kind !== "bundled"
+  ) {
+    throw new LoadAgentEntryError(
+      "Bundled host only permits bundled scheduleCollectionsSource.",
+      disk.appRoot,
+    );
+  }
+  return disk;
+}
+
 export async function materializeCompiledArtifactsSource(
   source: RuntimeCompiledArtifactsSource,
+  origin: "direct" | "serialized" = "serialized",
 ): Promise<RuntimeCompiledArtifactsSource> {
+  assertAllowedCompiledArtifactsSource(source, origin);
   if (source.kind !== "disk" || source.materializationRef === undefined) return source;
   const { materializedSources } = getActiveRuntimeSession();
   const key = `${source.materializationRef}|${getRuntimeCompiledArtifactsCacheKey(source)}`;
@@ -129,28 +248,47 @@ export async function materializeCompiledArtifactsSource(
         `Compiled artifacts "${source.materializationRef}" need a materializer, but none is installed.`,
       );
     }
-    const returned =
-      (await override.materialize({ ...source, materializationRef: source.materializationRef! })) ??
-      source;
+    const isBundledHost = readBundledCompiledArtifacts() !== null;
+    const overrideResult = await override.materialize({
+      ...source,
+      materializationRef: source.materializationRef!,
+    });
+    if (overrideResult === undefined && isBundledHost) {
+      throw new LoadAgentEntryError(
+        `Bundled host materializer for "${source.materializationRef}" must return a compiled artifacts source.`,
+        source.appRoot,
+      );
+    }
+    const returned = overrideResult ?? source;
+    assertAbsoluteFilesystemPath(returned.appRoot, "materialized compiled artifacts appRoot");
+    if (returned.sandboxAppRoot !== undefined) {
+      assertAbsoluteFilesystemPath(
+        returned.sandboxAppRoot,
+        "materialized compiled artifacts sandboxAppRoot",
+      );
+    }
+    const materializationRef = returned.materializationRef ?? source.materializationRef;
     const sandboxScope = returned.sandboxScope ?? source.sandboxScope;
     const scheduleCollectionsSource =
       returned.scheduleCollectionsSource ?? source.scheduleCollectionsSource;
     const { legacyAgentNames: _legacyAgentNames, ...returnedWithoutLegacy } = returned;
     const materialized: RuntimeDiskCompiledArtifactsSource = {
       ...returnedWithoutLegacy,
+      ...(materializationRef !== undefined && { materializationRef }),
       ...(sandboxScope !== undefined && { sandboxScope }),
       ...(scheduleCollectionsSource !== undefined && { scheduleCollectionsSource }),
       ...(source.agentId !== undefined && { agentId: source.agentId }),
     };
-    return materialized.scheduleCollectionsSource !== undefined ||
-      readBundledCompiledArtifacts() === null
-      ? materialized
-      : {
-          ...materialized,
-          scheduleCollectionsSource: createBundledRuntimeCompiledArtifactsSource(
-            materialized.sandboxScope,
-          ),
-        };
+    const finalized: RuntimeDiskCompiledArtifactsSource =
+      materialized.scheduleCollectionsSource !== undefined || !isBundledHost
+        ? materialized
+        : {
+            ...materialized,
+            scheduleCollectionsSource: createBundledRuntimeCompiledArtifactsSource(
+              materialized.sandboxScope,
+            ),
+          };
+    return assertAllowedCompiledArtifactsSource(finalized, origin);
   })();
   materializedSources.set(key, pending);
   pending.catch(() => {
@@ -162,8 +300,12 @@ export async function materializeCompiledArtifactsSource(
 export async function loadStaticAgentEntry(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly importAgentEntry?: (agentEntryPath: string) => Promise<Record<string, unknown>>;
+  readonly origin?: "direct" | "serialized";
 }): Promise<StaticAgentEntry> {
-  const source = input.compiledArtifactsSource;
+  const source = assertAllowedCompiledArtifactsSource(
+    input.compiledArtifactsSource,
+    input.origin ?? "serialized",
+  );
   if (source.kind === "memory") {
     return {
       agentConfig: source.agentConfig,
@@ -242,8 +384,10 @@ export async function loadStaticAgentEntry(input: {
 
 export async function loadHostMetadata(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly origin?: "direct" | "serialized";
 }): Promise<HostBuildMetadata> {
-  const source = input.compiledArtifactsSource;
+  const origin = input.origin ?? "serialized";
+  const source = assertAllowedCompiledArtifactsSource(input.compiledArtifactsSource, origin);
   if (source.kind === "memory" && source.hostMetadata !== undefined) return source.hostMetadata;
   if (source.kind === "bundled") {
     const bundled = readBundledCompiledArtifacts();
@@ -254,12 +398,14 @@ export async function loadHostMetadata(input: {
       "bundled agent entry",
     );
   }
-  return (await loadStaticAgentEntry(input)).hostMetadata;
+  return (await loadStaticAgentEntry({ compiledArtifactsSource: source, origin })).hostMetadata;
 }
 
 export async function loadModelMetadata(
   source: RuntimeCompiledArtifactsSource,
+  origin: "direct" | "serialized" = "serialized",
 ): Promise<ModelMetadata> {
+  assertAllowedCompiledArtifactsSource(source, origin);
   if (source.kind === "memory") return source.modelMetadata;
   if (source.kind === "bundled")
     return readBundledCompiledArtifacts()?.modelMetadata ?? EMPTY_MODEL_METADATA;
@@ -279,8 +425,10 @@ export async function loadModelMetadata(
 
 export async function loadCompileMetadata(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
+  readonly origin?: "direct" | "serialized";
 }): Promise<CompileMetadata | null> {
   const source = input.compiledArtifactsSource;
+  assertAllowedCompiledArtifactsSource(source, input.origin ?? "serialized");
   if (source.kind === "memory") return source.metadata;
   if (source.kind === "bundled") return readBundledCompiledArtifacts()?.metadata ?? null;
   const path = resolveRuntimeCompilerArtifactPaths(source.appRoot).compileMetadataPath;
@@ -306,19 +454,21 @@ export async function loadCompileMetadata(input: {
 
 export async function resolveRuntimeCompiledArtifactsVersionedCacheKey(
   source: RuntimeCompiledArtifactsSource,
+  origin: "direct" | "serialized" = "serialized",
 ): Promise<string> {
-  const baseKey = getRuntimeCompiledArtifactsCacheKey(source);
+  const validated = assertAllowedCompiledArtifactsSource(source, origin);
+  const baseKey = getRuntimeCompiledArtifactsCacheKey(validated);
   let mtimeSuffix = "";
-  if (source.kind === "disk") {
+  if (validated.kind === "disk") {
     try {
-      mtimeSuffix = `:mtime-${Math.floor((await stat(resolveRuntimeCompilerArtifactPaths(source.appRoot).compileMetadataPath)).mtimeMs).toString(36)}`;
+      mtimeSuffix = `:mtime-${Math.floor((await stat(resolveRuntimeCompilerArtifactPaths(validated.appRoot).compileMetadataPath)).mtimeMs).toString(36)}`;
     } catch {}
   }
-  const hash = (await loadCompileMetadata({ compiledArtifactsSource: source }))?.discovery
-    .sourceGraphHash;
+  const hash = (await loadCompileMetadata({ compiledArtifactsSource: validated, origin }))
+    ?.discovery.sourceGraphHash;
   const own = hash ? `${baseKey}:${hash}${mtimeSuffix}` : `${baseKey}${mtimeSuffix}`;
-  return source.kind === "disk" && source.scheduleCollectionsSource !== undefined
-    ? `${own}:host-version=${await resolveRuntimeCompiledArtifactsVersionedCacheKey(source.scheduleCollectionsSource)}`
+  return validated.kind === "disk" && validated.scheduleCollectionsSource !== undefined
+    ? `${own}:host-version=${await resolveRuntimeCompiledArtifactsVersionedCacheKey(validated.scheduleCollectionsSource, origin)}`
     : own;
 }
 
@@ -344,15 +494,21 @@ export async function resolveSessionAgentFromSource(input: {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
   readonly dynamicSubagentAgentConfig?: DynamicSubagentAgentConfig;
   readonly nodeId?: string;
+  readonly origin?: "direct" | "serialized";
 }): Promise<SessionAgent> {
+  const origin = input.origin ?? "serialized";
+  const validatedSource = assertAllowedCompiledArtifactsSource(
+    input.compiledArtifactsSource,
+    origin,
+  );
   const source = hydrateLegacyBundledSource(
-    await materializeCompiledArtifactsSource(input.compiledArtifactsSource),
+    await materializeCompiledArtifactsSource(validatedSource, origin),
     readBundledCompiledArtifacts(),
   );
   const session = getActiveRuntimeSession();
   const useCache = input.dynamicSubagentAgentConfig === undefined;
   const sourceKey = `${getRuntimeCompiledArtifactsCacheKey(source)}::${input.nodeId ?? ""}`;
-  const baseRevision = await resolveRuntimeCompiledArtifactsVersionedCacheKey(source);
+  const baseRevision = await resolveRuntimeCompiledArtifactsVersionedCacheKey(source, origin);
   const versionedKey = `${baseRevision}::${input.nodeId ?? ""}`;
   if (useCache) {
     const cached = session.agentCache.get(versionedKey);
@@ -365,7 +521,7 @@ export async function resolveSessionAgentFromSource(input: {
   const pending = (async () => {
     const [{ sessionAgentFromConfig }, entry] = await Promise.all([
       import("#lowering/lower-agent-config.js"),
-      loadStaticAgentEntry({ compiledArtifactsSource: source }),
+      loadStaticAgentEntry({ compiledArtifactsSource: source, origin }),
     ]);
     let agentConfig = entry.agentConfig;
     stampSchedules(agentConfig.schedules, entry.agentName);
@@ -417,7 +573,7 @@ export async function resolveSessionAgentFromSource(input: {
       }),
       ...(entry.hostMetadata !== undefined && { hostMetadata: entry.hostMetadata }),
       id: source.agentId ?? agentConfig.id ?? entry.agentName,
-      modelMetadata: () => loadModelMetadata(source),
+      modelMetadata: () => loadModelMetadata(source, origin),
       ...(isRootNode && { name: agentConfig.name ?? entry.agentName }),
       ...(input.nodeId !== undefined && { nodeId: input.nodeId }),
       ...(source.kind !== "disk" && {
@@ -457,8 +613,25 @@ function assertStaticAgentEntry(value: unknown, path: string): StaticAgentEntry 
   );
 }
 
+function assertAbsoluteFilesystemPath(
+  filePath: unknown,
+  label: string,
+): asserts filePath is string {
+  if (
+    typeof filePath !== "string" ||
+    filePath.length === 0 ||
+    filePath.includes("\0") ||
+    UNC_PATH_PREFIX.test(filePath) ||
+    !isAbsolute(filePath)
+  ) {
+    throw new LoadAgentEntryError(
+      `Expected an absolute filesystem path for ${label}, got ${JSON.stringify(filePath)}.`,
+      String(filePath),
+    );
+  }
+}
+
 function createFileImportSpecifier(filePath: string): string {
-  const normalized = filePath.replaceAll("\\", "/");
-  if (/^[A-Za-z]:\//.test(normalized)) return `file:///${encodeURI(normalized)}`;
-  return normalized.startsWith("/") ? `file://${encodeURI(normalized)}` : normalized;
+  assertAbsoluteFilesystemPath(filePath, "compiled agent entry");
+  return pathToFileURL(filePath).href;
 }

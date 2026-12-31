@@ -140,6 +140,28 @@ describe("stageAttachmentsToSandbox", () => {
     expect(filePart.filename).toMatch(/\/attachments\/[0-9a-f]{16}\/file-[0-9a-f]{16}$/);
   });
 
+  it.each([".", "..", "...", "../../.."])(
+    "rejects dot-only filename %j and falls back to file-<sha>",
+    async (filename) => {
+      const sandbox = mockSandbox();
+      const content: UserContent = [
+        {
+          data: pngBytes(1, 1),
+          filename,
+          mediaType: "image/png",
+          type: "file",
+        },
+      ];
+
+      const staged = (await stageInSandbox(sandbox, content)) as UserContent;
+      const filePart = staged[0] as FilePart;
+
+      expect(filePart.filename).toMatch(/\/attachments\/[0-9a-f]{16}\/file-[0-9a-f]{16}\.png$/);
+      expect(filePart.filename).not.toContain("..");
+      expect(sandbox.writes[0]?.path).toBe(filePart.filename);
+    },
+  );
+
   it("decodes data-URL file payloads before writing and rewrites data to a sandbox ref", async () => {
     const sandbox = mockSandbox();
     const payload = "id,name\n1,alpha";

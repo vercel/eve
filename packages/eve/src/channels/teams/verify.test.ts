@@ -84,6 +84,17 @@ describe("Teams request verification", () => {
     ).rejects.toThrow("missing bearer token");
   });
 
+  it.each(["", "   "])("rejects an async appId callback resolving to %j", async (blank) => {
+    const fixture = await createJwtFixture({ audience: "APP" });
+    await expect(
+      verifyTeamsJwt(fixture.token, {
+        appId: async () => blank,
+        fetch: fixture.fetch,
+        jwksUrl: "https://keys.example.test/jwks",
+      }),
+    ).rejects.toThrow("MICROSOFT_APP_ID or TEAMS_APP_ID is required");
+  });
+
   it("delegates to a custom webhook verifier", async () => {
     const verifier: TeamsWebhookVerifier = vi.fn((_req, body) => body.replace("old", "new"));
     await expect(

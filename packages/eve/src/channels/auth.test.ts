@@ -208,6 +208,29 @@ describe("verifyJwtHmac", () => {
       }),
     ).toEqual({ ok: false });
   });
+
+  it.each(["", "   "])(
+    "fails closed when the configured HMAC secret is empty or whitespace (%j)",
+    async (blankSecret) => {
+      const signedWithWhitespace = await new SignJWT({})
+        .setProtectedHeader({ alg: "HS256" })
+        .setAudience("weather-agent")
+        .setExpirationTime("5m")
+        .setIssuedAt()
+        .setIssuer("https://internal.example")
+        .setSubject("worker:cron")
+        .sign(Buffer.from(blankSecret.length > 0 ? blankSecret : "fallback", "utf8"));
+
+      expect(
+        await verifyJwtHmac(signedWithWhitespace, {
+          algorithm: "HS256",
+          audiences: ["weather-agent"],
+          issuer: "https://internal.example",
+          secret: blankSecret,
+        }),
+      ).toEqual({ ok: false });
+    },
+  );
 });
 
 describe("verifyJwtEcdsa", () => {
@@ -1662,4 +1685,30 @@ describe("jwtHmac strategy helper", () => {
     });
     await expect(authFn(request)).resolves.toBeNull();
   });
+
+  it.each(["", "   "])(
+    "rejects bearer tokens when the configured HMAC secret is %j",
+    async (blankSecret) => {
+      const token = await new SignJWT({})
+        .setProtectedHeader({ alg: "HS256" })
+        .setAudience("weather-agent")
+        .setExpirationTime("5m")
+        .setIssuedAt()
+        .setIssuer("https://internal.example")
+        .setSubject("worker:cron")
+        .sign(Buffer.from(blankSecret.length > 0 ? blankSecret : "fallback", "utf8"));
+
+      const authFn = jwtHmac({
+        algorithm: "HS256",
+        audiences: ["weather-agent"],
+        issuer: "https://internal.example",
+        secret: blankSecret,
+      });
+      const request = new Request(TEST_ROUTE_URL, {
+        headers: { authorization: `Bearer ${token}` },
+        method: "POST",
+      });
+      await expect(authFn(request)).resolves.toBeNull();
+    },
+  );
 });

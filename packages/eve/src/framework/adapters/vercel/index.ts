@@ -10,6 +10,7 @@ import {
 } from "#framework/adapters/vercel/build-command.js";
 import {
   createEveHomeRouteSrc,
+  createEveRoutePathBlockRoute,
   createEveServiceName,
   createEveServiceRouteSrc,
 } from "#framework/adapters/vercel/eve-service-contribution.js";
@@ -88,6 +89,7 @@ function assertComposableConfig(
 
     const publicRoutePrefix = name === undefined ? "" : `/eve/${name}`;
     const routeSources = [
+      createEveRoutePathBlockRoute(publicRoutePrefix).src,
       createEveServiceRouteSrc(publicRoutePrefix),
       createEveHomeRouteSrc(publicRoutePrefix),
     ].filter((routeSrc): routeSrc is string => routeSrc !== undefined);

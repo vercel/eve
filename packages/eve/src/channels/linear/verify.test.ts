@@ -83,4 +83,18 @@ describe("verifyLinearRequest", () => {
       }),
     ).resolves.toContain('"AgentSessionEvent"');
   });
+
+  it.each([
+    ["whitespace only", "   "],
+    ["a callback returning an empty string", async () => ""],
+    ["a callback returning whitespace", async () => "  \t "],
+  ])("rejects a webhook secret that resolves to %s", async (_label, webhookSecret) => {
+    await expect(verifyLinearRequest(signedRequest(), { webhookSecret })).rejects.toThrow(
+      "missing webhook secret",
+    );
+  });
+
+  it.each(["", "   "])("rejects empty or whitespace secret in signLinearWebhookBody (%j)", (s) => {
+    expect(() => signLinearWebhookBody("{}", s)).toThrow("missing webhook secret");
+  });
 });

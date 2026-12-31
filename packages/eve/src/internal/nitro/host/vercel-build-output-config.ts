@@ -3,6 +3,7 @@ import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { createEveWorkflowQueueTrigger } from "#hosts/workflow/queue.js";
 import type { HostRouteTable, HostRouteVercelFunction } from "#internal/nitro/host/host-routes.js";
+import { PRIVATE_VERCEL_FUNCTION_ENV } from "#internal/nitro/routes/private-function-guard.js";
 import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
@@ -21,6 +22,13 @@ type FunctionRule = {
 };
 
 export const VERCEL_SCHEDULES_FUNCTION_ROUTE = "/_vercel/tasks";
+
+export const VERCEL_DOT_SEGMENT_ROUTE = {
+  continue: false,
+  headers: { "cache-control": "no-store" },
+  src: "^/(?:[\\s\\S]*(?:\\\\|%5[cC]|[\\x00-\\x1f\\x7f]|%(?:[01][0-9a-fA-F]|7[fF]))[\\s\\S]*|(?:\\.|%2[eE]){1,2}(?:$|/|%2[fF]).*|.*(?:/|%2[fF])(?:\\.|%2[eE]){1,2}(?:$|/|%2[fF]).*)$",
+  status: 404,
+} as const;
 
 const QUEUE_TRIGGERS = {
   "workflow-queue": createEveWorkflowQueueTrigger,
@@ -52,7 +60,12 @@ export function createEveVercelOptions(input: {
   }
 
   const functionRules: Record<string, FunctionRule> = Object.fromEntries([
-    ...Object.entries(QUEUE_TRIGGERS).flatMap(([vercelFunction, createTrigger]) =>
+    ...(
+      Object.entries(QUEUE_TRIGGERS) as [
+        HostRouteVercelFunction,
+        (typeof QUEUE_TRIGGERS)[HostRouteVercelFunction],
+      ][]
+    ).flatMap(([vercelFunction, createTrigger]) =>
       input.routeTable.routes
         .filter((route) => "vercelFunction" in route && route.vercelFunction === vercelFunction)
         .map((route) => [
@@ -60,7 +73,10 @@ export function createEveVercelOptions(input: {
           {
             maxDuration: "max" as const,
             experimentalTriggers: [createTrigger(input.agentName)],
-            environment,
+            environment: {
+              ...environment,
+              [PRIVATE_VERCEL_FUNCTION_ENV[vercelFunction]]: "1",
+            },
           },
         ]),
     ),
@@ -96,6 +112,7 @@ export function createEveVercelOptions(input: {
     config: {
       version: 3 as const,
       ...(Object.keys(schedules).length > 0 && { schedules }),
+      routes: [VERCEL_DOT_SEGMENT_ROUTE],
       framework: {
         slug: EVE_PACKAGE_NAME,
         version: resolveInstalledPackageInfo().version,

@@ -10,7 +10,10 @@ import {
   EVE_DEV_SESSION_ROUTE_PATH,
 } from "#protocol/routes.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
-import { createHostRouteTable } from "#internal/nitro/host/host-routes.js";
+import {
+  createHostRouteTable,
+  HOST_ROUTE_AUTH_CLASSIFICATION,
+} from "#internal/nitro/host/host-routes.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
@@ -209,6 +212,7 @@ describe("createHostRouteTable", () => {
               kind: "schedule-consumer",
               method: "POST",
               path: EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
+              privateVercelFunction: "schedule-queue",
               vercelFunction: "schedule-queue",
             }
           : undefined,
@@ -261,6 +265,7 @@ describe("createHostRouteTable", () => {
         method: "ALL",
         path: EVE_WORKFLOW_FLOW_ROUTE_PATH,
         vercelFunction: "workflow-queue",
+        ...(vercel && { privateVercelFunction: "workflow-queue" }),
         ...(direct && { directQueuePrefix: "__eve70726f62652d6167656e74_wkf_workflow_" }),
       });
     },
@@ -321,5 +326,39 @@ describe("createHostRouteTable", () => {
     });
     expect(byRoute.get("GET /cors/health")).not.toHaveProperty("builtInHealth");
     expect(byRoute.get("GET /custom/health")).not.toHaveProperty("builtInHealth");
+  });
+
+  it("classifies every route in HOST_ROUTE_AUTH_CLASSIFICATION and guards every Vercel function route", () => {
+    const scenarios = [
+      { mode: "development" as const, vercel: false, world: undefined },
+      { mode: "production" as const, vercel: false, world: "@workflow/world-postgres" },
+      { mode: "production" as const, vercel: true, world: "@workflow/world-postgres" },
+    ];
+    const observedKinds = new Set<string>();
+
+    for (const scenario of scenarios) {
+      const result = createHostRouteTable({
+        ...makeTarget({
+          connections: [{ connectionName: "issues", experimental_events: true }],
+          effective: [channel("POST", "/messages")],
+          preflight: ["/messages"],
+          vercelScheduleCollection: true,
+          world: scenario.world,
+        }),
+        mode: scenario.mode,
+        scheduleRegistrations: [DAILY],
+        vercel: scenario.vercel,
+      });
+
+      for (const route of result.routes) {
+        observedKinds.add(route.kind);
+        expect(HOST_ROUTE_AUTH_CLASSIFICATION[route.kind]).toBeDefined();
+        if (scenario.vercel && "vercelFunction" in route) {
+          expect(route.privateVercelFunction).toBe(route.vercelFunction);
+        }
+      }
+    }
+
+    expect(observedKinds).toEqual(new Set(Object.keys(HOST_ROUTE_AUTH_CLASSIFICATION)));
   });
 });

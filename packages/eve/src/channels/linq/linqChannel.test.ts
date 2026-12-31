@@ -315,4 +315,13 @@ describe("linqChannel", () => {
       signingSecret: "standalone-signing-secret",
     });
   });
+
+  it.each(["", "   "])("rejects a signingSecret callback resolving to %j", async (blank) => {
+    linqChannel({
+      credentials: { signingSecret: async () => blank },
+    });
+
+    const adapterConfig = createLinqAdapter.mock.calls[0]?.[0];
+    await expect(adapterConfig?.credentials?.()).rejects.toThrow("signingSecret must not be empty");
+  });
 });

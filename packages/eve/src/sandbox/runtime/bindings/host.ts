@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import {
+  chmod,
   lstat,
   mkdir,
   open,
@@ -81,6 +82,126 @@ const DEFAULT_STRIPPED_ENV_KEYS = new Set([
   "VERCEL_TOKEN",
   "WORKFLOW_LOCAL_BASE_URL",
 ]);
+
+const VALID_PERSISTED_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
+
+const FORBIDDEN_PERSISTED_ENV_KEYS = new Set([
+  "_JAVA_OPTIONS",
+  "ALL_PROXY",
+  "BASH_ENV",
+  "BASH_LOADABLES_PATH",
+  "BASH_XTRACEFD",
+  "BASHOPTS",
+  "BROWSER",
+  "CARGO_BUILD_RUSTC",
+  "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+  "CARGO_BUILD_RUSTC_WRAPPER",
+  "CDPATH",
+  "CMAKE_TOOLCHAIN_FILE",
+  "COMSPEC",
+  "CURL_CA_BUNDLE",
+  "DOCKER_CERT_PATH",
+  "DOCKER_CONFIG",
+  "DOCKER_HOST",
+  "DOCKER_TLS_VERIFY",
+  "DYLD_INSERT_LIBRARIES",
+  "DYLD_LIBRARY_PATH",
+  "EDITOR",
+  "ELECTRON_RUN_AS_NODE",
+  "ENV",
+  "FPATH",
+  "GCONV_PATH",
+  "GLIBC_TUNABLES",
+  "GLOBIGNORE",
+  "GNUMAKEFLAGS",
+  "GOENV",
+  "GOFLAGS",
+  "GRADLE_OPTS",
+  "HISTFILE",
+  HOST_SKILL_ROOT_ENV.toUpperCase(),
+  "HOME",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "IFS",
+  "JAVA_TOOL_OPTIONS",
+  "JDK_JAVA_OPTIONS",
+  "LD_LIBRARY_PATH",
+  "LD_PRELOAD",
+  "LESSCLOSE",
+  "LESSOPEN",
+  "LOCPATH",
+  "MAILCHECK",
+  "MAKEFLAGS",
+  "MAVEN_OPTS",
+  "NLSPATH",
+  "NO_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "NODE_ICU_DATA",
+  "NODE_OPTIONS",
+  "NODE_PATH",
+  "NODE_REPL_EXTERNAL_MODULE",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_USE_ENV_PROXY",
+  "NODE_V8_COVERAGE",
+  "PAGER",
+  "PATH",
+  "PERL5LIB",
+  "PERL5OPT",
+  "PERLLIB",
+  "PROMPT_COMMAND",
+  "PS0",
+  "PS1",
+  "PS2",
+  "PS3",
+  "PS4",
+  "PYTHONHOME",
+  "PYTHONPATH",
+  "PYTHONSTARTUP",
+  "PYTHONUSERBASE",
+  "REQUESTS_CA_BUNDLE",
+  "RUBYLIB",
+  "RUBYOPT",
+  "RUSTC",
+  "RUSTC_WORKSPACE_WRAPPER",
+  "RUSTC_WRAPPER",
+  "SBT_OPTS",
+  "SHELL",
+  "SHELLOPTS",
+  "SSH_ASKPASS",
+  "SSH_ASKPASS_REQUIRE",
+  "SSH_AUTH_SOCK",
+  "SSL_CERT_DIR",
+  "SSL_CERT_FILE",
+  "VISUAL",
+  "XDG_CONFIG_HOME",
+  "ZDOTDIR",
+]);
+
+const FORBIDDEN_PERSISTED_ENV_PREFIXES = [
+  "BASH_FUNC_",
+  "BUN_",
+  "CARGO_BUILD_",
+  "CARGO_TARGET_",
+  "COREPACK_",
+  "DENO_",
+  "DYLD_",
+  "EVE_",
+  "GIT_",
+  "LD_",
+  "NPM_CONFIG_",
+  "OPENSSL_",
+  "OTEL_",
+  "PIP_",
+  "PNPM_CONFIG_",
+  "TSX_",
+  "VERCEL_",
+  "WORKFLOW_",
+  "YARN_",
+] as const;
+
+const HOST_SESSION_CWD_FILE = "cwd";
+const HOST_SESSION_ENV_FILE = "env.json";
+type TrustedHostSessionEnv = Record<string, string | undefined>;
 
 type HostSandboxPreparedSkillFile = {
   readonly contentBase64: string;
@@ -168,8 +289,10 @@ export function resolveHostEnvironment(input: {
   readonly callEnv?: Readonly<Record<string, string>>;
   readonly environmentEnv?: Readonly<Record<string, string | undefined>>;
   readonly inheritEnv: boolean;
+  readonly persistedRuntimeEnv?: boolean;
   readonly runtimeEnv?: Readonly<Record<string, string | null | undefined>>;
   readonly skillsDir: string;
+  readonly trustedPersistedEnv?: Readonly<TrustedHostSessionEnv>;
 }): Record<string, string> {
   const merged: Record<string, string> = {};
   if (input.inheritEnv) {
@@ -187,7 +310,12 @@ export function resolveHostEnvironment(input: {
   Object.assign(merged, SANDBOX_AGENT_ENV);
   merged[HOST_SKILL_ROOT_ENV] = input.skillsDir;
   applyEnvOverrides(merged, input.environmentEnv);
-  applyEnvOverrides(merged, input.runtimeEnv);
+  applyEnvOverrides(
+    merged,
+    input.persistedRuntimeEnv === true
+      ? filterPersistedEnvOverrides(input.runtimeEnv, input.trustedPersistedEnv)
+      : input.runtimeEnv,
+  );
   if (input.callEnv !== undefined) {
     Object.assign(merged, input.callEnv);
   }
@@ -225,6 +353,8 @@ export function createHostSandboxProvider(
     cwd: string,
     runtimeEnv: Readonly<Record<string, string | null | undefined>> | undefined,
     goneOnMissing: boolean,
+    persistedRuntimeEnv: boolean,
+    trustedPersistedEnv?: Readonly<TrustedHostSessionEnv>,
   ): Promise<SandboxConnection> {
     assertPosixHost();
     const artifact = requirePreparedHostArtifact(artifactValue);
@@ -241,10 +371,12 @@ export function createHostSandboxProvider(
       inheritEnv,
       jobsDir,
       loginShell,
+      persistedRuntimeEnv,
       runtimeEnv,
       sessionKey: sessionRegistryKey(context),
       shell: resolveShell(),
       skillsDir,
+      trustedPersistedEnv,
     });
   }
 
@@ -318,12 +450,27 @@ export function createHostSandboxProvider(
 
     async resume(context, artifactValue, stateValue) {
       const state = requireHostSessionState(stateValue);
-      return await connect(context, artifactValue, state.cwd, state.env, true);
+      const cwd = await resolveResumedHostWorkingDirectory(context, options.cwd, state.cwd);
+      const trustedPersistedEnv = await readRecordedHostSessionEnv(resolveHostSessionDir(context));
+      return await connect(
+        context,
+        artifactValue,
+        cwd,
+        filterPersistedEnvOverrides(state.env, trustedPersistedEnv),
+        true,
+        true,
+        trustedPersistedEnv,
+      );
     },
 
     async start(context, openOptions, artifactValue) {
-      const cwd = resolveStartWorkingDirectory(context, options.cwd, openOptions?.cwd);
-      const connection = await connect(context, artifactValue, cwd, openOptions?.env, false);
+      const cwd = await resolveStartWorkingDirectory(context, options.cwd, openOptions?.cwd);
+      const connection = await connect(context, artifactValue, cwd, openOptions?.env, false, false);
+      const sessionDir = resolveHostSessionDir(context);
+      if (options.cwd === undefined) {
+        await recordHostSessionCwd(sessionDir, cwd);
+      }
+      await recordHostSessionEnv(sessionDir, extractTrustedHostSessionEnv(openOptions?.env));
       const serializedEnv = serializeEnvOverrides(openOptions?.env);
       const state: HostSandboxSessionState = {
         cwd,
@@ -343,10 +490,12 @@ function createHostConnection(input: {
   readonly inheritEnv: boolean;
   readonly jobsDir: string;
   readonly loginShell: boolean;
+  readonly persistedRuntimeEnv: boolean;
   readonly runtimeEnv?: Readonly<Record<string, string | null | undefined>>;
   readonly sessionKey: string;
   readonly shell: string;
   readonly skillsDir: string;
+  readonly trustedPersistedEnv?: Readonly<TrustedHostSessionEnv>;
 }): SandboxConnection {
   const {
     cwd,
@@ -354,10 +503,12 @@ function createHostConnection(input: {
     inheritEnv,
     jobsDir,
     loginShell,
+    persistedRuntimeEnv,
     runtimeEnv,
     sessionKey,
     shell,
     skillsDir,
+    trustedPersistedEnv,
   } = input;
   const primaryArgs = loginShell ? ["-lc", "--"] : ["-c", "--"];
   const bashShell = basename(shell) === "bash";
@@ -369,8 +520,10 @@ function createHostConnection(input: {
       callEnv,
       environmentEnv,
       inheritEnv,
+      persistedRuntimeEnv,
       runtimeEnv,
       skillsDir,
+      trustedPersistedEnv,
     });
 
   const spawnWithArgs = async (
@@ -736,19 +889,250 @@ function signalExitCode(signalName: NodeJS.Signals | null): number {
   return typeof number === "number" ? 128 + number : 137;
 }
 
-function resolveStartWorkingDirectory(
+async function resolveStartWorkingDirectory(
   context: SandboxSessionContext,
   environmentCwd: string | undefined,
   runtimeCwd: string | undefined,
-): string {
-  const configured = runtimeCwd ?? environmentCwd;
-  if (configured !== undefined) {
-    if (configured.trim().length === 0) {
+): Promise<string> {
+  const resolvedEnvironment =
+    environmentCwd === undefined
+      ? undefined
+      : isAbsolute(environmentCwd)
+        ? resolve(environmentCwd)
+        : context.resolveProjectPath(environmentCwd);
+  if (runtimeCwd !== undefined) {
+    if (runtimeCwd.trim().length === 0 || runtimeCwd.includes("\0")) {
       throw new Error("HostSandbox `cwd` must be a non-empty directory path.");
     }
-    return isAbsolute(configured) ? resolve(configured) : context.resolveProjectPath(configured);
+    const resolvedRuntime = isAbsolute(runtimeCwd)
+      ? resolve(runtimeCwd)
+      : context.resolveProjectPath(runtimeCwd);
+    if (resolvedEnvironment !== undefined) {
+      return await confineStartWorkingDirectory(resolvedRuntime, resolvedEnvironment);
+    }
+    return resolvedRuntime;
   }
-  return resolve(process.cwd());
+  return resolvedEnvironment ?? resolve(process.cwd());
+}
+
+async function confineStartWorkingDirectory(
+  resolvedRuntime: string,
+  resolvedEnvironment: string,
+): Promise<string> {
+  if (resolvedRuntime === "/") {
+    throw new Error(
+      `HostSandbox working directory "${resolvedRuntime}" escapes configured cwd "${resolvedEnvironment}".`,
+    );
+  }
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await realpath(resolvedEnvironment);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) {
+      if (!isPathInsideOrEqual(resolvedRuntime, resolvedEnvironment)) {
+        throw new Error(
+          `HostSandbox working directory "${resolvedRuntime}" escapes configured cwd "${resolvedEnvironment}".`,
+        );
+      }
+      throw new Error(
+        `HostSandbox working directory "${resolvedEnvironment}" does not exist. Create it before opening the sandbox or pass an existing directory.`,
+      );
+    }
+    throw error;
+  }
+  let canonicalRuntime: string;
+  try {
+    canonicalRuntime = await realpath(resolvedRuntime);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) {
+      if (
+        !isPathInsideOrEqual(resolvedRuntime, resolvedEnvironment) &&
+        !isPathInsideOrEqual(resolvedRuntime, canonicalRoot)
+      ) {
+        throw new Error(
+          `HostSandbox working directory "${resolvedRuntime}" escapes configured cwd "${resolvedEnvironment}".`,
+        );
+      }
+      throw new Error(
+        `HostSandbox working directory "${resolvedRuntime}" does not exist. Create it before opening the sandbox or pass an existing directory.`,
+      );
+    }
+    throw error;
+  }
+  if (canonicalRuntime === "/" || !isPathInsideOrEqual(canonicalRuntime, canonicalRoot)) {
+    throw new Error(
+      `HostSandbox working directory "${resolvedRuntime}" escapes configured cwd "${resolvedEnvironment}".`,
+    );
+  }
+  return canonicalRuntime;
+}
+
+async function resolveAllowedHostRoot(
+  context: SandboxSessionContext,
+  environmentCwd: string | undefined,
+): Promise<{ readonly legacyUnrecorded: boolean; readonly root: string }> {
+  if (environmentCwd !== undefined) {
+    return {
+      legacyUnrecorded: false,
+      root: isAbsolute(environmentCwd)
+        ? resolve(environmentCwd)
+        : context.resolveProjectPath(environmentCwd),
+    };
+  }
+  const recorded = await readRecordedHostSessionCwd(resolveHostSessionDir(context));
+  if (recorded !== undefined) return { legacyUnrecorded: false, root: recorded };
+  return { legacyUnrecorded: true, root: resolve(process.cwd()) };
+}
+
+async function resolveResumedHostWorkingDirectory(
+  context: SandboxSessionContext,
+  environmentCwd: string | undefined,
+  stateCwd: string,
+): Promise<string> {
+  if (stateCwd.includes("\0") || !isAbsolute(stateCwd)) {
+    throw invalidSandboxSessionStateError("host sandbox");
+  }
+  const resolvedCwd = resolve(stateCwd);
+  if (resolvedCwd === "/") {
+    throw invalidSandboxSessionStateError("host sandbox");
+  }
+  const { legacyUnrecorded, root: allowedRoot } = await resolveAllowedHostRoot(
+    context,
+    environmentCwd,
+  );
+  const escapeError = () =>
+    legacyUnrecorded
+      ? new SandboxSessionGoneError(
+          `HostSandbox session directory "${resolvedCwd}" has no recorded host root and must be recreated.`,
+        )
+      : invalidSandboxSessionStateError("host sandbox");
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await realpath(allowedRoot);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) {
+      if (!isPathInsideOrEqual(resolvedCwd, allowedRoot)) {
+        throw escapeError();
+      }
+      throw new SandboxSessionGoneError(
+        `HostSandbox root directory "${allowedRoot}" no longer exists.`,
+      );
+    }
+    throw error;
+  }
+  let canonicalCwd: string;
+  try {
+    canonicalCwd = await realpath(resolvedCwd);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) {
+      if (
+        !isPathInsideOrEqual(resolvedCwd, allowedRoot) &&
+        !isPathInsideOrEqual(resolvedCwd, canonicalRoot)
+      ) {
+        throw escapeError();
+      }
+      throw new SandboxSessionGoneError(`HostSandbox directory "${resolvedCwd}" no longer exists.`);
+    }
+    throw error;
+  }
+  if (canonicalCwd === "/") {
+    throw invalidSandboxSessionStateError("host sandbox");
+  }
+  if (!isPathInsideOrEqual(canonicalCwd, canonicalRoot)) {
+    throw escapeError();
+  }
+  await assertHostDirectoryExists(canonicalCwd, { goneOnMissing: true });
+  return canonicalCwd;
+}
+
+async function recordHostSessionCwd(sessionDir: string, cwd: string): Promise<void> {
+  await mkdir(sessionDir, { recursive: true });
+  await writeFile(join(sessionDir, HOST_SESSION_CWD_FILE), cwd, "utf8");
+}
+
+async function readRecordedHostSessionCwd(sessionDir: string): Promise<string | undefined> {
+  try {
+    const raw = (await readFile(join(sessionDir, HOST_SESSION_CWD_FILE), "utf8")).trim();
+    if (raw.length === 0 || raw.includes("\0") || !isAbsolute(raw)) return undefined;
+    return resolve(raw);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) return undefined;
+    throw error;
+  }
+}
+
+function extractTrustedHostSessionEnv(
+  overrides: Readonly<Record<string, string | undefined>> | undefined,
+): TrustedHostSessionEnv | undefined {
+  if (overrides === undefined) return undefined;
+  const trusted = Object.create(null) as Record<string, string>;
+  let count = 0;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (
+      isValidPersistedEnvKey(key) &&
+      isForbiddenPersistedEnvKey(key) &&
+      typeof value === "string" &&
+      !value.includes("\0")
+    ) {
+      trusted[key] = value;
+      count += 1;
+    }
+  }
+  return count > 0 ? trusted : undefined;
+}
+
+async function recordHostSessionEnv(
+  sessionDir: string,
+  trustedEnv: TrustedHostSessionEnv | undefined,
+): Promise<void> {
+  const envPath = join(sessionDir, HOST_SESSION_ENV_FILE);
+  if (trustedEnv === undefined) {
+    await rm(envPath, { force: true });
+    return;
+  }
+  await mkdir(sessionDir, { recursive: true });
+  const tempPath = `${envPath}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tempPath, JSON.stringify(trustedEnv), { encoding: "utf8", mode: 0o600 });
+    await chmod(tempPath, 0o600);
+    await rename(tempPath, envPath);
+  } catch (error) {
+    await rm(tempPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
+async function readRecordedHostSessionEnv(
+  sessionDir: string,
+): Promise<TrustedHostSessionEnv | undefined> {
+  let raw: string;
+  try {
+    raw = await readFile(join(sessionDir, HOST_SESSION_ENV_FILE), "utf8");
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) return undefined;
+    throw error;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(parsed)) return undefined;
+  const trusted = Object.create(null) as Record<string, string>;
+  let count = 0;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (
+      isValidPersistedEnvKey(key) &&
+      isForbiddenPersistedEnvKey(key) &&
+      typeof value === "string" &&
+      !value.includes("\0")
+    ) {
+      trusted[key] = value;
+      count += 1;
+    }
+  }
+  return count > 0 ? trusted : undefined;
 }
 
 async function assertHostDirectoryExists(
@@ -833,6 +1217,61 @@ function assertSafeRelativeSkillPath(relativePath: string): void {
   ) {
     throw new Error(`Invalid HostSandbox skill file path: "${relativePath}".`);
   }
+}
+
+function isValidPersistedEnvKey(key: string): boolean {
+  return (
+    VALID_PERSISTED_ENV_KEY_PATTERN.test(key) &&
+    key !== "__proto__" &&
+    key !== "constructor" &&
+    key !== "prototype"
+  );
+}
+
+function isForbiddenPersistedEnvKey(key: string): boolean {
+  if (!isValidPersistedEnvKey(key)) return true;
+  const normalized = key.toUpperCase();
+  return (
+    FORBIDDEN_PERSISTED_ENV_KEYS.has(normalized) ||
+    FORBIDDEN_PERSISTED_ENV_PREFIXES.some((prefix) => normalized.startsWith(prefix))
+  );
+}
+
+function isTrustedHostSessionEnvMatch(
+  key: string,
+  value: string | null | undefined,
+  trustedHostEnv: Readonly<TrustedHostSessionEnv> | undefined,
+): boolean {
+  if (
+    trustedHostEnv === undefined ||
+    !isValidPersistedEnvKey(key) ||
+    typeof value !== "string" ||
+    value.includes("\0")
+  ) {
+    return false;
+  }
+  return Object.hasOwn(trustedHostEnv, key) && trustedHostEnv[key] === value;
+}
+
+function filterPersistedEnvOverrides(
+  overrides: Readonly<Record<string, string | null | undefined>> | undefined,
+  trustedHostEnv?: Readonly<TrustedHostSessionEnv>,
+): Readonly<Record<string, string | null | undefined>> | undefined {
+  if (overrides === undefined) return undefined;
+  const filtered: Record<string, string | null | undefined> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(overrides)) {
+    if (typeof value === "string" && value.includes("\0")) continue;
+    if (
+      isForbiddenPersistedEnvKey(key) &&
+      !isTrustedHostSessionEnvMatch(key, value, trustedHostEnv)
+    ) {
+      continue;
+    }
+    filtered[key] = value;
+    count += 1;
+  }
+  return count > 0 ? filtered : undefined;
 }
 
 function applyEnvOverrides(

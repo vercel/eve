@@ -16,11 +16,8 @@ import {
 import { REMOTE_AGENT_PROTOCOL_VERSION } from "#protocol/remote-agent-protocol.js";
 import { startRemoteAgentSession } from "#execution/agent-sessions/remote.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import {
-  authHookToken,
-  CallbackBaseUrlKey,
-  getHookUrl,
-} from "#execution/hitl/authorization-attempts.js";
+import { directSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
+import { CallbackBaseUrlKey, getHookUrl } from "#execution/hitl/authorization-attempts.js";
 import {
   createEveCallbackRoutePath,
   createEveConnectionCallbackRoutePath,
@@ -187,7 +184,7 @@ describe("multi-agent callback routing", () => {
             createEveConnectionCallbackRoutePath(
               "linear",
               authorizationAttemptId,
-              authHookToken(sessionId),
+              directSessionSignInHookToken(sessionId, "test-secret-0123456789abcdef"),
             ));
 
       if (!servesPath) {
@@ -330,12 +327,13 @@ describe("multi-agent callback routing", () => {
       ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl(deploymentOrigin));
 
       const attemptId = "attempt-linear";
-      const hookUrl = getHookUrl("linear", attemptId, ctx);
+      const hookUrl = getHookUrl("linear", attemptId, ctx, "test-secret-0123456789abcdef");
+      const token = directSessionSignInHookToken(sessionId, "test-secret-0123456789abcdef");
 
       expect(hookUrl).toBe(
         `${deploymentOrigin}${joinEveRoutePath(
           agent.publicRoutePrefix,
-          createEveConnectionCallbackRoutePath("linear", attemptId, authHookToken(sessionId)),
+          createEveConnectionCallbackRoutePath("linear", attemptId, token),
         )}`,
       );
 
@@ -343,11 +341,7 @@ describe("multi-agent callback routing", () => {
       expect(response.status).toBe(200);
       expect(serviceRequests.get(agent.serviceName)).toContainEqual({
         method: "GET",
-        servicePath: createEveConnectionCallbackRoutePath(
-          "linear",
-          attemptId,
-          authHookToken(sessionId),
-        ),
+        servicePath: createEveConnectionCallbackRoutePath("linear", attemptId, token),
       });
     });
   }

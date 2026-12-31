@@ -60,7 +60,11 @@ export function assembleEveVercelServices(input: {
   const existingServices = input.services ?? {};
   const services: Record<string, VercelServiceConfig> = { ...existingServices };
   const rootDirectories: string[] = [];
-  const eveRoutes: { routeSrc: string; serviceName: string }[] = [];
+  const eveRoutes: {
+    routePathBlockRoute?: VercelRouteConfig;
+    routeSrc: string;
+    serviceName: string;
+  }[] = [];
 
   assertSingleEveVersion(input.agents);
 
@@ -80,7 +84,11 @@ export function assembleEveVercelServices(input: {
               contribution.routeSrc,
             ),
           };
-    eveRoutes.push({ routeSrc: contribution.routeSrc, serviceName });
+    eveRoutes.push({
+      routePathBlockRoute: contribution.routePathBlockRoute,
+      routeSrc: contribution.routeSrc,
+      serviceName,
+    });
     if (contribution.homeRouteSrc !== undefined) {
       eveRoutes.push({ routeSrc: contribution.homeRouteSrc, serviceName });
     }

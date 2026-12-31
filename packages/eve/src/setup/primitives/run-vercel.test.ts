@@ -1,22 +1,79 @@
 import { EventEmitter } from "node:events";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, type Stats } from "node:fs";
 import { PassThrough } from "node:stream";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import {
-  captureVercel,
-  formatWindowsCmdCommand,
-  resolveVercelInvocation,
-  runVercel,
-  runVercelCaptureStdout,
-} from "./run-vercel.js";
+interface VirtualFsEntry {
+  readonly kind: "dir" | "file";
+  readonly mode: number;
+  readonly uid?: number;
+  readonly gid?: number;
+  readonly realpath?: string;
+}
+
+const { virtualFs } = vi.hoisted(() => ({
+  virtualFs: new Map<string, VirtualFsEntry>(),
+}));
 
 vi.mock("node:child_process", () => ({
   spawn: vi.fn(),
 }));
 
+vi.mock("node:fs", async () => {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+  const currentUid = () => (typeof process.getuid === "function" ? process.getuid() : 0);
+  const currentGid = () => (typeof process.getgid === "function" ? process.getgid() : 0);
+  const lookup = (target: unknown): VirtualFsEntry => {
+    const key = String(target);
+    const entry = virtualFs.get(key);
+    if (entry === undefined) {
+      throw Object.assign(new Error(`ENOENT: ${key}`), { code: "ENOENT" });
+    }
+    return entry;
+  };
+  return {
+    ...actual,
+    accessSync: (target: Parameters<typeof actual.accessSync>[0]) => {
+      lookup(target);
+    },
+    realpathSync: (target: Parameters<typeof actual.realpathSync>[0]) => {
+      const key = String(target);
+      const entry = lookup(key);
+      return entry.realpath ?? key;
+    },
+    statSync: (target: Parameters<typeof actual.statSync>[0]) => {
+      const entry = lookup(target);
+      return {
+        isDirectory: () => entry.kind === "dir",
+        isFile: () => entry.kind === "file",
+        mode: entry.mode,
+        uid: entry.uid ?? currentUid(),
+        gid: entry.gid ?? currentGid(),
+      } as Stats;
+    },
+  };
+});
+
+import {
+  captureVercel,
+  formatWindowsCmdCommand,
+  isTrustedPosixEntry,
+  resolveVercelInvocation,
+  runVercel,
+  runVercelCaptureStdout,
+} from "./run-vercel.js";
+
 const mockedSpawn = vi.mocked(spawn);
+
+const TRUSTED_BIN_DIR = process.platform === "win32" ? "C:\\trusted\\bin" : "/trusted/bin";
+const TRUSTED_VERCEL_BIN =
+  process.platform === "win32" ? "C:\\trusted\\bin\\vercel.CMD" : "/trusted/bin/vercel";
+
+function registerTrustedVercel(dir = TRUSTED_BIN_DIR, exe = TRUSTED_VERCEL_BIN): void {
+  virtualFs.set(dir, { kind: "dir", mode: 0o755 });
+  virtualFs.set(exe, { kind: "file", mode: 0o755 });
+}
 
 type ChildProcessDouble = ChildProcess & {
   stdin: PassThrough;
@@ -38,7 +95,11 @@ function mockSpawnReturn(child: ChildProcessDouble): void {
   mockedSpawn.mockReturnValue(child as ReturnType<typeof spawn>);
 }
 
-function expectSpawnedVercel(args: string[], spawnOptions: Record<string, unknown>): void {
+function expectSpawnedVercel(
+  args: string[],
+  spawnOptions: Record<string, unknown>,
+  expectedBin = TRUSTED_VERCEL_BIN,
+): void {
   const call = mockedSpawn.mock.calls.at(-1);
   expect(call).toBeDefined();
   const [command, commandArgs, options] = call!;
@@ -47,21 +108,33 @@ function expectSpawnedVercel(args: string[], spawnOptions: Record<string, unknow
   if (process.platform === "win32") {
     expect(command).toMatch(/cmd\.exe$/i);
     expect(commandArgs.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(commandArgs[3]).toContain(expectedBin);
     expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: true }));
     return;
   }
-  expect(command).toBe("vercel");
+  expect(command).toBe(expectedBin);
   expect(commandArgs).toEqual(args);
   expect(options).toEqual(expect.objectContaining({ windowsVerbatimArguments: undefined }));
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
+  virtualFs.clear();
+  registerTrustedVercel();
+  vi.stubEnv("PATH", TRUSTED_BIN_DIR);
+  if (process.platform === "win32") {
+    vi.stubEnv("Path", TRUSTED_BIN_DIR);
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe("resolveVercelInvocation", () => {
   test("wraps Windows PATH Vercel CLI shims via cmd.exe without shell: true", () => {
-    const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "win32");
+    const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "win32", { PATH: "" });
 
     expect(invocation.command).toMatch(/cmd\.exe$/i);
     expect(invocation.executable).toBe("vercel");
@@ -75,6 +148,7 @@ describe("resolveVercelInvocation", () => {
       "/tmp/eve-agent",
       ["link", "--project", "foo&calc|bar", "--name", 'a "b" %TEMP%'],
       "win32",
+      { PATH: "" },
     );
 
     expect(invocation.windowsVerbatimArguments).toBe(true);
@@ -87,23 +161,16 @@ describe("resolveVercelInvocation", () => {
 
   test("rejects newline and NUL characters in Windows arguments", () => {
     expect(() =>
-      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\ncalc"], "win32"),
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\ncalc"], "win32", {
+        PATH: "",
+      }),
     ).toThrow("cannot contain newline or NUL characters");
     expect(() =>
-      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\0calc"], "win32"),
+      resolveVercelInvocation("/tmp/eve-agent", ["link", "--project", "bad\0calc"], "win32", {
+        PATH: "",
+      }),
     ).toThrow("cannot contain newline or NUL characters");
   });
-
-  test.skipIf(process.platform !== "win32")(
-    "picks up a local Windows Vercel CLI shim when present",
-    () => {
-      const invocation = resolveVercelInvocation(process.cwd(), ["whoami"], "win32");
-
-      expect(invocation.executable.toLowerCase()).toMatch(/vercel\.cmd$/);
-      expect(invocation.command).toMatch(/cmd\.exe$/i);
-      expect(invocation.windowsVerbatimArguments).toBe(true);
-    },
-  );
 
   test("quotes spaced Windows shim paths and rejects unsafe shell chars in command targets", () => {
     expect(formatWindowsCmdCommand("C:\\Program Files\\nodejs\\vercel.cmd", ["whoami"])).toBe(
@@ -117,14 +184,225 @@ describe("resolveVercelInvocation", () => {
     );
   });
 
+  test("handles lowercase path/pathext on Windows and rejects drive-relative and UNC paths", () => {
+    virtualFs.set("\\drive-relative", { kind: "dir", mode: 0o755 });
+    virtualFs.set("\\drive-relative\\vercel.cmd", { kind: "file", mode: 0o755 });
+    virtualFs.set("\\\\remote-host\\share", { kind: "dir", mode: 0o755 });
+    virtualFs.set("\\\\remote-host\\share\\vercel.cmd", { kind: "file", mode: 0o755 });
+    virtualFs.set("C:\\Tools", { kind: "dir", mode: 0o755 });
+    virtualFs.set("C:\\Tools\\vercel.cmd", { kind: "file", mode: 0o755 });
+
+    const invocation = resolveVercelInvocation("C:\\repo", ["whoami"], "win32", {
+      path: "\\drive-relative;/slash-relative;\\\\remote-host\\share;//remote-host/share;C:\\Tools",
+      pathext: ".cmd",
+    });
+
+    expect(invocation.executable).toBe("C:\\Tools\\vercel.cmd");
+    expect(invocation.windowsVerbatimArguments).toBe(true);
+  });
+
   test("keeps Unix invocation shell-free", () => {
-    const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux");
+    const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux", { PATH: "" });
 
     expect(invocation).toEqual({
       command: "vercel",
       commandArgs: ["whoami"],
       executable: "vercel",
     });
+  });
+
+  test("enforces POSIX ownership and group/world-writable trust rules", () => {
+    if (typeof process.getuid !== "function" || typeof process.getgid !== "function") return;
+    const uid = process.getuid();
+    const gid = process.getgid();
+
+    expect(isTrustedPosixEntry({ mode: 0o755, uid, gid }, "linux")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o755, uid: 0, gid: 0 }, "linux")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid, gid }, "linux")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: 80 }, "darwin")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: 80 }, "linux")).toBe(false);
+    expect(isTrustedPosixEntry({ mode: 0o777, uid, gid }, "linux")).toBe(false);
+    expect(isTrustedPosixEntry({ mode: 0o755, uid: uid + 1, gid }, "linux")).toBe(false);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid: 0, gid }, "linux")).toBe(false);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: gid + 1 }, "linux")).toBe(false);
+  });
+
+  test("rejects symlinks in a trusted PATH directory that resolve into an untrusted directory", () => {
+    if (process.platform === "win32") return;
+    virtualFs.set("/untrusted/world", { kind: "dir", mode: 0o777 });
+    virtualFs.set("/untrusted/world/bin", { kind: "file", mode: 0o755 });
+    virtualFs.set("/trusted/bin/vercel", {
+      kind: "file",
+      mode: 0o755,
+      realpath: "/untrusted/world/bin",
+    });
+
+    const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux", {
+      PATH: "/trusted/bin",
+    });
+    expect(invocation.executable).toBe("vercel");
+  });
+
+  test("strips empty, relative, untrusted, and ancestor node_modules/.bin PATH entries from the spawned environment", async () => {
+    const delimiter = process.platform === "win32" ? ";" : ":";
+    const worldWritableDir =
+      process.platform === "win32" ? "\\\\remote-host\\share" : "/tmp/world-writable-bin";
+    const ancestorNodeModulesBin =
+      process.platform === "win32"
+        ? "C:\\repo\\node_modules\\.bin"
+        : "/tmp/eve-agent/node_modules/.bin";
+    if (process.platform !== "win32") {
+      virtualFs.set(worldWritableDir, { kind: "dir", mode: 0o777 });
+    }
+    virtualFs.set(ancestorNodeModulesBin, { kind: "dir", mode: 0o755 });
+    vi.stubEnv(
+      "PATH",
+      [
+        "",
+        ".",
+        "./node_modules/.bin",
+        "node_modules/.bin",
+        worldWritableDir,
+        ancestorNodeModulesBin,
+        TRUSTED_BIN_DIR,
+      ].join(delimiter),
+    );
+    const child = createChildProcess();
+    mockSpawnReturn(child);
+
+    const result = captureVercel(["whoami"], { cwd: "/tmp/eve-agent" });
+    child.emit("close", 0);
+
+    await expect(result).resolves.toEqual({ ok: true, stdout: "" });
+    const spawnEnv = (mockedSpawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv }).env;
+    expect(spawnEnv.PATH).toBe(TRUSTED_BIN_DIR);
+    if (process.platform === "win32") {
+      expect(spawnEnv.NoDefaultCurrentDirectoryInExePath).toBe("1");
+      expect(Object.keys(spawnEnv).filter((key) => key.toLowerCase() === "path")).toEqual(["PATH"]);
+    }
+  });
+
+  test("resolves vercel from extraEnv.PATH and strips untrusted entries before spawning", async () => {
+    const delimiter = process.platform === "win32" ? ";" : ":";
+    const extraDir = process.platform === "win32" ? "C:\\extra\\bin" : "/extra/bin";
+    const extraBin =
+      process.platform === "win32" ? "C:\\extra\\bin\\vercel.CMD" : "/extra/bin/vercel";
+    registerTrustedVercel(extraDir, extraBin);
+    vi.stubEnv("PATH", "");
+    const child = createChildProcess();
+    mockSpawnReturn(child);
+
+    const result = captureVercel(["whoami"], {
+      cwd: "/tmp/eve-agent",
+      extraEnv: { PATH: [extraDir, ".", ""].join(delimiter) },
+    });
+    child.emit("close", 0);
+
+    await expect(result).resolves.toEqual({ ok: true, stdout: "" });
+    expectSpawnedVercel(["whoami"], { stdio: ["ignore", "pipe", "pipe"] }, extraBin);
+    const spawnEnv = (mockedSpawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv }).env;
+    expect(spawnEnv.PATH).toBe(extraDir);
+  });
+
+  test("deduplicates Windows lowercase path keys and sets NoDefaultCurrentDirectoryInExePath on win32", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+    try {
+      virtualFs.set("C:\\Tools", { kind: "dir", mode: 0o755 });
+      virtualFs.set("C:\\Tools\\vercel.CMD", { kind: "file", mode: 0o755 });
+      vi.stubEnv("PATH", "C:\\ignored");
+      const child = createChildProcess();
+      mockSpawnReturn(child);
+
+      const result = captureVercel(["whoami"], {
+        cwd: "/tmp/eve-agent",
+        extraEnv: {
+          path: "\\drive-relative;\\\\remote-host\\share;C:\\Tools",
+          pathext: ".CMD",
+        },
+      });
+      child.emit("close", 0);
+
+      await expect(result).resolves.toEqual({ ok: true, stdout: "" });
+      const spawnEnv = (mockedSpawn.mock.calls[0]![2] as { env: NodeJS.ProcessEnv }).env;
+      expect(spawnEnv.PATH).toBe("C:\\Tools");
+      expect(spawnEnv.NoDefaultCurrentDirectoryInExePath).toBe("1");
+      expect(Object.keys(spawnEnv).filter((key) => key.toLowerCase() === "path")).toEqual(["PATH"]);
+    } finally {
+      if (platformDescriptor !== undefined) {
+        Object.defineProperty(process, "platform", platformDescriptor);
+      }
+    }
+  });
+
+  test("fails fast with ENOENT without spawning when no trusted vercel exists on PATH", async () => {
+    vi.stubEnv("PATH", "");
+    vi.stubEnv("Path", "");
+    const onOutput = vi.fn();
+
+    const result = await captureVercel(["whoami"], { cwd: "/tmp/eve-agent", onOutput });
+
+    expect(mockedSpawn).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      ok: false,
+      failure: {
+        errno: "ENOENT",
+        stdout: "",
+        stderr: "",
+        message: "Vercel CLI not found. Install with: npm i -g vercel@latest",
+      },
+    });
+    expect(onOutput).toHaveBeenCalledWith({
+      stream: "stderr",
+      text: "Vercel CLI not found. Install with: npm i -g vercel@latest",
+    });
+  });
+
+  test("explains skipped project-local node_modules/.bin/vercel when no global vercel is installed", async () => {
+    const projectRoot = process.platform === "win32" ? "C:\\repo\\agent" : "/tmp/eve-local-only";
+    const localBinDir =
+      process.platform === "win32"
+        ? "C:\\repo\\agent\\node_modules\\.bin"
+        : "/tmp/eve-local-only/node_modules/.bin";
+    const localVercelBin =
+      process.platform === "win32"
+        ? "C:\\repo\\agent\\node_modules\\.bin\\vercel.CMD"
+        : "/tmp/eve-local-only/node_modules/.bin/vercel";
+    virtualFs.set(localBinDir, { kind: "dir", mode: 0o755 });
+    virtualFs.set(localVercelBin, { kind: "file", mode: 0o755 });
+    vi.stubEnv("PATH", localBinDir);
+    if (process.platform === "win32") {
+      vi.stubEnv("Path", localBinDir);
+    }
+    const onOutput = vi.fn();
+
+    const result = await captureVercel(["whoami"], { cwd: projectRoot, onOutput });
+
+    expect(mockedSpawn).not.toHaveBeenCalled();
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.errno).toBe("ENOENT");
+      expect(result.failure.message).toContain("node_modules/.bin");
+      expect(result.failure.message).toContain("skips");
+      expect(result.failure.message).toContain("npm i -g vercel@latest");
+      expect(onOutput).toHaveBeenCalledWith({
+        stream: "stderr",
+        text: result.failure.message,
+      });
+    }
+
+    vi.stubEnv("PATH", "");
+    vi.stubEnv("Path", "");
+    const ancestorResult = await captureVercel(["whoami"], {
+      cwd: process.platform === "win32" ? "C:\\repo\\agent\\nested" : "/tmp/eve-local-only/nested",
+    });
+    expect(mockedSpawn).not.toHaveBeenCalled();
+    expect(ancestorResult.ok).toBe(false);
+    if (!ancestorResult.ok) {
+      expect(ancestorResult.failure.errno).toBe("ENOENT");
+      expect(ancestorResult.failure.message).toContain("node_modules/.bin");
+      expect(ancestorResult.failure.message).toContain("npm i -g vercel@latest");
+    }
   });
 });
 

@@ -9,6 +9,7 @@ const transport = createAgentDelegationTransport();
 
 export const agentDelegation = {
   fetch: transport.fetch,
+  transport: transport.transport,
   resume<T>(
     input: { context: Pick<AgentSessionContext, "trace" | "parent">; agentName: string },
     execute: () => T,

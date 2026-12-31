@@ -1,4 +1,13 @@
-import { mkdir, readdir, realpath, utimes, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -6,7 +15,10 @@ import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 
 import { buildStaticManifest } from "#compiler/build-manifest.js";
-import { pruneAuthoredModuleCache } from "#internal/authored-module-cache.js";
+import {
+  pruneAuthoredModuleCache,
+  writeAuthoredModuleCacheFile,
+} from "#internal/authored-module-cache.js";
 import { AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH } from "#internal/authored-module-loader.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
@@ -71,6 +83,43 @@ describe("authored-module cache", () => {
     await pruneAuthoredModuleCache();
     const afterwards = await listBundles();
     expect([...firstBundles].some((name) => !afterwards.has(name))).toBe(true);
+  });
+
+  it("overwrites modified and symlinked cache files on disk instead of reusing them", async () => {
+    const app = await createAppRoot("eve-authored-module-cache-integrity-", { files: {} });
+    const root = await realpath(app.appRoot);
+    const cacheDirectory = join(root, AUTHORED_MODULE_BUNDLE_DIRECTORY_PATH);
+    await mkdir(cacheDirectory, { recursive: true });
+
+    const expected = "export default 'trusted-bundle';\n";
+    const modified = "export default 'corrupt-bundle';\n";
+    expect(Buffer.byteLength(modified, "utf8")).toBe(Buffer.byteLength(expected, "utf8"));
+
+    const modifiedFile = join(cacheDirectory, "0123456789abcdef0123456789abcdef01234567.mjs");
+    await writeFile(modifiedFile, modified, "utf8");
+    const rewrittenModified = writeAuthoredModuleCacheFile(
+      cacheDirectory,
+      "0123456789abcdef0123456789abcdef01234567.mjs",
+      expected,
+    );
+    expect(rewrittenModified).toBe(modifiedFile);
+    expect(await readFile(modifiedFile, "utf8")).toBe(expected);
+
+    const outsideTarget = join(root, "outside-module.mjs");
+    await writeFile(outsideTarget, modified, "utf8");
+    const symlinkFile = join(cacheDirectory, "fedcba9876543210fedcba9876543210fedcba98.mjs");
+    await symlink(outsideTarget, symlinkFile);
+    const rewrittenSymlink = writeAuthoredModuleCacheFile(
+      cacheDirectory,
+      "fedcba9876543210fedcba9876543210fedcba98.mjs",
+      expected,
+    );
+    expect(rewrittenSymlink).toBe(symlinkFile);
+    const stats = await lstat(symlinkFile);
+    expect(stats.isSymbolicLink()).toBe(false);
+    expect(stats.isFile()).toBe(true);
+    expect(await readFile(symlinkFile, "utf8")).toBe(expected);
+    expect(await readFile(outsideTarget, "utf8")).toBe(modified);
   });
 
   it("publishes new bundles atomically when concurrent workers race on an empty or recreated cache", async () => {

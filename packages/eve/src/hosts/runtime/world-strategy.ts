@@ -450,13 +450,14 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           const { queueHandler } = await ensureWorld();
           return await queueHandler(request);
         },
-        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+        hasPendingSignIn: (sessionId, connectionName, attemptId, token) =>
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
             readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
+            ...(token !== undefined && { token }),
           }),
         async info() {
           return agentIdentity(init.agent);

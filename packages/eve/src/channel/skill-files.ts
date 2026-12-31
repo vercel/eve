@@ -132,20 +132,21 @@ function installedSkillFiles(): InstalledSkillFiles {
 export function createDiskSkillFileSource(skillsRoot: string): SkillFileSource {
   return {
     async listFiles(skill) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) return [];
+      const skillRoot = await resolveContainedSkillRoot(skillsRoot, skill);
+      if (skillRoot === null) return [];
       const { files } = await walkSkill(skillRoot);
       return files.sort((left, right) => comparePaths(left.path, right.path));
     },
     async listDirectories(skill) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) return [];
+      const skillRoot = await resolveContainedSkillRoot(skillsRoot, skill);
+      if (skillRoot === null) return [];
       const { directories } = await walkSkill(skillRoot);
       return directories.sort(comparePaths);
     },
     async readFile(skill, path) {
-      const skillRoot = `${skillsRoot}/${skill}`;
-      if (!(await isRealDirectory(skillRoot))) throw unknownFile(skill, path);
+      assertRelativeSkillPath(path);
+      const skillRoot = await resolveContainedSkillRoot(skillsRoot, skill);
+      if (skillRoot === null) throw unknownFile(skill, path);
       const segments = path.split("/");
       let current = skillRoot;
       for (const [index, segment] of segments.entries()) {
@@ -176,6 +177,42 @@ export function createDiskSkillFileSource(skillsRoot: string): SkillFileSource {
       }
     },
   };
+}
+
+async function resolveContainedSkillRoot(
+  skillsRoot: string,
+  skill: string,
+): Promise<string | null> {
+  assertValidSkillName(skill);
+  const skillRoot = nodePath.join(skillsRoot, skill);
+  if (!(await isRealDirectory(skillRoot))) return null;
+  let realSkillsRoot: string;
+  let realSkillRoot: string;
+  try {
+    [realSkillsRoot, realSkillRoot] = await Promise.all([
+      realpath(skillsRoot),
+      realpath(skillRoot),
+    ]);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "ENOTDIR")
+    ) {
+      return null;
+    }
+    throw error;
+  }
+  const relative = nodePath.relative(realSkillsRoot, realSkillRoot);
+  if (
+    relative === "" ||
+    nodePath.isAbsolute(relative) ||
+    relative === ".." ||
+    relative.startsWith(`..${nodePath.sep}`)
+  ) {
+    return null;
+  }
+  return realSkillRoot;
 }
 
 async function lstatOrUndefined(path: string) {
@@ -234,6 +271,7 @@ export async function readSkillFile(input: {
   readonly skill: string;
   readonly source: SkillFileSource;
 }): Promise<Uint8Array> {
+  assertValidSkillName(input.skill);
   const requested = input.path ?? SKILL_ENTRY_FILE_NAME;
   assertRelativeSkillPath(requested);
   const files = await input.source.listFiles(input.skill);
@@ -249,6 +287,18 @@ export async function readSkillFile(input: {
     throw tooLarge(input.skill, file.path, bytes.byteLength);
   }
   return bytes;
+}
+
+function assertValidSkillName(skill: string): void {
+  const invalid = (reason: string) =>
+    new SkillReadError("invalid-path", `Skill name "${skill}" ${reason}.`);
+  if (skill.length === 0) throw invalid("must not be empty");
+  if (skill === "." || skill === "..") {
+    throw invalid('must not be "." or ".."');
+  }
+  if (skill.includes("/") || skill.includes("\\") || skill.includes("\0")) {
+    throw invalid("must be a single path segment without separators or NUL bytes");
+  }
 }
 
 function assertRelativeSkillPath(path: string): void {

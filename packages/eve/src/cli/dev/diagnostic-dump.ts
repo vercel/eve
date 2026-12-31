@@ -1,4 +1,4 @@
-import { access, readdir, stat, writeFile } from "node:fs/promises";
+import { access, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join, posix, relative, sep, win32 } from "node:path";
 
@@ -7,7 +7,13 @@ import {
   displayLocalWorkflowWorldDataDirectory,
   resolveLocalWorkflowWorldDataDirectory,
 } from "#hosts/workflow/world-dir.js";
-import { captureVercel, resolveVercelInvocation } from "#setup/primitives/run-vercel.js";
+import {
+  captureVercel,
+  isTrustedPosixEntry,
+  readAbsolutePathEntries,
+  resolveVercelInvocation,
+  windowsPathExtensions,
+} from "#setup/primitives/run-vercel.js";
 
 const VERCEL_VERSION_TIMEOUT_MS = 5_000;
 
@@ -152,22 +158,10 @@ async function detectVercelCli(
   return detected;
 }
 
-const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
-
 export interface FindOnPathOptions {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly platform?: NodeJS.Platform;
   readonly isExecutableFile?: (candidate: string) => Promise<boolean>;
-}
-
-function windowsPathExtensions(env: Readonly<Record<string, string | undefined>>): string[] {
-  const raw = env.PATHEXT ?? env.Pathext ?? DEFAULT_WINDOWS_PATHEXT;
-  const parsed = raw
-    .split(";")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .map((entry) => (entry.startsWith(".") ? entry : `.${entry}`));
-  return parsed.length > 0 ? parsed : DEFAULT_WINDOWS_PATHEXT.split(";");
 }
 
 function executableCandidates(
@@ -184,10 +178,45 @@ function executableCandidates(
   return extensions.map((extension) => `${executable}${extension}`);
 }
 
-async function defaultIsExecutableFile(candidate: string): Promise<boolean> {
+async function isTrustedPathDirectoryAsync(
+  dirPath: string,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
+  try {
+    const dirStat = await stat(dirPath);
+    if (!dirStat.isDirectory()) return false;
+    return platform === "win32" || isTrustedPosixEntry(dirStat, platform);
+  } catch {
+    return false;
+  }
+}
+
+async function isTrustedExecutableAsync(
+  filePath: string,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
+  try {
+    await access(filePath, constants.F_OK | constants.X_OK);
+    const fileStat = await stat(filePath);
+    if (!fileStat.isFile()) return false;
+    return platform === "win32" || isTrustedPosixEntry(fileStat, platform);
+  } catch {
+    return false;
+  }
+}
+
+async function defaultIsTrustedExecutable(
+  candidate: string,
+  platform: NodeJS.Platform,
+): Promise<boolean> {
   try {
     await access(candidate, constants.F_OK | constants.X_OK);
-    return (await stat(candidate)).isFile();
+    const resolvedPath = await realpath(candidate);
+    const pathOps = platform === "win32" ? win32 : posix;
+    if (!(await isTrustedPathDirectoryAsync(pathOps.dirname(resolvedPath), platform))) {
+      return false;
+    }
+    return await isTrustedExecutableAsync(resolvedPath, platform);
   } catch {
     return false;
   }
@@ -199,18 +228,21 @@ export async function findOnPath(
 ): Promise<string | undefined> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const isExecutableFile = options.isExecutableFile ?? defaultIsExecutableFile;
+  const customCheck = options.isExecutableFile;
   const pathOps = platform === "win32" ? win32 : posix;
-  const rawPath = platform === "win32" ? (env.PATH ?? env.Path ?? "") : (env.PATH ?? "");
-  const entries = rawPath
-    .split(pathOps.delimiter)
-    .map((entry) => (platform === "win32" ? entry.trim().replace(/^"(.*)"$/u, "$1") : entry))
-    .filter((entry) => entry.length > 0);
+  const entries = readAbsolutePathEntries(platform, env);
   const candidates = executableCandidates(executable, platform, env);
   for (const entry of entries) {
+    if (customCheck === undefined && !(await isTrustedPathDirectoryAsync(entry, platform))) {
+      continue;
+    }
     for (const name of candidates) {
       const candidate = pathOps.join(entry, name);
-      if (await isExecutableFile(candidate)) return candidate;
+      const isTrusted =
+        customCheck !== undefined
+          ? await customCheck(candidate)
+          : await defaultIsTrustedExecutable(candidate, platform);
+      if (isTrusted) return candidate;
     }
   }
   return undefined;

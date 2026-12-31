@@ -51,5 +51,8 @@ export async function verifyGitHubRequest(
 }
 
 export function signGitHubWebhookBody(body: string, secret: string): string {
+  if (!secret || secret.trim().length === 0) {
+    throw new Error("githubChannel: GITHUB_WEBHOOK_SECRET is required.");
+  }
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }

@@ -124,6 +124,30 @@ test("maps Connect errors to eve authorization errors", async () => {
     }),
     { name: "ConnectionAuthorizationFailedError", message: /Ask again for a new sign-in link/ },
   );
+  await assert.rejects(
+    missingGrant.completeAuthorization({
+      principal: USER,
+      connection: CONNECTION,
+      callbackUrl: "https://agent.example/callback",
+      callback: { params: { error: "access_denied" }, method: "GET" },
+    }),
+    {
+      name: "ConnectionAuthorizationFailedError",
+      reason: "access_denied",
+      retryable: false,
+    },
+  );
+
+  const granted = connectUserAuthorization("github/acme-bot", client().value);
+  assert.deepEqual(
+    await granted.completeAuthorization({
+      principal: USER,
+      connection: CONNECTION,
+      callbackUrl: "https://agent.example/callback",
+      callback: { params: { error: "access_denied" }, method: "GET" },
+    }),
+    { token: "user-token", expiresAt: 1 },
+  );
 
   const notInstalled = connectUserAuthorization(
     "github/acme-bot",

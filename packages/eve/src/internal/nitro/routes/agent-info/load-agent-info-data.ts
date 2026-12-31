@@ -19,10 +19,14 @@ export async function loadAgentInfoData(input: {
 }): Promise<AgentInfoData> {
   const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: input.compiledArtifactsSource,
+    origin: "direct",
   });
   const hostMetadata =
     agent.hostMetadata ??
-    (await loadHostMetadata({ compiledArtifactsSource: input.compiledArtifactsSource }));
+    (await loadHostMetadata({
+      compiledArtifactsSource: input.compiledArtifactsSource,
+      origin: "direct",
+    }));
 
   return {
     agentConfig: agent.config!,

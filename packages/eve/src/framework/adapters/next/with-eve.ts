@@ -28,6 +28,8 @@ const EVE_NEXT_SERVICE_PREFIX = "/_eve_internal/eve";
 const EVE_NEXT_PRODUCTION_ORIGIN_ENV = "EVE_NEXT_PRODUCTION_ORIGIN";
 const EVE_NEXT_PRODUCTION_PORT_ENV = "EVE_NEXT_PRODUCTION_PORT";
 const EVE_NAMED_AGENT_ROUTE_PREFIX = "/eve";
+const EVE_NEXT_SAFE_PATH_SEGMENT_PATTERN =
+  "(?!(?:\\.|%2[eE]){1,2}(?:$|[/#?]|%2[fF]))(?:[^/#?\\\\\\x00-\\x1f\\x7f%]|%(?!5[cC]|[01][0-9a-fA-F]|7[fF]|2[fF](?:\\.|%2[eE]){1,2}(?:$|[/#?]|%2[fF])))+";
 
 type ArrayElement<T> = T extends readonly (infer TElement)[] ? TElement : never;
 type NextRewrites = Awaited<ReturnType<NonNullable<NextConfig["rewrites"]>>>;
@@ -179,7 +181,10 @@ function createNamedAgentServicePrefix(basePrefix: string, name: string): string
 }
 
 function createAgentRewriteSource(publicRoutePrefix: string): string {
-  return joinEveRoutePath(publicRoutePrefix, `${EVE_ROUTE_PREFIX}/:path+`);
+  return joinEveRoutePath(
+    publicRoutePrefix,
+    `${EVE_ROUTE_PREFIX}/:path(${EVE_NEXT_SAFE_PATH_SEGMENT_PATTERN})+`,
+  );
 }
 
 function resolveProductionDestination(input: {

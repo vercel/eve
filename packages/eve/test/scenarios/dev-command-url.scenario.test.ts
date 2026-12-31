@@ -9,7 +9,7 @@ import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 const stdinTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
 const stdoutTtyDescriptor = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 const createScratchDirectory = useTemporaryDirectories();
-const DEV_URL_ENV_KEY = "EVE_DEV_URL_ENV_FROM_FILE";
+const DEV_URL_ENV_KEY = "APP_REMOTE_URL_ENV_FROM_FILE";
 
 async function createTemporaryRoot(): Promise<string> {
   return await createScratchDirectory("eve-dev-command-");

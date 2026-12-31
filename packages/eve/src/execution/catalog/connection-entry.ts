@@ -16,6 +16,7 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
+import { parseConnectionApprovalPins } from "#context/codecs.js";
 import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
@@ -63,6 +64,13 @@ const CONNECTION_CHANGED_MESSAGE =
 
 const ConnectionApprovalPinsKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.connectionApprovalPins",
+  {
+    codec: {
+      deserialize: (data) => parseConnectionApprovalPins(data, MAX_APPROVAL_PINS),
+      serialize: (value) => value,
+    },
+    persistence: "durable",
+  },
 );
 
 function instanceKey(connection: ResolvedConnectionDefinition): string {
@@ -582,10 +590,14 @@ function matchesApprovalPin(
 
 function markApprovalPinChanged(callId: string, ctx: ContextAccessor | undefined): void {
   if (ctx === undefined) return;
-  ctx.set(ConnectionApprovalPinsKey, (pins = {}) => ({
-    ...pins,
-    [callId]: CHANGED_INSTANCE,
-  }));
+  ctx.set(ConnectionApprovalPinsKey, (pins = {}) =>
+    Object.fromEntries([
+      ...Object.entries(pins)
+        .filter(([key]) => key !== callId)
+        .slice(-(MAX_APPROVAL_PINS - 1)),
+      [callId, CHANGED_INSTANCE],
+    ]),
+  );
 }
 
 function releaseApprovalPin(

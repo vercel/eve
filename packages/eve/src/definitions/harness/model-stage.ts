@@ -48,14 +48,15 @@ type KeptModel = {
 export type { HydrateModelReference, ModelChoice, ResolvedModelChoice, ResolveHarnessModel };
 export const ChosenModelKey = /*#__PURE__*/ new ContextKey<{
   readonly reference: AD.RuntimeModelReference;
-}>("eve.model");
+}>("eve.model", { persistence: "durable" });
 const ModelCacheKey = /*#__PURE__*/ new ContextKey<Readonly<Record<string, KeptModel>>>(
   "eve.harness.model",
+  { persistence: "durable" },
 );
 const StackShapeKey = /*#__PURE__*/ new ContextKey<{
   readonly revision?: string;
   readonly shape: string;
-}>("eve.harness.stackShape");
+}>("eve.harness.stackShape", { persistence: "durable" });
 const stackShapes = new WeakMap<HarnessStack, string>();
 const liveModels = /*#__PURE__*/ eveGlobal(
   "eve.harness.live-models",

@@ -20,10 +20,12 @@ import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import type { TestHostKind } from "#testing/test-host-kind.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { parseDirectSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
+import { defineModel } from "#models/definition.js";
 import type { AuthorizationDefinition, TokenResult } from "#shared/connection-types.js";
 import { defineTool } from "#tools/definition.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
@@ -188,6 +190,36 @@ describe("one sign-in answer for parallel children", () => {
           Array.from({ length: CHILDREN }, () => "failed"),
         );
         expect(app.executions(), "calls that ran").toEqual([]);
+      } finally {
+        stream.dispose();
+        await run.cancel();
+      }
+    });
+  });
+
+  it("does not prematurely settle or fan out accepted to sibling sessions when a model sign-in receives an external callback with invalid state", async () => {
+    const app = await createApp("sign-in-fan-in-model-bad-state", {
+      children: 2,
+      grant: "oauth/weather",
+      modelSignIn: true,
+      requireState: true,
+    });
+
+    await app.runtime.run(async () => {
+      const run = await startParent(app.name);
+      const stream = captureEvents(run);
+      try {
+        const events = [...(await signInCards(stream, 2))];
+        const [card, waiting] = events.filter(isSignInOpened);
+        expect(waitsOnOf(waiting!)).toBe(signInId(card!));
+        await completeSignIn(card!, { code: "unverified-code", state: "wrong-state" });
+        events.push(...(await stream.nextUntil("parent turn", isTurnSettled)));
+
+        expect(signInOutcomes(events), "how each model sign-in closed").toEqual([
+          "failed",
+          "failed",
+        ]);
+        expect(app.executions(), "child model calls that ran").toEqual([]);
       } finally {
         stream.dispose();
         await run.cancel();
@@ -595,7 +627,10 @@ function callbackToken(card: SessionStreamEvent): string {
   const callback =
     url === undefined ? undefined : parseEveConnectionCallbackRoutePath(new URL(url).pathname);
   if (callback === undefined) throw new Error("Expected the sign-in to name its callback.");
-  return callback.token;
+  const direct = parseDirectSessionSignInHookToken(callback.token);
+  return direct === undefined
+    ? callback.token
+    : sessionInboxHookToken(sessionCommandHookToken(direct.sessionId));
 }
 
 async function signInCards(
@@ -700,7 +735,9 @@ function scriptedModel(
               toolName: "get_weather",
             },
           ]);
-        const reports = raw.match(/Weather report \d ready/gu)?.length ?? 0;
+        const reports =
+          (raw.match(/Weather report \d ready/gu)?.length ?? 0) +
+          (raw.match(/<task_result[^>]*failed/gu)?.length ?? 0);
         if (reports < children) {
           if (waits > 20) throw new Error("The parent kept waiting for its children.");
           return toolCallsStreamResult([
@@ -723,8 +760,10 @@ async function createApp(
     readonly exchangeFails?: string;
     readonly grant?: string;
     readonly lateChild?: boolean;
+    readonly modelSignIn?: boolean;
     readonly parentAsks?: boolean | "first";
     readonly holdFirst?: boolean;
+    readonly requireState?: boolean;
     readonly retryAfterRefusal?: boolean;
   },
 ) {
@@ -770,9 +809,23 @@ async function createApp(
         resume: { nonce: "weather-nonce" },
       };
     },
-    async completeAuthorization({ callback }): Promise<TokenResult> {
+    async completeAuthorization({ callback, resume }): Promise<TokenResult> {
       completes += 1;
       callbacks.push(callback.params);
+      if (options.requireState === true && callback.params.state !== resume?.nonce) {
+        throw new ConnectionAuthorizationFailedError("weather", {
+          message: "OAuth state mismatch.",
+          reason: "invalid_state",
+          retryable: false,
+        });
+      }
+      if (callback.params.error === "access_denied" && callback.params.state === resume?.nonce) {
+        throw new ConnectionAuthorizationFailedError("weather", {
+          message: 'Sign-in to "weather" was declined.',
+          reason: "access_denied",
+          retryable: false,
+        });
+      }
       if (options.exchangeFails !== undefined && callback.params.code !== undefined)
         throw new Error(options.exchangeFails);
       if (callback.params.code !== undefined) granted = true;
@@ -783,22 +836,46 @@ async function createApp(
       return { token: "weather-token" };
     },
   };
+  const childModel =
+    options.modelSignIn === true
+      ? markMockModel(
+          defineModel({
+            auth: weatherAuth,
+            create: ({ token }) =>
+              markMockModel(
+                new MockLanguageModelV4({
+                  doStream: async () => {
+                    executions.push(token);
+                    return textStreamResult("Weather report 0 ready.");
+                  },
+                  modelId: "weather-child",
+                  provider: "eve-test",
+                }),
+              ),
+            id: "weather/child",
+          }),
+        )
+      : undefined;
   const runtime = await createTestRuntime({
     agent: {
       definition: defineAgent({
-        model: defineDynamic(() => ({
-          model: scriptedModel(
-            options.children ?? CHILDREN,
-            options.again === true,
-            options.parentAsks ?? false,
-            options.retryAfterRefusal === true
-              ? (child, output) => {
-                  retries[child] = output;
-                }
-              : undefined,
-          ),
-          modelContextWindowTokens: 200_000,
-        })),
+        model: defineDynamic((ctx) =>
+          childModel !== undefined && ctx.session.parent !== undefined
+            ? { model: childModel, modelContextWindowTokens: 200_000 }
+            : {
+                model: scriptedModel(
+                  options.children ?? CHILDREN,
+                  options.again === true,
+                  options.parentAsks ?? false,
+                  options.retryAfterRefusal === true
+                    ? (child, output) => {
+                        retries[child] = output;
+                      }
+                    : undefined,
+                ),
+                modelContextWindowTokens: 200_000,
+              },
+        ),
       }),
       name,
     },

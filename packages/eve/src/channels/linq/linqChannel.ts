@@ -257,7 +257,11 @@ function createCredentialProvider(
       apiKey: apiKey !== undefined ? await resolveCredentialValue(apiKey) : "",
     };
     if (signingSecret !== undefined) {
-      credentials.signingSecret = await resolveCredentialValue(signingSecret);
+      const resolved = await resolveCredentialValue(signingSecret);
+      if (!resolved || resolved.trim().length === 0) {
+        throw new Error("linqChannel: signingSecret must not be empty.");
+      }
+      credentials.signingSecret = resolved;
     }
     return credentials;
   };

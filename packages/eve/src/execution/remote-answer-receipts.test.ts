@@ -22,6 +22,19 @@ vi.mock("@workflow/core", async (importOriginal) => ({
   getWorkflowMetadata: () => ({}),
 }));
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(typeof url === "string" ? url : url.href, {
+      ...(init.body !== undefined && { body: init.body }),
+      headers: init.headers,
+      method: init.method,
+      redirect: init.redirect,
+      signal: init.signal,
+    }),
+  ),
+}));
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });

@@ -184,6 +184,7 @@ export type ResolvedRuntimeRemoteAgentNode = Readonly<
   ModuleSourceRef &
     Node & {
       auth?: OutboundAuthFn;
+      authored?: true;
       description: string;
       forwardPrincipal?: boolean;
       headers?: HeadersValue;

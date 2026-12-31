@@ -157,6 +157,7 @@ export async function admitHumanInput(
       completeSignIn(view(), {
         completions: completions.challenges,
         declined: completions.declined,
+        ...(completions.deferred !== undefined && { deferred: completions.deferred }),
       }),
     );
   }
@@ -355,7 +356,18 @@ async function runApproved(
     ),
   );
   const signIns = signInReports({ publish: store.publish, view });
-  runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  const previousSignInCompleted = runtime.ctx.get(SignInCompletedKey);
+  const callSignInCompleted = signIns.completed(calls);
+  runtime.ctx.setVirtualContext(SignInCompletedKey, async (result, failure) => {
+    const owned =
+      result.attemptId !== undefined &&
+      calls.some((call) => call.signIns?.some(({ attemptId }) => attemptId === result.attemptId));
+    if (owned) {
+      await callSignInCompleted(result, failure);
+      return;
+    }
+    await previousSignInCompleted?.(result, failure);
+  });
   let ran: PromiseSettledResult<
     {
       readonly parked: (typeof groups)[number]["parked"];
@@ -433,7 +445,8 @@ async function runApproved(
       }
     }
   } finally {
-    runtime.ctx.delete(SignInCompletedKey);
+    if (previousSignInCompleted === undefined) runtime.ctx.delete(SignInCompletedKey);
+    else runtime.ctx.setVirtualContext(SignInCompletedKey, previousSignInCompleted);
   }
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
   const rejected = ran.find((g) => g.status === "rejected");

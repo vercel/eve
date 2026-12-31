@@ -297,6 +297,118 @@ describe("parallel completion of a shared sign-in", () => {
     },
   );
 
+  it("settles external and internal access_denied callbacks as non-retryable declined without invoking completeAuthorization while still verifying state on external code callbacks", async () => {
+    const completeAuthorization = vi.fn(
+      async ({
+        callback,
+        resume,
+      }: {
+        callback: { params: Record<string, string> };
+        resume?: unknown;
+      }) => {
+        const expectedState = (resume as { state?: string } | undefined)?.state;
+        if (callback.params.state !== expectedState) {
+          throw new ConnectionAuthorizationFailedError("weather", {
+            message: "Invalid OAuth state.",
+            reason: "invalid_state",
+            retryable: true,
+          });
+        }
+        if (callback.params.code === undefined) {
+          throw new Error("OAuth code is missing.");
+        }
+        return { token: `token:${callback.params.code}` };
+      },
+    );
+    const makeCtx = (
+      callbackParams: Readonly<Record<string, string>>,
+      source: "external" | "internal",
+    ) => {
+      const ctx = new ContextContainer();
+      ctx.set(AuthKey, {
+        attributes: {},
+        authenticator: "test-idp",
+        issuer: "test-idp",
+        principalId: "alice",
+        principalType: "user",
+      });
+      ctx.set(SessionIdKey, "sess-1");
+      ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
+      ctx.set(PendingAuthorizationResultKey, [
+        {
+          attemptId: "attempt-weather",
+          callback: { method: "GET", params: callbackParams },
+          hookUrl: "https://agent.example.com/callback",
+          name: "weather",
+          principal: { id: "alice", issuer: "test-idp", type: "user" },
+          resume: { state: "expected-state" },
+          source,
+        },
+      ]);
+      return ctx;
+    };
+    const scoped: ScopedAuthorization = {
+      authorization: {
+        completeAuthorization,
+        getToken: async () => {
+          throw new ConnectionAuthorizationRequiredError("weather");
+        },
+        principalType: "user",
+        startAuthorization: async () => ({
+          challenge: { url: "https://idp.example/auth" },
+          resume: { state: "expected-state" },
+        }),
+      },
+      connection: { url: "https://weather.example" },
+      scope: "weather",
+    };
+
+    const externalDeclineExec = createAuthorizationExecution();
+    await contextStorage.run(makeCtx({ error: "access_denied" }, "external"), async () => {
+      await expect(
+        externalDeclineExec.run(() => externalDeclineExec.getToken(scoped)),
+      ).rejects.toMatchObject({
+        reason: "access_denied",
+        retryable: false,
+      });
+    });
+    expect(completeAuthorization).toHaveBeenCalledTimes(0);
+
+    const internalDeclineExec = createAuthorizationExecution();
+    await contextStorage.run(makeCtx({ error: "access_denied" }, "internal"), async () => {
+      await expect(
+        internalDeclineExec.run(() => internalDeclineExec.getToken(scoped)),
+      ).rejects.toMatchObject({
+        reason: "access_denied",
+        retryable: false,
+      });
+    });
+    expect(completeAuthorization).toHaveBeenCalledTimes(0);
+
+    const badStateExec = createAuthorizationExecution();
+    await contextStorage.run(
+      makeCtx({ code: "unverified-code", state: "wrong-state" }, "external"),
+      async () => {
+        await expect(badStateExec.run(() => badStateExec.getToken(scoped))).rejects.toMatchObject({
+          reason: "invalid_state",
+          retryable: true,
+        });
+      },
+    );
+    expect(completeAuthorization).toHaveBeenCalledTimes(1);
+
+    const validExec = createAuthorizationExecution();
+    await contextStorage.run(
+      makeCtx({ code: "valid-code", state: "expected-state" }, "external"),
+      async () => {
+        await expect(validExec.run(() => validExec.getToken(scoped))).resolves.toEqual({
+          token: "token:valid-code",
+        });
+      },
+    );
+    expect(completeAuthorization).toHaveBeenCalledTimes(2);
+  });
+
   it("never shares an in-flight completion with a different principal or instance", async () => {
     const exchange = deferred<TokenResult>();
     const { ctx, scoped, startAuthorization } = setupParallelSignIn({

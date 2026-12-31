@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createDiscordFetchFile, discordCommandContent } from "./attachments.js";
 
@@ -28,5 +28,31 @@ describe("discord attachments", () => {
   it("stops a download that turns out larger than the upload limit", async () => {
     const fetchFile = createDiscordFetchFile(async () => new Response(new Uint8Array(OVER_LIMIT)));
     await expect(fetchFile(CDN_URL)).rejects.toThrow("it is over the 25 MB upload limit.");
+  });
+
+  it.each([
+    "https://cdn.discordapp.com:8443/attachments/C1/A1/report.pdf",
+    "https://user@cdn.discordapp.com/attachments/C1/A1/report.pdf",
+    "https://user:pass@media.discordapp.net/attachments/C1/A1/report.pdf",
+    "http://cdn.discordapp.com/attachments/C1/A1/report.pdf",
+  ])("rejects disallowed Discord attachment URL %s before fetching", async (url) => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const fetchFile = createDiscordFetchFile(fetchMock);
+    await expect(fetchFile(url)).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("fetches valid Discord CDN URLs with redirect error and a timeout signal", async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response(Buffer.from("ok"), { headers: { "content-type": "text/plain" } }),
+    );
+    const fetchFile = createDiscordFetchFile(fetchMock);
+
+    const result = await fetchFile(CDN_URL);
+    expect(result?.bytes.toString("utf8")).toBe("ok");
+    expect(fetchMock).toHaveBeenCalledWith(CDN_URL, {
+      redirect: "error",
+      signal: expect.any(AbortSignal),
+    });
   });
 });

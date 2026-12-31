@@ -49,9 +49,15 @@ import { definedFields } from "#shared/objects.js";
 
 import { extractSessionIdFromAuthHookToken } from "./oauth-callback.js";
 
-const PersistedSandboxStateKey = new ContextKey<SandboxState | null>("eve.runtime.sandboxState");
-const PersistedEffectLineKey = new ContextKey<number>("eve.runtime.effectLineSeq");
-const SandboxIdleDeadlineKey = new ContextKey<number>("eve.runtime.sandboxIdleDeadline");
+const PersistedSandboxStateKey = new ContextKey<SandboxState | null>("eve.runtime.sandboxState", {
+  persistence: "durable",
+});
+const PersistedEffectLineKey = new ContextKey<number>("eve.runtime.effectLineSeq", {
+  persistence: "durable",
+});
+const SandboxIdleDeadlineKey = new ContextKey<number>("eve.runtime.sandboxIdleDeadline", {
+  persistence: "durable",
+});
 const IDLE_STOP_TIMEOUT_MS = 120_000;
 const MAX_TRACKED_ENTRIES = 2048;
 const lifecycleLog = createLogger("hosts.runtime.step-lifecycle");
@@ -141,8 +147,8 @@ export function createRuntimeStepLifecycle(
       explicitBaseUrl ??
       defaultEnvCallbackBaseUrl() ??
       (activeSessionId !== undefined ? sessionCallbackBaseUrls.get(activeSessionId) : undefined);
-    if (callbackBaseUrl !== undefined && ctx.get(CallbackBaseUrlKey) === undefined) {
-      ctx.set(CallbackBaseUrlKey, callbackBaseUrl);
+    if (callbackBaseUrl !== undefined) {
+      ctx.setVirtualContext(CallbackBaseUrlKey, callbackBaseUrl);
     }
     if (options.deliverAuthorizationCallback) {
       ctx.setVirtualContext(ResumeSignInKey, async (token, payload) => {
@@ -155,6 +161,7 @@ export function createRuntimeStepLifecycle(
             attemptId: cb.attemptId,
             callback: cb.callback,
             connectionName: cb.connectionName,
+            ...(cb.source !== undefined && { source: cb.source }),
           });
         }
       });
@@ -178,6 +185,8 @@ export function createRuntimeStepLifecycle(
         input: stepInput,
         session: hydratedSession,
       }));
+    } else {
+      dropClosedSignInResults(ctx, hydratedSession.state);
     }
 
     ctx.setVirtualContext(

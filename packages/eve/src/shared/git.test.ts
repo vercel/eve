@@ -34,5 +34,37 @@ describe("Git helpers", () => {
         "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
       },
     });
+    expect(gitHubGitBrokerNetworkPolicy("secret", "deny-all")).toEqual({
+      allow: {
+        "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+      },
+    });
+    expect(gitHubGitBrokerNetworkPolicy("secret", { allow: ["registry.npmjs.org"] })).toEqual({
+      allow: {
+        "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "registry.npmjs.org": [],
+      },
+    });
+    expect(
+      gitHubGitBrokerNetworkPolicy("secret", {
+        allow: {
+          "api.internal": [],
+          "github.com": [{ transform: [{ headers: { "x-existing": "1" } }] }],
+        },
+        subnets: { deny: ["169.254.0.0/16"] },
+      }),
+    ).toEqual({
+      allow: {
+        "api.internal": [],
+        "codeload.github.com": [{ transform: [{ headers: { Authorization: authorization } }] }],
+        "github.com": [
+          { transform: [{ headers: { Authorization: authorization } }] },
+          { transform: [{ headers: { "x-existing": "1" } }] },
+        ],
+      },
+      subnets: { deny: ["169.254.0.0/16"] },
+    });
   });
 });

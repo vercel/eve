@@ -41,10 +41,14 @@ describe("eveVite", () => {
       }),
     );
     const proxy = result.server?.proxy as Record<string, ProxyOptions>;
-    expect(Object.keys(proxy).sort()).toEqual(["/eve/research/v1", "/eve/support/v1"]);
-    expect(proxy["/eve/support/v1"]?.target).toBe("http://127.0.0.1:4001");
-    expect(proxy["/eve/support/v1"]?.rewrite?.("/eve/support/v1/sessions?x=1")).toBe(
+    const researchKey = "^\\/eve\\/research\\/v1(?:/|\\?|$)";
+    const supportKey = "^\\/eve\\/support\\/v1(?:/|\\?|$)";
+    expect(Object.keys(proxy).sort()).toEqual([researchKey, supportKey]);
+    expect(proxy[supportKey]?.target).toBe("http://127.0.0.1:4001");
+    expect(proxy[supportKey]?.rewrite?.("/eve/support/v1/sessions?x=1")).toBe(
       "/eve/v1/sessions?x=1",
     );
+    expect(new RegExp(supportKey).test("/eve/support/v1foo")).toBe(false);
+    expect(new RegExp(supportKey).test("/eve/support/v1/session")).toBe(true);
   });
 });

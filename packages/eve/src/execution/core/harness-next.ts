@@ -1,6 +1,7 @@
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import { contextStorage } from "#context/container.js";
+import { hostOf } from "#context/core-host.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, once, runOnion, stepCatalogFromTable } from "#definitions/harness/stack.js";
 import { enforceBudget } from "#execution/core/budget.js";
@@ -187,7 +188,17 @@ export async function runNextStage(
 
   if (action.cancel !== undefined) {
     commitNextInput(store, input);
-    await store.apply(cancel(store.view(), { cause: { policy: action.cancel } }));
+    const view = store.view();
+    const cancelled = cancel(view, { cause: { policy: action.cancel } });
+    const authorization =
+      runtime.hostPorts.auth?.authorization ?? hostOf(runtime.ctx).auth?.authorization;
+    await authorization?.settleEndingSignIns(
+      runtime.ctx,
+      store.session().sessionId,
+      view.projection.view,
+      cancelled.events,
+    );
+    await store.apply(cancelled);
     const { outputSchema: _clearedSchema, ...settledSession } = store.session();
     store.setSession(settledSession);
     return { outcome: { kind: "idle" }, session: settledSession };

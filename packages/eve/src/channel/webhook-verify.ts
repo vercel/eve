@@ -1,9 +1,6 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 import { readBoundedBytes } from "#attachments/limited-read.js";
-import { createLogger } from "#context/logging.js";
-
-const log = createLogger("channel.webhook-verify");
 
 export const DEFAULT_MAX_WEBHOOK_BYTES = 25 * 1024 * 1024;
 
@@ -54,11 +51,8 @@ export async function readVerifiedWebhookBody(
 }
 
 export function constantTimeCompare(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  try {
-    return timingSafeEqual(Buffer.from(a), Buffer.from(b));
-  } catch (error) {
-    log.debug("timingSafeEqual threw", { error });
-    return false;
-  }
+  return timingSafeEqual(
+    createHash("sha256").update(a, "utf8").digest(),
+    createHash("sha256").update(b, "utf8").digest(),
+  );
 }

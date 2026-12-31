@@ -68,6 +68,7 @@ const AgentTraceContextKey = new ContextKey<AgentTraceContextState>(AGENT_TRACE_
     deserialize: deserializeAgentTraceContextState,
     serialize: (state) => state,
   },
+  persistence: "durable",
 });
 
 export function pruneAgentTraceState(

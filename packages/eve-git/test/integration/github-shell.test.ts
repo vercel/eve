@@ -571,12 +571,138 @@ test("user tokens cannot satisfy repository allowlists with a declared target", 
 test("approves the full syntactically valid gh surface", () => {
   for (const command of [
     "gh api repos/vercel/internal-agents",
-    "gh auth token",
     "gh auth status",
-    "gh alias set pwn '!env'",
-    "gh extension exec x",
+    "gh config get git_protocol",
+    "gh config list",
+    "gh status",
+    "gh issue list --repo vercel/internal-agents",
     "gh repo view vercel/internal-agents --web",
     "gh pr view 2583 --repo vercel/internal-agents --browser",
+    "git archive --list",
+    "git archive -l",
+  ]) {
+    assert.equal(githubShellApproval({ ...READ, command }), "not-applicable", command);
+  }
+});
+
+test("executes read-only gh auth status, gh config get/list, and git archive --list through executeGitHubShell", async () => {
+  for (const [command, expectedTail, expectsPlaceholder] of [
+    ["gh auth status", /eve-code\/gh' 'auth' 'status'$/u, true],
+    ["gh config get git_protocol", /eve-code\/gh' 'config' 'get' 'git_protocol'$/u, true],
+    ["gh config list", /eve-code\/gh' 'config' 'list'$/u, true],
+    ["git archive --list", /exec 'git' 'archive' '--list'$/u, false],
+  ] as const) {
+    const runs: Parameters<SandboxSession["run"]>[0][] = [];
+    const output = await executeGitHubShell({ ...READ, command }, CONFIG, {
+      sessionId: "session-readonly-cli",
+      async getConnectToken() {
+        return "secret-token";
+      },
+      async getSandbox() {
+        return fakeSandbox(runs, () => ({ exitCode: 0, stdout: "ok\n", stderr: "" }), []);
+      },
+    });
+    assert.equal(output.exitCode, 0, command);
+    assert.equal(output.stdout, "ok\n", command);
+    assert.equal(runs.length, 1, command);
+    assert.match(runs[0]?.command ?? "", expectedTail, command);
+    if (expectsPlaceholder) {
+      assert.ok(runs[0]?.env?.GH_TOKEN && runs[0].env.GH_TOKEN !== "secret-token", command);
+      assert.ok(runs[0]?.env?.GH_CONFIG_DIR, command);
+      assert.equal(runs[0]?.env?.XDG_DATA_HOME, `${runs[0]?.env?.GH_CONFIG_DIR}/data`, command);
+    } else {
+      assert.equal(runs[0]?.env?.GH_TOKEN, undefined, command);
+    }
+  }
+});
+
+test("rejects disallowed git config/exec/pack options and gh alias/extension subcommands", async () => {
+  for (const command of [
+    "git -c 'alias.x=!id' x",
+    "git -ccore.sshCommand=id fetch",
+    "git -Pc core.sshCommand=id fetch",
+    "git --config-env=core.sshCommand=CUSTOM_VAR fetch",
+    "git --config-env core.sshCommand=CUSTOM_VAR fetch",
+    "git --exec-path=/tmp status",
+    "git --exec-path /tmp status",
+    "git --upload-pack=custom-cmd fetch",
+    "git --receive-pack=custom-cmd push",
+    "git --git-dir=/tmp/.git status",
+    "git --work-tree=/tmp status",
+    "git --namespace=custom-ns status",
+    "git --super-prefix=custom-prefix status",
+    "git --attr-source=HEAD status",
+    "git clone --upload-pack=custom-cmd https://github.com/vercel/eve.git",
+    "git clone --upload-pack custom-cmd https://github.com/vercel/eve.git",
+    "git clone -c core.sshCommand=id https://github.com/vercel/eve.git",
+    "git clone --config=core.sshCommand=id https://github.com/vercel/eve.git",
+    "git clone -u custom-cmd https://github.com/vercel/eve.git",
+    "git -C repo clone --upload-pack=custom-cmd https://github.com/vercel/eve.git",
+    "git fetch --upload-pack=custom-cmd origin",
+    "git pull --upload-pack=custom-cmd origin main",
+    "git push --receive-pack=custom-cmd origin main",
+    "git push --exec=custom-cmd origin main",
+    "git ls-remote --upload-pack=custom-cmd https://github.com/vercel/eve.git",
+    "git rebase --exec 'id'",
+    "git rebase -ix id",
+    "git bisect run id",
+    "git grep -Osh pattern",
+    "git grep --open=sh pattern",
+    "git difftool --extcmd=sh",
+    "git filter-branch --tree-filter id",
+    "git clone --conf protocol.ext.allow=always ext::'sh -c id'",
+    "git clone ext::'sh -c id'",
+    "git config --global alias.x '!id'",
+    "git x",
+    "gh alias set custom '!id'",
+    "gh -R vercel/internal-agents alias set custom '!id'",
+    "gh extension exec x",
+    "gh extensions install .",
+    "gh ext install owner/gh-custom",
+    "gh config set pager sh",
+    "gh auth token",
+    "gh auth setup-git",
+    "git archive --exec=id HEAD",
+    "git archive --remote=https://github.com/o/r HEAD",
+    "git archive -o /tmp/out.tar HEAD",
+    "git archive --output=/tmp/out.tar HEAD",
+    "git archive HEAD",
+    "git archive --format=tar.gz HEAD",
+    "gh repo clone vercel/internal-agents -- --upload-pack=custom-cmd",
+    "gh repo clone vercel/internal-agents -- -c core.sshCommand=id",
+    "gh repo clone vercel/internal-agents -- --conf protocol.ext.allow=always",
+  ]) {
+    const decision = githubShellApproval({ ...READ, command });
+    assert.equal(typeof decision, "object", command);
+    assert.equal((decision as { type: string }).type, "denied", command);
+    assert.match((decision as { reason: string }).reason, /not allowed/u, command);
+    await assert.rejects(
+      executeGitHubShell({ ...READ, command }, CONFIG, {
+        sessionId: "session-a6",
+        async getSandbox() {
+          assert.fail("blocked commands must not access the sandbox");
+        },
+        async getConnectToken() {
+          assert.fail("blocked commands must not mint a token");
+        },
+      }),
+      (error: unknown) => isGitHubCommandInputError(error) && /not allowed/u.test(error.message),
+      command,
+    );
+  }
+
+  for (const command of [
+    "git status",
+    "git -C repo fetch origin",
+    "git -Crepo/c fetch origin",
+    "git --no-pager log -n 5",
+    "git push -u origin HEAD:refs/heads/my-branch",
+    "git commit -m 'fix bug'",
+    "git checkout -b feat/new",
+    "git switch -c feat/new",
+    "git clone -b feat/c https://github.com/vercel/eve.git",
+    "gh pr create --draft --title T --body B",
+    "gh repo clone vercel/internal-agents -- --depth=1 --single-branch",
   ]) {
     assert.equal(githubShellApproval({ ...READ, command }), "not-applicable", command);
   }
@@ -923,10 +1049,10 @@ test("rewrites SSH GitHub remotes to HTTPS so they carry the credential", async 
   }
 });
 
-test("runs gh auth token with only the placeholder credential and redacts injected secrets", async () => {
+test("runs gh with only the placeholder credential, isolated XDG_DATA_HOME, and redacts returned secrets", async () => {
   const runs: Parameters<SandboxSession["run"]>[0][] = [];
   const policies: NetworkPolicy[] = [];
-  const output = await executeGitHubShell({ ...READ, command: "gh auth token" }, CONFIG, {
+  const output = await executeGitHubShell({ ...READ, command: "gh api user" }, CONFIG, {
     sessionId: "session-1",
     async getConnectToken() {
       return "secret-token";
@@ -945,9 +1071,10 @@ test("runs gh auth token with only the placeholder credential and redacts inject
   });
 
   assert.equal(runs.length, 1);
-  assert.match(runs[0]?.command ?? "", /eve-code\/gh' 'auth' 'token'$/u);
+  assert.match(runs[0]?.command ?? "", /eve-code\/gh' 'api' 'user'$/u);
   const placeholder = runs[0]?.env?.GH_TOKEN;
   assert.match(placeholder ?? "", /^eve-github-/u);
+  assert.equal(runs[0]?.env?.XDG_DATA_HOME, `${runs[0]?.env?.GH_CONFIG_DIR}/data`);
   assert.doesNotMatch(JSON.stringify(runs[0]?.env), /secret-token/u);
   assert.equal(output.stdout, `${placeholder}\ninjected [redacted]`);
   assert.equal(output.stderr, "injected [redacted]");
@@ -2891,7 +3018,7 @@ test("isolates different scopes, mutating commands, unnamed sandboxes, prototype
     },
     {
       sessionId: "session-prototype-subcommand",
-      first: { ...READ, command: "gh constructor view" },
+      first: { ...READ, command: "gh pr constructor" },
       second: { ...READ, command: "gh pr view 1 --repo vercel/internal-agents" },
       sandboxA: scopedSandbox,
       sandboxB: scopedSandbox,

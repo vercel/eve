@@ -10,6 +10,12 @@ import type { SessionAuthContext, SessionParent, SessionTraceSeed } from "#chann
 import { internalSession, type Session } from "#channel/session.js";
 import { resolveForwardedPrincipal } from "#channel/forwarded-principal.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
+import {
+  assertRemoteAgentUrl,
+  isPrivateAuthoredRemoteStreamHeaders,
+  remoteAgentAllowsLoopback,
+} from "#subagents/dynamic-remote-agent-config.js";
+import { streamPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
   readAgentInfoRouteResponse,
@@ -855,29 +861,49 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           );
         }
 
+        let allowPrivateNetworks = false;
         let headers: Record<string, string>;
+        let upstreamUrl: URL;
         try {
+          upstreamUrl = new URL(
+            createRemoteAgentRouteUrl(binding.url, createEveSessionStreamRoutePath(childSessionId)),
+          );
+          if (startIndex !== undefined) {
+            upstreamUrl.searchParams.set("startIndex", String(startIndex));
+          }
+          if (includeTailIndex) {
+            upstreamUrl.searchParams.set("includeTailIndex", "1");
+          }
+          assertRemoteAgentUrl(upstreamUrl.href, binding.name, {
+            allowPrivateNetworks: binding.resolverId !== undefined,
+          });
           headers = await resolveHeaders(binding);
+          allowPrivateNetworks = isPrivateAuthoredRemoteStreamHeaders(headers);
+          assertRemoteAgentUrl(upstreamUrl.href, binding.name, { allowPrivateNetworks });
         } catch {
           return subagentStreamNotFoundResponse();
         }
 
-        const upstreamUrl = new URL(
-          createRemoteAgentRouteUrl(binding.url, createEveSessionStreamRoutePath(childSessionId)),
-        );
-        if (startIndex !== undefined) {
-          upstreamUrl.searchParams.set("startIndex", String(startIndex));
+        let upstream: Response;
+        try {
+          upstream = await streamPublicDestination(
+            upstreamUrl,
+            {
+              allowLoopback: remoteAgentAllowsLoopback(),
+              allowPrivateNetworks,
+            },
+            {
+              headers,
+              redirect: "manual",
+              signal: req.signal,
+            },
+          );
+        } catch (error) {
+          if (error instanceof UnsafeDestinationError) {
+            return subagentStreamNotFoundResponse();
+          }
+          throw error;
         }
-        if (includeTailIndex) {
-          upstreamUrl.searchParams.set("includeTailIndex", "1");
-        }
-
-        const upstream = await fetch(upstreamUrl, {
-          cache: "no-store",
-          headers,
-          redirect: "manual",
-          signal: req.signal,
-        });
         return proxyStreamResponse(upstream);
       }),
     ],

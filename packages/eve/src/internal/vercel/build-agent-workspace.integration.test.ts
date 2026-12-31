@@ -10,6 +10,7 @@ vi.mock("#shared/resolve-eve-binary.js", () => ({
 
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import { buildAgentWorkspace } from "#internal/vercel/build-agent-workspace.js";
+import { createEveVercelRoutePathBlockRoute } from "#shared/eve-route-path.js";
 
 async function createWorkspace(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "eve-workspace-build-"));
@@ -64,6 +65,7 @@ describe("buildAgentWorkspace", () => {
     });
 
     expect(config.routes).toEqual([
+      createEveVercelRoutePathBlockRoute("/eve/research/v1"),
       {
         destination: { service: "eve-research", type: "service" },
         src: "^/eve/research/v1/(.*)$",
@@ -72,6 +74,7 @@ describe("buildAgentWorkspace", () => {
         destination: { service: "eve-research", type: "service" },
         src: "^/eve/research/?$",
       },
+      createEveVercelRoutePathBlockRoute("/eve/support/v1"),
       {
         destination: { service: "eve-support", type: "service" },
         src: "^/eve/support/v1/(.*)$",

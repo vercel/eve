@@ -1,5 +1,6 @@
 import type { RunInput, Runtime } from "#channel/types.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { eveGlobal } from "#shared/eve-global.js";
 
 export const SESSION_AGENT_ATTRIBUTE = "$eve.session_agent";
 
@@ -8,7 +9,10 @@ interface RequestAgentBinding {
   readonly legacyAgentNames?: readonly string[];
 }
 
-const requestAgents = new WeakMap<Request, RequestAgentBinding>();
+const requestAgents = eveGlobal(
+  "eve.request-agents",
+  () => new WeakMap<Request, RequestAgentBinding>(),
+);
 
 export function collectLegacyAgentNames(...candidates: readonly (string | undefined)[]): string[] {
   const names = new Set<string>();

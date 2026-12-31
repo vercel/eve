@@ -297,3 +297,51 @@ describe("ensureDockerBaseImage", () => {
     expect(pulls).toBe(1);
   });
 });
+
+describe("Docker sandbox state session-identity binding", () => {
+  it.each([
+    ["cross-session container name", "eve-sbx-other-session-container"],
+    ["leading dash option", "--all"],
+    ["short flag", "-f"],
+  ])(
+    "rejects invalid %s across resume, idle, and end without invoking docker CLI",
+    async (_label, invalidName) => {
+      const run = vi.fn<DockerCli["run"]>();
+      const provider = createDockerSandboxHarness({
+        cli: {
+          run,
+          stream() {
+            throw new Error("stream is not used by this test");
+          },
+        },
+        preparedArtifact: () => ({ imageReference: "image-a" }),
+        runtimeOptions: {},
+      });
+      const invalidState = { containerName: invalidName, version: 2 } as const;
+
+      await expect(
+        provider.openSession({
+          appRoot: "/tmp/eve-app",
+          existing: invalidState,
+          sandboxName: "current-session",
+        }),
+      ).rejects.toThrow(/Invalid Docker sandbox session state/u);
+      await expect(
+        provider.idleSession({
+          appRoot: "/tmp/eve-app",
+          sandboxName: "current-session",
+          state: invalidState,
+        }),
+      ).rejects.toThrow(/Invalid Docker sandbox session state/u);
+      await expect(
+        provider.endSession({
+          appRoot: "/tmp/eve-app",
+          sandboxName: "current-session",
+          state: invalidState,
+        }),
+      ).rejects.toThrow(/Invalid Docker sandbox session state/u);
+
+      expect(run).not.toHaveBeenCalled();
+    },
+  );
+});

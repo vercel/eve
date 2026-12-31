@@ -15,6 +15,12 @@ export async function authenticateJwtHmacStrategy(input: {
   readonly token: string;
   readonly strategy: ResolvedJwtHmacAuthStrategy;
 }): Promise<RouteStrategyAuthenticationResult> {
+  if (typeof input.strategy.secret !== "string" || input.strategy.secret.trim().length === 0) {
+    return {
+      kind: "not-authenticated",
+    };
+  }
+
   try {
     const verified = await jwtVerify(
       input.token,

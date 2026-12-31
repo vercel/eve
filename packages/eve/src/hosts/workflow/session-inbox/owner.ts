@@ -1,8 +1,13 @@
 import { HookNotFoundError } from "@workflow/errors";
+import { parseDirectSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { readInboxHandle, type InboxHook } from "#hosts/workflow/session-inbox/handle.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { isSessionInboxHookToken } from "#shared/session-inbox-address.js";
+import {
+  isSessionInboxHookToken,
+  sessionCommandHookToken,
+  sessionInboxHookToken,
+} from "#shared/session-inbox-address.js";
 import {
   findRetiredOwnerRun,
   routesToOwnerDeployment,
@@ -135,8 +140,11 @@ export async function resumeSignInCallback(
   token: string,
   payload: AuthorizationCallbackPayload,
 ): Promise<void> {
+  const direct = parseDirectSessionSignInHookToken(token);
+  const target =
+    direct === undefined ? token : sessionInboxHookToken(sessionCommandHookToken(direct.sessionId));
   try {
-    await resumeRunnableHook(token, payload);
+    await resumeRunnableHook(target, payload);
   } catch (error) {
     if (!HookNotFoundError.is(error)) throw error;
   }

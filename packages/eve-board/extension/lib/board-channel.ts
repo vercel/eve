@@ -12,6 +12,7 @@ import {
   type TurnPolicy,
   type UploadPolicyInput,
 } from "eve/channels";
+import { none, routeAuth, type AuthFn } from "eve/channels/auth";
 import { mentionedActors } from "@vercel/board/schemas";
 import type { SessionAuthContext } from "eve/context";
 import { SessionNotActiveError } from "eve/sessions";
@@ -235,6 +236,8 @@ export type BoardReceiveTarget =
 /** How the board channel runs turns and downloads attachments. Board settings come from the extension's configuration. */
 export interface BoardChannelConfig {
   readonly turnPolicy?: TurnPolicy;
+  /** Authentication policy for the board wake routes. Defaults to `none()` so Vercel Board can deliver wakes without credentials. */
+  readonly wakeAuth?: AuthFn<Request> | readonly AuthFn<Request>[];
   /** Size and media-type limits for attachments eve downloads from the board. */
   readonly uploadPolicy?: UploadPolicyInput;
   /**
@@ -335,6 +338,9 @@ export function createBoardChannel(
   });
 
   const routeBase = normalizeBoardRouteBase(settings().route);
+  const defaultWakeAuth = none();
+  const authenticateWake = (request: Request) =>
+    routeAuth(request, options.wakeAuth ?? settings().wakeAuth ?? defaultWakeAuth);
   const wakeTarget = (
     board: ResolvedBoardConfig,
     from: ChannelFrom<BoardChannelState>,
@@ -368,7 +374,7 @@ export function createBoardChannel(
   const wakeHandler =
     (named: boolean) =>
     async (
-      _request: Request,
+      request: Request,
       {
         from,
         params,
@@ -379,6 +385,8 @@ export function createBoardChannel(
         readonly waitUntil: (promise: Promise<unknown>) => void;
       },
     ) => {
+      const caller = await authenticateWake(request);
+      if (caller instanceof Response) return caller;
       const boardKey = named ? params?.board : undefined;
       if (named && boardKey === undefined) {
         return Response.json({ error: "Unknown board.", ok: false }, { status: 404 });
@@ -398,7 +406,7 @@ export function createBoardChannel(
     };
   const handleShorthandWake = wakeHandler(false);
   const tenantWakeHandler = async (
-    _request: Request,
+    request: Request,
     {
       from,
       params,
@@ -409,6 +417,8 @@ export function createBoardChannel(
       readonly waitUntil: (promise: Promise<unknown>) => void;
     },
   ) => {
+    const caller = await authenticateWake(request);
+    if (caller instanceof Response) return caller;
     const tenant = parseTenant(params?.team, params?.board);
     const current = settings();
     if (

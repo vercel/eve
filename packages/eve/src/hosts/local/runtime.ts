@@ -7,6 +7,7 @@ import type {
   SessionCommandResult,
 } from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
+import { parseDirectSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { readRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import {
@@ -46,6 +47,7 @@ import {
 import {
   logicalSessionInboxToken,
   sessionCommandHookToken,
+  sessionInboxHookToken,
 } from "#shared/session-inbox-address.js";
 import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
@@ -128,7 +130,12 @@ const deliverRouted: DurableHost["deliver"] = async (to, payload) => {
   if ("hook" in to) return await resumeRoutedHook(to.hook, payload);
   if ("session" in to)
     return await resumeRoutedSessionInbox(to.session, payload as DeliverHookPayload);
-  await resumeRoutedHook(to.signIn, payload).catch((e) => {
+  const direct = parseDirectSessionSignInHookToken(to.signIn);
+  const target =
+    direct === undefined
+      ? to.signIn
+      : sessionInboxHookToken(sessionCommandHookToken(direct.sessionId));
+  await resumeRoutedHook(target, payload).catch((e) => {
     if (!isHookNotFound(e)) throw e;
   });
 };

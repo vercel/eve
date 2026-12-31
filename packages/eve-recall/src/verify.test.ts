@@ -1,6 +1,11 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { signRecallWebhook, verifyRecallWebhook } from "./verify.js";
+import {
+  resolveRecallVerificationSecret,
+  signRecallWebhook,
+  verifyRecallWebhook,
+} from "./verify.js";
 
 const SECRET = `whsec_${Buffer.from("recall-test-secret").toString("base64")}`;
 const NOW = 1_800_000_000_000;
@@ -56,4 +61,32 @@ describe("verifyRecallWebhook", () => {
       }),
     ).toBe(false);
   });
+
+  it.each(["", "   ", "whsec_", "whsec_   ", "whsec_====", "whsec_A==", "whsec_not!base64"])(
+    "fails closed on empty, invalid base64, or zero-byte decoded secret %j",
+    (badSecret) => {
+      const zeroKeySignature = createHmac("sha256", Buffer.alloc(0))
+        .update(`msg_1.${NOW / 1000}.${PAYLOAD}`)
+        .digest("base64");
+      const emptyKeyHeaders = headers({ signature: `v1,${zeroKeySignature}` });
+
+      expect(
+        verifyRecallWebhook({
+          headers: emptyKeyHeaders,
+          now: NOW,
+          payload: PAYLOAD,
+          secret: badSecret,
+        }),
+      ).toBe(false);
+      expect(() =>
+        signRecallWebhook({
+          id: "msg_1",
+          payload: PAYLOAD,
+          secret: badSecret,
+          timestamp: NOW / 1000,
+        }),
+      ).toThrow();
+      expect(() => resolveRecallVerificationSecret(badSecret)).toThrow();
+    },
+  );
 });

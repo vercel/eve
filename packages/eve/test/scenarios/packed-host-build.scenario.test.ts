@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
+import { EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV } from "#internal/application/build-output-environment.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
@@ -87,20 +89,37 @@ export default defineSandbox(() => environment.open());`,
       maxBuffer: 20 * 1024 * 1024,
     });
 
-    const flowConfig = JSON.parse(
-      await readFile(
-        join(
-          app.appRoot,
-          ".vercel/output/functions/.well-known/workflow/v1/flow.func/.vc-config.json",
-        ),
-        "utf8",
-      ),
-    ) as { readonly environment?: Record<string, string> };
+    const readFunctionEnvironment = async (functionPath: string) =>
+      (
+        JSON.parse(
+          await readFile(
+            join(app.appRoot, ".vercel/output/functions", functionPath, ".vc-config.json"),
+            "utf8",
+          ),
+        ) as { readonly environment?: Record<string, string> }
+      ).environment;
+
+    const flowFunctionEnv = await readFunctionEnvironment(
+      `${EVE_WORKFLOW_FLOW_ROUTE_PATH.slice(1)}.func`,
+    );
+    const serverFunctionEnv = await readFunctionEnvironment("__server.func");
+    expect(flowFunctionEnv?.[EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV]).toBe("1");
+    expect(serverFunctionEnv?.[EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV]).toBeUndefined();
+
     const functionRoot = await scratchDirectory("eve-just-bash-function-");
     await cp(join(app.appRoot, ".vercel/output/functions/__server.func"), functionRoot, {
       recursive: true,
       verbatimSymlinks: true,
     });
+    const serverEnv: NodeJS.ProcessEnv = {
+      ...env,
+      NODE_PATH: "",
+      NODE_OPTIONS: "",
+      VERCEL_DEPLOYMENT_ID: "dpl_just_bash_fixture",
+    };
+    for (const key of Object.keys(flowFunctionEnv ?? {})) {
+      delete serverEnv[key];
+    }
     const { stdout, stderr } = await runFile(
       process.execPath,
       [
@@ -130,27 +149,36 @@ await once(server, "listening");
 const origin = \`http://127.0.0.1:\${server.address().port}\`;
 process.env.WORKFLOW_LOCAL_BASE_URL = origin;
 const { default: handler } = await import("./index.mjs");
+const unguardedFlow = await fetch(origin + ${JSON.stringify(EVE_WORKFLOW_FLOW_ROUTE_PATH)}, {
+  method: "POST",
+  body: "{}",
+  headers: { "content-type": "application/json" },
+  signal: AbortSignal.timeout(20_000),
+});
+Object.assign(process.env, ${JSON.stringify(flowFunctionEnv ?? {})});
 const response = await fetch(origin + "/eve/v1/session", {
   method: "POST",
   signal: AbortSignal.timeout(20_000),
 });
-writeSync(1, JSON.stringify({ status: response.status, body: await response.json() }));
+writeSync(
+  1,
+  JSON.stringify({
+    unguardedFlowStatus: unguardedFlow.status,
+    status: response.status,
+    body: await response.json(),
+  }),
+);
 process.exit();
 `,
       ],
       {
         cwd: functionRoot,
-        env: {
-          ...env,
-          ...flowConfig.environment,
-          NODE_PATH: "",
-          NODE_OPTIONS: "",
-          VERCEL_DEPLOYMENT_ID: "dpl_just_bash_fixture",
-        },
+        env: serverEnv,
         timeout: 30_000,
       },
     );
     expect(JSON.parse(stdout), stderr).toMatchObject({
+      unguardedFlowStatus: 404,
       status: 202,
       body: { ok: true, sessionId: expect.stringMatching(/^wrun_/) },
     });

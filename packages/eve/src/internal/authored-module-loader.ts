@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import type { Plugin } from "rolldown";
 
@@ -135,18 +136,21 @@ async function doLoadAuthoredModuleNamespace(
   );
 }
 
+const UNC_PATH_PREFIX = /^(?:\\\\|\/\/)/;
+
 function createFileImportSpecifier(modulePath: string): string {
-  const normalizedPath = modulePath.replaceAll("\\", "/");
-
-  if (/^[A-Za-z]:\//.test(normalizedPath)) {
-    return `file:///${encodeURI(normalizedPath)}`;
+  if (
+    typeof modulePath !== "string" ||
+    modulePath.length === 0 ||
+    modulePath.includes("\0") ||
+    UNC_PATH_PREFIX.test(modulePath) ||
+    !isAbsolute(modulePath)
+  ) {
+    throw new Error(
+      `Expected an absolute filesystem path for authored module import, got ${JSON.stringify(modulePath)}.`,
+    );
   }
-
-  if (normalizedPath.startsWith("/")) {
-    return `file://${encodeURI(normalizedPath)}`;
-  }
-
-  return normalizedPath;
+  return pathToFileURL(modulePath).href;
 }
 
 export async function bundleAuthoredModuleCode(

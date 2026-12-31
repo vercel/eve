@@ -33,6 +33,7 @@ interface SessionCatalogEntry extends CatalogRecord {
 
 export const McpToolCatalogKey = new ContextKey<Readonly<Record<string, SessionCatalogEntry>>>(
   "eve.mcpToolCatalog",
+  { persistence: "durable" },
 );
 
 export interface McpToolCatalogAgentScope {
@@ -42,6 +43,7 @@ export interface McpToolCatalogAgentScope {
 
 export const McpToolCatalogAgentScopeKey = new ContextKey<McpToolCatalogAgentScope>(
   "eve.mcpToolCatalogAgentScope",
+  { persistence: "virtual" },
 );
 
 export class McpToolCatalogCache {

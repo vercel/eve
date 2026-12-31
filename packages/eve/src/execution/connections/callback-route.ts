@@ -1,8 +1,20 @@
-import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
+import {
+  isSignInCallbackToken,
+  parseDirectSessionSignInHookToken,
+} from "#execution/callback-hook-tokens.js";
+import {
+  readSignInCallbackSecret,
+  revokeSignInCallbackSecret,
+} from "#execution/connections/sign-in-secret.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
-import { PayloadTooLargeError, readLimitedText } from "#hosts/runtime/http-security.js";
+import {
+  constantTimeEqual,
+  PayloadTooLargeError,
+  readLimitedText,
+} from "#hosts/runtime/http-security.js";
 import { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
@@ -32,20 +44,46 @@ export async function handleConnectionCallbackRequest(
 
   if (!isSignInCallbackToken(token)) return callbackNotPending();
 
+  let targetToken = token;
+  const direct = parseDirectSessionSignInHookToken(token);
+  if (direct !== undefined) {
+    const binding = await readSignInCallbackSecret(direct.sessionId, direct.secret);
+    if (
+      binding === undefined ||
+      !(await constantTimeEqual(binding.attemptId, attemptId)) ||
+      binding.connectionName !== name
+    ) {
+      return callbackNotPending();
+    }
+    targetToken = sessionInboxHookToken(sessionCommandHookToken(direct.sessionId));
+  }
+
   const projected = await projectAuthorizationCallback(request);
   if (!projected.ok) return projected.response;
   const { callback } = projected;
 
   const payload: AuthorizationCallbackPayload = {
     kind: "authorization-callback",
-    payloads: [{ authorizationCallback: { attemptId, callback, connectionName: name } }],
+    payloads: [
+      {
+        authorizationCallback: {
+          attemptId,
+          callback,
+          connectionName: name,
+          source: "external",
+        },
+      },
+    ],
   };
   try {
-    if (!(await deliverToHostedHook(token, payload))) {
-      await workflowCallbacks.resumeRunnableHook(token, payload);
+    if (!(await deliverToHostedHook(targetToken, payload))) {
+      await workflowCallbacks.resumeRunnableHook(targetToken, payload);
     }
   } catch {
     return callbackNotPending();
+  }
+  if (direct !== undefined) {
+    await revokeSignInCallbackSecret(direct.sessionId, direct.secret);
   }
 
   return buildAuthorizationCallbackPage(

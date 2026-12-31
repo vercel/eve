@@ -79,4 +79,33 @@ describe("createDiskSkillFileSource", () => {
   ])("refuses %s/%s as %s", async (skill, path, code) => {
     await expect(source.readFile(skill, path)).rejects.toMatchObject({ code });
   });
+
+  it.each(["", ".", "..", "../outside", "triage/references", "triage\\references", "triage\0"])(
+    "rejects invalid skill segment %j across list and read operations",
+    async (skill) => {
+      await expect(source.listFiles(skill)).rejects.toMatchObject({ code: "invalid-path" });
+      await expect(source.listDirectories(skill)).rejects.toMatchObject({ code: "invalid-path" });
+      await expect(source.readFile(skill, "SKILL.md")).rejects.toMatchObject({
+        code: "invalid-path",
+      });
+    },
+  );
+
+  it.each([
+    "",
+    "./SKILL.md",
+    "../outside/secret.md",
+    "/etc/passwd",
+    "C:/Windows/win.ini",
+    "references\\api.md",
+    "references//api.md",
+    "SKILL.md\0",
+  ])(
+    "rejects invalid file path %j directly in createDiskSkillFileSource.readFile",
+    async (path) => {
+      await expect(source.readFile("triage", path)).rejects.toMatchObject({
+        code: "invalid-path",
+      });
+    },
+  );
 });

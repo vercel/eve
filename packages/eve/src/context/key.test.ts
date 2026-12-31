@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { ContextContainer } from "#context/container.js";
 import { ContextKey, resolveKey } from "#context/key.js";
 
 describe("ContextKey", () => {
@@ -47,5 +48,49 @@ describe("ContextKey", () => {
     };
     new ContextKey<number>("test.collision.bothcodec", { codec });
     expect(() => new ContextKey<number>("test.collision.bothcodec", { codec })).not.toThrow();
+  });
+
+  it("defaults persistence to virtual, stores durable persistence, and rejects persistence collisions", () => {
+    const virtualKey = new ContextKey<string>("test.persistence.virtual");
+    expect(virtualKey.persistence).toBe("virtual");
+
+    const durableKey = new ContextKey<string>("test.persistence.durable", {
+      persistence: "durable",
+    });
+    expect(durableKey.persistence).toBe("durable");
+
+    expect(
+      () => new ContextKey<string>("test.persistence.virtual", { persistence: "durable" }),
+    ).toThrow(/collision/);
+    expect(() => new ContextKey<string>("test.persistence.durable")).toThrow(/collision/);
+    expect(
+      () => new ContextKey<string>("test.persistence.durable", { persistence: "durable" }),
+    ).not.toThrow();
+    expect(
+      () => new ContextKey<string>("test.persistence.virtual", { persistence: "virtual" }),
+    ).not.toThrow();
+  });
+
+  it("routes ContextContainer.set() on virtual keys to virtual storage without shadowing", () => {
+    const virtualKey = new ContextKey<string>("test.container.virtual.set");
+    const durableKey = new ContextKey<string>("test.container.durable.set", {
+      persistence: "durable",
+    });
+    const ctx = new ContextContainer();
+
+    ctx.set(durableKey, "durable-val");
+    ctx.setVirtualContext(virtualKey, "first");
+    expect(ctx.get(virtualKey)).toBe("first");
+
+    ctx.set(virtualKey, "second");
+    expect(ctx.get(virtualKey)).toBe("second");
+    expect(ctx.set(virtualKey, (current) => `${current}-updated`)).toBe("second-updated");
+    expect(ctx.get(virtualKey)).toBe("second-updated");
+    expect([...ctx.entries()].map(([key]) => key.name)).toEqual([durableKey.name]);
+
+    ctx.clearVirtualContext();
+    expect(ctx.has(virtualKey)).toBe(false);
+    expect(ctx.get(virtualKey)).toBeUndefined();
+    expect(ctx.get(durableKey)).toBe("durable-val");
   });
 });

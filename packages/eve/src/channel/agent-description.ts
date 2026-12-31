@@ -85,10 +85,13 @@ export async function loadDescribedAgent(
 ): Promise<DescribedAgent> {
   const session = getActiveRuntimeSession();
   const sourceKey = getRuntimeCompiledArtifactsCacheKey(compiledArtifactsSource);
-  const version = await resolveRuntimeCompiledArtifactsVersionedCacheKey(compiledArtifactsSource);
+  const version = await resolveRuntimeCompiledArtifactsVersionedCacheKey(
+    compiledArtifactsSource,
+    "direct",
+  );
   const cached = session.describedAgents.get(sourceKey);
   if (cached?.version === version) return await cached.agent;
-  const agent = resolveSessionAgentFromSource({ compiledArtifactsSource }).then(
+  const agent = resolveSessionAgentFromSource({ compiledArtifactsSource, origin: "direct" }).then(
     (resolved): DescribedAgent => {
       const config = resolved.config!;
       const resourceRoot = resolved.hostMetadata?.nodes[ROOT_COMPILED_AGENT_NODE_ID]

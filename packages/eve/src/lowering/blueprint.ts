@@ -211,6 +211,7 @@ function toBrowserStaticInstructions(
 type ToolMemos = Readonly<Record<string, JsonValue>>;
 const PortableToolMemosKey = new ContextKey<Readonly<Record<string, ToolMemos>>>(
   "eve.portable-tool-memos",
+  { persistence: "durable" },
 );
 const log = createLogger("runtime.portable-tools");
 const neverAborted = new AbortController().signal;
