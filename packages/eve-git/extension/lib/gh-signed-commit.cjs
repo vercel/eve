@@ -46,7 +46,6 @@ async function main() {
   if (changes.additions.length === 0 && changes.deletions.length === 0) {
     throw new Error("no staged changes; stage files with git add before running gh-signed-commit");
   }
-  await ensureMatchingSignOff(options.message, options.body);
   const resolved = await resolveBranchAndBase(options.branch, options.base);
   let head = resolved.branchHead;
   if (head === null) {
@@ -202,12 +201,7 @@ async function publishLocalMerge(mergeHead) {
       "cannot publish this merge with signed commits: GitHub's merge would still conflict after restoring the overlapping paths. Ask a person to push the merge with a signing key. Your staged resolution is preserved.",
     );
   }
-  const resolvePreview = stagedChanges(expectedTree);
-  const hasResolveCommit =
-    resolvePreview.additions.length > 0 || resolvePreview.deletions.length > 0;
-  if (restore.length > 0 || hasResolveCommit) {
-    await ensureMatchingSignOff(hasResolveCommit ? headline : undefined, options.body);
-  }
+  stagedChanges(expectedTree);
 
   const temp = "gh-signed-commit/" + mergeHead.slice(0, 12) + "-" + Date.now().toString(36);
   let created = false;
@@ -371,84 +365,6 @@ async function mergeBranchOnGitHub(base, head, commitMessage) {
     );
   }
   return payload.sha;
-}
-
-async function ensureMatchingSignOff(headline, body) {
-  const trailers = parseSignedOffBy(headline, body);
-  if (trailers.length === 0) return;
-  const viewer = await fetchViewerIdentity();
-  const login = viewer.login.toLowerCase();
-  if (login.endsWith("[bot]")) return;
-  const allowedEmails = new Set([login + "@users.noreply.github.com"]);
-  if (viewer.databaseId) {
-    allowedEmails.add(String(viewer.databaseId) + "+" + login + "@users.noreply.github.com");
-  }
-  if (viewer.email) allowedEmails.add(viewer.email.toLowerCase());
-  const allowedNames = new Set([login]);
-  if (viewer.name) allowedNames.add(viewer.name.trim().toLowerCase());
-  const matched = trailers.some((trailer) => {
-    if (!allowedNames.has(trailer.name.toLowerCase())) return false;
-    const email = trailer.email.toLowerCase();
-    if (allowedEmails.has(email)) return true;
-    return !email.endsWith("@users.noreply.github.com");
-  });
-  if (matched) return;
-  const expectedName = (viewer.name || viewer.login).trim();
-  const exampleEmail =
-    viewer.email ||
-    (viewer.databaseId
-      ? String(viewer.databaseId) + "+" + viewer.login + "@users.noreply.github.com"
-      : viewer.login + "@users.noreply.github.com");
-  const example = "Signed-off-by: " + expectedName + " <" + exampleEmail + ">";
-  const found = trailers.map((trailer) => trailer.name + " <" + trailer.email + ">").join(", ");
-  throw new Error(
-    "Signed-off-by trailer does not match the authenticated GitHub user @" +
-      viewer.login +
-      " (found " +
-      JSON.stringify(found) +
-      "); expected name " +
-      JSON.stringify(expectedName) +
-      " with your GitHub commit email (for example " +
-      JSON.stringify(example) +
-      "). Your staged changes are preserved.",
-  );
-}
-
-function parseSignedOffBy(headline, body) {
-  const text = [headline, body].filter(Boolean).join("\n\n");
-  if (!text) return [];
-  const trailers = [];
-  const pattern = /^Signed-off-by: (.*) <(.*)>\s*$/gim;
-  let match;
-  while ((match = pattern.exec(text)) !== null) {
-    trailers.push({ name: match[1], email: match[2] });
-  }
-  return trailers;
-}
-
-async function fetchViewerIdentity() {
-  const response = await fetch(api + "/graphql", {
-    method: "POST",
-    headers,
-    body: JSON.stringify({
-      query: "query ViewerIdentity { viewer { login name email databaseId } }",
-    }),
-  });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok || payload?.errors?.length) {
-    throw new Error(
-      "GitHub viewer identity lookup failed (" +
-        (payload?.errors?.map((item) => item.message).join("; ") || response.status) +
-        "); retry gh-signed-commit. Your staged changes are preserved.",
-    );
-  }
-  const viewer = payload?.data?.viewer;
-  if (!viewer || !viewer.login) {
-    throw new Error(
-      "GitHub viewer identity lookup returned no login; retry gh-signed-commit. Your staged changes are preserved.",
-    );
-  }
-  return viewer;
 }
 
 function commitMessage(headline, body) {
