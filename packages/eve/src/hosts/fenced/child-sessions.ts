@@ -812,7 +812,7 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
     existing: ChildSessionRecord | undefined,
     next: ChildSessionRecord,
   ) => {
-    if (!existing || existing.closed) return;
+    if (!existing || existing.closed || next.childSessionId !== existing.childSessionId) return;
     if (existing.target !== next.target) {
       throw new Error(`Child session "${name}" is already open for target "${existing.target}".`);
     }
@@ -928,6 +928,7 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
     if (!child) return { ...base, error: `Unknown subagent "${rec.target}".`, state: "failed" };
     if (running.has(rec.childSessionId)) return { ...base, state: "working" };
     const cr = await child.getRecord(rec.childSessionId);
+    if (isEnded(cr)) return { ...base, state: "closed" };
     const view = viewOf(cr);
     const open = view ? openInteractions(view) : [];
     if (open.length)
@@ -1008,6 +1009,38 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
       );
       return await statusOf(name, rec);
     };
+    const finalizeClosedChild = async (
+      p: string,
+      name: string,
+      rec: ChildSessionRecord,
+      childRecord: SessionRecord | undefined,
+      persistClosed: boolean,
+    ) => {
+      const total = positiveUsageOf(childRecord);
+      const delta = subtractUsage(total, rec.chargedUsage);
+      const canBill = env.store !== undefined || hasActiveUsageSink();
+      if (persistClosed) {
+        await writeEntry(
+          p,
+          name,
+          {
+            ...rec,
+            ...(total && canBill && { chargedUsage: total }),
+            closed: true,
+            collected: true,
+          },
+          env.store,
+        );
+      }
+      if (delta && canBill) {
+        await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
+      }
+      const taskId = taskIdOf(name, rec);
+      if (!hasDetachedOwner(env.store, taskId)) {
+        await emitEnded(env.store, taskId, "completed", undefined, "closed");
+      }
+      liveChildRuntimes.delete(rec.childSessionId);
+    };
 
     return {
       approve: (n, id, a) => answerChild(n, id, a?.optionId ?? "approve", a?.text),
@@ -1065,36 +1098,15 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
         const rec = (await readMap(p, env.store))[name];
         if (!rec) return;
         const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
-        let total: TokenUsage | undefined;
-        let delta: TokenUsage | undefined;
+        let childRecord: SessionRecord | undefined;
         if (child) {
           await stopChild(child, rec.childSessionId, env.ctx);
           await outside(() => running.get(rec.childSessionId));
           await outside(() => child.end(rec.childSessionId, "closed").catch(() => {}));
-          total = positiveUsageOf(await child.getRecord(rec.childSessionId));
-          delta = subtractUsage(total, rec.chargedUsage);
+          childRecord = await child.getRecord(rec.childSessionId);
         }
         await withdrawCallMirrors(env.store, env.callId);
-        const canBill = env.store !== undefined || hasActiveUsageSink();
-        await writeEntry(
-          p,
-          name,
-          {
-            ...rec,
-            ...(total && canBill && { chargedUsage: total }),
-            closed: true,
-            collected: true,
-          },
-          env.store,
-        );
-        if (delta && canBill) {
-          await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
-        }
-        const taskId = taskIdOf(name, rec);
-        if (!hasDetachedOwner(env.store, taskId)) {
-          await emitEnded(env.store, taskId, "completed", undefined, "closed");
-        }
-        liveChildRuntimes.delete(rec.childSessionId);
+        await finalizeClosedChild(p, name, rec, childRecord, true);
       },
       deny: (n, id, reason) => answerChild(n, id, "deny", reason),
       async open(name, options) {
@@ -1116,29 +1128,36 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
           options.inherit === "parent" || typeof options.agent === "string"
             ? undefined
             : (options.agent as TDef);
-        const child = runtimeFor(
-          target,
-          inlineDef,
-          openOverrides,
-          existing?.closed === true ? undefined : existing?.childSessionId,
-        );
+        const existingRecord =
+          existing && !existing.closed
+            ? await runtimeFor(
+                existing.target,
+                undefined,
+                childOverridesOf(existing),
+                existing.childSessionId,
+              )?.getRecord(existing.childSessionId)
+            : undefined;
+        const existingEnded = existing !== undefined && !existing.closed && isEnded(existingRecord);
+        const reopening = existing?.closed === true || existingEnded;
+        const live = reopening ? undefined : existing;
+        const child = runtimeFor(target, inlineDef, openOverrides, live?.childSessionId);
         if (!child) throw new Error(`Unknown subagent "${target}".`);
+        if (existingEnded) {
+          await finalizeClosedChild(p, name, existing, existingRecord, false);
+        }
         const turnTag =
           env.store?.position().turnId ?? `seq_${env.store?.position().sequence ?? 0}`;
-        const relayApprovals = options.relayApprovals ?? existing?.relayApprovals ?? "human";
-        const onSettle = options.onSettle ?? existing?.onSettle ?? "manual";
+        const relayApprovals = options.relayApprovals ?? live?.relayApprovals ?? "human";
+        const onSettle = options.onSettle ?? live?.onSettle ?? "manual";
         const resumable =
-          options.resumable === true ? true : existing?.resumable === true ? true : undefined;
-        const displayName = options.displayName ?? existing?.displayName;
-        const toolName = options.toolName ?? existing?.toolName;
-        const reopening = existing?.closed === true;
-        if (existing && !existing.closed) {
-          if (existing.target !== target) {
-            throw new Error(
-              `Child session "${name}" is already open for target "${existing.target}".`,
-            );
+          options.resumable === true ? true : live?.resumable === true ? true : undefined;
+        const displayName = options.displayName ?? live?.displayName;
+        const toolName = options.toolName ?? live?.toolName;
+        if (live) {
+          if (live.target !== target) {
+            throw new Error(`Child session "${name}" is already open for target "${live.target}".`);
           }
-          if (existing.relayApprovals === "human" && relayApprovals !== "human") {
+          if (live.relayApprovals === "human" && relayApprovals !== "human") {
             throw new Error(
               `Cannot downgrade live child session "${name}" from human approval relay.`,
             );
@@ -1158,35 +1177,34 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
           )
             cid = SP.childIdOf(p, `${turnTag}:${name}`);
         }
-        const rec: ChildSessionRecord =
-          existing && !existing.closed
-            ? {
-                ...existing,
-                ...(displayName !== undefined && { displayName }),
-                onSettle,
-                ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
-                relayApprovals,
-                ...(resumable && { resumable }),
-                ...(toolName !== undefined && { toolName }),
-              }
-            : {
-                ...authOf({}, env.ctx, env.store),
-                ...(options.metadata !== undefined && { childMetadata: options.metadata }),
-                childSessionId: cid,
-                ...(displayName !== undefined && { displayName }),
-                ...(epoch !== undefined && { epoch }),
-                ...(options.model !== undefined && { model: options.model }),
-                onSettle,
-                ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
-                ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
-                relayApprovals,
-                ...(resumable && { resumable }),
-                route: [...baseRoute, target],
-                ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
-                target,
-                ...(toolName !== undefined && { toolName }),
-                turnId: env.store?.position().turnId,
-              };
+        const rec: ChildSessionRecord = live
+          ? {
+              ...live,
+              ...(displayName !== undefined && { displayName }),
+              onSettle,
+              ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
+              relayApprovals,
+              ...(resumable && { resumable }),
+              ...(toolName !== undefined && { toolName }),
+            }
+          : {
+              ...authOf({}, env.ctx, env.store),
+              ...(options.metadata !== undefined && { childMetadata: options.metadata }),
+              childSessionId: cid,
+              ...(displayName !== undefined && { displayName }),
+              ...(epoch !== undefined && { epoch }),
+              ...(options.model !== undefined && { model: options.model }),
+              onSettle,
+              ...(options.outputSchema !== undefined && { outputSchema: options.outputSchema }),
+              ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
+              relayApprovals,
+              ...(resumable && { resumable }),
+              route: [...baseRoute, target],
+              ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
+              target,
+              ...(toolName !== undefined && { toolName }),
+              turnId: env.store?.position().turnId,
+            };
         if (openOverrides !== undefined && !liveChildRuntimes.has(rec.childSessionId)) {
           liveChildRuntimes.set(rec.childSessionId, child);
         }
@@ -1268,6 +1286,11 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
         if (!rec || rec.closed) throw new Error(`Unknown or closed child session "${name}".`);
         const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
         if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
+        const childRecord = await child.getRecord(rec.childSessionId);
+        if (isEnded(childRecord)) {
+          await finalizeClosedChild(p, name, rec, childRecord, true);
+          throw new Error(`Unknown or closed child session "${name}".`);
+        }
         const currentStatus = await statusOf(name, rec);
         if (
           (currentStatus.state === "working" ||

@@ -3077,4 +3077,129 @@ describe("durable core subagents", () => {
     expect(sharedState.sandboxSessionId).toBe("s-root");
     expect(sharedState.childSandboxMetadata).toBeUndefined();
   });
+
+  it("treats externally ended child sessions as closed, preserves uncharged usage, and reopens with a fresh epoch", async () => {
+    const childModel = createScriptedModel([
+      { text: "First review.", usage: { inputTokens: 100, outputTokens: 20 } },
+      { text: "Out-of-band work.", usage: { inputTokens: 500, outputTokens: 100 } },
+      { text: "Second review after reopen.", usage: { inputTokens: 40, outputTokens: 10 } },
+    ]);
+    let observedStatusBeforeReopen: string | undefined;
+    let sendAfterExternalEndError: string | undefined;
+    let reopenedSessionId: string | undefined;
+
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-open-1",
+          input: { action: "open", name: "reviewer" },
+          name: "manage",
+        },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      { text: "Opened reviewer.", usage: { inputTokens: 10, outputTokens: 5 } },
+      {
+        toolCall: {
+          id: "call-check-and-reopen",
+          input: { action: "check_and_reopen", name: "reviewer" },
+          name: "manage",
+        },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      { text: "Reopened reviewer.", usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+
+    const manageHarness = defineHarness({
+      tools: {
+        manage: defineResumableTool<
+          { readonly action: "check_and_reopen" | "open"; readonly name: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          description: "Manage named child session.",
+          inputSchema: z.object({
+            action: z.enum(["open", "check_and_reopen"]),
+            name: z.string(),
+          }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ action, name }, ctx) => {
+            if (action === "open") {
+              await ctx.sessions!.open(name, {
+                displayName: name,
+                inherit: "parent",
+                model: "child-model",
+                onSettle: "manual",
+                relayApprovals: "human",
+                resumable: true,
+              });
+              await ctx.sessions!.send(name, "Review 1.");
+              return { state: { name }, wait: { child: [name] } };
+            }
+            const [st] = await ctx.sessions!.status(name);
+            observedStatusBeforeReopen = st?.state;
+            try {
+              await ctx.sessions!.send(name, "Should fail.");
+            } catch (error) {
+              sendAfterExternalEndError = error instanceof Error ? error.message : String(error);
+            }
+            const reopened = await ctx.sessions!.open(name, {
+              displayName: name,
+              inherit: "parent",
+              model: "child-model",
+              onSettle: "manual",
+              relayApprovals: "human",
+              resumable: true,
+            });
+            reopenedSessionId = reopened.childSessionId;
+            await ctx.sessions!.send(name, "Review 2.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: manageHarness,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "ext-end-parent",
+        resolveModel: async (ref) =>
+          ref.id === "child-model" ? childModel.model : parentModel.model,
+      },
+      sessionId: "ext-end-parent",
+      storage: memory(),
+    });
+
+    try {
+      const turn1 = await session.send("Start reviewer.");
+      expect(turn1.settledTurn?.output).toBe("Opened reviewer.");
+
+      const childRuntime = session.runtime.subagent?.(
+        "agent",
+        { model: "child-model" },
+        "ext-end-parent::sub::reviewer",
+      );
+      expect(childRuntime).toBeDefined();
+      await childRuntime!.deliver("ext-end-parent::sub::reviewer", { message: "Extra work." });
+      await childRuntime!.end("ext-end-parent::sub::reviewer", "user-closed");
+
+      const turn2 = await session.send("Check status and reopen.");
+      expect(turn2.settledTurn?.output).toBe("Reopened reviewer.");
+      expect(observedStatusBeforeReopen).toBe("closed");
+      expect(sendAfterExternalEndError).toContain('Unknown or closed child session "reviewer"');
+      expect(reopenedSessionId).toMatch(/^ext-end-parent::sub::.*reviewer:r1$/);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 680,
+        outputTokens: 150,
+      });
+    } finally {
+      await session.close();
+    }
+  });
 });
