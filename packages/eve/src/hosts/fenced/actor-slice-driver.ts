@@ -4,6 +4,7 @@ import type { createActorPublisher } from "./actor-publisher.js";
 import {
   collectSliceAbortSignal,
   DEFAULT_MAX_STEPS_PER_SLICE,
+  DEFAULT_MAX_STEPS_PER_TURN,
   finishSliceOutcome,
   NO_CANCEL,
   resolveCompletedSliceMeta,
@@ -36,6 +37,8 @@ export function createActorSliceDriver(
 ) {
   const { local } = drive;
   const now = config.now ?? Date.now;
+  const maxStepsPerSlice = config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE;
+  const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   return {
     async execute(plan: ActorSlicePlan, session: HarnessSession, shouldHandover?: () => boolean) {
       let open = true;
@@ -70,7 +73,7 @@ export function createActorSliceDriver(
           ...(config.hitl !== undefined && { hitl: config.hitl }),
           hostPorts: config.hostPorts,
           input: fromPendingDelivery(drive.taken),
-          maxSteps: config.maxStepsPerSlice ?? DEFAULT_MAX_STEPS_PER_SLICE,
+          maxSteps: Math.max(1, Math.min(maxStepsPerSlice, maxStepsPerTurn - plan.steps)),
           now,
           onEvent: (publication, messages) => {
             if (open && local.slice === slice) {

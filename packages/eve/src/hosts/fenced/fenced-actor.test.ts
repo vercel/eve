@@ -739,6 +739,52 @@ describe("FencedActor + chunked SessionRecord", () => {
     expect(await actor.scanDueAlarms()).toEqual([]);
   });
 
+  it.each([
+    { maxStepsPerSlice: 8, maxStepsPerTurn: 3 },
+    { maxStepsPerSlice: 3, maxStepsPerTurn: 5 },
+  ])(
+    "caps multi-step slices to the remaining maxStepsPerTurn budget (slice=$maxStepsPerSlice, turn=$maxStepsPerTurn)",
+    async ({ maxStepsPerSlice, maxStepsPerTurn }) => {
+      let ticks = 0;
+      const scripted = createScriptedModel((_opts, n) =>
+        n <= maxStepsPerTurn
+          ? { toolCall: { id: `tick-${n}`, input: {}, name: "tick" } }
+          : "Settled past limit.",
+      );
+      const core = createCoreAgent({
+        instructions: "Tick until done.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+        name: "capped-slice-ticker",
+        tools: {
+          tick: defineTool({
+            description: "Tick once.",
+            execute: async () => ({ ticks: ++ticks }),
+            inputSchema: z.object({}),
+          }),
+        },
+      });
+      const actor = createFencedActorRuntime({
+        ...core,
+        maxStepsPerSlice,
+        maxStepsPerTurn,
+        storage: createMemoryStorage(),
+      });
+
+      const result = await actor.deliver("sess-capped-ticks", { message: "Start ticking" });
+      expect(result.status).toBe("idle");
+      expect(result.settledTurn).toEqual({
+        isError: true,
+        output: `The turn ran ${maxStepsPerTurn} steps without settling.`,
+      });
+      expect(ticks).toBe(maxStepsPerTurn);
+      expect(scripted.callCount()).toBe(maxStepsPerTurn);
+      const record = await actor.getRecord("sess-capped-ticks");
+      expect(record?.hasRunnableWork).toBeUndefined();
+      expect(record?.turnSteps).toBeUndefined();
+    },
+  );
+
   it("keeps one retired generation of history chunks and deletes the older ones", async () => {
     const storage = createMemoryStorage();
     const core = createCoreAgent({
