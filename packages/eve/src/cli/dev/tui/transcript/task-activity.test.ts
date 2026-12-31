@@ -135,7 +135,7 @@ describe("live task panel", () => {
     }
   });
 
-  it("renders a single-line compact task strip with attention first and agents hint", () => {
+  it("renders a borderless 1-line-per-task live list with attention first and agents hint", () => {
     const approval = task("reviewer");
     approval.childTools.set("approve", {
       kind: "tool",
@@ -143,12 +143,19 @@ describe("live task panel", () => {
       status: "approval",
       live: false,
     });
-    const rows = renderCompactTaskStrip([task("unit-tests"), approval], {
-      width: 60,
+    const generic = { ...task("agent"), purpose: "Review PR #8452" };
+    const rows = renderCompactTaskStrip([generic, approval], {
+      width: 64,
       theme,
+      nowMs: 12_000,
       showAgentsHint: true,
     }).map(stripAnsi);
 
-    expect(rows).toEqual(["  ⚠ reviewer · unit-tests                           ↓ agents", ""]);
+    expect(rows).toEqual([
+      "  ⚠ reviewer · Needs your approval: bash",
+      "  ● Review PR #8452",
+      "                                                        ↓ agents",
+      "",
+    ]);
   });
 });

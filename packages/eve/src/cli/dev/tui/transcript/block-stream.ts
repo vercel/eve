@@ -17,6 +17,7 @@ export class BlockStream {
   readonly #committedIds = new Set<string>();
   readonly #transcriptBlocks: Block[] = [];
   readonly #committedTranscriptRows: string[] = [];
+  #committedWidth?: number;
   #pendingCommittedRows: string[] = [];
   #lastCommitted?: PreviousBlock;
   #updateSequence = 0;
@@ -222,6 +223,7 @@ export class BlockStream {
     this.#committedIds.clear();
     this.#lastCommitted = undefined;
     this.#committedTranscriptRows.length = 0;
+    this.#committedWidth = undefined;
     this.#transcriptBlocks.length = 0;
     this.#agentHeaderRendered = false;
     this.#agentHeaderBody = undefined;
@@ -350,16 +352,45 @@ export class BlockStream {
     ) => string[];
   }): string[] {
     const { width, headerRows, isHiddenLog, renderBlock } = input;
-    const rows: string[] = [...headerRows];
-    let previous: PreviousBlock | undefined;
-    for (const { display: block } of groupToolBlocksForDisplay(
-      [...this.#transcriptBlocks, ...this.#blocks],
-      { logCoalescing: "runs" },
-    )) {
-      if (isHiddenLog(block)) continue;
-      rows.push(...renderBlock(block, width, previous));
-      previous = previousBlockOf(block);
+    if (this.#committedWidth !== width && this.#transcriptBlocks.length > 0) {
+      this.rebuildCommitted(width, isHiddenLog, renderBlock);
     }
-    return rows;
+    this.#committedWidth = width;
+    this.#pendingCommittedRows.length = 0;
+
+    let previous = this.#lastCommitted;
+    const groups = groupToolBlocksForDisplay(this.#blocks, { logCoalescing: "runs" });
+    let settled = 0;
+    while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
+
+    if (settled > 0) {
+      const committedMembers = new Set(groups.slice(0, settled).flatMap((group) => group.members));
+      for (let i = this.#blocks.length - 1; i >= 0; i -= 1) {
+        if (committedMembers.has(this.#blocks[i]!)) this.#blocks.splice(i, 1);
+      }
+    }
+    for (const group of groups.slice(0, settled)) {
+      for (const block of group.members) {
+        this.#transcriptBlocks.push(block);
+        if (block.id) {
+          this.#committedIds.add(block.id);
+          this.#blockById.delete(block.id);
+        }
+      }
+      if (isHiddenLog(group.display)) continue;
+      const rows = renderBlock(group.display, width, previous);
+      previous = previousBlockOf(group.display);
+      this.#lastCommitted = previous;
+      this.#committedTranscriptRows.push(...rows);
+    }
+
+    const liveTail: string[] = [];
+    for (const { display: block } of groups.slice(settled)) {
+      if (isHiddenLog(block)) continue;
+      const rows = renderBlock(block, width, previous);
+      previous = previousBlockOf(block);
+      liveTail.push(...rows);
+    }
+    return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
   }
 }

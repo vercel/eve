@@ -83,51 +83,85 @@ export function renderCompactTaskStrip(
   options: {
     readonly width: number;
     readonly theme: Theme;
+    readonly nowMs?: number;
     readonly showAgentsHint?: boolean;
+    readonly maxTasks?: number;
   },
 ): string[] {
   if (entries.length === 0) return [];
   const { width, theme } = options;
+  const nowMs = options.nowMs ?? Date.now();
   const c = theme.colors;
   const tasks = panelEntries(entries);
   const attention = tasks.filter(({ entry }) => currentActivity(entry).attention);
   const ordered = [...attention, ...tasks.filter((task) => !attention.includes(task))];
-  const chips: string[] = [];
-  for (const { entry } of ordered) {
-    const label = entry.name;
-    chips.push(
-      currentActivity(entry).attention ? c.yellow(`${theme.glyph.warning} ${label}`) : c.dim(label),
-    );
-  }
-  const sep = c.dim(` ${theme.glyph.dot} `);
-  const hint = options.showAgentsHint === true ? c.dim(`${theme.glyph.arrowDown} agents`) : "";
-  const hintWidth = hint.length > 0 ? visibleLength(hint) + 2 : 0;
-  const leftBudget = Math.max(1, width - 2 - hintWidth);
+  const limit = Math.max(1, options.maxTasks ?? 6);
+  const shown = ordered.slice(0, limit);
+  const rows: string[] = [];
 
-  let left = "";
-  let shown = 0;
-  for (const chip of chips) {
-    const candidate = left.length === 0 ? chip : `${left}${sep}${chip}`;
-    if (shown > 0 && visibleLength(candidate) > leftBudget) break;
-    left = candidate;
-    shown += 1;
-  }
-  const hidden = chips.length - shown;
-  if (hidden > 0) {
-    const more = c.dim(`+${hidden}`);
-    if (visibleLength(`${left}${sep}${more}`) <= leftBudget) {
-      left = `${left}${sep}${more}`;
-    }
-  }
-
-  const body = `  ${left}`;
-  if (hint.length > 0) {
-    const gap = width - visibleLength(body) - visibleLength(hint);
+  for (const { entry } of shown) {
+    const activity = currentActivity(entry);
+    const glyph = activity.attention
+      ? c.yellow(theme.glyph.warning)
+      : c.dim(theme.glyph.connection);
+    const generic =
+      entry.name === "agent" ||
+      entry.name.startsWith("agent:") ||
+      entry.name === "subagent" ||
+      entry.name.startsWith("subagent:");
+    const title =
+      generic && entry.purpose !== undefined && entry.purpose.length > 0
+        ? truncate(entry.purpose, 44)
+        : entry.name;
+    const detailText =
+      activity.text.length > 0 ? activity.text : generic ? "" : (entry.purpose ?? "");
+    const detail =
+      detailText.length > 0
+        ? activity.attention
+          ? ` ${c.dim(theme.glyph.dot)} ${c.yellow(detailText)}`
+          : c.dim(` ${theme.glyph.dot} ${detailText}`)
+        : "";
+    const elapsed =
+      entry.startedAtMs > 0
+        ? c.dim(
+            formatTurnDuration(Math.max(0, Math.floor((nowMs - entry.startedAtMs) / 1000) * 1000)),
+          )
+        : "";
+    const left = `  ${glyph} ${activity.attention ? title : c.dim(title)}${detail}`;
+    const gap = elapsed.length > 0 ? width - visibleLength(left) - visibleLength(elapsed) : -1;
     if (gap >= 2) {
-      return [clipVisible(`${body}${" ".repeat(gap)}${hint}`, width), ""];
+      rows.push(clipVisible(`${left}${" ".repeat(gap)}${elapsed}`, width));
+    } else if (elapsed.length > 0) {
+      const compactLeft = `  ${glyph} ${activity.attention ? title : c.dim(title)}`;
+      const compactGap = width - visibleLength(compactLeft) - visibleLength(elapsed);
+      rows.push(
+        compactGap >= 2
+          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${elapsed}`, width)
+          : clipVisible(compactLeft, width),
+      );
+    } else {
+      rows.push(clipVisible(left, width));
     }
   }
-  return [clipVisible(body, width), ""];
+
+  const hidden = ordered.length - shown.length;
+  if (hidden > 0 || options.showAgentsHint === true) {
+    const left = hidden > 0 ? `  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}` : "";
+    const hint = options.showAgentsHint === true ? c.dim(`${theme.glyph.arrowDown} agents`) : "";
+    if (hint.length > 0) {
+      const gap = width - visibleLength(left) - visibleLength(hint);
+      rows.push(
+        gap >= 2
+          ? clipVisible(`${left}${" ".repeat(gap)}${hint}`, width)
+          : clipVisible(left || `  ${hint}`, width),
+      );
+    } else if (left.length > 0) {
+      rows.push(clipVisible(left, width));
+    }
+  }
+
+  rows.push("");
+  return rows;
 }
 
 export function renderTaskPanelRows(

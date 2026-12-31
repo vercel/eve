@@ -74,7 +74,12 @@ import {
 import { tuiSessionData } from "./transcript/conversation-view.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
 import type { TerminalKey } from "./terminal/key-stream.js";
-import { ViewportScroll } from "./terminal/viewport.js";
+import {
+  extractSelectedText,
+  highlightViewportRow,
+  ViewportScroll,
+  type ViewportSelection,
+} from "./terminal/viewport.js";
 import {
   ProgramStatusReporter,
   supportsProgramStatus,
@@ -132,12 +137,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #programStatus: ProgramStatusReporter;
   readonly #altScreenEnabled: boolean;
   readonly #viewport = new ViewportScroll();
-  readonly #scrollByAgent = new Map<string, number>();
+  readonly #scrollByAgent = new Map<string, number | undefined>();
   readonly #draftByAgent = new Map<string, LineState>();
   readonly #blocks = new BlockStream();
   readonly #childBlocks = new BlockStream();
   #renderedChildId?: string;
-  #lastMaxScroll = 0;
+  #lastContentRows: readonly string[] = [];
+  #lastStartLine = 0;
+  #lastViewportHeight = 0;
+  #textSelection?: ViewportSelection;
   #agentTree: readonly AgentTreeNode[] = [];
   #activeAgentId = ROOT_AGENT_ID;
   #agentSwitcher?: {
@@ -1230,14 +1238,23 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     if (this.#host.altScreen.active) {
       const allRows = this.#displayedTranscriptRows(width);
+      this.#lastContentRows = allRows;
       let footer = this.#footerRows(width);
       const viewportHeight = Math.max(0, height - footer.length);
+      this.#lastViewportHeight = viewportHeight;
       const sliced = this.#viewport.slice(allRows, viewportHeight);
-      this.#lastMaxScroll = sliced.maxScroll;
+      this.#lastStartLine = sliced.startLine;
       if (sliced.hiddenBelow > 0) {
         footer = this.#footerRows(width, sliced.hiddenBelow);
       }
-      const screenRows = [...sliced.rows, ...footer];
+      const selection = this.#textSelection;
+      const visibleRows =
+        selection !== undefined && selection.dragging
+          ? sliced.rows.map((row, index) =>
+              highlightViewportRow(row, sliced.startLine + index, selection, width),
+            )
+          : sliced.rows;
+      const screenRows = [...visibleRows, ...footer];
       this.#host.altScreen.paint(screenRows, height);
       return;
     }
@@ -1334,21 +1351,52 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #handleViewportScrollKey(key: TerminalKey): void {
     if (!this.#host.altScreen.active || this.#traceView !== undefined) return;
-    if (
-      key.type === "mouse" &&
-      key.action === "press" &&
-      (key.button === 64 || key.button === 65)
-    ) {
-      const changed =
-        key.button === 64
-          ? this.#viewport.scrollUp(3, this.#lastMaxScroll)
-          : this.#viewport.scrollDown(3);
-      if (changed) this.#paint();
+    if (key.type === "mouse") {
+      if (key.action === "press" && (key.button === 64 || key.button === 65)) {
+        const changed =
+          key.button === 64 ? this.#viewport.scrollUp(3) : this.#viewport.scrollDown(3);
+        if (changed) this.#paint();
+        return;
+      }
+      if (key.action === "press" && key.button === 0) {
+        const row = key.y - 1;
+        if (row >= 0 && row < this.#lastViewportHeight) {
+          const point = { line: this.#lastStartLine + row, column: Math.max(0, key.x - 1) };
+          this.#textSelection = { anchor: point, head: point, dragging: false };
+        } else if (this.#textSelection !== undefined) {
+          this.#textSelection = undefined;
+          this.#paint();
+        }
+        return;
+      }
+      if (key.action === "press" && key.button === 32 && this.#textSelection !== undefined) {
+        const row = Math.max(0, Math.min(this.#lastViewportHeight - 1, key.y - 1));
+        const point = { line: this.#lastStartLine + row, column: Math.max(0, key.x - 1) };
+        const dragging =
+          this.#textSelection.dragging ||
+          point.line !== this.#textSelection.anchor.line ||
+          point.column !== this.#textSelection.anchor.column;
+        this.#textSelection = { ...this.#textSelection, head: point, dragging };
+        if (dragging) this.#paint();
+        return;
+      }
+      if (key.action === "release" && key.button === 0 && this.#textSelection !== undefined) {
+        const selection = this.#textSelection;
+        this.#textSelection = undefined;
+        if (selection.dragging) {
+          const text = extractSelectedText(this.#lastContentRows, selection);
+          if (text.length > 0) {
+            copyTextToClipboard(text, (chunk) => this.#host.altScreen.writeRaw(chunk));
+          }
+          this.#paint();
+        }
+        return;
+      }
       return;
     }
     if (key.type === "page-up") {
       const step = Math.max(1, Math.floor(this.#host.height() / 2));
-      if (this.#viewport.scrollUp(step, this.#lastMaxScroll)) this.#paint();
+      if (this.#viewport.scrollUp(step)) this.#paint();
       return;
     }
     if (key.type === "page-down") {
@@ -1358,12 +1406,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #openAgentSwitcher(): void {
-    if (this.#agentTree.length === 0) return;
+    if (!this.#host.altScreen.active || this.#agentTree.length === 0) return;
     const selectedIndex = Math.max(
       0,
       this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
     );
-    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.offsetFromBottom);
+    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
     this.#agentSwitcher = {
       originId: this.#activeAgentId,
       query: "",
@@ -1377,10 +1425,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#paint();
       return;
     }
-    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.offsetFromBottom);
+    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
     this.#draftByAgent.set(this.#activeAgentId, this.#draft);
     this.#activeAgentId = targetId;
-    this.#viewport.setOffset(this.#scrollByAgent.get(targetId) ?? 0);
+    this.#viewport.setAnchor(this.#scrollByAgent.get(targetId));
     const restored = this.#draftByAgent.get(targetId) ?? EMPTY_LINE;
     this.#draft = restored;
     setEditor?.(restored);
@@ -1397,9 +1445,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       case "ctrl-p":
         if (filtered.length > 0) {
           switcher.selectedIndex = (switcher.selectedIndex - 1 + filtered.length) % filtered.length;
-          this.#viewport.setOffset(
-            this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id) ?? 0,
-          );
+          this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
           this.#paint();
         }
         return;
@@ -1407,9 +1453,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       case "ctrl-n":
         if (filtered.length > 0) {
           switcher.selectedIndex = (switcher.selectedIndex + 1) % filtered.length;
-          this.#viewport.setOffset(
-            this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id) ?? 0,
-          );
+          this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
           this.#paint();
         }
         return;
@@ -1424,7 +1468,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       case "ctrl-c": {
         const origin = switcher.originId;
         this.#agentSwitcher = undefined;
-        this.#viewport.setOffset(this.#scrollByAgent.get(origin) ?? 0);
+        this.#viewport.setAnchor(this.#scrollByAgent.get(origin));
         this.#paint();
         return;
       }
@@ -1497,7 +1541,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return renderCompactTaskStrip(tasks, {
       width,
       theme: this.#theme,
-      showAgentsHint: this.#agentTree.length > 1,
+      nowMs: Date.now(),
+      showAgentsHint: this.#host.altScreen.active && this.#agentTree.length > 1,
     });
   }
 

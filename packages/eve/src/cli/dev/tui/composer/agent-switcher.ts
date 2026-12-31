@@ -1,9 +1,10 @@
 import type { ConversationState } from "#client/conversation-state.js";
 import { activeTurn, openInteractions } from "#protocol/session-projection/public-view.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { clipVisible, visibleLength } from "#shared/terminal-text.js";
+import { clipVisible, stripTerminalControls, visibleLength } from "#shared/terminal-text.js";
 import { formatTurnDuration } from "../session/format-metrics.js";
 import type { Theme } from "../terminal/theme.js";
+import { truncate } from "../transcript/tool-format.js";
 
 export const ROOT_AGENT_ID = "root";
 
@@ -12,6 +13,7 @@ export type AgentNodeStatus = "working" | "approval" | "done" | "error" | "idle"
 export interface AgentTreeNode {
   readonly id: string;
   readonly name: string;
+  readonly activity?: string;
   readonly depth: number;
   readonly status: AgentNodeStatus;
   readonly elapsedMs?: number;
@@ -33,6 +35,7 @@ export function buildAgentTree(
   const readOnlyIds = options.readOnlyIds;
   const nodes: AgentTreeNode[] = [];
   const seen = new Set<string>();
+  let genericAgentIndex = 0;
 
   const rootStatus = nodeStatus(root, nowMs);
   const rootNode: AgentTreeNode = {
@@ -57,25 +60,71 @@ export function buildAgentTree(
       const child = agent.observation.conversation;
       const childStatus = nodeStatus(child, nowMs);
       const readOnly = !canWriteChild || readOnlyIds?.has(agent.sessionId) === true;
-      const node: AgentTreeNode = {
+      const promptSummary = firstUserPromptSummary(child);
+      const generic = agent.name === "agent" || agent.name === "subagent";
+      if (generic) genericAgentIndex += 1;
+      const displayName = generic
+        ? (promptSummary ?? `${agent.name} #${genericAgentIndex}`)
+        : agent.name;
+      const activity = latestChildActivity(child) ?? (generic ? undefined : promptSummary);
+      const node: {
+        id: string;
+        name: string;
+        activity?: string;
+        depth: number;
+        status: AgentNodeStatus;
+        elapsedMs?: number;
+        conversation: ConversationState;
+        readOnly: boolean;
+      } = {
         id: agent.sessionId,
-        name: agent.name,
+        name: displayName,
         depth,
         status: childStatus.status,
         conversation: child,
         readOnly,
       };
-      if (childStatus.elapsedMs !== undefined) {
-        nodes.push({ ...node, elapsedMs: childStatus.elapsedMs });
-      } else {
-        nodes.push(node);
-      }
+      if (activity !== undefined) node.activity = activity;
+      if (childStatus.elapsedMs !== undefined) node.elapsedMs = childStatus.elapsedMs;
+      nodes.push(node);
       visit(child, depth + 1);
     }
   };
 
   visit(root, 1);
   return nodes;
+}
+
+function firstUserPromptSummary(state: ConversationState): string | undefined {
+  for (const message of state.messages) {
+    if (message.role !== "user") continue;
+    for (const part of message.parts) {
+      if (part.type !== "text") continue;
+      const cleaned = stripTerminalControls(part.text).replace(/\s+/gu, " ").trim();
+      if (cleaned.length > 0) return truncate(cleaned, 44);
+    }
+  }
+  return undefined;
+}
+
+function latestChildActivity(state: ConversationState): string | undefined {
+  for (let m = state.messages.length - 1; m >= 0; m -= 1) {
+    const message = state.messages[m]!;
+    if (message.role !== "assistant") continue;
+    for (let p = message.parts.length - 1; p >= 0; p -= 1) {
+      const part = message.parts[p]!;
+      if (
+        part.type === "tool" &&
+        (part.state === "running" ||
+          part.state === "requested" ||
+          part.state === "streaming" ||
+          part.state === "approval")
+      ) {
+        return stripTerminalControls(part.name);
+      }
+    }
+  }
+  return undefined;
 }
 
 function nodeStatus(
@@ -116,7 +165,11 @@ export function filterAgentNodes(
 ): readonly AgentTreeNode[] {
   const needle = query.trim().toLowerCase();
   if (needle.length === 0) return nodes;
-  return nodes.filter((node) => node.name.toLowerCase().includes(needle));
+  return nodes.filter(
+    (node) =>
+      node.name.toLowerCase().includes(needle) ||
+      (node.activity?.toLowerCase().includes(needle) ?? false),
+  );
 }
 
 export function renderAgentSwitcherRows(input: {
@@ -152,15 +205,22 @@ export function renderAgentSwitcherRows(input: {
     const indent = node.depth === 0 ? "" : `${"  ".repeat(node.depth - 1)}${theme.glyph.corner} `;
     const nameText = `${indent}${node.name}`;
     const label = selected ? c.bold(nameText) : nameText;
+    const detail = node.activity !== undefined ? c.dim(` ${theme.glyph.dot} ${node.activity}`) : "";
     const statusText = formatNodeStatus(node, theme);
-    const left = `  ${pointer} ${label}`;
+    const left = `  ${pointer} ${label}${detail}`;
     const leftWidth = visibleLength(left);
     const rightWidth = visibleLength(statusText);
     const gap = width - leftWidth - rightWidth;
     if (gap >= 2) {
       out.push(clipVisible(`${left}${" ".repeat(gap)}${statusText}`, width));
     } else {
-      out.push(clipVisible(`${left}  ${statusText}`, width));
+      const compactLeft = `  ${pointer} ${label}`;
+      const compactGap = width - visibleLength(compactLeft) - rightWidth;
+      if (compactGap >= 2) {
+        out.push(clipVisible(`${compactLeft}${" ".repeat(compactGap)}${statusText}`, width));
+      } else {
+        out.push(clipVisible(`${compactLeft}  ${statusText}`, width));
+      }
     }
   }
 

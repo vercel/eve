@@ -66,6 +66,47 @@ describe("agent-switcher", () => {
     ]);
   });
 
+  it("derives readable labels from the first user prompt for generic agent tool calls", () => {
+    const childWithPrompt: ConversationState = {
+      view: emptySessionView(),
+      messages: [
+        { id: "m1", role: "user", parts: [{ type: "text", text: "Review PR #8452\nfor bugs" }] },
+      ],
+      agents: {},
+    };
+    const root = emptyConversation({
+      c1: {
+        sessionId: "c1",
+        name: "agent",
+        owner: { callId: "call_1" },
+        observation: {
+          status: "following",
+          conversation: childWithPrompt,
+          position: 1,
+          caughtUp: true,
+        },
+      },
+      c2: {
+        sessionId: "c2",
+        name: "agent",
+        owner: { callId: "call_2" },
+        observation: {
+          status: "following",
+          conversation: emptyConversation(),
+          position: 0,
+          caughtUp: true,
+        },
+      },
+    });
+
+    const nodes = buildAgentTree(root);
+    expect(nodes.map((node) => node.name)).toEqual([
+      "main",
+      "Review PR #8452 for bugs",
+      "agent #2",
+    ]);
+  });
+
   it("filters nodes case-insensitively and renders clean decluttered rows", () => {
     const nodes = buildAgentTree(
       emptyConversation({
