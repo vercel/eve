@@ -315,8 +315,6 @@ export interface BoardClient {
   held(claim: BoardClaim): BoardHeldTask;
   createTask(channel: string, task: BoardNewTask): Promise<BoardMessage>;
   assignTask(taskId: string, actor: string | null): Promise<BoardMessage>;
-  cancelTask(taskId: string, reason: string): Promise<BoardMessage>;
-  unblockTask(taskId: string): Promise<BoardMessage>;
   createChannel(
     path: string,
     options?: { readonly private?: boolean },
@@ -785,8 +783,6 @@ export function createBoardClient(
       return messageOf(created.task);
     },
     assignTask: async (taskId, actor) => messageOf(await handle.tasks.assign(taskId, actor)),
-    cancelTask: async (taskId, reason) => messageOf(await handle.tasks.cancel(taskId, reason)),
-    unblockTask: async (taskId) => messageOf(await handle.tasks.unblock(taskId)),
     async createChannel(path, options = {}) {
       const { channel, created } = await handle.createChannel(
         path,

@@ -13,6 +13,14 @@ import {
 import type { BoardClient } from "../client.ts";
 import { boardMetadata, type Settings } from "./shared.ts";
 
+export function holdsTask(ctx: Pick<ToolContext, "channel">): boolean {
+  return boardMetadata(ctx).boardTask != null || readSessionClaim() !== null;
+}
+
+export function holdsSessionTask(): boolean {
+  return readSessionClaim() !== null;
+}
+
 function heldClaim(ctx: ToolContext): string {
   const task = boardMetadata(ctx).boardTask;
   if (task == null) {
@@ -28,9 +36,9 @@ function heldClaim(ctx: ToolContext): string {
   return task.id;
 }
 
-async function settleSessionTask(
+export async function settleSessionTask(
   settings: Settings,
-  settled: WatchSettlementKind,
+  settled: "completed" | "failed" | "blocked" | "released",
   details: { readonly result?: string; readonly reason?: string; readonly kind?: string },
 ) {
   const held = readSessionClaim();
@@ -49,12 +57,11 @@ async function settleSessionTask(
     if (!keepsClaim(error)) clearSessionClaim();
     throw error;
   }
-  const { claimLost, errorId, problem } = await settleClaim(
-    client,
-    held.claim,
-    { settled, task: held.claim.taskId, ...details },
-    held.profile,
-  );
+  const { claimLost, errorId, problem } = await settleClaim(client, held.claim, {
+    settled,
+    task: held.claim.taskId,
+    ...details,
+  });
   if (problem !== undefined) {
     if (claimLost) {
       clearSessionClaim();
@@ -83,12 +90,7 @@ export async function settle(
   const result = await settleSessionTask(settings, settled, details);
   if (result !== undefined) return result;
   const task = heldClaim(ctx);
-  const { board, boardProfile, boardTask, boardTeam, boardWatch } = boardMetadata(ctx);
-  if (settled === "released" && boardWatch != null) {
-    throw new Error(
-      `Task #${task} came from this agent's claim watch, which would claim it straight back. Settle it with \`complete_task\`, \`block_task\`, or \`fail_task\`.`,
-    );
-  }
+  const { board, boardProfile, boardTask, boardTeam } = boardMetadata(ctx);
   await heldTaskClient(settings(), {
     board,
     channel: boardTask?.channel ?? null,

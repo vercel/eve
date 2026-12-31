@@ -2,25 +2,10 @@ import { mock } from "node:test";
 
 import * as realVercelBoard from "@vercel/board";
 
-import { contextStorage } from "../../eve/dist/src/context/container.js";
-
-let fallbackStore = new Map<string, unknown>();
-let scopedStores = new WeakMap<object, Map<string, unknown>>();
-
-function currentStore(): Map<string, unknown> {
-  const active = contextStorage.getStore();
-  if (active === undefined) return fallbackStore;
-  let scoped = scopedStores.get(active);
-  if (scoped === undefined) {
-    scoped = new Map<string, unknown>();
-    scopedStores.set(active, scoped);
-  }
-  return scoped;
-}
+let store = new Map<string, unknown>();
 
 export function resetTestState(): void {
-  fallbackStore = new Map<string, unknown>();
-  scopedStores = new WeakMap<object, Map<string, unknown>>();
+  store = new Map<string, unknown>();
 }
 
 export interface VercelBoardInterceptor {
@@ -63,12 +48,10 @@ mock.module("eve/context", {
     defineState<T>(name: string, initial: () => T) {
       return {
         get(): T {
-          const store = currentStore();
           if (!store.has(name)) store.set(name, initial());
           return store.get(name) as T;
         },
         update(fn: (current: T) => T): void {
-          const store = currentStore();
           const current = store.has(name) ? (store.get(name) as T) : initial();
           store.set(name, fn(current));
         },

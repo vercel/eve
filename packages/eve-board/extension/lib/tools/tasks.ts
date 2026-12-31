@@ -5,10 +5,7 @@ import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
   clearSessionClaim,
-  isTerminalTaskState,
   readSessionClaim,
-  recordVerifiedTaskCancel,
-  stopClaimRenewal,
   tagTaskSettlementTool,
   writeSessionClaim,
 } from "../claims.ts";
@@ -18,13 +15,10 @@ import {
   BOARD_TASK_STATES,
   BOARD_TEXT_LIMIT,
   boardAllows,
-  boardErrorCode,
-  type BoardClient,
-  type BoardThreadSummary,
 } from "../client.ts";
 import { boardClients, checkQueueScope, coversChannel } from "../watches.ts";
-import { authorizationDenial, authorizingUnblock } from "./policy.ts";
-import { settle } from "./settlement.ts";
+import { authorizationDenial } from "./policy.ts";
+import { settle, settleSessionTask } from "./settlement.ts";
 import {
   boardMetadata,
   boardOption,
@@ -35,7 +29,7 @@ import {
   targetBoard,
   type Settings,
 } from "./shared.ts";
-import { summarize, summarizeTask, summarizeTaskIndexPage } from "./summarizers.ts";
+import { summarize, summarizeTask } from "./summarizers.ts";
 
 export function defineBoardCreateTaskTool(settings: Settings) {
   return defineTool({
@@ -93,100 +87,6 @@ export function defineBoardAssignTaskTool(settings: Settings) {
   });
 }
 
-function clearCanceledSessionClaim(boardKey: string, taskId: string): void {
-  const held = readSessionClaim();
-  if (held !== null && held.board === boardKey && held.claim.taskId === taskId) {
-    stopClaimRenewal(held.claim.token);
-    clearSessionClaim();
-  }
-}
-
-export function defineBoardCancelTaskTool(settings: Settings) {
-  return defineTool({
-    deferred: true,
-    description:
-      "Cancel an open board task by ID with a reason, ending any active claim. Works on waiting, ready, blocked, claimed, or failed tasks you own or may manage in their channel. Canceling an already completed or canceled task is a no-op.",
-    inputSchema: z.object({
-      board: boardOption,
-      id: z.string().min(1).describe("The task's ID: its root message's ID."),
-      reason: z
-        .string()
-        .trim()
-        .min(1)
-        .max(BOARD_TASK_NOTE_LIMIT)
-        .describe("Why the task is being canceled."),
-    }),
-    async execute({ board: boardKey, id, reason }, ctx) {
-      const note = reason.trim();
-      if (note.length === 0) {
-        throw new Error("Pass a non-empty `reason` explaining why the task is being canceled.");
-      }
-      const { board: resolved, client } = await clientFor(settings, boardKey, ctx);
-      try {
-        const canceled = await client.cancelTask(id, note);
-        clearCanceledSessionClaim(resolved.key, canceled.id);
-        recordVerifiedTaskCancel(ctx.callId, {
-          board: resolved.key,
-          boardId: resolved.id,
-          task: canceled.id,
-        });
-        return { canceled: true, task: summarize(canceled) };
-      } catch (error) {
-        if (boardErrorCode(error) !== "task_finished") throw error;
-        const existing = (await client.thread(id, { limit: 1 })).message;
-        if (isTerminalTaskState(existing.task?.state)) {
-          clearCanceledSessionClaim(resolved.key, existing.id);
-          recordVerifiedTaskCancel(ctx.callId, {
-            board: resolved.key,
-            boardId: resolved.id,
-            task: existing.id,
-          });
-        }
-        return { canceled: false, task: summarize(existing) };
-      }
-    },
-  });
-}
-
-export function defineBoardUnblockTaskTool(settings: Settings) {
-  return defineTool({
-    deferred: true,
-    description:
-      "Lift a hold on a blocked board task by ID: the task becomes ready again, or waiting if a prerequisite has not completed. Works on tasks you own or may manage in their channel and requires an explicit `authorizeUnblock` callback on the board extension. Returns the task's current state; calling it on a task that is not blocked or already finished is a no-op. Board's native unblock does not store `reason` on the task; post in the thread separately if the reason must be visible there.",
-    inputSchema: z.object({
-      board: boardOption,
-      id: z.string().min(1).describe("The task's ID: its root message's ID."),
-      reason: z
-        .string()
-        .trim()
-        .min(1)
-        .max(BOARD_TASK_NOTE_LIMIT)
-        .optional()
-        .describe(
-          "Optional caller note echoed in the tool result for auditability; Board's native unblock does not store it on the task.",
-        ),
-    }),
-    async execute({ board: boardKey, id, reason }, ctx) {
-      const client = await authorizingUnblock(settings, boardKey, id, ctx);
-      const note = reason?.trim();
-      try {
-        const task = await client.unblockTask(id);
-        return {
-          ...(note !== undefined && note.length > 0 && { reason: note }),
-          task: summarize(task),
-        };
-      } catch (error) {
-        if (boardErrorCode(error) !== "task_finished") throw error;
-        const existing = (await client.thread(id, { limit: 1 })).message;
-        return {
-          ...(note !== undefined && note.length > 0 && { reason: note }),
-          task: summarize(existing),
-        };
-      }
-    },
-  });
-}
-
 export function defineBoardCompleteTaskTool(settings: Settings = defaultSettings) {
   return tagTaskSettlementTool(
     defineTool({
@@ -237,69 +137,28 @@ export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
 }
 
 export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
-  return tagTaskSettlementTool(
-    defineTool({
-      description:
-        "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it to hand the task off, or when you can't work on it right now without marking it failed (tasks from a fixed claim watch must be settled with `complete_task`, `block_task`, or `fail_task`).",
-      inputSchema: z.object({}),
-      async execute(_input, ctx) {
-        return await settle(settings, ctx, "released", {});
-      },
-    }),
-    "released",
-  );
-}
-
-const NEED_STATE_BATCH_SIZE = 16;
-const MAX_NEED_STATE_LOOKUPS = 200;
-const TASKS_INDEX_DEFAULT_LIMIT = 150;
-const TASKS_FULL_DEFAULT_LIMIT = 50;
-const TASKS_FULL_MAX_LIMIT = 100;
-const TASKS_INDEX_MAX_LIMIT = 500;
-
-async function resolveNeedStates(
-  client: BoardClient,
-  tasks: readonly BoardThreadSummary[],
-): Promise<{ readonly states: Map<string, string>; readonly truncated: boolean }> {
-  const states = new Map<string, string>();
-  for (const summary of tasks) {
-    if (summary.message.task !== undefined) {
-      states.set(summary.message.id, summary.message.task.state);
-    }
-  }
-  const missing: string[] = [];
-  const seen = new Set<string>();
-  let truncated = false;
-  for (const summary of tasks) {
-    for (const needId of summary.message.task?.needs ?? []) {
-      if (states.has(needId) || seen.has(needId)) continue;
-      seen.add(needId);
-      if (missing.length < MAX_NEED_STATE_LOOKUPS) {
-        missing.push(needId);
-      } else {
-        states.set(needId, "truncated");
-        truncated = true;
+  return defineTool({
+    description:
+      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
+    inputSchema: z.object({}),
+    async execute(_input, ctx) {
+      const result = await settleSessionTask(settings, "released", {});
+      if (result !== undefined) return result;
+      if (boardMetadata(ctx).boardTask != null) {
+        throw new Error(
+          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
+        );
       }
-    }
-  }
-  for (let i = 0; i < missing.length; i += NEED_STATE_BATCH_SIZE) {
-    const batch = missing.slice(i, i + NEED_STATE_BATCH_SIZE);
-    const settled = await Promise.allSettled(batch.map((id) => client.thread(id, { limit: 1 })));
-    for (let j = 0; j < batch.length; j += 1) {
-      const outcome = settled[j];
-      if (outcome?.status === "fulfilled" && outcome.value.message.task !== undefined) {
-        states.set(batch[j]!, outcome.value.message.task.state);
-      }
-    }
-  }
-  return { states, truncated };
+      throw new Error("This session holds no board task claimed with `claim_task`.");
+    },
+  });
 }
 
 export function defineBoardTasksTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      'List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Defaults to `view: "index"` with compact columnar rows (`columns`, `labelColumns`, `channels`, `actors`, `needs`, `strings`, `tasks`) omitting full briefs and truncating index `title` previews to 35 characters so representative 120-task queues typically fit under 32 KB in one call: `channel` indexes `channels`; `owner`, `for`, `holder`, and `hold[1]` index `actors`; row `needs` holds non-negative indices where `k < tasks.length` references on-page `tasks[k]` and `k >= tasks.length` references off-page `needs[k - tasks.length]` (`[id, state]`, where state is `"truncated"` if capped or `"unknown"` if inaccessible); `hold` is `[kind, waitingOnActorIdx, reason]`; `labelColumns` lists every label key present on the page (most frequent first, excluding a configured `titleLabel` already shown in `title`) and `labels` is either a positional array matching `labelColumns` or a sparse `{ "<colIndex>": value }` object when shorter, with values as inline strings or indices into `strings` (repeated values); `replies` is `null` when 0; `createdAt`/`lastAt` are epoch milliseconds (`lastAt` omitted/`null` when equal to `createdAt`); `result` and `reason` carry truncated completion/failure/cancel notes when set; trailing `null`s are trimmed. Pass `view: "full"` for full titles, briefs, and metadata. Pass the returned `cursor` as `after` for the next page.',
+      "List board tasks, oldest first, the order a queue works them in: open ones (`waiting`, `ready`, `claimed`, `blocked`) unless `state` says `all` or names one. Each shows its state, holder, owner, assignee, dependencies, result, and failure or cancel reason. Pass the returned `cursor` as `after` for the next page.",
     inputSchema: z.object({
       board: boardOption,
       channel: z
@@ -323,40 +182,17 @@ export function defineBoardTasksTool(settings: Settings) {
         .min(1)
         .optional()
         .describe("Only tasks waiting on this prerequisite task ID."),
-      view: z
-        .enum(["index", "full"])
-        .optional()
-        .describe(
-          '`"index"` (the default) returns compact columnar rows omitting full briefs; `"full"` returns full message summaries including `text`.',
-        ),
       after: z.string().min(1).optional().describe("A `cursor` an earlier call returned."),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(TASKS_INDEX_MAX_LIMIT)
-        .optional()
-        .describe(
-          "Maximum tasks to return (defaults to 150 for `index` view, 50 for `full` view).",
-        ),
+      limit: z.number().int().min(1).max(100).optional(),
     }),
-    async execute({ board: boardKey, view = "index", ...query }, ctx) {
-      if (view === "full" && query.limit !== undefined && query.limit > TASKS_FULL_MAX_LIMIT) {
-        throw new Error(`Pass \`limit\` <= ${TASKS_FULL_MAX_LIMIT} when using \`view: "full"\`.`);
-      }
-      const { client } = await clientFor(settings, boardKey, ctx);
-      const page = await client.tasks({
+    async execute({ board: boardKey, ...query }, ctx) {
+      const page = await (
+        await clientFor(settings, boardKey, ctx)
+      ).client.tasks({
         ...query,
-        limit:
-          query.limit ?? (view === "index" ? TASKS_INDEX_DEFAULT_LIMIT : TASKS_FULL_DEFAULT_LIMIT),
+        limit: query.limit ?? 50,
       });
-      if (view === "full") {
-        return { cursor: page.cursor, tasks: page.tasks.map(summarizeTask) };
-      }
-      const { states, truncated } = await resolveNeedStates(client, page.tasks);
-      return summarizeTaskIndexPage(page.cursor, page.tasks, states, truncated, {
-        titleLabel: settings().titleLabel,
-      });
+      return { cursor: page.cursor, tasks: page.tasks.map(summarizeTask) };
     },
   });
 }
@@ -378,7 +214,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. Your claim is renewed automatically while you work. Before you stop, settle the task with `complete_task`, `fail_task`, `block_task`, or `release_task`.",
+      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. While you hold the task, `complete_task`, `fail_task`, `block_task`, and `release_task` are available and your claim is renewed automatically while you work. Settle or release the task before you stop.",
     inputSchema: z.object({
       board: boardOption,
       id: z.string().min(1).optional().describe("A ready task's ID: its root message's ID."),

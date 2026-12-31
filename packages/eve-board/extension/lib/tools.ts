@@ -17,17 +17,16 @@ export {
   defineBoardScheduleTool,
 } from "./tools/schedules.ts";
 export { gateBoardTool } from "./tools/gate.ts";
+export { holdsSessionTask, holdsTask } from "./tools/settlement.ts";
 export {
   defineBoardAssignTaskTool,
   defineBoardBlockTaskTool,
-  defineBoardCancelTaskTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
   defineBoardCreateTaskTool,
   defineBoardFailTaskTool,
   defineBoardReleaseTaskTool,
   defineBoardTasksTool,
-  defineBoardUnblockTaskTool,
 } from "./tools/tasks.ts";
 export {
   defineBoardUnwatchTool,

@@ -97,12 +97,9 @@ import {
 import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
-  consumeVerifiedTaskCancel,
   releasedByLabel,
   endClaimRenewal,
-  isTerminalTaskState,
   keepClaimInSlot,
-  looksLikeCancelResultFor,
   renewClaimInSlot,
   heldTaskClient,
   keepsClaim,
@@ -637,7 +634,6 @@ export function createBoardChannel(
         await liveTyping.refresh(ctx);
         endRenewal(ctx.channel.state, event.data.callId);
         if (ctx.channel.state.task == null) return;
-        if (clearVerifiedCanceledClaim(ctx.channel.state, event.data)) return;
         const client = await heldBoardClient(settings(), ctx.channel.state);
         if (client !== null) await settleAfterCall(client, ctx.channel, ctx.view, event.data);
       },
@@ -1289,7 +1285,7 @@ async function claimTask(wake: Wake, match: BoardMatch): Promise<boolean> {
         wake,
         record,
         task,
-        formatTaskContext(claimed, boardKey, { allowRelease: false, omitReply: wake.omitReply }),
+        formatTaskContext(claimed, boardKey, { omitReply: wake.omitReply }),
         `${keyPrefix(wake)}:task:${task.id}:${claim.epoch}`,
         { reply: false, task: claim },
       ),
@@ -1502,42 +1498,6 @@ export async function keepBoardClaim(client: BoardClient, state: BoardChannelSta
   await keepClaimInSlot(client, stateSlot(state));
 }
 
-function clearVerifiedCanceledClaim(
-  state: BoardChannelState,
-  call: { readonly callId: string; readonly outcome: string },
-): boolean {
-  const claim = state.task;
-  if (claim == null || call.outcome !== "completed") return false;
-  if (!consumeVerifiedTaskCancel(call.callId, state.board, claim.taskId)) return false;
-  state.task = null;
-  stopClaimRenewal(claim.token);
-  return true;
-}
-
-async function clearCanceledChannelClaim(
-  client: BoardClient,
-  state: BoardChannelState,
-  view: SessionView | undefined,
-  call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
-): Promise<boolean> {
-  const claim = state.task;
-  if (claim == null || call.outcome !== "completed") return false;
-  if (clearVerifiedCanceledClaim(state, call)) return true;
-  if (view === undefined) return false;
-  const observed = callOf(view, call.callId);
-  if (observed === undefined || observed.kind !== "tool") return false;
-  if (!looksLikeCancelResultFor(call.output, claim.taskId)) return false;
-  try {
-    const thread = await client.thread(claim.taskId, { limit: 1 });
-    if (!isTerminalTaskState(thread.message.task?.state)) return false;
-  } catch {
-    return false;
-  }
-  state.task = null;
-  stopClaimRenewal(claim.token);
-  return true;
-}
-
 export async function settleAfterCall(
   client: BoardClient,
   channel: Pick<BoardEventContext, "board" | "state">,
@@ -1545,7 +1505,6 @@ export async function settleAfterCall(
   call: { readonly callId: string; readonly outcome: string; readonly output?: unknown },
 ): Promise<void> {
   const { state } = channel;
-  if (await clearCanceledChannelClaim(client, state, view, call)) return;
   const claim = state.task;
   const observed = view === undefined ? undefined : callOf(view, call.callId);
   const settlement =
@@ -1556,7 +1515,7 @@ export async function settleAfterCall(
     await keepBoardClaim(client, state);
     return;
   }
-  const { problem } = await settleClaim(client, claim, settlement, state.profile);
+  const { problem } = await settleClaim(client, claim, settlement);
   state.task = null;
   stopClaimRenewal(claim.token);
   if (problem !== undefined) {
@@ -1575,19 +1534,16 @@ export async function releaseIdleClaim(
   if (claim == null || state.releaseOnIdle !== true) return;
   const holder = await client();
   if (holder === null) return;
-  stopClaimRenewal(claim.token);
-  const { claimLost, problem } = await settleClaim(
-    holder,
-    claim,
-    { settled: "released", task: claim.taskId },
-    state.profile,
-  );
-  if (problem !== undefined) {
-    if (claimLost) state.task = null;
-    log.warn(problem, { task: claim.taskId });
-    return;
+  if (state.profile != null) {
+    await holder.label(claim.taskId, { set: { [releasedByLabel(state.profile)]: "1" } });
   }
   state.task = null;
+  stopClaimRenewal(claim.token);
+  const { problem } = await settleClaim(holder, claim, {
+    settled: "released",
+    task: claim.taskId,
+  });
+  if (problem !== undefined) log.warn(problem, { task: claim.taskId });
 }
 
 function threadHandle(
