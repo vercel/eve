@@ -5,8 +5,21 @@ import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.
 
 export const SESSION_HANDOFF_VERSION = 3;
 
+export const MAX_HANDOFF_OFFER_BYTES = 2 * 1024 * 1024;
+
+export interface OfferedTakeoverTag {
+  readonly attemptKey: string;
+  readonly runId: string;
+  readonly targetDeploymentId: string;
+}
+
+export function handoffLeaseToken(attemptKey: string): string {
+  return `eve:handoff:lease:${attemptKey}`;
+}
+
 export interface InitialWorkflowEntryInput {
   readonly idempotencyKey?: string;
+  readonly offersSupported?: boolean;
   readonly startClaim?: "continuation" | "inbox";
   readonly continuationConflictCommand?: Extract<SessionCommand, { readonly kind: "send" }>;
   readonly input: RunInput["input"];
@@ -34,6 +47,9 @@ export type HandoffWorkflowEntryInput = SessionHandoffStart & {
   readonly checkpoint: SessionCheckpoint;
   readonly handoffVersion?: number;
   readonly hookTokens?: readonly string[];
+  readonly leaseClaimedAtStart?: boolean;
+  readonly offersSupported?: boolean;
+  readonly prevalidated?: boolean;
   readonly sourceRunId?: string;
   readonly kind: "handoff";
   readonly ownerDeploymentId: string;

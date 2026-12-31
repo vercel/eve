@@ -87,6 +87,7 @@ export interface SessionBoot {
   readonly deploymentId: string;
   readonly history: HarnessModelMessage[];
   readonly initialTurnControl?: TurnControl;
+  readonly offersSupported?: boolean;
   readonly retireIdleTasks?: boolean;
   readonly start: SessionStart;
   readonly retention?: AgentWorkflowRetentionDefinition;
@@ -116,9 +117,12 @@ export type SessionMoves = Pick<
   | "adoptTakeover"
   | "awaitAnchoredResult"
   | "disposeAnchor"
+  | "hasOpenOffer"
+  | "publishOffer"
   | "tryCompactionTransfer"
   | "tryPrewarmTransfer"
   | "tryTransfer"
+  | "withdrawOffer"
 >;
 
 const RETAINED: SessionMoves = {
@@ -129,9 +133,12 @@ const RETAINED: SessionMoves = {
     throw new Error("A session its host keeps in one place never moves, so nothing anchors it.");
   },
   disposeAnchor: async () => {},
+  hasOpenOffer: false,
+  publishOffer: async () => {},
   tryCompactionTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryPrewarmTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
+  withdrawOffer: async () => ({ kind: "withdrawn" }),
 };
 
 export interface SessionHost extends SessionTurnHost {
@@ -277,8 +284,10 @@ async function runSessionLoop(
   let timerFailure: Promise<never> | undefined;
   let timerError: { readonly error: unknown } | undefined;
   let prewarming: Promise<void> = Promise.resolve();
+  let publishingOffer: Promise<void> = Promise.resolve();
   let prewarmSettled = true;
   let awaitingFirstInput = false;
+  let loopEnded = false;
   const ignore = async (settlement: ControlSettlement): Promise<void> => {
     if (!started()) {
       unstarted.push(settlement);
@@ -320,25 +329,68 @@ async function runSessionLoop(
     queue.pendingCount > 0 ||
     hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) ||
     !isBetweenTurns(storedProjection(cursor.sessionState.snapshot.session.state));
-  const beforeInbox = async (other: Promise<unknown>): Promise<boolean> =>
-    await Promise.race([inbox.whenPending().then(() => false), other.then(() => true)]);
-  const stopSandboxOnceIdle = async (): Promise<void> => {
+  const beforeInbox = async (other: Promise<unknown>): Promise<"arrival" | "other" | "pending"> =>
+    await Promise.race([
+      inbox.whenPending().then(() => "pending" as const),
+      inbox.whenArrival().then(() => "arrival" as const),
+      other.then(() => "other" as const),
+    ]);
+  const waitBesideInbox = async (
+    other: Promise<unknown>,
+  ): Promise<"continue" | "loop" | "other" | "transferred"> => {
+    const signal = await beforeInbox(other);
+    if (signal === "other") return "other";
+    if ((await handoff.withdrawOffer()).kind === "transferred") return "transferred";
+    if (signal === "arrival" && !inbox.hasPending()) return "loop";
+    return "continue";
+  };
+  const transferState = () => ({
+    admittedDeliveryKeys: queue.admittedDeliveryKeys,
+    history: cursor.history,
+    serializedContext: cursor.serializedContext,
+    sessionState: cursor.sessionState,
+  });
+  const ensureOfferPublished = (): void => {
+    if (
+      awaitingFirstInput ||
+      handoff.hasOpenOffer ||
+      timerError !== undefined ||
+      inbox.hasPending() ||
+      queue.pendingCount > 0 ||
+      inbox.awaitingHandover ||
+      progress.caller !== undefined ||
+      unstartedData.length > 0 ||
+      !isBetweenTurns(storedProjection(cursor.sessionState.snapshot.session.state))
+    ) {
+      return;
+    }
+    const publish = handoff.publishOffer(transferState()).catch(() => undefined);
+    publishingOffer = publishingOffer.then(() => publish);
+  };
+  const stopSandboxOnceIdle = async (): Promise<"continue" | "transferred"> => {
     while (!inbox.hasPending()) {
+      ensureOfferPublished();
       if (!prewarmSettled) {
-        if (!(await beforeInbox(prewarming))) return;
+        const waited = await waitBesideInbox(prewarming);
+        if (waited === "transferred" || waited === "continue") return waited;
         continue;
       }
       const running = sandboxMayBeRunning();
       if (running === undefined) idleWindow = undefined;
-      if (running === undefined || idleWindow === "attempted" || sessionBusy()) return;
+      if (running === undefined || idleWindow === "attempted" || sessionBusy()) return "continue";
       if (inbox.awaitingHandover) {
-        if (!(await beforeInbox(inbox.whenHandoverSettled()))) return;
+        const waited = await waitBesideInbox(inbox.whenHandoverSettled());
+        if (waited === "transferred" || waited === "continue") return waited;
         continue;
       }
       if (running.idleTimeoutMs > 0) {
         idleWindow ??= host.until(Date.now() + running.idleTimeoutMs);
-        if (!(await beforeInbox(idleWindow)) || inbox.hasPending()) return;
+        const waited = await waitBesideInbox(idleWindow);
+        if (waited === "loop") continue;
+        if (waited !== "other") return waited;
+        if (inbox.hasPending()) return "continue";
       }
+      if ((await handoff.withdrawOffer()).kind === "transferred") return "transferred";
       idleWindow = "attempted";
       prewarmedSandbox = undefined;
       await cursor
@@ -346,8 +398,10 @@ async function runSessionLoop(
           stopIdleSessionSandboxStep({ serializedContext, sessionState }),
         )
         .catch(() => undefined);
-      return;
+      ensureOfferPublished();
+      return "continue";
     }
+    return "continue";
   };
 
   const nextParkedActivity = async (): Promise<
@@ -369,8 +423,17 @@ async function runSessionLoop(
     | { readonly kind: "transferred" }
   > => {
     while (true) {
-      if (timerError !== undefined) throw timerError.error;
+      if (timerError !== undefined) {
+        if ((await handoff.withdrawOffer()).kind === "transferred") return { kind: "transferred" };
+        throw timerError.error;
+      }
       const delivery = nextTurnDelivery({
+        beforeConsume: async () => {
+          if (loopEnded) return "transferred";
+          return (await handoff.withdrawOffer()).kind === "transferred"
+            ? "transferred"
+            : "continue";
+        },
         cursor,
         emitData,
         hasWorkingTasks: () => hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state),
@@ -379,8 +442,16 @@ async function runSessionLoop(
         queue,
         whileWaiting: stopSandboxOnceIdle,
       });
-      const next =
-        timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
+      let next: NextTurnInstruction;
+      try {
+        next =
+          timerFailure === undefined
+            ? await delivery
+            : await Promise.race([timerFailure, delivery]);
+      } catch (error) {
+        if ((await handoff.withdrawOffer()).kind === "transferred") return { kind: "transferred" };
+        throw error;
+      }
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
@@ -441,8 +512,7 @@ async function runSessionLoop(
     }
   };
 
-  let turnControl =
-    boot.initialTurnControl ?? (boot.anchor.kind === "self" ? createTurnControl() : undefined);
+  let turnControl: TurnControl | undefined = boot.initialTurnControl ?? createTurnControl();
   let compactionHandoffDue = false;
   const runTurn = async (payload: TurnStepPayload | undefined): Promise<TurnOutcome> => {
     const caller = progress.caller;
@@ -461,12 +531,6 @@ async function runSessionLoop(
     if (outcome.compacted === true) compactionHandoffDue = true;
     return outcome;
   };
-  const transferState = () => ({
-    admittedDeliveryKeys: queue.admittedDeliveryKeys,
-    history: cursor.history,
-    serializedContext: cursor.serializedContext,
-    sessionState: cursor.sessionState,
-  });
   const compactionHandoffReady = (): boolean =>
     compactionHandoffDue &&
     progress.caller === undefined &&
@@ -699,8 +763,10 @@ async function runSessionLoop(
       }
     }
   } finally {
+    loopEnded = true;
     awaitingFirstInput = false;
     await prewarming;
+    await publishingOffer;
     await sessionTimeout?.dispose();
   }
 }

@@ -30,26 +30,34 @@ export type NextTurnInstruction =
   | { readonly kind: SessionControl; readonly origin?: ControlOrigin }
   | { readonly kind: "end"; readonly hook: string }
   | { readonly kind: "closed" }
+  | { readonly kind: "transferred" }
   | { readonly kind: "cancel-turn"; readonly origin?: ControlOrigin }
   | { readonly kind: "cancel-working-tasks"; readonly origin?: ControlOrigin }
   | TurnSelection;
 
 export async function nextTurnDelivery(input: {
+  readonly beforeConsume?: () => Promise<"continue" | "transferred">;
   readonly inbox: SessionInboxReader &
-    Pick<SessionInboxHandle, "awaitingHandover" | "whenHandoverSettled">;
+    Pick<SessionInboxHandle, "awaitingHandover" | "whenArrival" | "whenHandoverSettled">;
   readonly cursor: SessionStateCursor;
   readonly hasWorkingTasks: () => boolean;
   readonly queue: SessionInputQueue;
   readonly emitData?: (data: DataEmittedData) => Promise<void>;
   readonly ignore: (settlement: ControlSettlement) => Promise<void>;
-  readonly whileWaiting?: () => Promise<void>;
+  readonly whileWaiting?: () => Promise<"continue" | "transferred" | void>;
 }): Promise<NextTurnInstruction> {
   const { inbox, cursor, queue } = input;
   let freshSequence: number | undefined;
   while (true) {
     const end = pendingSessionEnd(cursor.serializedContext);
-    if (end !== undefined) return { kind: "end", ...end };
+    if (end !== undefined) {
+      if ((await input.beforeConsume?.()) === "transferred") return { kind: "transferred" };
+      return { kind: "end", ...end };
+    }
 
+    if (queue.pendingCount > 0) {
+      if ((await input.beforeConsume?.()) === "transferred") return { kind: "transferred" };
+    }
     const selected = queue.takeNext({
       freshSequence: inbox.hasPending() ? undefined : freshSequence,
     });
@@ -78,16 +86,32 @@ export async function nextTurnDelivery(input: {
           await inbox.whenHandoverSettled();
           continue;
         }
+        if ((await input.beforeConsume?.()) === "transferred") return { kind: "transferred" };
         if (queue.enqueueDelivery(continuation) !== undefined) continue;
       }
     }
 
     if (!inbox.hasPending()) {
       const targetDeploymentId = queue.takePrewarmDeployment();
-      if (targetDeploymentId !== undefined) return { kind: "prewarm", targetDeploymentId };
+      if (targetDeploymentId !== undefined) {
+        if ((await input.beforeConsume?.()) === "transferred") return { kind: "transferred" };
+        return { kind: "prewarm", targetDeploymentId };
+      }
     }
 
-    if (!inbox.hasPending()) await input.whileWaiting?.();
+    if (!inbox.hasPending()) {
+      if ((await input.whileWaiting?.()) === "transferred") return { kind: "transferred" };
+    }
+    let wokeFromArrival = false;
+    if (!inbox.hasPending()) {
+      const woke = await Promise.race([
+        inbox.whenPending().then(() => "pending" as const),
+        inbox.whenArrival().then(() => "arrival" as const),
+      ]);
+      wokeFromArrival = woke === "arrival";
+    }
+    if ((await input.beforeConsume?.()) === "transferred") return { kind: "transferred" };
+    if (wokeFromArrival && !inbox.hasPending()) continue;
     const wasIdle = queue.pendingCount === 0;
     const payload = await inbox.next();
     if (payload === undefined) return { kind: "closed" };

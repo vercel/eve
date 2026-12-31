@@ -95,14 +95,53 @@ export interface SessionInboxOwnership {
   ): Promise<void>;
 }
 export interface SessionInbox extends SessionInboxReader, SessionInboxOwnership {}
+export interface LocalCancelSignal {
+  readonly cancelled: boolean;
+  onCancel(listener: () => void): () => void;
+}
+
+export interface LocalCancelController {
+  readonly signal: LocalCancelSignal;
+  cancel(): void;
+}
+
+export function createLocalCancelController(): LocalCancelController {
+  let cancelled = false;
+  const listeners = new Set<() => void>();
+  return {
+    signal: {
+      get cancelled() {
+        return cancelled;
+      },
+      onCancel(listener) {
+        if (cancelled) {
+          listener();
+          return () => {};
+        }
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+    },
+    cancel() {
+      if (cancelled) return;
+      cancelled = true;
+      for (const listener of listeners) listener();
+      listeners.clear();
+    },
+  };
+}
+
 export interface SessionInboxHandle extends SessionInbox {
   readonly awaitingHandover: boolean;
   whenHandoverSettled(): Promise<void>;
   abandonHandover(attemptKey: string): void;
   whenBlockedOnHandover(): Promise<void>;
   whenArrival(): Promise<void>;
+  peek(): readonly SessionInboxPayload[];
   readonly takenOver: boolean;
-  whenTakenOver(signal?: AbortSignal): Promise<void>;
+  whenTakenOver(signal?: LocalCancelSignal): Promise<void>;
   dispose(): Promise<void>;
 }
 
@@ -350,6 +389,9 @@ export function createSessionInbox<Hook extends InboxHook>(
     whenArrival() {
       return new Promise((resolve) => arrivalWaiters.add(resolve));
     },
+    peek() {
+      return [...queue];
+    },
     get takenOver() {
       return takenOverTokens.size > 0 && sources.length === 0;
     },
@@ -368,12 +410,17 @@ export function createSessionInbox<Hook extends InboxHook>(
       for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
     },
     async whenTakenOver(signal) {
-      signal?.addEventListener("abort", notify, { once: true });
-      while (sources.length > 0 || takenOverTokens.size === 0) {
-        throwIfFailed();
-        if (stopped) throw new Error("The session inbox was disposed before a takeover.");
-        if (signal?.aborted === true) throw signal.reason;
-        await wait();
+      const unsubscribe = signal?.onCancel(notify);
+      try {
+        while (sources.length > 0 || takenOverTokens.size === 0) {
+          throwIfFailed();
+          if (stopped) throw new Error("The session inbox was disposed before a takeover.");
+          if (signal?.cancelled === true)
+            throw new Error("Cancelled waiting for session takeover.");
+          await wait();
+        }
+      } finally {
+        unsubscribe?.();
       }
     },
     async next() {

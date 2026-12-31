@@ -112,6 +112,12 @@ export class ActiveTurn {
     }
     if (
       delivery.kind === "deliver" &&
+      delivery.offeredTakeover?.runId === this.input.inbox.ownerRunId()
+    ) {
+      return;
+    }
+    if (
+      delivery.kind === "deliver" &&
       !this.input.queue.isDuplicate(delivery) &&
       isSteeringMessage(delivery, this.identity, { paused: this.awaitsPerson }) &&
       !this.input.cursor.sessionState.hasProxyInputRequests

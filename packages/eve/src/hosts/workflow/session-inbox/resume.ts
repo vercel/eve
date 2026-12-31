@@ -32,9 +32,10 @@ import {
   assertRunnableSessionOwner,
   findSessionHookHolder,
   isDirectReplyPayload,
-  resumeRunnableHook,
+  resumeSessionInboxHook,
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
+  type ResumedSessionInboxHookOwner,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { withPreV27Answers } from "#backcompat/v26/pre-v27-inbox.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
@@ -67,13 +68,14 @@ export async function resumeSessionInbox(
   const knownSessionId = typeof address === "string" ? undefined : address.sessionId;
   const physicalToken = sessionInboxHookToken(token);
   const remembered = recallInboxOwner(physicalToken);
-  let hook: Awaited<ReturnType<typeof resumeRunnableHook>>;
+  let resumed: ResumedSessionInboxHookOwner;
   try {
-    hook = await resumeCurrentOwner(
+    resumed = await resumeCurrentOwner(
       physicalToken,
       command,
       typeof address === "string" ? undefined : address.inbox,
       remembered?.hook,
+      knownSessionId,
     );
   } catch (error) {
     forgetInboxOwner(physicalToken);
@@ -91,6 +93,14 @@ export async function resumeSessionInbox(
     if (command.kind === "session-failure" || command.kind === "session-prewarm") throw error;
     return await resumeLegacyInbox(token, command).catch(rethrowUnsupportedAsNotFound);
   }
+  if (resumed.kind === "offered") {
+    forgetInboxOwner(physicalToken);
+    return {
+      ownerRunId: resumed.ownerRunId,
+      sessionId: Promise.resolve(resumed.sessionId),
+    };
+  }
+  const { hook } = resumed;
   if (remembered !== undefined && remembered.hook.hookId !== hook.hookId)
     forgetInboxOwner(physicalToken);
   let identity: Promise<string> | undefined;
@@ -150,9 +160,10 @@ async function resumeCurrentOwner(
   command: unknown,
   inbox: string | undefined,
   remembered: InboxHook | undefined,
-): Promise<Awaited<ReturnType<typeof resumeRunnableHook>>> {
+  knownSessionId: string | undefined,
+): Promise<ResumedSessionInboxHookOwner> {
   try {
-    return await resumeRunnableHook(token, command, inbox, remembered);
+    return await resumeSessionInboxHook(token, command, { inbox, knownSessionId, remembered });
   } catch (error) {
     if (!isOwnerDeploymentDeletedError(error)) throw error;
     const holder = await findSessionHookHolder(token);
@@ -161,7 +172,8 @@ async function resumeCurrentOwner(
       () => undefined,
       (cause: unknown) => cause ?? error,
     );
-    if (readFailure === undefined) return await resumeRunnableHook(token, command);
+    if (readFailure === undefined)
+      return await resumeSessionInboxHook(token, command, { knownSessionId });
     const stranded = await strandedIfDeploymentDeleted(readFailure, holder);
     throw stranded === readFailure ? error : stranded;
   }

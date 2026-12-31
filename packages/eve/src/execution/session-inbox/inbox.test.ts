@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
 import {
+  createLocalCancelController,
   createSessionInbox,
   type SessionInboxHandle,
   type SessionInboxPayload,
@@ -582,6 +583,18 @@ describe("createSessionInbox", () => {
       expect(inbox.takenOver).toBe(true);
       expect(inbox.drain()).toEqual([send("accepted before")]);
     }
+    await inbox.dispose();
+  });
+
+  it("cancels whenTakenOver through a local cancel signal without durable abort hooks", async () => {
+    installHooks(createMockHook({ token: "stable" }));
+    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
+    await inbox.claimSessionHook("stable");
+    const cancel = createLocalCancelController();
+    const waiting = inbox.whenTakenOver(cancel.signal);
+    cancel.cancel();
+
+    await expect(waiting).rejects.toThrow("Cancelled waiting for session takeover.");
     await inbox.dispose();
   });
 

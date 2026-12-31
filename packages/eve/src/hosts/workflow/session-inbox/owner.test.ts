@@ -1,15 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HookNotFoundError } from "@workflow/errors";
 import { issueInboxHandle, readInboxHandle } from "#hosts/workflow/session-inbox/handle.js";
-import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { resumeRunnableHook, resumeSessionInboxHook } from "#hosts/workflow/session-inbox/owner.js";
+import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const runtime = vi.hoisted(() => ({
+  getHookByToken: vi.fn(),
   resumeHook: vi.fn(),
   getWorld: vi.fn(),
+}));
+const offerTakeover = vi.hoisted(() => ({
+  tryOfferedTakeover: vi.fn(),
 }));
 vi.mock("#hosts/workflow/runtime/runtime.js", async (importActual) => ({
   ...(await importActual<typeof import("#hosts/workflow/runtime/runtime.js")>()),
   ...runtime,
+}));
+vi.mock("#hosts/workflow/session-inbox/offer-takeover.js", async (importActual) => ({
+  ...(await importActual<typeof import("#hosts/workflow/session-inbox/offer-takeover.js")>()),
+  tryOfferedTakeover: (...args: unknown[]) => offerTakeover.tryOfferedTakeover(...args),
 }));
 
 const hook = {
@@ -165,4 +174,97 @@ describe("reusing a session inbox handle", () => {
       expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(hook.token, payload);
     },
   );
+});
+
+describe("resumeSessionInboxHook offered takeover routing", () => {
+  const offerCapableWorld = {
+    capabilities: {
+      atomicStartHook: { active: true },
+      deploymentAffinity: true,
+      hookForceClaim: true,
+      hookRetention: { active: true },
+      resolvedHookResume: true,
+    },
+  };
+  const physicalToken = sessionInboxHookToken("eve:session:wrun_anchor:inbox");
+  const crossDeploymentHolder = {
+    ...hook,
+    resumeContext: { ...hook.resumeContext, deploymentId: "dpl_old" },
+    token: physicalToken,
+  };
+  const sendPayload = {
+    delivery: {
+      acceptedDeploymentId: "dpl_new",
+      channelKind: "http",
+      channelName: "http",
+      deliveryId: "del-1",
+    },
+    kind: "send",
+    payload: { message: "follow up" },
+  } as const;
+
+  it("returns offered ownership directly without calling resumeHook when takeover starts", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue(offerCapableWorld);
+    runtime.getHookByToken.mockResolvedValue(crossDeploymentHolder);
+    offerTakeover.tryOfferedTakeover.mockResolvedValue({
+      kind: "offered",
+      ownerRunId: "wrun_new",
+      sessionId: "wrun_anchor",
+    });
+
+    await expect(
+      resumeSessionInboxHook(physicalToken, sendPayload, { knownSessionId: "wrun_anchor" }),
+    ).resolves.toEqual({
+      kind: "offered",
+      ownerRunId: "wrun_new",
+      sessionId: "wrun_anchor",
+    });
+    expect(runtime.resumeHook).not.toHaveBeenCalled();
+  });
+
+  it("skips offered takeover and token lookup when send lacks matching acceptedDeploymentId", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue(offerCapableWorld);
+    const untaggedSend = { kind: "send", payload: { message: "internal subscription" } } as const;
+    runtime.resumeHook.mockResolvedValue(crossDeploymentHolder);
+
+    await expect(resumeSessionInboxHook(physicalToken, untaggedSend)).resolves.toEqual({
+      hook: crossDeploymentHolder,
+      kind: "resumed",
+    });
+    expect(runtime.getHookByToken).not.toHaveBeenCalled();
+    expect(offerTakeover.tryOfferedTakeover).not.toHaveBeenCalled();
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(physicalToken, untaggedSend);
+  });
+
+  it("re-resolves by token string on HookConflictError from offered takeover", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue(offerCapableWorld);
+    runtime.getHookByToken.mockResolvedValue(crossDeploymentHolder);
+    offerTakeover.tryOfferedTakeover.mockResolvedValue({ kind: "conflict" });
+    const winner = { ...crossDeploymentHolder, runId: "wrun_winner" };
+    runtime.resumeHook.mockResolvedValue(winner);
+
+    await expect(resumeSessionInboxHook(physicalToken, sendPayload)).resolves.toEqual({
+      hook: winner,
+      kind: "resumed",
+    });
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(physicalToken, sendPayload);
+  });
+
+  it("reuses the single holder lookup when offered takeover declines", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue(offerCapableWorld);
+    runtime.getHookByToken.mockResolvedValue(crossDeploymentHolder);
+    offerTakeover.tryOfferedTakeover.mockResolvedValue(undefined);
+    runtime.resumeHook.mockResolvedValue(crossDeploymentHolder);
+
+    await expect(resumeSessionInboxHook(physicalToken, sendPayload)).resolves.toEqual({
+      hook: crossDeploymentHolder,
+      kind: "resumed",
+    });
+    expect(runtime.getHookByToken).toHaveBeenCalledOnce();
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(crossDeploymentHolder, sendPayload);
+  });
 });

@@ -304,6 +304,44 @@ describe("SessionExecution checkpoints", () => {
     }).runTurn(undefined);
   });
 
+  it("does not abort generation steering for a self-directed offered takeover supervision copy", async () => {
+    let deliver: (payload: SessionInboxPayload) => void = () => {};
+    const inbox: SessionInbox = {
+      ...idleInbox(),
+      onDelivery(handler) {
+        deliver = handler;
+        return () => {};
+      },
+      ownerRunId: () => "owner-new",
+    };
+    vi.mocked(turnStep)
+      .mockReset()
+      .mockImplementationOnce(
+        turnStepWork(async (input) => {
+          deliver({
+            kind: "send",
+            offeredTakeover: {
+              attemptKey: "owner-old:0",
+              runId: "owner-new",
+              targetDeploymentId: "dpl_new",
+            },
+            payload: { message: "Redirected supervision copy of M1." },
+          });
+          expect(input.steeringSignal?.aborted).toBe(false);
+          return {
+            action: "parked",
+            serializedContext: input.serializedContext,
+            sessionState: input.sessionState,
+          };
+        }),
+      );
+    await createExecution({
+      inbox,
+      queue: new SessionInputQueue([]),
+      sessionState: state(""),
+    }).runTurn(undefined);
+  });
+
   it.each(["cancel", "reset"] as const)(
     "gives %s precedence over generation steering",
     async (kind) => {

@@ -1,16 +1,17 @@
 import { HookNotFoundError } from "@workflow/errors";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
-import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
-import { mapConcurrent } from "#shared/map-concurrent.js";
+import { holdsEveryAddress } from "#hosts/workflow/session-inbox/owner.js";
+import { supportsOfferedTakeoverWorld } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import {
-  deserializeContext,
-  IncompatibleStateLayoutError,
-} from "#execution/session/serialize-context.js";
-import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
-import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
 import { type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
+import {
+  validatePreparedCheckpoint,
+  writeHandoffOffer,
+  type HandoffOffer,
+  type PreparedCheckpoint,
+  type WriteHandoffOfferOutcome,
+} from "#hosts/workflow/session/handoff-offer.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
@@ -32,11 +33,11 @@ import {
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
+  EVE_HANDOFF_OFFER_ATTRIBUTE,
   EVE_SESSION_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { sessionAgent } from "#definitions/agent.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
@@ -61,6 +62,14 @@ export type SuccessorStart =
   | { readonly kind: "unsupported" }
   | { readonly kind: "started"; readonly runId: string };
 
+export async function publishHandoffOfferStep(
+  input: Omit<HandoffOffer, "version">,
+): Promise<WriteHandoffOfferOutcome> {
+  "use step";
+  return await writeHandoffOffer(await getWorld(), { ...input, version: 1 });
+}
+publishHandoffOfferStep.maxRetries = 0;
+
 export async function startSuccessorStep(input: SuccessorStartInput): Promise<SuccessorStart> {
   "use step";
   const {
@@ -71,7 +80,8 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     targetDeploymentId,
     ...start
   } = input;
-  const { capabilities } = await getWorld();
+  const world = await getWorld();
+  const { capabilities } = world;
   if (capabilities?.hookForceClaim !== true || capabilities.hookRetention?.active !== true) {
     log.warn("session handoff unavailable: the Workflow world cannot force-claim hooks", {
       sessionId: anchorRunId,
@@ -85,6 +95,7 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     checkpoint,
     handoffVersion: SESSION_HANDOFF_VERSION,
     kind: "handoff",
+    ...(supportsOfferedTakeoverWorld(world) && { offersSupported: true }),
     ownerDeploymentId: targetDeploymentId,
     sessionWritable,
     sessionId: anchorRunId,
@@ -93,9 +104,14 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     workflowEntryReference,
     [workflowInput],
     targetDeploymentId,
-    checkpoint.retention === undefined
-      ? undefined
-      : { experimental_retention: checkpoint.retention },
+    {
+      attributes: {
+        [EVE_SESSION_ATTRIBUTE]: anchorRunId,
+        [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+        [EVE_PREWARM_ATTRIBUTE]: "1",
+      },
+      ...(checkpoint.retention !== undefined && { experimental_retention: checkpoint.retention }),
+    },
   );
   return { kind: "started", runId: run.runId };
 }
@@ -107,12 +123,22 @@ export async function hasRunEndedStep(input: { readonly runId: string }): Promis
 }
 
 export type SessionCheckpointValidation =
-  | { readonly kind: "valid" }
+  | { readonly kind: "valid"; readonly offersSupported?: boolean }
   | { readonly kind: "incompatible"; readonly reason: "checkpoint-version" }
   | { readonly kind: "source-gone" };
 
+export type { PreparedCheckpoint };
+
+export type PreparedCheckpointMigration =
+  | { readonly kind: "current"; readonly checkpoint: PreparedCheckpoint }
+  | {
+      readonly kind: "pre-v27";
+      readonly imported: { readonly checkpoint: PreparedCheckpoint };
+    }
+  | { readonly kind: "incompatible"; readonly detail: string };
+
 export async function prepareSuccessorStep(input: {
-  readonly migration: Exclude<SessionCheckpointMigration, { readonly kind: "busy" }>;
+  readonly migration: PreparedCheckpointMigration;
   readonly sessionId: string;
   readonly source: { readonly runId: string; readonly hookTokens: readonly string[] };
 }): Promise<SessionCheckpointValidation> {
@@ -127,47 +153,20 @@ export async function prepareSuccessorStep(input: {
     return { kind: "incompatible", reason: "checkpoint-version" };
   };
   if (migration.kind === "incompatible") return unreadable(migration.detail);
-  const refuse = (detail: string): SessionCheckpointValidation => {
-    if (migration.kind === "pre-v27") return unreadable(detail);
-    throw new Error(detail);
-  };
   const checkpoint =
     migration.kind === "pre-v27" ? migration.imported.checkpoint : migration.checkpoint;
-  const timeout = checkpoint.sessionTimeoutMs;
-  if (
-    timeout !== false &&
-    (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0)
-  )
-    return refuse("Session checkpoint contains an invalid timeout duration.");
-  let context: Awaited<ReturnType<typeof deserializeContext>>;
-  try {
-    context = await deserializeContext(checkpoint.serializedContext);
-  } catch (error) {
-    if (error instanceof IncompatibleStateLayoutError) return unreadable(error.message);
-    throw error;
-  }
-  sessionAgent(context);
-  readDurableSession(checkpoint.sessionState);
-  if (!isSessionStateIdleForHandoff(checkpoint)) {
-    return refuse("Session checkpoint contains pending work and cannot be handed off.");
+  const checked = await validatePreparedCheckpoint(checkpoint);
+  if (checked.kind === "incompatible") return unreadable(checked.detail);
+  if (checked.kind === "invalid") {
+    if (migration.kind === "pre-v27") return unreadable(checked.detail);
+    throw new Error(checked.detail);
   }
   if (!(await holdsEveryAddress(input.source))) return { kind: "source-gone" };
   await recordSessionOwner(input.sessionId);
   if (migration.kind === "pre-v27")
     log.info("session handoff accepted from an owner before v27", { sessionId: input.sessionId });
-  return { kind: "valid" };
-}
-
-async function holdsEveryAddress(source: {
-  readonly runId: string;
-  readonly hookTokens: readonly string[];
-}): Promise<boolean> {
-  const holders = await mapConcurrent(
-    source.hookTokens,
-    (token) => findSessionHookHolder(sessionInboxHookToken(token)),
-    16,
-  );
-  return holders.every((holder) => holder?.runId === source.runId);
+  const offersSupported = supportsOfferedTakeoverWorld(await getWorld());
+  return offersSupported ? { kind: "valid", offersSupported: true } : { kind: "valid" };
 }
 
 export async function reportSessionHandoffRetainedStep(input: {
@@ -195,6 +194,7 @@ async function recordSessionOwner(sessionId: string): Promise<void> {
     {
       [EVE_SESSION_ATTRIBUTE]: sessionId,
       [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+      [EVE_HANDOFF_OFFER_ATTRIBUTE]: "1",
       [EVE_PREWARM_ATTRIBUTE]: "1",
       [EVE_VERSION_ATTRIBUTE]: resolveInstalledPackageInfo().version,
     },

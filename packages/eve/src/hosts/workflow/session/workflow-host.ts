@@ -22,6 +22,7 @@ export function workflowSessionHost(boot: SessionBoot, inbox: SessionInboxHandle
       deploymentId: boot.deploymentId,
       inbox,
       isInitialOwner: boot.anchor.kind === "self",
+      offersSupported: boot.offersSupported === true,
       sessionId: boot.sessionId,
       sessionWritable: boot.sessionWritable,
     }),

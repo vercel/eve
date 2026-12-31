@@ -15,6 +15,7 @@ import {
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
+  createLocalCancelController,
   createSessionInbox,
   type SessionInboxHandle,
   type SessionInboxPayload,
@@ -27,8 +28,12 @@ import {
   signalSessionAnchorStep,
   signalSessionOwnerActivationStep,
   endRetiredTaskRunsStep,
+  type PreparedCheckpointMigration,
 } from "#hosts/workflow/session/handoff-steps.js";
-import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
+import {
+  migrateSessionCheckpoint,
+  type SessionCheckpointMigration,
+} from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import {
@@ -38,6 +43,7 @@ import {
   sessionAnchorToken,
 } from "#hosts/workflow/session/handoff.js";
 import { type SessionCheckpoint } from "#execution/session/checkpoint.js";
+import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";
 import { abandonHandoverIfRunEnds, watchRunEnd } from "#hosts/workflow/session/run-watch.js";
 import type {
   HandoffWorkflowEntryInput,
@@ -76,9 +82,22 @@ export function workflowOwnerPorts(sessionId: string): InitialOwnerPorts<Session
 
 interface PreparedSuccessor {
   readonly checkpoint: SessionCheckpoint;
+  readonly offersSupported?: boolean;
   readonly serializedContext: Record<string, unknown>;
   readonly importedTurnCount?: number;
   readonly retiredTaskRuns?: readonly WorkflowRunAddress[];
+}
+
+function withoutCheckpointHistory(
+  migration: Exclude<SessionCheckpointMigration, { readonly kind: "busy" }>,
+): PreparedCheckpointMigration {
+  if (migration.kind === "incompatible") return migration;
+  if (migration.kind === "current") {
+    const { history: _history, ...checkpoint } = migration.checkpoint;
+    return { checkpoint, kind: "current" };
+  }
+  const { history: _history, ...checkpoint } = migration.imported.checkpoint;
+  return { imported: { checkpoint }, kind: "pre-v27" };
 }
 
 async function prepareSuccessor(
@@ -92,7 +111,7 @@ async function prepareSuccessor(
     return undefined;
   }
   const validation = await prepareSuccessorStep({
-    migration,
+    migration: withoutCheckpointHistory(migration),
     sessionId,
     source,
   });
@@ -117,6 +136,7 @@ async function prepareSuccessor(
     const { checkpoint } = migration;
     return {
       checkpoint,
+      ...(validation.offersSupported === true && { offersSupported: true }),
       serializedContext: stampSessionIdentity(checkpoint.serializedContext, sessionId),
     };
   }
@@ -124,6 +144,7 @@ async function prepareSuccessor(
   return {
     checkpoint,
     importedTurnCount: turnCount,
+    ...(validation.offersSupported === true && { offersSupported: true }),
     retiredTaskRuns: retiredRuns,
     serializedContext: stampSessionIdentity(checkpoint.serializedContext, sessionId),
   };
@@ -166,22 +187,32 @@ async function bootHandoffOwner(
     await signalFailedActivation(input, error, { payloads: [] });
     return undefined;
   }
-  try {
-    await claimHandoffLease(attemptKey);
-  } catch (error) {
-    if (isHookConflictError(error)) return undefined;
-    await signalFailedActivation(input, error, { payloads: [] });
-    return undefined;
+  if (input.leaseClaimedAtStart !== true) {
+    try {
+      await claimHandoffLease(attemptKey);
+    } catch (error) {
+      if (isHookConflictError(error)) return undefined;
+      await signalFailedActivation(input, error, { payloads: [] });
+      return undefined;
+    }
   }
   let prepared: PreparedSuccessor | undefined;
-  try {
-    prepared = await prepareSuccessor(input, { hookTokens, runId: sourceRunId });
-  } catch (error) {
-    await signalFailedActivation(input, error, { payloads: [] });
-    return undefined;
+  if (input.prevalidated === true) {
+    prepared = {
+      checkpoint: input.checkpoint,
+      serializedContext: stampSessionIdentity(input.checkpoint.serializedContext, sessionId),
+    };
+  } else {
+    try {
+      prepared = await prepareSuccessor(input, { hookTokens, runId: sourceRunId });
+    } catch (error) {
+      await signalFailedActivation(input, error, { payloads: [] });
+      return undefined;
+    }
+    if (prepared === undefined) return undefined;
   }
-  if (prepared === undefined) return undefined;
   const inbox = createSessionInbox(workflowInboxTransport(sessionId));
+  const initialTurnControl = input.delivery !== undefined ? createTurnControl() : undefined;
   try {
     await claimHandoffHooks(inbox, { attemptKey, hookTokens, sessionId });
     prepared = await placeImportedSession(sessionId, prepared);
@@ -195,7 +226,7 @@ async function bootHandoffOwner(
   abandonHandoverIfRunEnds(inbox, { attemptKey, sourceRunId });
   if (prepared.retiredTaskRuns !== undefined && prepared.retiredTaskRuns.length > 0)
     await endRetiredTaskRunsStep({ runs: prepared.retiredTaskRuns, sessionId });
-  return await startSuccessor(input, inbox, prepared);
+  return await startSuccessor(input, inbox, prepared, initialTurnControl);
 }
 
 async function handBack(
@@ -203,7 +234,7 @@ async function handBack(
   input: { readonly attemptKey: string; readonly sessionId: string; readonly sourceRunId: string },
 ): Promise<void> {
   const watch = watchRunEnd(input.sourceRunId);
-  const settled = new AbortController();
+  const settled = createLocalCancelController();
   try {
     const outcome = await Promise.race([
       inbox.whenTakenOver(settled.signal).then(() => "taken-back" as const),
@@ -212,7 +243,7 @@ async function handBack(
     if (outcome === "source-ended") return;
   } finally {
     watch.stop();
-    settled.abort();
+    settled.cancel();
   }
   await sendSessionHandover({
     attemptKey: input.attemptKey,
@@ -225,9 +256,11 @@ async function startSuccessor(
   input: HandoffWorkflowEntryInput,
   inbox: SessionInboxHandle,
   prepared: PreparedSuccessor,
+  initialTurnControl?: TurnControl,
 ): Promise<BootOutcome> {
   const { sessionId } = input;
   const { checkpoint, serializedContext } = prepared;
+  const offersSupported = input.offersSupported ?? prepared.offersSupported;
   return {
     inbox,
     session: {
@@ -242,6 +275,8 @@ async function startSuccessor(
       compactFirst: prepared.importedTurnCount !== undefined && checkpoint.history.length > 0,
       deploymentId: input.ownerDeploymentId,
       history: checkpoint.history,
+      ...(initialTurnControl !== undefined && { initialTurnControl }),
+      ...(offersSupported === true && { offersSupported: true }),
       retireIdleTasks: prepared.importedTurnCount === undefined && input.reason !== "compaction",
       start:
         input.delivery !== undefined

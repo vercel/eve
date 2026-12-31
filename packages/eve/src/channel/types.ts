@@ -114,6 +114,7 @@ export type SessionCommand =
       readonly principalPolicy?: PrincipalPolicy;
       /** @internal */
       readonly preserveAuthAttributes?: readonly string[];
+      readonly offeredTakeover?: import("#execution/session/entry-input.js").OfferedTakeoverTag;
       readonly reply?: true;
     }
   | ({
@@ -206,6 +207,7 @@ export interface DeliverHookPayload {
   readonly principalPolicy?: PrincipalPolicy;
   /** @internal */
   readonly preserveAuthAttributes?: readonly string[];
+  readonly offeredTakeover?: import("#execution/session/entry-input.js").OfferedTakeoverTag;
   readonly reply?: true;
 }
 

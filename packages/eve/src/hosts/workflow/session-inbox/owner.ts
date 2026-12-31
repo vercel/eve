@@ -5,18 +5,23 @@ import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { isSessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   findRetiredOwnerRun,
+  findSessionHookHolder,
+  holdsEveryAddress,
   routesToOwnerDeployment,
   supportsDirectReplyOwner,
+  supportsOfferedTakeoverWorld,
   type OwnerRun,
 } from "#hosts/workflow/session-inbox/runnable-owner.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
+import { getWorld, resumeHook, type Hook } from "#hosts/workflow/runtime/runtime.js";
 import {
-  getHookByToken,
-  getWorld,
-  resumeHook,
-  type Hook,
-} from "#hosts/workflow/runtime/runtime.js";
+  isOfferTakeoverEligible,
+  isOfferTakeoverPayload,
+  tryOfferedTakeover,
+} from "#hosts/workflow/session-inbox/offer-takeover.js";
 import { isObject } from "#shared/guards.js";
+
+export { findSessionHookHolder, holdsEveryAddress };
 
 export const DIRECT_REPLY_UNSUPPORTED_MESSAGE =
   "This session predates Session.reply() and can't post a direct reply.";
@@ -68,6 +73,137 @@ async function currentDeploymentIdOf(
   return undefined;
 }
 
+export type ResumedSessionInboxHookOwner =
+  | { readonly hook: Awaited<ReturnType<typeof resumeHook>>; readonly kind: "resumed" }
+  | { readonly kind: "offered"; readonly ownerRunId: string; readonly sessionId: string };
+
+async function tryResumeCachedHook(
+  world: Awaited<ReturnType<typeof getWorld>>,
+  token: string,
+  payload: unknown,
+  directReply: boolean,
+  inbox: string | undefined,
+  remembered: InboxHook | undefined,
+  resolveDeploymentId: () => Promise<string | undefined>,
+): Promise<Awaited<ReturnType<typeof resumeHook>> | undefined> {
+  if (
+    !routesToOwnerDeployment(world) ||
+    world.capabilities === undefined ||
+    !("resolvedHookResume" in world.capabilities) ||
+    world.capabilities.resolvedHookResume !== true
+  ) {
+    return undefined;
+  }
+  const parsed = inbox !== undefined && inbox.length <= 8_192 ? readInboxHandle(inbox) : undefined;
+  if (parsed === undefined && remembered === undefined) return undefined;
+  const currentDeploymentId = await resolveDeploymentId();
+  const isFreshForDeployment = (candidate: InboxHook | undefined): candidate is InboxHook =>
+    candidate !== undefined &&
+    candidate.token === token &&
+    (currentDeploymentId === undefined ||
+      candidate.resumeContext?.deploymentId === undefined ||
+      candidate.resumeContext.deploymentId === currentDeploymentId);
+  const cached = isFreshForDeployment(parsed)
+    ? parsed
+    : isFreshForDeployment(remembered)
+      ? remembered
+      : undefined;
+  if (cached === undefined) return undefined;
+  let supported = !directReply;
+  if (directReply) {
+    try {
+      supported = await supportsDirectReplyOwner(world, cached.runId);
+    } catch {
+      supported = false;
+    }
+  }
+  if (!supported) return undefined;
+  try {
+    return await resumeHook(cached, payload);
+  } catch (error) {
+    if (!HookNotFoundError.is(error)) throw error;
+    return undefined;
+  }
+}
+
+export async function resumeSessionInboxHook(
+  token: string,
+  payload: unknown,
+  options?: {
+    readonly inbox?: string;
+    readonly knownSessionId?: string;
+    readonly remembered?: InboxHook;
+  },
+): Promise<ResumedSessionInboxHookOwner> {
+  const directReply = isDirectReplyPayload(payload);
+  const inbox = options?.inbox;
+  const remembered = options?.remembered;
+  const hasCachedHint = inbox !== undefined || remembered !== undefined;
+  const world = hasCachedHint || isSessionInboxHookToken(token) ? await getWorld() : undefined;
+  let cachedDeploymentId: string | undefined;
+  let deploymentIdResolved = false;
+  const resolveDeploymentId = async (): Promise<string | undefined> => {
+    if (!deploymentIdResolved && world !== undefined) {
+      deploymentIdResolved = true;
+      cachedDeploymentId = await currentDeploymentIdOf(world);
+    }
+    return cachedDeploymentId;
+  };
+  if (world !== undefined && hasCachedHint) {
+    const cached = await tryResumeCachedHook(
+      world,
+      token,
+      payload,
+      directReply,
+      inbox,
+      remembered,
+      resolveDeploymentId,
+    );
+    if (cached !== undefined) return { hook: cached, kind: "resumed" };
+  }
+  if (isSessionInboxHookToken(token)) {
+    if (directReply) {
+      const holder = await findSessionHookHolder(token);
+      if (holder === undefined) throw new HookNotFoundError(token);
+      await assertRunnableSessionOwner(holder);
+      await assertDirectReplyOwner(holder.runId);
+    } else if (world !== undefined && !routesToOwnerDeployment(world)) {
+      const holder = await findSessionHookHolder(token);
+      if (holder !== undefined) await assertRunnableOwner(world, holder);
+    } else if (
+      world !== undefined &&
+      supportsOfferedTakeoverWorld(world) &&
+      isOfferTakeoverPayload(payload)
+    ) {
+      const deploymentId = await resolveDeploymentId();
+      if (deploymentId !== undefined && payload.delivery?.acceptedDeploymentId === deploymentId) {
+        const holder = await findSessionHookHolder(token);
+        if (holder === undefined) throw new HookNotFoundError(token);
+        if (isOfferTakeoverEligible(world, holder, payload, deploymentId)) {
+          const offered = await tryOfferedTakeover({
+            command: payload,
+            currentDeploymentId: deploymentId,
+            holder,
+            knownSessionId: options?.knownSessionId,
+            world,
+          });
+          if (offered?.kind === "offered") return offered;
+          if (offered?.kind === "conflict") {
+            return { hook: await resumeHook(token, payload), kind: "resumed" };
+          }
+        }
+        try {
+          return { hook: await resumeHook(holder, payload), kind: "resumed" };
+        } catch (error) {
+          if (!HookNotFoundError.is(error)) throw error;
+          return { hook: await resumeHook(token, payload), kind: "resumed" };
+        }
+      }
+    }
+  }
+  return { hook: await resumeHook(token, payload), kind: "resumed" };
+}
+
 export async function resumeRunnableHook(
   token: string,
   payload: unknown,
@@ -76,47 +212,17 @@ export async function resumeRunnableHook(
 ): Promise<Awaited<ReturnType<typeof resumeHook>>> {
   const directReply = isDirectReplyPayload(payload);
   const world = inbox !== undefined || remembered !== undefined ? await getWorld() : undefined;
-  if (
-    world !== undefined &&
-    routesToOwnerDeployment(world) &&
-    world.capabilities !== undefined &&
-    "resolvedHookResume" in world.capabilities &&
-    world.capabilities.resolvedHookResume === true
-  ) {
-    const parsed =
-      inbox !== undefined && inbox.length <= 8_192 ? readInboxHandle(inbox) : undefined;
-    const currentDeploymentId =
-      parsed !== undefined || remembered !== undefined
-        ? await currentDeploymentIdOf(world)
-        : undefined;
-    const isFreshForDeployment = (candidate: InboxHook | undefined): candidate is InboxHook =>
-      candidate !== undefined &&
-      candidate.token === token &&
-      (currentDeploymentId === undefined ||
-        candidate.resumeContext?.deploymentId === undefined ||
-        candidate.resumeContext.deploymentId === currentDeploymentId);
-    const cached = isFreshForDeployment(parsed)
-      ? parsed
-      : isFreshForDeployment(remembered)
-        ? remembered
-        : undefined;
-    if (cached !== undefined) {
-      let supported = !directReply;
-      if (directReply) {
-        try {
-          supported = await supportsDirectReplyOwner(world, cached.runId);
-        } catch {
-          supported = false;
-        }
-      }
-      if (supported) {
-        try {
-          return await resumeHook(cached, payload);
-        } catch (error) {
-          if (!HookNotFoundError.is(error)) throw error;
-        }
-      }
-    }
+  if (world !== undefined) {
+    const cached = await tryResumeCachedHook(
+      world,
+      token,
+      payload,
+      directReply,
+      inbox,
+      remembered,
+      () => currentDeploymentIdOf(world),
+    );
+    if (cached !== undefined) return cached;
   }
   if (isSessionInboxHookToken(token)) {
     if (directReply) {
@@ -153,15 +259,6 @@ export async function assertRunnableSessionOwner(runIdOrHook: Hook | string): Pr
   const world = await getWorld();
   if (routesToOwnerDeployment(world)) return;
   await assertRunnableOwner(world, runIdOrHook);
-}
-
-export async function findSessionHookHolder(token: string): Promise<Hook | undefined> {
-  try {
-    return await getHookByToken(token);
-  } catch (error) {
-    if (HookNotFoundError.is(error)) return undefined;
-    throw error;
-  }
 }
 
 export async function strandedIfDeploymentDeleted(
