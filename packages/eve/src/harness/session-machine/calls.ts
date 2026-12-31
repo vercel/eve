@@ -24,9 +24,14 @@ export function requestProviderCalls(calls: readonly Requested[]): Commit {
   );
 }
 
-export function startCall(clearance: Clearance): Commit {
+export function startCall(clearance: Clearance, taskId?: string): Commit {
   const { callId, clearedBy } = clearance;
-  return commitOf([callStarted(callId, clearedBy === undefined ? {} : { clearedBy })]);
+  return commitOf([
+    callStarted(callId, {
+      ...(clearedBy !== undefined && { clearedBy }),
+      ...(taskId !== undefined && { taskId }),
+    }),
+  ]);
 }
 
 export function settleCall(...settled: Settled): Commit {

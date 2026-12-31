@@ -154,11 +154,14 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
     );
   }
   function start(span: PreparedSpan, executionContext?: ExecutionContext): SpanWriter {
+    const parent = parentContext(span.root ? undefined : span.parent, executionContext);
+    const withMappingContext = <T>(fn: () => T): T =>
+      executionContext === undefined ? fn() : context.with(parent, fn);
     const recorded = provider()
       .getTracer(options.tracerName ?? AGENT_RUNS_SCOPE, options.tracerVersion)
       .startSpan(
         span.name,
-        {
+        withMappingContext(() => ({
           attributes: mappedAttributes(mapping, span, span.attributes),
           kind: span.kind === undefined ? undefined : SpanKind[span.kind],
           root: span.root,
@@ -167,14 +170,14 @@ export function otelTelemetry(options: OtelTelemetryOptions = {}): AgentTelemetr
             context: otelReference(link.context),
             attributes: mapping?.link(span, link) ?? { "agent.link.type": link.relationship },
           })),
-        },
-        parentContext(span.root ? undefined : span.parent, executionContext),
+        })),
+        parent,
       );
     return {
       reference: portableReference(recorded.spanContext()),
       setAttribute(key, value) {
         for (const [name, mapped] of Object.entries(
-          mappedAttributes(mapping, span, { [key]: value }),
+          withMappingContext(() => mappedAttributes(mapping, span, { [key]: value })),
         )) {
           if (mapped !== undefined) recorded.setAttribute(name, mapped);
         }

@@ -19,6 +19,7 @@ import {
   type CallAttemptMeta,
   type CallAttemptRequest,
   type HarnessStack,
+  type HydrateModelReference,
 } from "#definitions/harness/stack.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
@@ -61,6 +62,7 @@ import { credentialedModelOf } from "./credentialed-model.js";
 import { credentialErrorIn, rejectsCredential, toModelCallError } from "./errors.js";
 import { buildGatewayAttributionHeaders, gatewayAgentTag } from "./model.js";
 import { modelInstructions, withTrailingUserNote } from "./request.js";
+import { withGeminiToolSchemas } from "./tools.js";
 
 const MODEL_FIRST_CHUNK_TIMEOUT_MS = 4 * 60_000;
 const MODEL_OUTPUT_TIMEOUT_MS = 6 * 60_000;
@@ -125,6 +127,7 @@ export function streamModelAttempt(
   const totalMs = override.timeout?.totalMs;
   return streamText({
     ...options,
+    model: options.tools ? withGeminiToolSchemas(options.model) : options.model,
     ...(toolChoice !== undefined && { toolChoice }),
     maxRetries: 0,
     reasoning: override.reasoning ?? options.reasoning,
@@ -303,14 +306,13 @@ export const prepareNativeRequest = (
     ? nativeCompaction.prepareNative(profile, { messages, providerOptions })
     : { messages: [...messages], providerOptions };
 
-export async function prepareAndMaterializeShapedAttempt(
+export function prepareShapedAttempt(
   runtime: StepRuntime,
   active: AttemptModelTarget,
   instructions: readonly InstructionBlock[],
   messages: readonly ModelMessage[],
   promptCache: HarnessPromptCacheIntent | undefined,
   providerOptions: Record<string, JsonObject> | undefined,
-  renderAttachment?: RenderAttachment,
 ) {
   const compiled = compileAttemptPromptCache(active.profile, promptCache, providerOptions);
   const native = prepareNativeRequest(
@@ -327,13 +329,7 @@ export async function prepareAndMaterializeShapedAttempt(
       instructions,
       profile: compiled.profile,
     }),
-    await materializeAttempt(
-      native.messages,
-      compiled.profile,
-      runtime.ctx,
-      runtime.hostPorts.host.attachments,
-      renderAttachment,
-    ),
+    native.messages,
     native.providerOptions,
   ] as const;
 }
@@ -372,6 +368,7 @@ export async function resolveAttemptModel(
   resolveRuntimeModel: StepRuntime["config"]["resolveModel"],
   modelCredentials: NonNullable<StepRuntime["hostPorts"]["auth"]>["modelCredentials"],
   nativeCompaction?: StepRuntime["hostPorts"]["provider"]["nativeCompaction"],
+  hydrateModelReference?: HydrateModelReference,
 ): Promise<AttemptModelTarget> {
   if (override === undefined || override === base.reference.id || override === base.model)
     return base;
@@ -379,6 +376,16 @@ export async function resolveAttemptModel(
     typeof override === "string" ? await resolveRuntimeModel({ id: override }) : override,
     modelCredentials,
   );
+  const rawReference: RuntimeModelReference = {
+    id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
+  };
+  const reference =
+    hydrateModelReference !== undefined
+      ? await hydrateModelReference(
+          rawReference,
+          typeof override === "string" ? undefined : loaded.model,
+        )
+      : rawReference;
   return definedFields<AttemptModelTarget>({
     model: loaded.model,
     profile: resolveBaseModelProfile(
@@ -386,9 +393,7 @@ export async function resolveAttemptModel(
       undefined,
       nativeCompaction?.nativeFor(modelIdentity(loaded.model)),
     ),
-    reference: {
-      id: typeof override === "string" ? override : modelIdentity(loaded.model).modelId,
-    },
+    reference,
     renew: loaded.renew,
     scoped: loaded.scoped,
   });
@@ -439,6 +444,7 @@ export async function resolveModelSwitchTarget(
     runtime.config.resolveModel,
     runtime.hostPorts.auth?.modelCredentials,
     runtime.hostPorts.provider.nativeCompaction,
+    runtime.config.harness.hydrateModelReference,
   );
   const snapshot = snapshotOf(active);
   let { catalog, instructions, tools } = base;

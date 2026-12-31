@@ -10,7 +10,7 @@ import {
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
-import { type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
+import type { SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,

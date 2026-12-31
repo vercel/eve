@@ -6,6 +6,7 @@ import { AuthKey, ChannelInstrumentationKey } from "#context/keys.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import {
   buildTelemetryRuntimeContext,
+  snapshotInstrumentationRuntimeContext,
   type BuildTelemetryRuntimeContextInput,
 } from "#instrumentation/runtime-context.js";
 import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-declaration.js";
@@ -74,11 +75,10 @@ describe("buildTelemetryRuntimeContext", () => {
       metadata: { triggeringUserId: "U999" },
     });
 
-    const runtimeContext = contextStorage.run(ctx, () =>
-      build({
-        providerResolvers: [resolver],
-      }),
-    );
+    const runtimeContext = build({
+      context: snapshotInstrumentationRuntimeContext(ctx),
+      providerResolvers: [resolver],
+    });
 
     expect(runtimeContext).toEqual({
       "eve.environment": "test",
@@ -140,16 +140,15 @@ describe("buildTelemetryRuntimeContext", () => {
     });
 
     let captured: InstrumentationModelStartedInput | undefined;
-    contextStorage.run(ctx, () =>
-      build({
-        providerResolvers: [
-          (input: InstrumentationModelStartedInput) => {
-            captured = input;
-            return {};
-          },
-        ],
-      }),
-    );
+    build({
+      context: snapshotInstrumentationRuntimeContext(ctx),
+      providerResolvers: [
+        (input: InstrumentationModelStartedInput) => {
+          captured = input;
+          return {};
+        },
+      ],
+    });
 
     roles.push("mutated");
     channelMetadata.nested.value = "mutated";

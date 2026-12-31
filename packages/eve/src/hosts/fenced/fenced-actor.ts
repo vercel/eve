@@ -9,9 +9,9 @@ import type { HitlExecutionHandlers } from "#execution/core/hitl-handlers.js";
 import { createActorSliceDriver, type ActorSliceCommit } from "#hosts/fenced/actor-slice-driver.js";
 import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import type {
   HarnessStepInput,
-  KernelConfig,
   SessionPublication,
   SettledTurn,
   StepOutcome,
@@ -146,6 +146,7 @@ export interface ActorDeliverResult {
 }
 
 export interface ActorAccepted {
+  readonly duplicate?: boolean;
   readonly nextLineSeq?: number;
 }
 
@@ -928,7 +929,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             if (!detached) pending?.waiter.reject(error);
           });
         }
-        options?.onAccepted?.({ nextLineSeq: claim.record.nextLineSeq });
+        options?.onAccepted?.({
+          ...(claim.ended !== true && { duplicate: claim.duplicate === true }),
+          nextLineSeq: claim.record.nextLineSeq,
+        });
         if (!claim.acquired) {
           if (claim.ended === true) {
             pending?.leave();

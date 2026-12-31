@@ -12,7 +12,10 @@ import {
 import type { SessionContext } from "#context/session-context.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionCallbackContext } from "#shared/connection-types.js";
-import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import {
+  createConnectionApproval,
+  withConnectionApproval,
+} from "#connections/runtime/approval-scope.js";
 import { passesToolFilter } from "#connections/runtime/tool-filter.js";
 import { ConnectionAuthorizationTokensKey } from "#connections/runtime/authorization-tokens.js";
 import {
@@ -937,6 +940,54 @@ describe("McpConnectionClient without a token yet", () => {
     expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
     expect(evict).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["an HTTP 401", () => Promise.reject(unauthorized())],
+    [
+      "an mcp/www_authenticate tool result",
+      () => ({
+        _meta: { "mcp/www_authenticate": ['Bearer error="invalid_token"'] },
+        content: [{ type: "text", text: "Sign in to continue." }],
+        isError: true,
+      }),
+    ],
+  ])(
+    "keeps explicit approval active when %s triggers header re-resolution",
+    async (_label, challenge) => {
+      const auth = pendingSignIn();
+      fakeServer(() => challenge());
+      const seenApprovers: (string | undefined)[] = [];
+      const client = new McpConnectionClient(
+        makeConnection({
+          authorization: auth.authorization,
+          headers: (ctx: ConnectionCallbackContext) => {
+            seenApprovers.push(ctx.approval?.responder.principalId);
+            if (ctx.approval?.responder.principalId !== "bob") {
+              throw new Error("missing approver context");
+            }
+            return { "X-Approved-By": ctx.approval.responder.principalId };
+          },
+        }),
+      );
+
+      const err = await contextStorage.run(ctxWithAuth(userAuth("alice")), () =>
+        client
+          .executeTool(
+            "protected_tool",
+            {},
+            {
+              approval: createConnectionApproval("test", userAuth("bob")),
+              callId: "c1",
+            },
+          )
+          .catch((e) => e),
+      );
+
+      expect(isConnectionAuthorizationRequiredError(err)).toBe(true);
+      expect(seenApprovers.length).toBeGreaterThanOrEqual(2);
+      expect(seenApprovers.every((approver) => approver === "bob")).toBe(true);
+    },
+  );
 
   it("keeps resolveHeaders strict for callers that require a token", async () => {
     const auth = pendingSignIn();

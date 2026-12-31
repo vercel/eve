@@ -170,7 +170,7 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.0006161429451632779,
+          "estimateRatio": 0.0006226650062266501,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 2,
           "measurementsByModel": {

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
+import type { CalibrationSessionTelemetry } from "@eve-e2e/config";
 import { expectHealthyTurn } from "@eve-e2e/config/cache-checks";
 
 import { LIVE_COMPACTION_CASE, PACKET_ALPHA_CODE, PACKET_BETA_CODE } from "../agent/lib/packets";
-import type { SessionTelemetry } from "../agent/lib/telemetry";
 
 const MIN_HYDRATED_CONTEXT_WINDOW = 128_000;
 
@@ -69,7 +69,7 @@ export default defineEval({
       `/fixture-telemetry?sessionId=${encodeURIComponent(first.session.id)}`,
     );
     assert.equal(response.ok, true, `telemetry route failed (${response.status})`);
-    const telemetry = (await response.json()) as SessionTelemetry;
+    const telemetry = (await response.json()) as CalibrationSessionTelemetry;
     t.log(
       `[live-compaction] model=${process.env.EVE_E2E_MODEL} calls=${telemetry.calls.length} compactions=${JSON.stringify(telemetry.compactions)}`,
     );

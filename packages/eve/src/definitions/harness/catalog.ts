@@ -1,6 +1,6 @@
 import { withAgentApproval } from "#approval/agent.js";
 import type { ContextReader } from "#context/key.js";
-import type { LazyToolSource, ToolEntry, ToolTable } from "#definitions/harness/stack.js";
+import type { LazyToolSource, ToolEntry, ToolTable } from "#definitions/harness/stack-model.js";
 import { isRootOnlyTool, type HarnessToolDefinition } from "#harness/execute-tool.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
@@ -133,6 +133,7 @@ export function buildCoreStepCatalog(
         hooks ||
         !table.agentApproval ||
         d.agentApprovalIncluded ||
+        d.behavior?.handling?.kind === "provider-tool" ||
         d.frameworkAction !== undefined ||
         d.interactionOnly
         ? d

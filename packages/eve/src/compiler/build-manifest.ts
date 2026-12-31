@@ -13,23 +13,32 @@ import {
 } from "node:path";
 
 import {
-  assembleNodeConfig,
-  encodeStaticSkillPackage,
-  extractSandboxProviderName,
-  staticResourceKey,
-  type SlotEntryRef,
-  type StaticNodeSlotMap,
-} from "#compiler/assemble-agent-config.js";
-import { createCompiledChannelRoutePlan } from "#compiler/channel-route-plan.js";
-import {
-  prepareDevelopmentExtensions,
-  type DevelopmentExtensionSelection,
-} from "#compiler/development-extensions.js";
+  EMPTY_MODEL_METADATA,
+  resolveRuntimeCompilerArtifactPaths,
+  type RuntimeCompilerArtifactPaths,
+} from "#agent-config/artifact-paths.js";
+import { resolveChannelsFromConfig, toChannelRouteDescriptors } from "#agent-config/channels.js";
+import { createCompiledChannelRoutePlan } from "#agent-config/channel-route-plan.js";
 import {
   projectDiscoverDiagnostic,
   summarizeCompilerDiagnostics,
   type CompilerDiagnostic,
-} from "#compiler/diagnostics.js";
+} from "#agent-config/diagnostics.js";
+import { extractSandboxProviderName, isParentSandboxConfig } from "#agent-config/sandbox.js";
+import { resolveInlineScheduleCollections } from "#agent-config/schedules.js";
+import { resolveSchedulesFromConfig } from "#agent-config/schedules-config.js";
+import type { InlineExtensionSpec, RuntimeAgentDefinition } from "#agent-config/types.js";
+import {
+  assembleNodeConfig,
+  encodeStaticSkillPackage,
+  staticResourceKey,
+  type SlotEntryRef,
+  type StaticNodeSlotMap,
+} from "#compiler/assemble-agent-config.js";
+import {
+  prepareDevelopmentExtensions,
+  type DevelopmentExtensionSelection,
+} from "#compiler/development-extensions.js";
 import {
   compileExtensionMounts,
   createExtensionCompileMounts,
@@ -39,7 +48,6 @@ import {
   resolveExtensionBindingMountId,
   type ExtensionCompileMount,
 } from "#compiler/load-binding-namespace.js";
-import { createCompiledRuntimeModelCatalogLoader } from "#compiler/model-catalog.js";
 import {
   listApplicationModulePaths,
   projectAgentSources,
@@ -72,26 +80,16 @@ import type { AgentSourceManifest } from "#discover/manifest.js";
 import { resolveDiscoveryProject, type ResolvedDiscoveryProject } from "#discover/project.js";
 import { createDiskProjectSource, type ProjectSource } from "#discover/project-source.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import {
-  EMPTY_MODEL_METADATA,
-  resolveRuntimeCompilerArtifactPaths,
-  type RuntimeCompilerArtifactPaths,
-} from "#execution/session/runtime-artifacts-source.js";
 import { createFrameworkModuleCandidates } from "#framework/sources/registry.js";
-import type { InlineExtensionSpec, RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
-import { isParentSandboxConfig } from "#hosts/runtime/inline-sandbox.js";
-import {
-  resolveChannelsFromConfig,
-  toChannelRouteDescriptors,
-} from "#hosts/runtime/lower-agent-config.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import {
   createAuthoredModuleGraph,
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
-import type { ModelMetadata } from "#internal/model-catalog.js";
 import { findEveProjectContext } from "#internal/project-context.js";
+import type { ModelMetadata } from "#models/catalog.js";
+import { createCompiledRuntimeModelCatalogLoader } from "#services/model-catalog-loader.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { BUNDLE_FORMAT_VERSION } from "#shared/bundle-format.js";
 import {
@@ -115,8 +113,6 @@ import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
-import { resolveSchedulesFromConfig } from "#schedules/runtime/resolve-schedule.js";
-import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { NamedSkillDefinition } from "#shared/skill-definition.js";
 import { isDisabledToolSentinel } from "#tools/definition.js";
 
@@ -176,6 +172,7 @@ interface ParentScanScope {
   readonly agentName?: string;
   readonly bindings: Readonly<Record<string, CompiledModuleBinding>>;
   readonly extensionScope?: { readonly namespace: string; readonly sourceRoot: string };
+  readonly externalDependencies?: readonly string[];
   readonly liveLoaders?: ReadonlyMap<string, () => Promise<ProgrammaticModuleNamespace>>;
   readonly mountId?: string;
   readonly mounts: ReadonlyMap<string, ExtensionCompileMount>;
@@ -473,8 +470,9 @@ async function scanAgentManifest(input: {
           })
         : undefined;
     const manifest = devExt?.manifest ?? rawManifest;
+    const inheritedExternals = parent?.externalDependencies ?? [];
     const projected = projectAgentSources({
-      externalDependencies: [],
+      externalDependencies: inheritedExternals,
       ...(parent !== undefined && {
         ...definedFields({ extensionScope: parent.extensionScope, mountId: parent.mountId }),
         layer: parent.owner.kind === "extension" ? "extension-package" : "application",
@@ -495,15 +493,6 @@ async function scanAgentManifest(input: {
     });
     const bindings: Record<string, CompiledModuleBinding> = {};
     const descriptorById: Record<string, AgentSourceDescriptor> = {};
-    for (const c of composed.selected.values()) {
-      descriptorById[c.sourceId] = c;
-      if (isAgentModuleCandidate(c)) {
-        bindings[c.sourceId] = {
-          ...createAgentModuleBinding(c),
-          usage: { compile: true, runtimeEntry: true },
-        };
-      }
-    }
     const ownMounts = createExtensionCompileMounts(manifest, nodePath);
     const mounts = new Map([...(parent?.mounts ?? []), ...ownMounts.mounts]);
     const mountSourceIds = new Map([...(parent?.mountSourceIds ?? []), ...ownMounts.sourceIds]);
@@ -522,7 +511,64 @@ async function scanAgentManifest(input: {
     });
     const extensionMounts = compileExtensionMounts(manifest, composed, nodePath);
     allMounts.push(...extensionMounts);
-    extensionMounts.forEach((m) => m.externalDependencies.forEach((d) => allExternals.add(d)));
+
+    const mountExternals = extensionMounts.flatMap((m) => m.externalDependencies);
+    const baseExternals = [...new Set([...inheritedExternals, ...mountExternals])];
+    const configCandidate = composed.selected.get("agent");
+    let configExternals: readonly string[] = [];
+    if (configCandidate !== undefined && isAgentModuleCandidate(configCandidate)) {
+      const configBinding = createAgentModuleBinding(configCandidate);
+      const configBacking =
+        configBinding.backing.kind === "filesystem" && mountExternals.length > 0
+          ? {
+              ...configBinding.backing,
+              externalDependencies: [
+                ...new Set([...configBinding.backing.externalDependencies, ...mountExternals]),
+              ],
+            }
+          : configBinding.backing;
+      bindings[configCandidate.sourceId] = {
+        ...configBinding,
+        backing: configBacking,
+        usage: { compile: true, runtimeEntry: true },
+      };
+      const configNs = await loadNamespace(configCandidate.sourceId);
+      const rawExternals = (
+        configNs.default as
+          | { readonly build?: { readonly externalDependencies?: unknown } }
+          | undefined
+      )?.build?.externalDependencies;
+      if (Array.isArray(rawExternals)) {
+        configExternals = rawExternals.filter(
+          (d): d is string => typeof d === "string" && d.length > 0,
+        );
+      }
+    }
+    const extraExternals = [...new Set([...mountExternals, ...configExternals])];
+    const effectiveNodeExternals = [...new Set([...baseExternals, ...configExternals])];
+    for (const d of effectiveNodeExternals) allExternals.add(d);
+    for (const c of composed.selected.values()) {
+      if (isAgentModuleCandidate(c)) {
+        const binding = createAgentModuleBinding(c);
+        const backing =
+          binding.backing.kind === "filesystem" && extraExternals.length > 0
+            ? {
+                ...binding.backing,
+                externalDependencies: [
+                  ...new Set([...binding.backing.externalDependencies, ...extraExternals]),
+                ],
+              }
+            : binding.backing;
+        descriptorById[c.sourceId] = backing === c.backing ? c : { ...c, backing };
+        bindings[c.sourceId] = {
+          ...binding,
+          backing,
+          usage: { compile: true, runtimeEntry: true },
+        };
+      } else {
+        descriptorById[c.sourceId] = c;
+      }
+    }
 
     const markStatic = (sourceId: string, value: unknown) => {
       staticResources[staticResourceKey(nodeId, sourceId)] = value;
@@ -610,13 +656,6 @@ async function scanAgentManifest(input: {
       const slug = slugOf(item.source.logicalPath);
       if (item.kind === "config") {
         configSourceId = item.source.sourceId;
-        (
-          (
-            ns.default as
-              | { readonly build?: { readonly externalDependencies?: readonly string[] } }
-              | undefined
-          )?.build?.externalDependencies ?? []
-        ).forEach((d) => allExternals.add(d));
         if (
           typeof ns.default === "object" &&
           ns.default !== null &&
@@ -745,7 +784,7 @@ async function scanAgentManifest(input: {
       if (sub.source.entryPath !== sub.source.rootPath) {
         const b: CompiledModuleBinding = {
           backing: {
-            externalDependencies: [],
+            externalDependencies: effectiveNodeExternals,
             kind: "filesystem",
             sourcePath: sub.source.entryPath,
           },
@@ -793,6 +832,7 @@ async function scanAgentManifest(input: {
           {
             agentName: sub.source.subagentId,
             bindings: { ...parent?.bindings, ...bindings },
+            externalDependencies: effectiveNodeExternals,
             ...definedFields({
               extensionScope: sub.extensionScope,
               liveLoaders,
@@ -880,7 +920,7 @@ async function scanAgentManifest(input: {
         sources: descriptorById,
       }),
       extensionMounts,
-      externalDependencies: [...allExternals],
+      externalDependencies: effectiveNodeExternals,
       remoteAgents,
       sandboxProviderName: extractSandboxProviderName(cfg.sandbox),
       sandboxRevisionHash,

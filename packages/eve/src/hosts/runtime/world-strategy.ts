@@ -26,7 +26,7 @@ import {
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { RuntimeBlobBackend, StoredBlobRecord } from "./attachments.js";
-import { toCoreAgentInput } from "./blueprint.js";
+import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
   registerSessionStrategy,

@@ -1,7 +1,9 @@
-import type { ChannelKind, ConnectionInput, ConnectionProtocol } from "#setup/scaffold/index.js";
+import type { ConnectionProtocol } from "#setup/scaffold/connections/catalog.js";
+import type { ChannelKind } from "#setup/scaffold/update/channels.js";
+import type { ConnectionInput } from "#setup/scaffold/update/connections.js";
 import { isProjectResolved, type ProjectResolution } from "./project-resolution.js";
 
-export { CURRENT_DIRECTORY_PROJECT_NAME } from "#setup/scaffold/index.js";
+export { CURRENT_DIRECTORY_PROJECT_NAME } from "#setup/scaffold/create/project-meta.js";
 
 export type { ChannelKind };
 

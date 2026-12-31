@@ -1,4 +1,4 @@
-import { resetAuthoredDefinitionSources } from "#internal/authored-definition/source-identity.js";
+import { resetAuthoredDefinitionSources } from "#definitions/authoring/source-identity.js";
 import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 const REALM_KEYS = [Symbol.for("eve.instrumentation-runtime")] as const;

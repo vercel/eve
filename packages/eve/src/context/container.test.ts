@@ -5,9 +5,11 @@ import {
   contextScopeValue,
   contextStorage,
   createFallbackScopeStorage,
+  isContextContainer,
   withContextScopeValue,
   withoutActiveContextScope,
 } from "./container.js";
+import { runWithDetachedAuthSnapshot } from "./turn-authority.js";
 
 describe("createFallbackScopeStorage", () => {
   it("fails closed when two concurrent async sessions overlap", async () => {
@@ -574,5 +576,31 @@ describe("createFallbackScopeStorage", () => {
     await Promise.all([bg, holder, fgQueued]);
     expect(order).toEqual(["bg:start", "holder:start", "holder:end", "fg:run", "bg:resumed:bg"]);
     expect(fallback.getStore()).toBeUndefined();
+  });
+});
+
+describe("isContextContainer", () => {
+  it("recognizes ContextContainer instances and cross-realm branded containers while rejecting plain objects and scoped auth wrappers", async () => {
+    const container = new ContextContainer();
+    expect(isContextContainer(container)).toBe(true);
+    expect(Object.keys(container)).not.toContain(Symbol.for("eve.context-container"));
+
+    const crossRealm = Object.defineProperty({}, Symbol.for("eve.context-container"), {
+      value: true,
+    });
+    expect(isContextContainer(crossRealm)).toBe(true);
+
+    expect(isContextContainer(null)).toBe(false);
+    expect(isContextContainer(undefined)).toBe(false);
+    expect(isContextContainer({})).toBe(false);
+
+    let activeInsideScopedAuth: unknown;
+    await contextStorage.run(container, () =>
+      runWithDetachedAuthSnapshot(container, undefined, async () => {
+        activeInsideScopedAuth = contextStorage.getStore();
+      }),
+    );
+    expect(activeInsideScopedAuth).toBeDefined();
+    expect(isContextContainer(activeInsideScopedAuth)).toBe(false);
   });
 });

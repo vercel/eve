@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { NativeCompactionPort } from "#context/core-host.js";
-import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
+import { defaultCompactionHarness } from "#execution/compaction/strategies/default.js";
 import { compactionContext, type StrategyRun } from "#execution/compaction/step.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";

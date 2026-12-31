@@ -5,7 +5,7 @@ import {
   type DynamicModelContext,
   type DynamicSentinel,
 } from "#shared/dynamic-sentinel.js";
-import { stampDefinitionKey } from "#internal/authored-definition/source-identity.js";
+import { stampDefinitionKey } from "#definitions/authoring/source-identity.js";
 
 export type { DynamicTurn, SessionFrame } from "#dynamic/session-frame.js";
 export type {

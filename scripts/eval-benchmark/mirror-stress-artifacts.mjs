@@ -1,11 +1,12 @@
-// Mirrors e2e-vercel's `workflow-stress-performance` artifacts from release
-// pull requests (`changeset-release/main`, whose build is exactly the
-// published release) to the benchmark Blob store before GitHub's 30-day
-// retention deletes them. They are the only hosted, version-aligned history
-// of agent-workflow-stress from before the benchmark ran it.
+// Mirrors e2e-vercel's release-PR stress artifacts (`workflow-stress-performance`
+// and `production-stress-performance` on `changeset-release/main`, whose build is
+// exactly the published release) to the benchmark Blob store before GitHub's
+// 30-day retention deletes them.
 //
 //   imports/workflow-stress/<github_run_id>/<artifact_id>/artifact.zip    the artifact, byte for byte
 //   imports/workflow-stress/<github_run_id>/<artifact_id>/metadata.json   written last: the mirror is complete
+//   imports/production-stress/<github_run_id>/<artifact_id>/artifact.zip
+//   imports/production-stress/<github_run_id>/<artifact_id>/metadata.json
 //
 // Benchmark viewers list only `runs/` and `preview/runs/`, so imports stay
 // out of them until something derives records from these archives. Objects
@@ -31,24 +32,35 @@ import { parseArgs } from "node:util";
 import { putImmutable, vercelBlobStore } from "./publish.mjs";
 
 const MIRROR_SCHEMA_VERSION = 1;
-const ARTIFACT_NAME = "workflow-stress-performance";
-const PREFIX = "imports/workflow-stress";
-const REPORT_PATH = ".artifacts/workflow-stress-report.json";
+export const STRESS_ARTIFACTS = Object.freeze([
+  Object.freeze({
+    fixture: "agent-workflow-stress",
+    artifactName: "workflow-stress-performance",
+    prefix: "imports/workflow-stress",
+    reportPath: ".artifacts/workflow-stress-report.json",
+  }),
+  Object.freeze({
+    fixture: "agent-production-stress",
+    artifactName: "production-stress-performance",
+    prefix: "imports/production-stress",
+    reportPath: ".artifacts/production-stress-report.json",
+  }),
+]);
 const EVAL_ARTIFACT = /(^|\/)\.eve\/evals\/[^/]+\/evals\/[^/]+\.json$/;
 const PAGE_SIZE = 100;
 const MAX_PAGES = 200;
 const MAX_ARCHIVE_BYTES = 200 * 1024 * 1024;
 
-/** Every unexpired artifact named `name` from runs on `branch`, oldest first. */
-async function listArtifacts({ repo, branch, token }) {
+/** Every unexpired artifact named `artifactName` from runs on `branch`, oldest first. */
+async function listArtifacts({ repo, branch, artifactName, token }) {
   const artifacts = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const url = `https://api.github.com/repos/${repo}/actions/artifacts?name=${ARTIFACT_NAME}&per_page=${PAGE_SIZE}&page=${page}`;
+    const url = `https://api.github.com/repos/${repo}/actions/artifacts?name=${artifactName}&per_page=${PAGE_SIZE}&page=${page}`;
     const body = await (await github(url, token)).json();
     artifacts.push(...body.artifacts);
     if (body.artifacts.length < PAGE_SIZE) break;
     if (page === MAX_PAGES)
-      throw new Error(`More than ${MAX_PAGES} pages of ${ARTIFACT_NAME} artifacts.`);
+      throw new Error(`More than ${MAX_PAGES} pages of ${artifactName} artifacts.`);
   }
   // A fork can name its branch changeset-release/main too; only same-repository runs are release builds.
   return artifacts
@@ -94,7 +106,7 @@ async function downloadArchive(artifact, token) {
 }
 
 /** The eve version and run identity a stress archive records. */
-function inspectArchive(archive) {
+function inspectArchive(archive, reportPath) {
   const dir = mkdtempSync(join(tmpdir(), "eve-stress-"));
   try {
     const zip = join(dir, "artifact.zip");
@@ -104,8 +116,8 @@ function inspectArchive(archive) {
     const names = unzip("-Z1", zip).split("\n").filter(Boolean);
     const read = (name) => JSON.parse(unzip("-p", zip, name));
 
-    if (!names.includes(REPORT_PATH)) throw new Error(`The archive has no ${REPORT_PATH}.`);
-    const report = read(REPORT_PATH);
+    if (!names.includes(reportPath)) throw new Error(`The archive has no ${reportPath}.`);
+    const report = read(reportPath);
     const versions = new Set(
       names
         .filter((name) => EVAL_ARTIFACT.test(name))
@@ -187,37 +199,48 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     store = await vercelBlobStore(blobToken);
   }
 
-  const artifacts = await listArtifacts({ repo, branch, token });
-  console.error(`Found ${artifacts.length} unexpired ${ARTIFACT_NAME} artifacts on ${branch}.`);
   const counts = { mirrored: 0, skipped: 0, failed: 0 };
-  for (const artifact of artifacts) {
-    const prefix = `${PREFIX}/${artifact.workflow_run.id}/${artifact.id}`;
-    const label = `${artifact.created_at} run ${artifact.workflow_run.id} artifact ${artifact.id}`;
-    try {
-      if (store !== undefined && (await store.read(`${prefix}/metadata.json`)) !== null) {
-        counts.skipped += 1;
-        console.error(`${label}: already mirrored`);
-        continue;
-      }
-      const { archive, sha256 } = await downloadArchive(artifact, token);
-      const inspected = inspectArchive(archive);
-      const metadata = metadataFor({ repo, artifact, sha256, archive, inspected });
-      if (store !== undefined) {
-        await putImmutable(store, `${prefix}/artifact.zip`, archive, "application/zip");
-        await putImmutable(
-          store,
-          `${prefix}/metadata.json`,
-          Buffer.from(`${JSON.stringify(metadata, null, 2)}\n`),
-          "application/json",
+  for (const spec of STRESS_ARTIFACTS) {
+    const artifacts = await listArtifacts({
+      repo,
+      branch,
+      artifactName: spec.artifactName,
+      token,
+    });
+    console.error(
+      `Found ${artifacts.length} unexpired ${spec.artifactName} artifacts on ${branch}.`,
+    );
+    for (const artifact of artifacts) {
+      const prefix = `${spec.prefix}/${artifact.workflow_run.id}/${artifact.id}`;
+      const label = `${spec.artifactName} ${artifact.created_at} run ${artifact.workflow_run.id} artifact ${artifact.id}`;
+      try {
+        if (store !== undefined && (await store.read(`${prefix}/metadata.json`)) !== null) {
+          counts.skipped += 1;
+          console.error(`${label}: already mirrored`);
+          continue;
+        }
+        const { archive, sha256 } = await downloadArchive(artifact, token);
+        const inspected = inspectArchive(archive, spec.reportPath);
+        const metadata = metadataFor({ repo, artifact, sha256, archive, inspected });
+        if (store !== undefined) {
+          await putImmutable(store, `${prefix}/artifact.zip`, archive, "application/zip");
+          await putImmutable(
+            store,
+            `${prefix}/metadata.json`,
+            Buffer.from(`${JSON.stringify(metadata, null, 2)}\n`),
+            "application/json",
+          );
+        }
+        counts.mirrored += 1;
+        console.error(
+          `${label}: ${dryRun ? "would mirror" : "mirrored"} eve ${metadata.eve_version} (${archive.length} bytes)`,
+        );
+      } catch (error) {
+        counts.failed += 1;
+        console.error(
+          `${label}: failed: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      counts.mirrored += 1;
-      console.error(
-        `${label}: ${dryRun ? "would mirror" : "mirrored"} eve ${metadata.eve_version} (${archive.length} bytes)`,
-      );
-    } catch (error) {
-      counts.failed += 1;
-      console.error(`${label}: failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   console.error(

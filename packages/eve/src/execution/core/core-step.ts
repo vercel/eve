@@ -8,57 +8,19 @@ import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
   AgentIdentityKey,
-  AnswerRespondersKey,
   AuthKey,
   CapabilitiesKey,
   InitiatorAuthKey,
   LiveCacheScopeKey,
-  ParentSessionKey,
   PendingDataPublicationsKey,
   SessionIdKey,
   SessionKey,
-  SessionPredecessorKey,
   SteeredByKey,
   UploadPolicyKey,
   type AgentIdentity,
 } from "#context/keys.js";
-import type { SessionAuthContext } from "#shared/session-types.js";
+import { buildSessionValue } from "#context/turn-authority.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
-
-export { AnswerRespondersKey };
-
-export const RelayedAuthorizationCallbacksKey = new ContextKey<
-  readonly AuthorizationCallbackInput[]
->("eve.relayedAuthorizationCallbacks");
-
-export function recordAnswerResponders(
-  ctx: Pick<ContextContainer, "get" | "set">,
-  view: Pick<ReturnType<typeof currentProjection>["view"], "interactions" | "responses">,
-  answers: readonly {
-    readonly interactionId: string;
-    readonly responder?: SessionAuthContext | null;
-    readonly responseId: string;
-  }[],
-  defaultResponder: SessionAuthContext | null,
-): void {
-  if (answers.length === 0) return;
-  const map = new Map<string, SessionAuthContext | null>(
-    Object.entries(ctx.get(AnswerRespondersKey) ?? {}),
-  );
-  const liveIds = new Set(
-    Object.values(view.responses)
-      .filter((r) => view.interactions[r.interactionId]?.status === "open")
-      .map((r) => r.responseId),
-  );
-  for (const a of answers) {
-    map.set(a.responseId, a.responder !== undefined ? a.responder : defaultResponder);
-    if (view.interactions[a.interactionId]?.status === "open") liveIds.add(a.responseId);
-  }
-  const kept: [string, SessionAuthContext | null][] = [];
-  const closed: [string, SessionAuthContext | null][] = [];
-  for (const entry of map) (liveIds.has(entry[0]) ? kept : closed).push(entry);
-  ctx.set(AnswerRespondersKey, Object.fromEntries([...kept, ...closed.slice(-32)]));
-}
 import {
   assertCompatibleStateLayout,
   deserializeValidatedCoreEntries,
@@ -67,6 +29,7 @@ import {
 } from "#context/serialize.js";
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
+import { recordAnswerResponders } from "#execution/core/answer-responders.js";
 import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
@@ -143,11 +106,11 @@ import {
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { copyView } from "#protocol/session-projection/fold.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import type {
   AuthorizationCallbackInput,
   HarnessSession,
   HarnessStepInput,
-  KernelConfig,
   SessionPublication,
   StepOutcome,
 } from "#harness/types.js";
@@ -157,6 +120,10 @@ import type { SessionUsageLimitSetting } from "#shared/agent-definition.js";
 import type { SessionCapabilities } from "#shared/session-types.js";
 
 const log = /*#__PURE__*/ createLogger("execution.core-step");
+
+export const RelayedAuthorizationCallbacksKey = new ContextKey<
+  readonly AuthorizationCallbackInput[]
+>("eve.relayedAuthorizationCallbacks");
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 
@@ -413,7 +380,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       let hasMatchingAnswers = false;
-      let hasConvertedStaleAnswers = false;
+      let hasKeptStaleAnswers = false;
       let ignoredDroppedAnswerDelivery = false;
       if (rawAnswers?.length && effectiveInput !== undefined) {
         if (
@@ -427,17 +394,21 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const matched = rawAnswers.filter((a) => openIds.has(a.interactionId));
         const stale = rawAnswers.filter((a) => !openIds.has(a.interactionId));
         hasMatchingAnswers = matched.length > 0;
+        const hasInputMessage =
+          effectiveInput.message !== undefined ||
+          (effectiveInput.context !== undefined && effectiveInput.context.length > 0);
+        const preservesPreviousOwner = !between || (hasMatchingAnswers && !hasInputMessage);
         if (stale.length > 0) {
           const keptStale = stale.filter((a) => {
             if (proj.view.interactions[a.interactionId] === undefined) return false;
             const responder = a.responder !== undefined ? a.responder : (explicitResponder ?? null);
-            return between
+            return !preservesPreviousOwner
               ? (explicitResponder !== undefined &&
                   principalOf(responder) === principalOf(explicitResponder)) ||
                   (explicitResponder === undefined && (prevAuth === undefined || prevAuth === null))
               : responder !== null && principalOf(responder) === principalOf(prevAuth);
           });
-          hasConvertedStaleAnswers = !hasMatchingAnswers && keptStale.length > 0;
+          hasKeptStaleAnswers = keptStale.length > 0;
           const nextAnswers = [...matched, ...keptStale];
           if (nextAnswers.length > 0) {
             effectiveInput = { ...effectiveInput, answers: nextAnswers };
@@ -453,7 +424,6 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         }
       }
       const hasMsg =
-        hasConvertedStaleAnswers ||
         effectiveInput?.message !== undefined ||
         (effectiveInput?.context !== undefined && effectiveInput.context.length > 0);
       const position = turnPosition(proj);
@@ -462,7 +432,10 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         deliverySteeredBy: effectiveInput?.steeredBy,
         hasDelivery:
           effectiveInput !== undefined &&
-          (hasMsg || hasMatchingAnswers || (effectiveInput.deliveries?.length ?? 0) > 0),
+          (hasMsg ||
+            hasMatchingAnswers ||
+            hasKeptStaleAnswers ||
+            (effectiveInput.deliveries?.length ?? 0) > 0),
         preserveAuthAttributes: effectiveInput?.preserveAuthAttributes,
         principalPolicy: effectiveInput?.principalPolicy ?? ("match" as const),
         previousAuth: prevAuth,
@@ -504,28 +477,18 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         if (steered.length === 0) ctx.delete(SteeredByKey);
         else ctx.set(SteeredByKey, steered);
       }
-      const currentSteeredBy = ctx.get(SteeredByKey);
-      const parent = ctx.get(ParentSessionKey);
-      const predecessor = ctx.get(SessionPredecessorKey);
       const activeTurn = activeTurnId(position);
       const turnMetadata =
         proj.view.turns[activeTurn]?.metadata ?? (between ? effectiveInput?.metadata : undefined);
-      ctx.setVirtualContext(SessionKey, {
-        auth: {
-          current: auth,
-          initiator: ctx.has(InitiatorAuthKey) ? (ctx.get(InitiatorAuthKey) ?? null) : auth,
-          ...(currentSteeredBy !== undefined &&
-            currentSteeredBy.length > 0 && { steeredBy: currentSteeredBy }),
-        },
-        ...(parent !== undefined && { parent }),
-        ...(predecessor !== undefined && { predecessor }),
-        sessionId: input.session.sessionId,
-        turn: {
-          id: activeTurn,
+      ctx.setVirtualContext(
+        SessionKey,
+        buildSessionValue(ctx, {
+          metadata: turnMetadata,
           sequence: position.sequence,
-          ...(turnMetadata !== undefined && { metadata: turnMetadata }),
-        },
-      });
+          sessionId: input.session.sessionId,
+          turnId: activeTurn,
+        }),
+      );
       const effectiveUploadPolicy = between
         ? effectiveInput?.uploadPolicy
         : mergeUploadPolicies(input.uploadPolicy, effectiveInput?.uploadPolicy);

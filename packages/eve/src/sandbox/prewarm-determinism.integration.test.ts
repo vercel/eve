@@ -9,7 +9,7 @@ import {
   resolveSessionAgentFromSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
-import { normalizeInlineSandbox } from "#hosts/runtime/inline-sandbox.js";
+import { normalizeInlineSandbox } from "#sandbox/inline-sandbox.js";
 import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 import { defineSandboxProvider, type SandboxPrepareContext } from "#sandbox/provider.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";

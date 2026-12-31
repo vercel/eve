@@ -7,7 +7,7 @@ import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { DynamicSubagentSelections } from "#execution/agent-sessions/target.js";
 import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import type {

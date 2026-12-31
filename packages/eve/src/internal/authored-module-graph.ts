@@ -34,11 +34,15 @@ export function createAuthoredModuleGraph(
   const entries = [...new Set(modulePaths.map((modulePath) => resolve(modulePath)))].filter(
     (modulePath) => AUTHORED_BUNDLED_MODULE_EXTENSION.test(modulePath),
   );
+  const entrySet = new Set(entries);
   const builds = new Map<string, Promise<ReadonlyMap<string, string> | undefined>>();
   const failures = new Map<string, unknown>();
+  let succeeded = false;
   let reportedFailure = false;
   return {
     async entryPath(modulePath, externalDependencies) {
+      const resolved = resolve(modulePath);
+      if (!entrySet.has(resolved)) return undefined;
       const key = externalDependenciesKey(externalDependencies);
       let build = builds.get(key);
       if (build === undefined) {
@@ -47,16 +51,21 @@ export function createAuthoredModuleGraph(
           normalizeExternalDependencies(externalDependencies),
           options.appRoot,
           options.cacheBust,
-        ).catch((error: unknown) => {
-          failures.set(key, error);
-          return undefined;
-        });
+        )
+          .then((result) => {
+            succeeded = true;
+            return result;
+          })
+          .catch((error: unknown) => {
+            failures.set(key, error);
+            return undefined;
+          });
         builds.set(key, build);
       }
-      return (await build)?.get(resolve(modulePath));
+      return (await build)?.get(resolved);
     },
     warnIfBundledPerModule() {
-      if (reportedFailure || failures.size === 0) return;
+      if (reportedFailure || succeeded || failures.size === 0) return;
       reportedFailure = true;
       const [failure] = failures.values();
       console.warn(

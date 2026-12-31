@@ -1,5 +1,5 @@
 import { InvalidToolStubTargetError } from "#tool-stubs/validate-targets.js";
-import { workflowCallbacks } from "#hosts/runtime/workflow-host.js";
+import { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
 import { readToolStubVerification } from "#hosts/runtime/workflow-tool-stubs.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { admitToSession } from "#eve-channel/session-access.js";
@@ -64,6 +64,7 @@ import {
   PUT,
   type RouteContext,
 } from "#definitions/authoring/channel.js";
+import { rememberCurrentSession } from "#backcompat/v26/eve-channel-stream.js";
 import {
   checkUploadPolicy,
   createSessionStreamResponse,
@@ -76,7 +77,6 @@ import {
   parseSessionControlBody,
   parseSessionMessageBody,
   parseStartIndex,
-  rememberCurrentSession,
   requireSessionId,
 } from "#eve-channel/request.js";
 import { prepareSessionHistory } from "#channel/send-input.js";

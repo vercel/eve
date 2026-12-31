@@ -48,7 +48,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
 vi.mock("#hosts/workflow/runtime/workflow-references.js", () => ({
   subscriptionWorkflowReference: { workflowId: "subscription" },
 }));
-vi.mock("#hosts/workflow/runtime/workflow-runtime.js", () => ({
+vi.mock("#hosts/workflow/runtime/workflow-start.js", () => ({
   startWorkflowOnCurrentDeployment: started,
   resolveCurrentWorkflowDeploymentId: async () => {
     deploymentLookups();

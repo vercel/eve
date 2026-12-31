@@ -19,7 +19,7 @@ import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import { createUlid } from "#shared/ulid.js";
 import type { ActorMailbox, ActorTimers } from "./actor.js";
-import { lookupCodeWorkflow } from "./code-workflows.js";
+import { lookupCodeWorkflow } from "#execution/tools/workflow/code-workflows.js";
 import { runWithInProcessWorkflowHost } from "./workflow-shim.js";
 
 const log = createLogger("execution.in-process.runs");
@@ -62,11 +62,12 @@ export function createInProcessRuns(host: {
     commandLate: async (sessionId, command) =>
       void (await host.dispatchSession({ command, sessionId })),
   };
-  const { stopLate } = agentSessionsOver({
-    deliveryId: (kind, sessionId) => `agent-session:late:${createUlid()}:${sessionId}:${kind}`,
+  const sessionAgentSessions = agentSessionsOver({
+    deliveryId: (kind, sessionId) => `agent-session:direct:${createUlid()}:${sessionId}:${kind}`,
     local,
     remote,
   });
+  const { stopLate } = sessionAgentSessions;
 
   const runHost = (runId: string): RunHost => {
     let hooks = 0;
@@ -131,6 +132,7 @@ export function createInProcessRuns(host: {
   };
 
   return {
+    agentSessions: sessionAgentSessions,
     startRun,
     stopLate,
     runEnded: (runId: string) => runs.get(runId)?.ended,

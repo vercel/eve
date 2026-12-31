@@ -9,6 +9,7 @@ minimumReleaseAgeExclude:
   - eve
   - "@eve/*"
   - "@vercel/*"
+  - nitro@3.0.26123000
 
 overrides:
   "vite@>=8.0.0 <8.3.7": 8.3.8

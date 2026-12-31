@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import type { NitroEventHandler } from "nitro/types";
 
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import {
   flattenAgentConfigExtensions,

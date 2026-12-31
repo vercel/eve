@@ -15,6 +15,8 @@ export interface AlsContext extends ContextAccessor {
   setVirtualContext<T>(key: ContextKey<T>, value: T): void;
 }
 
+const CONTEXT_CONTAINER_BRAND = Symbol.for("eve.context-container");
+
 export class ContextContainer implements AlsContext {
   private readonly _durableValues = new Map<string, unknown>();
   private readonly _virtualValues = new Map<string, unknown>();
@@ -89,6 +91,16 @@ export class ContextContainer implements AlsContext {
       }
     }
   }
+}
+
+Object.defineProperty(ContextContainer.prototype, CONTEXT_CONTAINER_BRAND, { value: true });
+
+export function isContextContainer(value: unknown): value is ContextContainer {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { readonly [CONTEXT_CONTAINER_BRAND]?: unknown })[CONTEXT_CONTAINER_BRAND] === true
+  );
 }
 
 interface ContextScope {

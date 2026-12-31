@@ -1,3 +1,4 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { context, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -19,7 +20,6 @@ import {
   type SessionTraceSeed,
 } from "#context/keys.js";
 import {
-  createInstrumentationHooks,
   type InstrumentationEvent,
   type InstrumentationModelCallStartedEvent,
   type InstrumentationModelCallTerminalEvent,

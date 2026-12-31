@@ -1,4 +1,3 @@
-import "#hosts/register-eve-host.js";
 import { formatTraceparent } from "#protocol/traceparent.js";
 import { context, ROOT_CONTEXT, trace, type Context, type SpanContext } from "@opentelemetry/api";
 import { otelTelemetry } from "@vercel/agent-runs";
@@ -8,7 +7,7 @@ import {
   withErrorContent,
 } from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
-import { AgentIdentityKey, SessionIdKey } from "#context/keys.js";
+import { AgentIdentityKey, ParentSessionKey, SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
@@ -17,6 +16,7 @@ import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import { withOperationTraceContext } from "#instrumentation/tracing/eve/conversation-context.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
 
 const log = createLogger("connection.events");
@@ -152,15 +152,17 @@ export async function withConnectionEventSpan<T>(
     const host = sideSpanHost(input.ctx, connectionEventTraceContext(input.requestTraceContext));
     if (host === undefined) return telemetry.suppressed!(() => run());
     const name = `agent.connection.event.${input.operation}`;
-    const span = telemetry.startSpan(
-      {
-        type: "step",
-        operationId: name,
-        name,
-        kind: input.operation.startsWith("on") ? "CONSUMER" : "INTERNAL",
-        attributes: { ...attributes, "operation.name": name, "resource.name": name },
-      },
-      { context: host },
+    const span = context.with(host, () =>
+      telemetry.startSpan(
+        {
+          type: "step",
+          operationId: name,
+          name,
+          kind: input.operation.startsWith("on") ? "CONSUMER" : "INTERNAL",
+          attributes: { ...attributes, "operation.name": name, "resource.name": name },
+        },
+        { context: host },
+      ),
     );
     try {
       const result = await telemetry.run(
@@ -211,7 +213,7 @@ export function sideSpanHost(
   const settings = getInstrumentationRuntime()?.otelSettings;
   if (settings === undefined) return undefined;
   const sessionId = ctx.require(SessionIdKey);
-  const saved = new ContextAgentTraceStateStore().get("session", sessionId);
+  const saved = new ContextAgentTraceStateStore(ctx).get("session", sessionId);
   const session = readInstrumentationSessionContext(ctx);
   const decision =
     session.traceSeed?.decision ??
@@ -235,6 +237,13 @@ export function sideSpanHost(
       ? context.active()
       : trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(reference));
   return markAgentTraceContext(
-    withErrorContent(withChannelAudience(parent, session.audience), false),
+    withOperationTraceContext(
+      withErrorContent(withChannelAudience(parent, session.audience), false),
+      {
+        rootSessionId: saved?.rootSessionId ?? ctx.get(ParentSessionKey)?.rootSessionId,
+        sessionId,
+        traceSessionId: saved?.traceSessionId,
+      },
+    ),
   );
 }

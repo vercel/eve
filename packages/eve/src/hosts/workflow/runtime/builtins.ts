@@ -1,4 +1,4 @@
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 
 installWorkflowHost();
 export async function __builtin_response_array_buffer(

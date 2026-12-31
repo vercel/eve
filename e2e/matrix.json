@@ -13,6 +13,7 @@
         "world-canary-extensions-bundling",
         "agent-session-timeout",
         "agent-workflow-stress",
+        "agent-production-stress",
         "agent-served-agents"
       ]
     },
