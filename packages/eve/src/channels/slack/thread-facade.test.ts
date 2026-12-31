@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import type { Interaction } from "#channel/interaction-prompts.js";
-import { renderInteractionBlocks } from "#channels/slack/hitl.js";
+import {
+  HITL_FREEFORM_MODAL_ACTION_ID,
+  HITL_FREEFORM_MODAL_BLOCK_ID,
+  HITL_FREEFORM_MODAL_CALLBACK_ID,
+  renderInteractionBlocks,
+} from "#channels/slack/hitl.js";
 import { SLACK_MARKDOWN_TEXT_MAX_LENGTH } from "#channels/slack/limits.js";
 import { createSlackThreadFacade } from "#channels/slack/thread-facade.js";
 import type { SlackFetch } from "#channels/slack/transport.js";
@@ -290,6 +295,34 @@ describe("createSlackThreadFacade", () => {
       kind: "file",
       fileIds: ["F_UPLOAD_1"],
     });
+
+    const freshUploadFake = createFakeSlackFetch();
+    const freshUploadFacade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+      threadHasReplies: false,
+      teamId: "T123",
+      api: { fetch: freshUploadFake.fetch },
+    });
+
+    await freshUploadFacade.deliver({
+      text: "",
+      attachments: [makeAttachment("started-thread.txt")],
+    });
+    await freshUploadFacade.deliver({
+      text: "Follow-up ephemeral inside thread.",
+      ephemeralUserId: "U_ALICE",
+    });
+
+    const ephemeralAfterUpload = freshUploadFake.calls.find(
+      (call) => call.method === "chat.postEphemeral",
+    );
+    expect(ephemeralAfterUpload?.body).toMatchObject({
+      channel: "C123",
+      thread_ts: "1700000000.000001",
+      user: "U_ALICE",
+    });
   });
 
   it("drops text and skips attachment uploads when the thread root was deleted", async () => {
@@ -423,23 +456,49 @@ describe("createSlackThreadFacade", () => {
       team: { id: "T123" },
       channel: { id: "C123" },
       user: { id: "U_ALICE", username: "alice" },
-      message: { ts: "1700000000.000200" },
+      container: {
+        type: "message",
+        message_ts: "1700000000.000200",
+        channel_id: "C123",
+        is_ephemeral: true,
+      },
       actions: [{ action_id: freshActionId, type: "button", value: "approve" }],
     });
-    expect(freshParsed).not.toBeNull();
-    expect(freshParsed?.answer.response).toEqual({
+    expect(freshParsed?.kind).toBe("answer");
+    if (freshParsed?.kind !== "answer") throw new Error("expected answer");
+    expect(freshParsed.answer.response).toEqual({
       interactionId: "req_1",
       optionId: "approve",
     });
-    expect(freshParsed?.answer.route).toEqual({
+    expect(freshParsed.answer.route).toEqual({
       channelId: "C123",
       threadTs: "1700000000.000001",
     });
-    expect(freshParsed?.auth?.attributes).toMatchObject({
+    expect(freshParsed.messageTs).toBe("1700000000.000200");
+    expect(freshParsed.auth?.attributes).toMatchObject({
       channel_id: "C123",
       thread_ts: "1700000000.000001",
       user_id: "U_ALICE",
     });
+
+    const threadedEphemeralParsed = facade.parseAction({
+      type: "block_actions",
+      team: { id: "T123" },
+      user: { id: "U_ALICE", username: "alice" },
+      container: {
+        type: "message",
+        message_ts: "1700000000.000250",
+        channel_id: "C123",
+        thread_ts: "1700000000.000001",
+        is_ephemeral: true,
+      },
+      actions: [{ action_id: "eve_input:req_1:button:0", type: "button", value: "approve" }],
+    });
+    expect(threadedEphemeralParsed?.kind).toBe("answer");
+    if (threadedEphemeralParsed?.kind !== "answer") throw new Error("expected answer");
+    expect(threadedEphemeralParsed.channelId).toBe("C123");
+    expect(threadedEphemeralParsed.threadTs).toBe("1700000000.000001");
+    expect(threadedEphemeralParsed.messageTs).toBe("1700000000.000250");
 
     const invalidFake = createFakeSlackFetch();
     const invalidFacade = createSlackThreadFacade({
@@ -639,20 +698,21 @@ describe("createSlackThreadFacade", () => {
       ],
     });
 
-    expect(parsed).not.toBeNull();
-    expect(parsed?.answer.response).toEqual({
+    expect(parsed?.kind).toBe("answer");
+    if (parsed?.kind !== "answer") throw new Error("expected answer");
+    expect(parsed.answer.response).toEqual({
       interactionId: "req_1",
       optionId: "approve",
     });
-    expect(parsed?.auth?.principalId).toBe("slack:T123:U_ALICE");
-    expect(parsed?.auth?.attributes).toMatchObject({
+    expect(parsed.auth?.principalId).toBe("slack:T123:U_ALICE");
+    expect(parsed.auth?.attributes).toMatchObject({
       channel_id: "C123",
       thread_ts: "1700000000.000001",
       user_id: "U_ALICE",
     });
-    expect(parsed?.channelId).toBe("C123");
-    expect(parsed?.threadTs).toBe("1700000000.000001");
-    expect(parsed?.messageTs).toBe("1700000000.000100");
+    expect(parsed.channelId).toBe("C123");
+    expect(parsed.threadTs).toBe("1700000000.000001");
+    expect(parsed.messageTs).toBe("1700000000.000100");
 
     expect(
       facade.parseAction({
@@ -682,12 +742,13 @@ describe("createSlackThreadFacade", () => {
       message: { ts: "1700000000.000900", thread_ts: "1700000000.000800" },
       actions: [{ action_id: routedActionId, type: "button", value: "approve" }],
     });
-    expect(routed).not.toBeNull();
-    expect(routed?.answer.route).toEqual({
+    expect(routed?.kind).toBe("answer");
+    if (routed?.kind !== "answer") throw new Error("expected answer");
+    expect(routed.answer.route).toEqual({
       channelId: "C123",
       threadTs: "1700000000.000001",
     });
-    expect(routed?.auth?.attributes).toMatchObject({
+    expect(routed.auth?.attributes).toMatchObject({
       channel_id: "C123",
       thread_ts: "1700000000.000001",
       user_id: "U_ALICE",
@@ -744,6 +805,126 @@ describe("createSlackThreadFacade", () => {
         user: { id: "U_ALICE" },
         message: { ts: "1700000000.000100", thread_ts: "1700000000.000001" },
         actions: [{ action_id: "other_app:btn", type: "button", value: "x" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("handles freeform question button clicks via openModal and decodes modal view_submission", async () => {
+    const fake = createFakeSlackFetch();
+    const facade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+      threadHasReplies: false,
+      teamId: "T123",
+      api: { fetch: fake.fetch },
+    });
+
+    const freeformQuestion = makeInteraction({
+      prompt: "What release version should we tag?",
+      options: undefined,
+    });
+
+    await facade.deliver({
+      text: "Need a version number.",
+      ephemeralUserId: "U_ALICE",
+      interactions: [freeformQuestion],
+    });
+
+    const ephemeralCall = fake.calls.find((call) => call.method === "chat.postEphemeral");
+    const blocks = JSON.parse(String(ephemeralCall?.body.blocks)) as Array<Record<string, unknown>>;
+    const freeformActionId = /"action_id":"(eve_input_freeform:[^"]+)"/u.exec(
+      JSON.stringify(blocks),
+    )?.[1];
+    expect(freeformActionId).toBeDefined();
+
+    const clicked = facade.parseAction({
+      type: "block_actions",
+      trigger_id: "trig_123",
+      team: { id: "T123" },
+      user: { id: "U_ALICE", username: "alice" },
+      container: {
+        type: "message",
+        message_ts: "1700000000.000200",
+        channel_id: "C123",
+        is_ephemeral: true,
+      },
+      response_url: "https://hooks.slack.com/actions/T123/1/abc",
+      actions: [{ action_id: freeformActionId, type: "button", value: "req_1" }],
+    });
+    expect(clicked?.kind).toBe("freeform");
+    if (clicked?.kind !== "freeform") throw new Error("expected freeform");
+    expect(clicked.interactionId).toBe("req_1");
+    expect(clicked.triggerId).toBe("trig_123");
+    expect(clicked.route).toEqual({ channelId: "C123", threadTs: "1700000000.000001" });
+    expect(clicked.view.callback_id).toBe(HITL_FREEFORM_MODAL_CALLBACK_ID);
+
+    await clicked.openModal();
+
+    const openCall = fake.calls.find((call) => call.method === "views.open");
+    expect(openCall?.body.trigger_id).toBe("trig_123");
+    const openedView = JSON.parse(String(openCall?.body.view)) as Record<string, unknown>;
+    expect(openedView.callback_id).toBe(HITL_FREEFORM_MODAL_CALLBACK_ID);
+
+    const submitted = facade.parseAction({
+      type: "view_submission",
+      team: { id: "T123" },
+      user: { id: "U_ALICE", username: "alice", team_id: "T123" },
+      view: {
+        callback_id: HITL_FREEFORM_MODAL_CALLBACK_ID,
+        private_metadata: openedView.private_metadata,
+        state: {
+          values: {
+            [HITL_FREEFORM_MODAL_BLOCK_ID]: {
+              [HITL_FREEFORM_MODAL_ACTION_ID]: {
+                type: "plain_text_input",
+                value: "v2.4.0",
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(submitted?.kind).toBe("answer");
+    if (submitted?.kind !== "answer") throw new Error("expected answer");
+    expect(submitted.answer.response).toEqual({
+      interactionId: "req_1",
+      text: "v2.4.0",
+    });
+    expect(submitted.answer.route).toEqual({
+      channelId: "C123",
+      threadTs: "1700000000.000001",
+    });
+    expect(submitted.messageTs).toBe("1700000000.000200");
+    expect(submitted.auth?.attributes).toMatchObject({
+      channel_id: "C123",
+      thread_ts: "1700000000.000001",
+      user_id: "U_ALICE",
+    });
+
+    const otherThreadFacade = createSlackThreadFacade({
+      botToken: "xoxb-test",
+      channelId: "C123",
+      threadTs: "1700000000.999999",
+      teamId: "T123",
+      api: { fetch: fake.fetch },
+    });
+    expect(
+      otherThreadFacade.parseAction({
+        type: "view_submission",
+        team: { id: "T123" },
+        user: { id: "U_ALICE", username: "alice" },
+        view: {
+          callback_id: HITL_FREEFORM_MODAL_CALLBACK_ID,
+          private_metadata: openedView.private_metadata,
+          state: {
+            values: {
+              [HITL_FREEFORM_MODAL_BLOCK_ID]: {
+                [HITL_FREEFORM_MODAL_ACTION_ID]: { value: "v2.4.0" },
+              },
+            },
+          },
+        },
       }),
     ).toBeNull();
   });

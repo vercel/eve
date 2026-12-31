@@ -1,16 +1,30 @@
 import type { Interaction } from "#channel/interaction-prompts.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { buildSlackBinding, type SlackUnfurlOptions } from "#channels/slack/api.js";
+import {
+  buildSlackBinding,
+  slackSessionToken,
+  type SlackUnfurlOptions,
+} from "#channels/slack/api.js";
 import { buildSlackAuthContext } from "#channels/slack/auth.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import type { FileUpload } from "#channels/slack/cards.js";
 import {
   answerFromSlackAction,
+  buildFreeformModalView,
+  decodeFreeformHitlActionId,
+  HITL_FREEFORM_MODAL_ACTION_ID,
+  HITL_FREEFORM_MODAL_BLOCK_ID,
+  HITL_FREEFORM_MODAL_CALLBACK_ID,
+  isFreeformAction,
   renderInteractionBlocks,
   type DerivedHitlResponse,
+  type HitlFreeformModalMetadata,
   type SlackHitlRoute,
 } from "#channels/slack/hitl.js";
-import { parseBlockActionsPayload } from "#channels/slack/interactions.js";
+import {
+  parseBlockActionsPayload,
+  readPromptTextFromBlocks,
+} from "#channels/slack/interactions.js";
 import { SLACK_MARKDOWN_TEXT_MAX_LENGTH } from "#channels/slack/limits.js";
 import { linkSlackEntityIds } from "#channels/slack/mrkdwn.js";
 import { checkThreadRootGone, deliverCompletedSlackReply } from "#channels/slack/reply-delivery.js";
@@ -24,6 +38,7 @@ import type {
   SlackThread,
 } from "#channels/slack/types.js";
 import { isObject } from "#shared/guards.js";
+import { parseAnswer } from "#shared/input.js";
 
 /** Options for {@link createSlackThreadFacade}. */
 export interface SlackThreadFacadeOptions {
@@ -132,21 +147,51 @@ export interface SlackThreadReactOptions {
   readonly remove?: boolean;
 }
 
-/** Decoded inbound Slack `block_actions` interaction from {@link SlackThreadFacade.parseAction}. */
-export interface SlackParsedAction {
-  /** Normalized Slack interaction action. */
-  readonly action: SlackInteractionAction;
-  /** Decoded HITL answer and optional route. */
-  readonly answer: DerivedHitlResponse;
-  /** Derived session auth context for the acting Slack user, or `null` when unavailable. */
-  readonly auth: SessionAuthContext | null;
-  /** Slack channel id from the interaction payload. */
-  readonly channelId: string;
-  /** Slack thread root timestamp from the interaction payload. */
-  readonly threadTs: string;
-  /** Slack message timestamp carrying the clicked widget. */
-  readonly messageTs: string;
-}
+/**
+ * Decoded inbound Slack `block_actions` or freeform `view_submission`
+ * interaction from {@link SlackThreadFacade.parseAction}.
+ */
+export type SlackParsedAction =
+  | {
+      /** A direct HITL answer from an option widget or a submitted freeform modal. */
+      readonly kind: "answer";
+      /** Normalized Slack interaction action for `block_actions`, omitted for `view_submission`. */
+      readonly action?: SlackInteractionAction;
+      /** Decoded HITL answer and optional route. */
+      readonly answer: DerivedHitlResponse;
+      /** Derived session auth context for the acting Slack user, or `null` when unavailable. */
+      readonly auth: SessionAuthContext | null;
+      /** Slack channel id from the interaction payload. */
+      readonly channelId: string;
+      /** Slack thread root timestamp from the interaction payload. */
+      readonly threadTs: string;
+      /** Slack message timestamp carrying the clicked widget. */
+      readonly messageTs: string;
+    }
+  | {
+      /** A click on a freeform `"Type your answer"` button that must open a Slack modal. */
+      readonly kind: "freeform";
+      /** Normalized Slack interaction action for the clicked freeform button. */
+      readonly action: SlackInteractionAction;
+      /** Interaction id that the modal submission will answer. */
+      readonly interactionId: string;
+      /** Optional explicit HITL route decoded from the button action id. */
+      readonly route?: SlackHitlRoute;
+      /** Slack trigger id required to open the modal via `views.open`. */
+      readonly triggerId: string;
+      /** Prebuilt Slack modal view ready for `views.open`. */
+      readonly view: Record<string, unknown>;
+      /** Open the freeform answer modal in Slack via `views.open`. */
+      openModal(): Promise<void>;
+      /** Derived session auth context for the acting Slack user, or `null` when unavailable. */
+      readonly auth: SessionAuthContext | null;
+      /** Slack channel id from the interaction payload. */
+      readonly channelId: string;
+      /** Slack thread root timestamp from the interaction payload. */
+      readonly threadTs: string;
+      /** Slack message timestamp carrying the clicked widget. */
+      readonly messageTs: string;
+    };
 
 /**
  * Thread-scoped Slack transport facade built on {@link SlackThread} and
@@ -188,10 +233,11 @@ export interface SlackThreadFacade extends SlackContext {
   setStatus(status: string | null): Promise<void>;
 
   /**
-   * Parse an inbound Slack `block_actions` payload into a decoded HITL answer
-   * and auth context, or return `null` when the payload is malformed, does not
-   * target this bound channel/thread (or explicit route), or does not match an
-   * eve interaction widget.
+   * Parse an inbound Slack `block_actions` or freeform modal `view_submission`
+   * payload into a decoded HITL answer (`kind: "answer"`), a freeform modal
+   * trigger (`kind: "freeform"` with `openModal()`), or `null` when the payload
+   * is malformed, does not target this bound channel/thread (or explicit route),
+   * or does not match an eve interaction widget.
    *
    * Callers must verify Slack's webhook signature (`X-Slack-Signature` /
    * `X-Slack-Request-Timestamp`) before passing payloads to `parseAction`.
@@ -237,13 +283,77 @@ function linkAndAssertMarkdownLength(text: string, contextLabel: string): string
   return linked;
 }
 
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 function hasValidUserId(payload: Record<string, unknown>): boolean {
   const user = payload.user;
-  return isObject(user) && typeof user.id === "string" && user.id.length > 0;
+  return isObject(user) && readNonEmptyString(user.id) !== undefined;
 }
 
 function hasValidActions(payload: Record<string, unknown>): boolean {
   return Array.isArray(payload.actions) && payload.actions.every((entry) => isObject(entry));
+}
+
+function readFreeformSubmissionText(view: Record<string, unknown>): string | undefined {
+  if (!isObject(view.state) || !isObject(view.state.values)) return undefined;
+  const block = view.state.values[HITL_FREEFORM_MODAL_BLOCK_ID];
+  if (!isObject(block)) return undefined;
+  const element = block[HITL_FREEFORM_MODAL_ACTION_ID];
+  if (!isObject(element)) return undefined;
+  return readNonEmptyString(element.value);
+}
+
+function parseFreeformModalMetadata(raw: unknown): HitlFreeformModalMetadata | null {
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isObject(parsed)) return null;
+  const requestId = readNonEmptyString(parsed.requestId);
+  const channelId = readNonEmptyString(parsed.channelId);
+  const messageTs = readNonEmptyString(parsed.messageTs);
+  const continuationToken = readNonEmptyString(parsed.continuationToken);
+  if (
+    requestId === undefined ||
+    channelId === undefined ||
+    messageTs === undefined ||
+    continuationToken === undefined
+  ) {
+    return null;
+  }
+  const codeChannel = parsed.codeChannel === true;
+  const threadTs = readNonEmptyString(parsed.threadTs);
+  if (!codeChannel && threadTs === undefined) return null;
+  const baseTarget: SlackHitlRoute = codeChannel
+    ? { channelId, codeChannel: true }
+    : { channelId, threadTs: threadTs! };
+  return {
+    ...baseTarget,
+    continuationToken,
+    ...(readNonEmptyString(parsed.appId) !== undefined && {
+      appId: readNonEmptyString(parsed.appId),
+    }),
+    ...(readNonEmptyString(parsed.installationTeamId) !== undefined && {
+      installationTeamId: readNonEmptyString(parsed.installationTeamId),
+    }),
+    ...(readNonEmptyString(parsed.messageChannelId) !== undefined && {
+      messageChannelId: readNonEmptyString(parsed.messageChannelId),
+    }),
+    ...(readNonEmptyString(parsed.messageThreadTs) !== undefined && {
+      messageThreadTs: readNonEmptyString(parsed.messageThreadTs),
+    }),
+    messageTs,
+    requestId,
+    ...(readNonEmptyString(parsed.responseUrl) !== undefined && {
+      responseUrl: readNonEmptyString(parsed.responseUrl),
+    }),
+    ...(parsed.routed === true && { routed: true }),
+  };
 }
 
 /**
@@ -310,6 +420,92 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
       return { channelId: slack.channelId, threadTs: slack.threadTs };
     }
     return undefined;
+  }
+
+  function matchesBoundTarget(target: SlackHitlRoute): boolean {
+    if (target.channelId !== slack.channelId) return false;
+    if (!slack.codeChannel) {
+      if (target.codeChannel === true) return false;
+      if (slack.threadTs.length > 0 && target.threadTs !== slack.threadTs) return false;
+      return true;
+    }
+    if (
+      target.codeChannel !== true &&
+      suppliedThreadTs.length > 0 &&
+      target.threadTs !== suppliedThreadTs
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  function parseFreeformViewSubmission(payload: Record<string, unknown>): SlackParsedAction | null {
+    if (!hasValidUserId(payload) || !isObject(payload.view)) return null;
+    const view = payload.view;
+    if (view.callback_id !== HITL_FREEFORM_MODAL_CALLBACK_ID) return null;
+    const metadata = parseFreeformModalMetadata(view.private_metadata);
+    if (metadata === null) return null;
+    const text = readFreeformSubmissionText(view);
+    if (text === undefined) return null;
+
+    const target: SlackHitlRoute =
+      metadata.codeChannel === true
+        ? {
+            channelId: metadata.channelId,
+            codeChannel: true,
+            ...(metadata.continuationToken !== undefined && {
+              continuationToken: metadata.continuationToken,
+            }),
+          }
+        : {
+            channelId: metadata.channelId,
+            threadTs: metadata.threadTs,
+            ...(metadata.continuationToken !== undefined && {
+              continuationToken: metadata.continuationToken,
+            }),
+          };
+    if (!matchesBoundTarget(target)) return null;
+
+    const user = payload.user as Record<string, unknown>;
+    const team = isObject(payload.team) ? payload.team : undefined;
+    const payloadTeamId = readNonEmptyString(user.team_id) ?? readNonEmptyString(team?.id);
+    const installationTeamId =
+      metadata.installationTeamId ??
+      readNonEmptyString(view.app_installed_team_id) ??
+      readNonEmptyString(payload.app_installed_team_id) ??
+      payloadTeamId ??
+      slack.installationTeamId;
+    const auth = buildSlackAuthContext({
+      channelId: target.channelId,
+      installationTeamId,
+      teamId: payloadTeamId ?? slack.teamId,
+      threadTs: target.codeChannel === true ? "" : target.threadTs,
+      userId: String(user.id),
+      userName: readNonEmptyString(user.username) ?? readNonEmptyString(user.name),
+    });
+
+    const routeTarget: SlackHitlRoute =
+      metadata.codeChannel === true
+        ? { channelId: metadata.channelId, codeChannel: true }
+        : { channelId: metadata.channelId, threadTs: metadata.threadTs };
+    const isRouted =
+      metadata.routed === true ||
+      metadata.codeChannel === true ||
+      (metadata.messageChannelId !== undefined &&
+        metadata.messageChannelId !== metadata.channelId) ||
+      (metadata.messageThreadTs !== undefined && metadata.messageThreadTs !== metadata.threadTs);
+    const response = parseAnswer({ interactionId: metadata.requestId, text });
+    const answer: DerivedHitlResponse = isRouted ? { response, route: routeTarget } : { response };
+
+    return {
+      kind: "answer",
+      answer,
+      auth,
+      channelId: metadata.messageChannelId ?? metadata.channelId,
+      threadTs:
+        metadata.messageThreadTs ?? (metadata.codeChannel === true ? "" : metadata.threadTs),
+      messageTs: metadata.messageTs,
+    };
   }
 
   return {
@@ -437,8 +633,11 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
     },
 
     parseAction(payload) {
+      if (!isObject(payload)) return null;
+      if (payload.type === "view_submission") {
+        return parseFreeformViewSubmission(payload);
+      }
       if (
-        !isObject(payload) ||
         payload.type !== "block_actions" ||
         !hasValidUserId(payload) ||
         !hasValidActions(payload)
@@ -449,23 +648,83 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
       if (parsed === null) return null;
       for (const action of parsed.actions) {
         if (typeof action.user?.id !== "string" || action.user.id.length === 0) continue;
+
+        if (isFreeformAction(action.actionId)) {
+          const decoded = decodeFreeformHitlActionId(action.actionId);
+          const triggerId = action.triggerId;
+          const messageTs = action.messageTs;
+          if (
+            decoded === null ||
+            !decoded.requestId ||
+            triggerId === undefined ||
+            triggerId.length === 0 ||
+            messageTs === undefined ||
+            messageTs.length === 0
+          ) {
+            continue;
+          }
+          const target = decoded.route ?? {
+            channelId: parsed.channelId,
+            threadTs: parsed.threadTs,
+          };
+          if (!matchesBoundTarget(target)) continue;
+          const metadata: HitlFreeformModalMetadata = {
+            ...target,
+            ...(parsed.appId !== undefined && { appId: parsed.appId }),
+            continuationToken: slackSessionToken(target),
+            installationTeamId: parsed.installationTeamId ?? slack.installationTeamId,
+            messageChannelId: parsed.channelId,
+            messageThreadTs: parsed.threadTs,
+            messageTs,
+            requestId: decoded.requestId,
+            ...(parsed.ephemeral &&
+              action.responseUrl !== undefined && {
+                responseUrl: action.responseUrl,
+              }),
+            ...(decoded.route !== undefined && { routed: true }),
+          };
+          const view = buildFreeformModalView({
+            metadata,
+            prompt: readPromptTextFromBlocks(parsed.messageBlocks),
+          });
+          const auth = buildSlackAuthContext({
+            channelId: target.channelId,
+            installationTeamId: parsed.installationTeamId ?? slack.installationTeamId,
+            teamId: parsed.teamId ?? slack.teamId,
+            threadTs: target.codeChannel === true ? "" : (target.threadTs ?? ""),
+            userId: action.user.id,
+            userName: action.user.username ?? action.user.name,
+          });
+          return {
+            kind: "freeform",
+            action,
+            interactionId: decoded.requestId,
+            ...(decoded.route !== undefined && { route: decoded.route }),
+            triggerId,
+            view,
+            async openModal() {
+              const response = await slack.request("views.open", {
+                trigger_id: triggerId,
+                view,
+              });
+              if (response.ok !== true) {
+                throw new Error(`Slack views.open failed: ${response.error ?? "unknown_error"}`);
+              }
+            },
+            auth,
+            channelId: parsed.channelId,
+            threadTs: parsed.threadTs,
+            messageTs,
+          };
+        }
+
         const answer = answerFromSlackAction(action);
         if (answer === null) continue;
         const target = answer.route ?? {
           channelId: parsed.channelId,
           threadTs: parsed.threadTs,
         };
-        if (target.channelId !== slack.channelId) continue;
-        if (!slack.codeChannel) {
-          if (target.codeChannel === true) continue;
-          if (slack.threadTs.length > 0 && target.threadTs !== slack.threadTs) continue;
-        } else if (
-          target.codeChannel !== true &&
-          suppliedThreadTs.length > 0 &&
-          target.threadTs !== suppliedThreadTs
-        ) {
-          continue;
-        }
+        if (!matchesBoundTarget(target)) continue;
         const auth = buildSlackAuthContext({
           channelId: target.channelId,
           installationTeamId: parsed.installationTeamId ?? slack.installationTeamId,
@@ -475,6 +734,7 @@ export function createSlackThreadFacade(options: SlackThreadFacadeOptions): Slac
           userName: action.user.username ?? action.user.name,
         });
         return {
+          kind: "answer",
           action,
           answer,
           auth,

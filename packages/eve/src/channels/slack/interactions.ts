@@ -82,28 +82,37 @@ export function parseBlockActionsPayload(
   const actions = rawBody.actions;
   if (!Array.isArray(actions)) return null;
 
-  const channel = (rawBody.channel as { id: string } | undefined)?.id;
-  const message = rawBody.message as
-    | { ts: string; thread_ts?: string; blocks?: unknown[] }
-    | undefined;
-  const threadTs = message?.thread_ts ?? message?.ts;
+  const container = isObjectRecord(rawBody.container) ? rawBody.container : undefined;
+  const channel =
+    readOptionalString((rawBody.channel as { id?: unknown } | undefined)?.id) ??
+    readOptionalString(container?.channel_id);
+  const message = isObjectRecord(rawBody.message)
+    ? (rawBody.message as { ts?: unknown; thread_ts?: unknown; blocks?: unknown[] })
+    : undefined;
+  const messageTs = readOptionalString(message?.ts) ?? readOptionalString(container?.message_ts);
+  const threadTs =
+    readOptionalString(message?.thread_ts) ?? readOptionalString(container?.thread_ts) ?? messageTs;
   if (!channel || !threadTs) return null;
 
-  const team = rawBody.team as { id: string } | null;
-  const userBlock = rawBody.user as {
-    id: string;
-    team_id?: string;
-    username?: string;
-    name?: string;
-  };
-  const teamId = userBlock.team_id ?? team?.id;
+  const team = isObjectRecord(rawBody.team) ? (rawBody.team as { id?: unknown }) : undefined;
+  const userBlock = isObjectRecord(rawBody.user)
+    ? (rawBody.user as {
+        id?: unknown;
+        team_id?: unknown;
+        username?: unknown;
+        name?: unknown;
+      })
+    : undefined;
+  const userId = readRequiredString(userBlock?.id);
+  if (userId === null) return null;
+  const teamId = readOptionalString(userBlock?.team_id) ?? readOptionalString(team?.id);
   const user: SlackInteractionUser = {
-    id: userBlock.id,
-    username: userBlock.username,
-    name: userBlock.name,
+    id: userId,
+    username: readOptionalString(userBlock?.username),
+    name: readOptionalString(userBlock?.name),
   };
 
-  const messageBlocks = message?.blocks ?? [];
+  const messageBlocks = Array.isArray(message?.blocks) ? message.blocks : [];
 
   return {
     actions: actions.map((a: Record<string, unknown>) => ({
@@ -111,7 +120,7 @@ export function parseBlockActionsPayload(
       value: a.value != null ? String(a.value) : undefined,
       blockId: a.block_id != null ? String(a.block_id) : undefined,
       selectedOptionValue: extractSelectedOptionValue(a),
-      messageTs: message?.ts,
+      messageTs,
       triggerId: typeof rawBody.trigger_id === "string" ? rawBody.trigger_id : undefined,
       label: extractActionLabel(a),
       responseUrl: typeof rawBody.response_url === "string" ? rawBody.response_url : undefined,
@@ -199,7 +208,7 @@ function findPromptBlocks(blocks: readonly unknown[]): unknown[] {
   return promptBlocks;
 }
 
-function readPromptTextFromBlocks(blocks: readonly unknown[]): string | undefined {
+export function readPromptTextFromBlocks(blocks: readonly unknown[]): string | undefined {
   const prompt = findPromptBlocks(blocks)[0] as { text?: unknown } | undefined;
   const text = readSlackTextObject(prompt?.text);
   return text.length > 0 ? text : undefined;
