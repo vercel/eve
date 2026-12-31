@@ -733,7 +733,13 @@ async function runSessionStepBody(
       initialSession = recovered.session;
       resolved = recovered.stepInput;
     }
-    await prepareDefinitions(initialSession);
+    try {
+      await prepareDefinitions(initialSession);
+    } catch (error) {
+      // A cancel that lands while definitions load settles the turn as
+      // cancelled below, instead of failing the step on every retry.
+      if (!isTurnCancellation(error) || !abortSignal.aborted) throw error;
+    }
 
     try {
       await publishAdmission(runtimeIdentity);
