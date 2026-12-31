@@ -363,4 +363,18 @@ describe("createDockerConnection", () => {
     const script = fake.calls[0]?.args.at(-1) ?? "";
     expect(script).toContain(loginShellExecArgs("set -e; exit 3")[1]!);
   });
+
+  it("reports deny-all or allow-all from getNetworkPolicy() based on attached container networks", async () => {
+    const disconnected = createDockerConnection({
+      cli: createFakeDockerCli(() => ({ stdout: "{}" })).cli,
+      containerIdentity: "sha256:test-container",
+    });
+    await expect(disconnected.extensions!.getNetworkPolicy()).resolves.toBe("deny-all");
+
+    const connected = createDockerConnection({
+      cli: createFakeDockerCli(() => ({ stdout: '{"bridge":{}}' })).cli,
+      containerIdentity: "sha256:test-container",
+    });
+    await expect(connected.extensions!.getNetworkPolicy()).resolves.toBe("allow-all");
+  });
 });

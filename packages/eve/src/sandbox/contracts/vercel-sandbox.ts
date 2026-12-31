@@ -131,6 +131,8 @@ export interface VercelSandboxSession extends SandboxSession {
   readonly name: string;
   /** Exposed port numbers configured on the live Vercel Sandbox. */
   readonly ports: readonly number[];
+  /** Returns the firewall policy currently in force on the live Vercel Sandbox, when configured. */
+  getNetworkPolicy(): Promise<SandboxNetworkPolicy | undefined>;
   /** Resolves the public URL for an exposed port on the live Vercel Sandbox. */
   getPortUrl(options: SandboxPortUrlOptions): string;
   /** Applies a firewall policy to the live Vercel Sandbox. */

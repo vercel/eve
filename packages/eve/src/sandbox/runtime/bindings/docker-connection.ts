@@ -3,7 +3,10 @@ import { dirname as posixDirname } from "node:path/posix";
 
 import type { DockerCli, DockerProcess } from "#sandbox/runtime/bindings/docker-cli.js";
 import { stopDockerContainerIfRunning } from "#sandbox/runtime/bindings/docker-container.js";
-import { setDockerNetworkPolicy } from "#sandbox/runtime/bindings/docker-network.js";
+import {
+  getDockerNetworkPolicy,
+  setDockerNetworkPolicy,
+} from "#sandbox/runtime/bindings/docker-network.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { loginShellExecArgs, withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
@@ -11,7 +14,10 @@ import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import type { SandboxConnection } from "#public/sandbox/provider.js";
 
-export type DockerSandboxExtensions = Pick<DockerSandboxSession, "setNetworkPolicy">;
+export type DockerSandboxExtensions = Pick<
+  DockerSandboxSession,
+  "getNetworkPolicy" | "setNetworkPolicy"
+>;
 
 const DOCKER_SPAWN_PID_FILE_PREFIX = "/tmp/.eve-sbx-spawn-";
 
@@ -210,6 +216,7 @@ export function createDockerConnection(input: {
 
   const connection: SandboxConnection<DockerSandboxExtensions> = {
     extensions: {
+      getNetworkPolicy: () => getDockerNetworkPolicy(cli, containerIdentity),
       setNetworkPolicy: (policy) => setDockerNetworkPolicy(cli, containerIdentity, policy),
     },
     async spawn(options) {

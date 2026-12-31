@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { posix } from "node:path";
 
 import type {
+  SandboxNetworkPolicy,
   SandboxProcess,
   SandboxRemovePathOptions,
   SandboxWriteFilesOptions,
@@ -100,7 +101,7 @@ export type VercelSandboxSessionState = {
 
 export type VercelSandboxExtensions = Pick<
   VercelSandboxSession,
-  "getPortUrl" | "name" | "ports" | "setNetworkPolicy"
+  "getNetworkPolicy" | "getPortUrl" | "name" | "ports" | "setNetworkPolicy"
 >;
 
 interface CreateVercelSandboxInput {
@@ -230,10 +231,20 @@ export function createVercelSandbox(
     async start(context, options, artifact) {
       const sandboxName = vercelSessionName(context.session.id);
       const sandbox = await openSession(context, options, artifact, sandboxName);
+      const initialNetworkPolicy =
+        options?.networkPolicy ?? (createOptions.networkPolicy as SandboxNetworkPolicy | undefined);
       return {
-        connection: createVercelConnection(sandbox, {
-          homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined,
-        }),
+        connection: createVercelConnection(
+          sandbox,
+          { homeDir: usesEveBase ? VERCEL_EVE_SANDBOX_HOME_DIR : undefined },
+          initialNetworkPolicy === undefined
+            ? undefined
+            : {
+                hasTrackedPolicy: true,
+                liveNetworkPolicy: initialNetworkPolicy,
+                ok: true,
+              },
+        ),
         state: { sandboxName, version: 3 },
       };
     },
@@ -680,14 +691,22 @@ const VERCEL_EVE_SANDBOX_HOME_DIR = "/home/vercel-sandbox";
 function createVercelConnection(
   sandbox: VercelSandbox,
   options: { readonly homeDir?: string } = {},
-  health: { ok: boolean } = { ok: true },
+  sharedState: {
+    hasTrackedPolicy: boolean;
+    liveNetworkPolicy: SandboxNetworkPolicy | undefined;
+    ok: boolean;
+  } = {
+    hasTrackedPolicy: false,
+    liveNetworkPolicy: undefined,
+    ok: true,
+  },
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
   let closing: Promise<void> | undefined;
   const noteError = (error: unknown, signal?: AbortSignal) => {
     if (!disposed && signal?.aborted !== true && isVercelSandboxConnectionUnhealthyError(error)) {
-      health.ok = false;
+      sharedState.ok = false;
     }
   };
   const runTracked = async <T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
@@ -728,13 +747,21 @@ function createVercelConnection(
       get ports(): readonly number[] {
         return (sandbox.routes ?? []).map((route) => route.port);
       },
+      async getNetworkPolicy() {
+        if (sharedState.hasTrackedPolicy) return sharedState.liveNetworkPolicy;
+        return sandbox.networkPolicy as SandboxNetworkPolicy | undefined;
+      },
       getPortUrl({ port, protocol }) {
         const url = sandbox.domain(port);
         return protocol === "http" ? url.replace(/^https:\/\//u, "http://") : url;
       },
       name: sandbox.name,
       setNetworkPolicy: (policy, policyOptions) =>
-        runTracked(() => setNetworkPolicy(policy, policyOptions)),
+        runTracked(async () => {
+          await setNetworkPolicy(policy, policyOptions);
+          sharedState.hasTrackedPolicy = true;
+          sharedState.liveNetworkPolicy = policy;
+        }),
     },
     async readFile(readOptions) {
       const release = await (await activeTimeout()).acquire(readOptions.signal);
@@ -906,8 +933,8 @@ function createVercelConnection(
       await close();
     },
     {
-      isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
-      reopen: () => createVercelConnection(sandbox, options, health),
+      isReusable: () => sharedState.ok && isVercelSandboxReusable(sandbox),
+      reopen: () => createVercelConnection(sandbox, options, sharedState),
     },
   );
 }

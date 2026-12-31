@@ -151,6 +151,7 @@ export type RuntimeSandboxSession<Session extends SandboxSession = SandboxSessio
 };
 
 export type NetworkPolicySandboxSession = SandboxSession & {
+  getNetworkPolicy?(): Promise<SandboxNetworkPolicy | undefined>;
   setNetworkPolicy(
     policy: SandboxNetworkPolicy,
     options?: { readonly persist?: boolean },
