@@ -65,6 +65,11 @@ import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
 import { renderTaskPanelRows } from "./transcript/task-activity.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
+import {
+  ProgramStatusReporter,
+  supportsProgramStatus,
+  type ProgramStatusBlockedKind,
+} from "./terminal/program-status.js";
 import { createTheme, detectUnicode, type Theme } from "./terminal/theme.js";
 import {
   TraceViewerSession,
@@ -113,6 +118,7 @@ const TURN_STATS_MIN_INPUT_TOKENS = 20_000;
 
 export class TerminalRenderer implements AgentTUIRenderer {
   readonly #host: TerminalHost;
+  readonly #programStatus: ProgramStatusReporter;
   readonly #blocks = new BlockStream();
   readonly #logCapture: LogCapture;
   readonly #typeahead: TypeaheadController;
@@ -173,6 +179,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #paintAgain = false;
 
   #hitlDrawer?: (width: number) => ReturnType<typeof renderTransientDrawer>;
+  #blockedStatus?: { readonly kind: ProgramStatusBlockedKind; readonly msg?: string };
+  #settledStatus?: { readonly state: "done" | "error"; readonly msg?: string };
   #transientPanel?: (width: number) => ReturnType<typeof renderTransientDrawer>;
   #transientPanelClose?: () => void;
   #traceView?: TraceViewerSession;
@@ -202,10 +210,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
 
+    this.#programStatus = new ProgramStatusReporter(
+      (chunk) => output.write(chunk),
+      Boolean(output.isTTY) && supportsProgramStatus(),
+    );
+
     this.#host = new TerminalHost(input, output, {
       onPaint: () => this.#paint(),
-      onKey: (key) => this.#killRing.interruptYank(key),
+      onKey: (key) => {
+        this.#killRing.interruptYank(key);
+        this.#acknowledgeSettledStatus();
+      },
       onBackgroundColor: (background) => this.#traceView?.setTerminalBackground(background),
+      onProcessExit: () => this.#programStatus.clear(),
     });
 
     this.#logCapture = new LogCapture({
@@ -573,12 +590,24 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.#beforePushBlock(block),
     );
     if (view.working && !wasWorking) {
+      this.#settledStatus = undefined;
       if (!this.#turnClock.armed) this.#turnClock.arm(view.data.usage);
     } else if (!view.working && wasWorking) {
+      const cancelled = this.#cancelRequested;
       this.#cancelRequested = false;
+      if (cancelled) {
+        this.#settledStatus = undefined;
+      } else if (view.data.sessionFailed || view.data.failures.length > 0) {
+        const failureMsg = view.data.failures.at(-1)?.error.message;
+        this.#settledStatus =
+          failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+      } else {
+        this.#settledStatus = { state: "done" };
+      }
       if (this.#inputActive) this.#commitTurnStats();
     }
     this.#syncActivityTicker();
+    this.#syncProgramStatus();
     this.#paint();
   }
 
@@ -587,7 +616,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
     options?: AgentTUISessionOptions,
   ): Promise<AgentTUIToolApprovalResponse> {
     this.#start(options);
-    return await runToolApprovalModal(this.#modalContext(), request);
+    this.#blockedStatus = { kind: "permission", msg: request.toolName };
+    this.#syncProgramStatus();
+    try {
+      return await runToolApprovalModal(this.#modalContext(), request);
+    } finally {
+      this.#blockedStatus = undefined;
+      this.#syncProgramStatus();
+    }
   }
 
   async readInputQuestion(
@@ -596,7 +632,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): Promise<AgentTUIInputQuestionResponse | undefined> {
     this.#start(options);
     this.#promptPlaceholderActive = false;
-    return await runInputQuestionModal(this.#modalContext(), question);
+    this.#blockedStatus = { kind: "question", msg: question.prompt };
+    this.#syncProgramStatus();
+    try {
+      return await runInputQuestionModal(this.#modalContext(), question);
+    } finally {
+      this.#blockedStatus = undefined;
+      this.#syncProgramStatus();
+    }
   }
 
   async choosePromptCommand(commands: readonly PromptCommandSpec[]): Promise<string | undefined> {
@@ -622,6 +665,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
   reset(): void {
     this.#blocks.reset();
     this.#clearConversationState();
+    this.#blockedStatus = undefined;
+    this.#settledStatus = undefined;
     this.#hasUserMessage = false;
     this.#logCapture.resetRebuild();
     if (this.#agentHeader !== undefined) {
@@ -629,6 +674,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#beforePushBlock(block),
       );
     }
+    this.#syncProgramStatus();
     if (this.#host.isInteractive) {
       this.#host.live.clearAll();
       this.#paint();
@@ -718,6 +764,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       detail: cleanBody,
     });
     this.#pushBlock({ kind: "error", title: cleanTitle, body: cleanBody, live: false });
+    this.#settledStatus = { state: "error", msg: cleanBody || cleanTitle };
+    this.#syncProgramStatus();
     this.#paint();
   }
 
@@ -779,6 +827,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #stop(): void {
+    this.#programStatus.clear();
     this.#hitlDrawer = undefined;
     const closeTransientPanel = this.#transientPanelClose;
     if (closeTransientPanel !== undefined) {
@@ -996,6 +1045,40 @@ export class TerminalRenderer implements AgentTUIRenderer {
     resolve?.();
   }
 
+  #acknowledgeSettledStatus(): void {
+    if (this.#settledStatus === undefined) return;
+    this.#settledStatus = undefined;
+    this.#syncProgramStatus();
+  }
+
+  #syncProgramStatus(): void {
+    if (!this.#host.isInteractive) return;
+    if (this.#blockedStatus !== undefined) {
+      this.#programStatus.report(
+        this.#blockedStatus.msg === undefined
+          ? { state: "blocked", kind: this.#blockedStatus.kind }
+          : { state: "blocked", kind: this.#blockedStatus.kind, msg: this.#blockedStatus.msg },
+      );
+      return;
+    }
+    if (this.#setupFlowHost.active) {
+      this.#programStatus.report({ state: "blocked", kind: "auth", msg: "Setup required" });
+      return;
+    }
+    if (this.#view?.working === true && this.#flowlessStatus === undefined) {
+      this.#programStatus.report({
+        state: "working",
+        msg: turnActivity(this.#view, this.#blocks.transcript.tasks),
+      });
+      return;
+    }
+    if (this.#settledStatus !== undefined) {
+      this.#programStatus.report(this.#settledStatus);
+      return;
+    }
+    this.#programStatus.report({ state: "idle" });
+  }
+
   #paint(): void {
     if (!this.#host.isInteractive || this.#frameKept) return;
     if (this.#composerPending) {
@@ -1020,6 +1103,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #paintNow(): void {
     if (!this.#host.isInteractive) return;
+    this.#syncProgramStatus();
     if (this.#traceView !== undefined) {
       this.#traceView.repaint();
       return;

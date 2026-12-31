@@ -28,6 +28,7 @@ export interface TerminalHostCallbacks {
   readonly onPaint: () => void;
   readonly onKey: (key: TerminalKey) => void;
   readonly onBackgroundColor?: (color: RgbColor) => void;
+  readonly onProcessExit?: () => void;
 }
 
 export class TerminalHost {
@@ -245,6 +246,7 @@ export class TerminalHost {
 
   readonly #onProcessExit = () => {
     if (!this.#interactive) return;
+    this.#callbacks.onProcessExit?.();
     this.altScreen.exit();
     if (this.input.isTTY) {
       this.live.emitBracketedPaste(false);
