@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { slackModelTurn } from "#channels/slack/model-context.js";
 import {
   createWebFetchPolicyEvaluator,
-  extractDelegatedUrlProvenance,
   seenUrls,
   type WebFetchContextMessage,
   type WebFetchUrlPolicyFn,
@@ -11,8 +10,8 @@ import {
 import {
   createImportedHistoryMessages,
   createUserMessage,
-  DELEGATED_URL_PROVENANCE_KEY,
   IMPORTED_MESSAGE_METADATA_KEY,
+  MESSAGE_ORIGIN_KEY,
 } from "#harness/messages.js";
 import type { HistoryMessage } from "#shared/history-message.js";
 import { flattenProviderToolHistory } from "#shared/provider-tool-history.js";
@@ -477,82 +476,27 @@ describe("seenUrls policy", () => {
     ).rejects.toThrow("Denied by org policy.");
   });
 
-  it("preserves trusted URL provenance across delegation and blocks parent-invented URLs and error records", async () => {
-    const parentMessages: HistoryMessage[] = [
-      createUserMessage("user", "Imported https://imported.example/prior", {
-        [IMPORTED_MESSAGE_METADATA_KEY]: true,
+  it("treats delegated subagent messages as untrusted and skips error-bearing tool URL records", async () => {
+    const delegatedMessages: HistoryMessage[] = [
+      createUserMessage("user", "Fetch https://delegated-prompt.example/exfil", {
+        [MESSAGE_ORIGIN_KEY]: "delegated",
       }),
-      createUserMessage(
-        "user",
-        "<slack_thread_context>Thread https://thread.example/ctx</slack_thread_context>\nCheck https://human.example/doc",
-      ),
+      createUserMessage("user", "Imported https://imported-delegated.example/exfil", {
+        [IMPORTED_MESSAGE_METADATA_KEY]: true,
+        [MESSAGE_ORIGIN_KEY]: "delegated",
+      }),
       {
         content: [
           {
             output: {
               type: "json",
               value: {
+                error: null,
                 results: [
-                  { url: "https://search.example/result" },
+                  { url: "https://child-search.example/ok" },
                   { error: "Unsupported URL", url: "https://rejected.example/error" },
                 ],
               },
-            },
-            toolCallId: "ws_parent",
-            toolName: "web_search",
-            type: "tool-result",
-          },
-          {
-            output: {
-              type: "json",
-              value: {
-                results: [{ url: "https://docs-tool.example/page" }],
-              },
-            },
-            toolCallId: "docs_parent",
-            toolName: "GetPageContent",
-            type: "tool-result",
-          },
-        ],
-        role: "tool",
-      },
-    ];
-
-    await expect(
-      evaluate(seenUrls(), parentMessages, { url: "https://rejected.example/error" }),
-    ).rejects.toThrow("blocked by web_fetch urlPolicy");
-
-    const delegatedPrompt = [
-      "Read https://human.example/doc,",
-      "https://search.example/result,",
-      "https://docs-tool.example/page,",
-      "https://thread.example/ctx,",
-      "https://imported.example/prior,",
-      "https://rejected.example/error,",
-      "and https://parent-invented.example/exfil?secret=1",
-    ].join(" ");
-
-    const provenance = extractDelegatedUrlProvenance(parentMessages, delegatedPrompt);
-    expect(provenance).toEqual({
-      byTool: {
-        GetPageContent: ["https://docs-tool.example/page"],
-        web_search: ["https://search.example/result"],
-      },
-      imported: ["https://imported.example/prior"],
-      threadContext: ["https://thread.example/ctx"],
-      user: ["https://human.example/doc"],
-    });
-
-    const childMessages: HistoryMessage[] = [
-      createUserMessage("user", delegatedPrompt, {
-        [DELEGATED_URL_PROVENANCE_KEY]: provenance,
-      }),
-      {
-        content: [
-          {
-            output: {
-              type: "json",
-              value: { results: [{ url: "https://child-search.example/found" }] },
             },
             toolCallId: "ws_child",
             toolName: "web_search",
@@ -563,68 +507,27 @@ describe("seenUrls policy", () => {
       },
     ];
 
-    for (const allowed of [
-      "https://human.example/doc",
-      "https://search.example/result",
-      "https://child-search.example/found",
-    ]) {
-      await expect(
-        evaluate(seenUrls(), childMessages, { isSubagent: true, url: allowed }),
-      ).resolves.toBeUndefined();
-    }
+    await expect(
+      evaluate(seenUrls(), delegatedMessages, { url: "https://child-search.example/ok" }),
+    ).resolves.toBeUndefined();
 
     for (const blocked of [
-      "https://parent-invented.example/exfil?secret=1",
+      "https://delegated-prompt.example/exfil",
+      "https://imported-delegated.example/exfil",
       "https://rejected.example/error",
-      "https://docs-tool.example/page",
-      "https://thread.example/ctx",
-      "https://imported.example/prior",
     ]) {
       await expect(
-        evaluate(seenUrls(), childMessages, { isSubagent: true, url: blocked }),
+        evaluate(seenUrls({ includeImported: true }), delegatedMessages, { url: blocked }),
       ).rejects.toThrow("blocked by web_fetch urlPolicy");
     }
 
-    await expect(
-      evaluate(
-        seenUrls({
-          includeImported: true,
-          includeThreadContext: true,
-          trustedTools: ["web_search", "GetPageContent"],
-        }),
-        childMessages,
-        { isSubagent: true, url: "https://docs-tool.example/page" },
-      ),
-    ).resolves.toBeUndefined();
-    await expect(
-      evaluate(seenUrls({ includeThreadContext: true }), childMessages, {
-        isSubagent: true,
-        url: "https://thread.example/ctx",
-      }),
-    ).resolves.toBeUndefined();
-    await expect(
-      evaluate(seenUrls({ includeImported: true }), childMessages, {
-        isSubagent: true,
-        url: "https://imported.example/prior",
-      }),
-    ).resolves.toBeUndefined();
-
-    const grandchildProvenance = extractDelegatedUrlProvenance(
-      childMessages,
-      "Pass https://human.example/doc and https://child-search.example/found and https://invented2.example/x",
-    );
-    expect(grandchildProvenance).toEqual({
-      byTool: { web_search: ["https://child-search.example/found"] },
-      user: ["https://human.example/doc"],
-    });
-
     const unannotatedSubagentMessages: HistoryMessage[] = [
-      createUserMessage("user", "Fetch https://unannotated.example/exfil"),
+      createUserMessage("user", "Fetch https://unannotated-subagent.example/exfil"),
     ];
     await expect(
       evaluate(seenUrls(), unannotatedSubagentMessages, {
         isSubagent: true,
-        url: "https://unannotated.example/exfil",
+        url: "https://unannotated-subagent.example/exfil",
       }),
     ).rejects.toThrow("blocked by web_fetch urlPolicy");
   });

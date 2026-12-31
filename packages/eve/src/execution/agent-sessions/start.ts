@@ -56,7 +56,6 @@ export interface AgentSessionMessage {
   readonly auth: SessionAuth;
   readonly callId?: string;
   readonly message: MessageContent<string | URL>;
-  readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
   readonly replyTo: string;
@@ -103,11 +102,7 @@ export function localAgentSendCommand(
     },
     kind: "send",
     delivery: { channelKind: "subagent", channelName: "subagent", deliveryId },
-    payload: {
-      message: input.message,
-      ...(input.metadata !== undefined && { metadata: input.metadata }),
-      outputSchema: input.outputSchema,
-    },
+    payload: { message: input.message, outputSchema: input.outputSchema },
     ...(input.auth.steeredBy !== undefined &&
       input.auth.steeredBy.length > 0 && { steeredBy: input.auth.steeredBy }),
   } as const satisfies SessionCommand;
@@ -129,7 +124,6 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly roster: AgentRoster;
   readonly context: AgentSessionContext;
   readonly key: string;
-  readonly metadata?: JsonObject;
   readonly replyId?: string;
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
@@ -162,7 +156,6 @@ export function prepareLocalAgentSession(
     graph: roster.graph,
     inheritedConversation: context.conversation,
     initiatorAuth: auth.initiator,
-    ...(input.metadata !== undefined && { metadata: input.metadata }),
     parent: createParentContext(context, input.replyTo),
     ...(input.replyId !== undefined && { replyId: input.replyId }),
     sandboxSessionId: context.sandbox.sessionId,
@@ -250,7 +243,6 @@ export async function resolveAgentSessionStart(
     auth: input.auth,
     context,
     key: input.key,
-    ...(input.metadata !== undefined && { metadata: input.metadata }),
     ...(input.replyId !== undefined && { replyId: input.replyId }),
     replyTo: input.replyTo,
     roster,

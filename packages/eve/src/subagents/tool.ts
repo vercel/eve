@@ -50,7 +50,6 @@ export function buildSubagentRunInput(input: {
   readonly inheritedConversation?: ConversationContext;
   readonly initiatorAuth: SessionAuthContext | null;
   readonly graph?: SubagentSandboxGraph;
-  readonly metadata?: JsonObject;
   readonly replyId?: string;
   readonly sandboxSessionId?: string;
   readonly selfAgent: boolean;
@@ -107,7 +106,6 @@ export function buildSubagentRunInput(input: {
         action,
         source,
       }),
-      ...(input.metadata !== undefined && { metadata: input.metadata }),
       outputSchema: action.input.outputSchema as JsonObject | undefined,
     },
     conversationId: input.parent.conversationId,
