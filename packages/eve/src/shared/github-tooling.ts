@@ -7,6 +7,6 @@ export const GITHUB_TOOLING_PATHS = {
   trustedSignedCommit: `${TRUSTED_TOOLING_ROOT}/gh-signed-commit`,
 } as const;
 
-export const GH_SIGNED_COMMIT_VERSION = "7";
+export const GH_SIGNED_COMMIT_VERSION = "8";
 
 export const GH_SIGNED_COMMIT_SOURCE: string = signedCommitSource;
