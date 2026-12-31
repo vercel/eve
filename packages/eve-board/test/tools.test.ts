@@ -1719,6 +1719,34 @@ test("tasks index view resolves 120 off-page needs, distinguishes truncated need
     true,
   );
   assert.equal(truncatedPage.truncatedNeeds, true);
+
+  const protoPage = summarizeTaskIndexPage(
+    hostedId(1),
+    [
+      {
+        ...hostedSummaries[0]!,
+        message: {
+          ...hostedSummaries[0]!.message,
+          id: hostedId(9001),
+          labels: { constructor: "v1", toString: "s1" },
+        },
+      },
+      {
+        ...hostedSummaries[1]!,
+        message: {
+          ...hostedSummaries[1]!.message,
+          id: hostedId(9002),
+          labels: {},
+        },
+      },
+    ],
+    new Map(),
+    false,
+  );
+  assert.deepEqual(protoPage.labelColumns, ["constructor", "toString"]);
+  assert.deepEqual(protoPage.tasks[0][9], ["v1", "s1"]);
+  assert.equal(protoPage.tasks[1][9], null);
+  assert.deepEqual(JSON.parse(JSON.stringify(protoPage)), protoPage);
 });
 
 test("profile: null writes as the deployment principal with no profile", async () => {

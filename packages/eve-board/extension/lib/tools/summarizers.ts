@@ -197,7 +197,7 @@ export function summarizeTaskIndexPage(
     const task = message.task;
     const hold = parseHold(task?.blocked ?? null);
     const labelTuple: TaskIndexLabelValue[] = labelColumns.map((key) =>
-      encodeLabel(message.labels[key]),
+      encodeLabel(Object.hasOwn(message.labels, key) ? message.labels[key] : undefined),
     );
     while (labelTuple.length > 0 && labelTuple[labelTuple.length - 1] === null) labelTuple.pop();
     const createdAt = epochMs(message.createdAt);
