@@ -107,7 +107,7 @@ export class TerminalHost {
     this.#interactive = true;
     this.#everInteractive = true;
     if (options?.altScreen === true) {
-      this.altScreen.enter({ cursor: "hidden", mouse: true });
+      this.altScreen.enter({ cursor: "hidden", mouse: false });
     } else {
       this.live.reset();
       this.live.hideCursor();

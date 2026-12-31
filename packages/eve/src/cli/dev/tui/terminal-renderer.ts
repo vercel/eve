@@ -75,12 +75,7 @@ import {
 import { tuiSessionData } from "./transcript/conversation-view.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
 import type { TerminalKey } from "./terminal/key-stream.js";
-import {
-  extractSelectedText,
-  highlightViewportRow,
-  ViewportScroll,
-  type ViewportSelection,
-} from "./terminal/viewport.js";
+import { ViewportScroll } from "./terminal/viewport.js";
 import {
   ProgramStatusReporter,
   supportsProgramStatus,
@@ -143,10 +138,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #blocks = new BlockStream();
   readonly #childBlocks = new BlockStream();
   #renderedChildId?: string;
-  #lastContentRows: readonly string[] = [];
-  #lastStartLine = 0;
-  #lastViewportHeight = 0;
-  #textSelection?: ViewportSelection;
   #agentTree: readonly AgentTreeNode[] = [];
   #activeAgentId = ROOT_AGENT_ID;
   readonly #cancellingAgents = new Set<string>();
@@ -154,6 +145,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     readonly originId: string;
     query: string;
     selectedIndex: number;
+    closeArmedId?: string;
   };
   readonly #logCapture: LogCapture;
   readonly #typeahead: TypeaheadController;
@@ -517,7 +509,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         }
         if (this.#agentSwitcher !== undefined) {
-          this.#handleAgentSwitcherKey(key, setEditor);
+          this.#handleAgentSwitcherKey(key, setEditor, (agentId) => {
+            finish({ type: "close-agent", agentId });
+          });
           return;
         }
         if (key.type === "ctrl-x") {
@@ -648,16 +642,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             this.#paint();
             break;
           case "ctrl-c":
-            if (working) {
-              if (!this.#cancelRequested) {
-                cancel();
-                break;
-              }
-              this.#cancelRequested = false;
-              this.#armExitOnNextPrompt = true;
-              finish({ type: "interrupt" });
-              break;
-            }
             if (this.#exitArmed) {
               this.#requestExit();
               interrupt();
@@ -1274,12 +1258,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     if (this.#host.altScreen.active) {
       const allRows = this.#displayedTranscriptRows(width);
-      this.#lastContentRows = allRows;
       const footer = this.#footerRows(width);
       const viewportHeight = Math.max(0, height - footer.length);
-      this.#lastViewportHeight = viewportHeight;
       const sliced = this.#viewport.slice(allRows, viewportHeight);
-      this.#lastStartLine = sliced.startLine;
       if (sliced.hiddenBelow > 0 && footer[0] === "") {
         const hint = this.#theme.colors.dim(
           `${this.#theme.glyph.arrowDown} ${sliced.hiddenBelow} below`,
@@ -1288,14 +1269,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         footer[0] =
           hintWidth >= width ? clipVisible(hint, width) : `${" ".repeat(width - hintWidth)}${hint}`;
       }
-      const selection = this.#textSelection;
-      const visibleRows =
-        selection !== undefined && selection.dragging
-          ? sliced.rows.map((row, index) =>
-              highlightViewportRow(row, sliced.startLine + index, selection, width),
-            )
-          : sliced.rows;
-      this.#host.altScreen.paint([...visibleRows, ...footer], height);
+      this.#host.altScreen.paint([...sliced.rows, ...footer], height);
       return;
     }
 
@@ -1385,47 +1359,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #handleViewportScrollKey(key: TerminalKey): void {
     if (!this.#host.altScreen.active || this.#traceView !== undefined) return;
-    if (key.type === "mouse") {
-      if (key.action === "press" && (key.button === 64 || key.button === 65)) {
-        const changed =
-          key.button === 64 ? this.#viewport.scrollUp(3) : this.#viewport.scrollDown(3);
-        if (changed) this.#paint();
-        return;
-      }
-      if (key.action === "press" && key.button === 0) {
-        const row = key.y - 1;
-        if (row >= 0 && row < this.#lastViewportHeight) {
-          const point = { line: this.#lastStartLine + row, column: Math.max(0, key.x - 1) };
-          this.#textSelection = { anchor: point, head: point, dragging: false };
-        } else if (this.#textSelection !== undefined) {
-          this.#textSelection = undefined;
-          this.#paint();
-        }
-        return;
-      }
-      if (key.action === "press" && key.button === 32 && this.#textSelection !== undefined) {
-        const row = Math.max(0, Math.min(this.#lastViewportHeight - 1, key.y - 1));
-        const point = { line: this.#lastStartLine + row, column: Math.max(0, key.x - 1) };
-        const dragging =
-          this.#textSelection.dragging ||
-          point.line !== this.#textSelection.anchor.line ||
-          point.column !== this.#textSelection.anchor.column;
-        this.#textSelection = { ...this.#textSelection, head: point, dragging };
-        if (dragging) this.#paint();
-        return;
-      }
-      if (key.action === "release" && key.button === 0 && this.#textSelection !== undefined) {
-        const selection = this.#textSelection;
-        this.#textSelection = undefined;
-        if (selection.dragging) {
-          const text = extractSelectedText(this.#lastContentRows, selection);
-          if (text.length > 0) {
-            copyTextToClipboard(text, (chunk) => this.#host.altScreen.writeRaw(chunk));
-          }
-          this.#paint();
-        }
-        return;
-      }
+    if (
+      key.type === "mouse" &&
+      key.action === "press" &&
+      (key.button === 64 || key.button === 65)
+    ) {
+      const changed = key.button === 64 ? this.#viewport.scrollUp(3) : this.#viewport.scrollDown(3);
+      if (changed) this.#paint();
       return;
     }
     if (key.type === "page-up") {
@@ -1458,10 +1398,18 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#paint();
   }
 
-  #handleAgentSwitcherKey(key: TerminalKey, setEditor: (next: LineState) => void): void {
+  #handleAgentSwitcherKey(
+    key: TerminalKey,
+    setEditor: (next: LineState) => void,
+    onCloseAgent: (agentId: string) => void,
+  ): void {
     const switcher = this.#agentSwitcher;
     if (switcher === undefined) return;
     const filtered = filterAgentNodes(this.#agentTree, switcher.query);
+
+    if (key.type !== "backspace" && switcher.closeArmedId !== undefined) {
+      switcher.closeArmedId = undefined;
+    }
 
     switch (key.type) {
       case "up":
@@ -1494,13 +1442,27 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#paint();
         return;
       }
-      case "backspace":
+      case "backspace": {
         if (switcher.query.length > 0) {
           switcher.query = switcher.query.slice(0, -1);
           switcher.selectedIndex = 0;
           this.#paint();
+          return;
+        }
+        const target = filtered[clampAgentIndex(filtered, switcher.selectedIndex)];
+        if (target === undefined || target.id === ROOT_AGENT_ID || target.readOnly) return;
+        if (switcher.closeArmedId === target.id) {
+          switcher.closeArmedId = undefined;
+          this.#agentSwitcher = undefined;
+          if (this.#activeAgentId === target.id) this.#switchToAgent(ROOT_AGENT_ID, setEditor);
+          else this.#paint();
+          onCloseAgent(target.id);
+        } else {
+          switcher.closeArmedId = target.id;
+          this.#paint();
         }
         return;
+      }
       case "text": {
         const clean = stripPromptControlCharacters(key.value);
         if (clean.length > 0) {
@@ -1581,6 +1543,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             nodes: filterAgentNodes(this.#agentTree, switcher.query),
             selectedIndex: switcher.selectedIndex,
             query: switcher.query,
+            ...(switcher.closeArmedId !== undefined && { closeArmedId: switcher.closeArmedId }),
             width,
             theme: this.#theme,
           });

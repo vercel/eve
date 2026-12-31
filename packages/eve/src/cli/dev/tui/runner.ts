@@ -179,6 +179,7 @@ export class EveTUIRunner {
   #cancelRequested = false;
   readonly #readOnlyChildIds = new Set<string>();
   #agentTree: readonly AgentTreeNode[] = [];
+  #resumeRenderTimer?: ReturnType<typeof setTimeout>;
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -296,6 +297,10 @@ export class EveTUIRunner {
     } finally {
       this.#lifecycle?.signal.removeEventListener("abort", onStop);
       this.#disposed = true;
+      if (this.#resumeRenderTimer !== undefined) {
+        clearTimeout(this.#resumeRenderTimer);
+        this.#resumeRenderTimer = undefined;
+      }
       this.#inputController?.abort();
       unsubscribe();
       detachSessionStore(this.#store);
@@ -376,6 +381,10 @@ export class EveTUIRunner {
         if (input === undefined) continue;
         if (input.type === "cancel") {
           this.#cancelTurn(input.agentId);
+          continue;
+        }
+        if (input.type === "close-agent") {
+          this.#closeChildSession(input.agentId);
           continue;
         }
         if (input.type === "interrupt") {
@@ -769,11 +778,29 @@ export class EveTUIRunner {
 
   #renderSnapshot(): void {
     const snapshot = this.#store.snapshot;
+    if (snapshot.status === "resuming") {
+      if (this.#resumeRenderTimer === undefined) {
+        this.#resumeRenderTimer = setTimeout(() => {
+          this.#resumeRenderTimer = undefined;
+          if (!this.#disposed) this.#flushSnapshot(this.#store.snapshot);
+        }, 50);
+        this.#resumeRenderTimer.unref?.();
+      }
+      return;
+    }
+    if (this.#resumeRenderTimer !== undefined) {
+      clearTimeout(this.#resumeRenderTimer);
+      this.#resumeRenderTimer = undefined;
+    }
+    this.#flushSnapshot(snapshot);
+  }
+
+  #flushSnapshot(snapshot: SessionStoreSnapshot): void {
     const data = tuiSessionData(snapshot);
     this.#renderer.renderConversation?.(
       conversationView(snapshot, data, this.#appRoot === undefined ? undefined : localFailureHint),
     );
-    this.#pushAgentTree(snapshot);
+    if (snapshot.status !== "resuming") this.#pushAgentTree(snapshot);
     if (this.#observers.markReportedError(snapshot.error) && !data.sessionFailed) {
       if (!this.#renderStrandedSession(snapshot.error)) {
         this.#remoteConnection?.reportFailure(snapshot.error);
@@ -860,6 +887,18 @@ export class EveTUIRunner {
     this.#agentTree = [];
     this.#hitl.reset();
     this.#observers.reset();
+  }
+
+  #closeChildSession(agentId: string): void {
+    const client = this.#client;
+    if (client === undefined || agentId === ROOT_AGENT_ID) return;
+    void client.sessions
+      .attach(agentId)
+      .end({ reason: "Closed from TUI" })
+      .catch((error: unknown) => {
+        if (this.#disposed || isAbortError(error)) return;
+        this.#renderer.renderNotice?.(`Couldn't close the subagent: ${toErrorMessage(error)}`);
+      });
   }
 
   #cancelTurn(agentId?: string): void {

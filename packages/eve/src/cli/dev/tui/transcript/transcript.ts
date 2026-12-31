@@ -637,6 +637,7 @@ function pathField(value: unknown): string | undefined {
 }
 
 export function turnActivity(view: AgentTUIConversationView, tasks: readonly TaskEntry[]): string {
+  if (view.resuming === true) return "Loading session";
   const current = activity(view.data.view);
   switch (current.kind) {
     case "calling":

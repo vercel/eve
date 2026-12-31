@@ -1,16 +1,3 @@
-import { sliceVisible, stripAnsi, visibleLength } from "#shared/terminal-text.js";
-
-export interface ViewportPoint {
-  readonly line: number;
-  readonly column: number;
-}
-
-export interface ViewportSelection {
-  readonly anchor: ViewportPoint;
-  readonly head: ViewportPoint;
-  readonly dragging: boolean;
-}
-
 export interface ViewportSlice {
   readonly rows: readonly string[];
   readonly startLine: number;
@@ -67,57 +54,4 @@ export class ViewportScroll {
       hiddenBelow: contentRows.length - end,
     };
   }
-}
-
-function orderedSelection(selection: ViewportSelection): {
-  readonly start: ViewportPoint;
-  readonly end: ViewportPoint;
-} {
-  const { anchor, head } = selection;
-  if (anchor.line < head.line || (anchor.line === head.line && anchor.column <= head.column)) {
-    return { start: anchor, end: head };
-  }
-  return { start: head, end: anchor };
-}
-
-export function highlightViewportRow(
-  row: string,
-  line: number,
-  selection: ViewportSelection,
-  width: number,
-): string {
-  const { start, end } = orderedSelection(selection);
-  if (line < start.line || line > end.line) return row;
-  const from = line === start.line ? start.column : 0;
-  const to = line === end.line ? end.column + 1 : width;
-  const rowWidth = visibleLength(row);
-  const padded = rowWidth < to ? row + " ".repeat(to - rowWidth) : row;
-  const prefix = sliceVisible(padded, from);
-  const withSelection = sliceVisible(padded, to);
-  const middle = withSelection.slice(prefix.length);
-  const suffix = padded.slice(withSelection.length);
-  if (middle.length === 0) return row;
-  const inverted = middle.replaceAll("\x1b[0m", "\x1b[0m\x1b[7m");
-  return `${prefix}\x1b[7m${inverted}\x1b[27m${suffix}`;
-}
-
-export function extractSelectedText(
-  contentRows: readonly string[],
-  selection: ViewportSelection,
-): string {
-  const { start, end } = orderedSelection(selection);
-  const lines: string[] = [];
-  for (
-    let line = Math.max(0, start.line);
-    line <= Math.min(contentRows.length - 1, end.line);
-    line += 1
-  ) {
-    const plain = stripAnsi(contentRows[line] ?? "");
-    const from = line === start.line ? start.column : 0;
-    const to = line === end.line ? end.column + 1 : visibleLength(plain);
-    const before = sliceVisible(plain, from);
-    const through = sliceVisible(plain, to);
-    lines.push(through.slice(before.length).trimEnd());
-  }
-  return lines.join("\n").trimEnd();
 }

@@ -106,6 +106,7 @@ export interface AgentTUIFailure {
 export interface AgentTUIConversationView {
   readonly conversation: ConversationState;
   readonly working: boolean;
+  readonly resuming?: boolean;
   readonly data: TuiSessionData;
   readonly failures: readonly AgentTUIFailure[];
 }
@@ -118,6 +119,7 @@ export function conversationView(
   return {
     conversation: snapshot,
     working: isWorking(snapshot.status),
+    resuming: snapshot.status === "resuming",
     data,
     failures: data.failures.map(({ error, turnId }) => {
       const failure: { message: string; hint?: string; detail?: string; turnId?: string } = {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ConversationState } from "#client/conversation-state.js";
-import { emptySessionView } from "#protocol/session-projection/public-view.js";
+import { emptySessionView, foldEvents } from "#protocol/session-projection/public-view.js";
 import { stripAnsi } from "#shared/terminal-text.js";
 import { createTheme } from "../terminal/theme.js";
 import {
@@ -18,10 +18,35 @@ function emptyConversation(agents: ConversationState["agents"] = {}): Conversati
   return { view: emptySessionView(), messages: [], agents };
 }
 
+function workingConversation(
+  agents: ConversationState["agents"] = {},
+  messages: ConversationState["messages"] = [],
+): ConversationState {
+  const view = foldEvents(emptySessionView(), [
+    {
+      type: "turn.started",
+      data: { turnId: "t1", deliveryId: "d1" },
+      meta: { position: { line: 0, event: 0 } },
+    } as never,
+  ]);
+  return { view, messages, agents };
+}
+
+function endedConversation(): ConversationState {
+  const view = foldEvents(emptySessionView(), [
+    {
+      type: "session.ended",
+      data: { outcome: "completed" },
+      meta: { position: { line: 0, event: 0 } },
+    } as never,
+  ]);
+  return { view, messages: [], agents: {} };
+}
+
 describe("agent-switcher", () => {
-  it("builds a tree of root and nested observed subagents", () => {
-    const grandChild = emptyConversation();
-    const child = emptyConversation({
+  it("keeps open persistent idle subagents, sorts working ahead of idle, and excludes ended sessions", () => {
+    const grandChild = workingConversation();
+    const child = workingConversation({
       child_2: {
         sessionId: "child_2",
         name: "checker",
@@ -35,6 +60,17 @@ describe("agent-switcher", () => {
       },
     });
     const root = emptyConversation({
+      idle_child: {
+        sessionId: "child_idle",
+        name: "unit-tests",
+        owner: { callId: "call_4" },
+        observation: {
+          status: "following",
+          conversation: emptyConversation(),
+          position: 1,
+          caughtUp: true,
+        },
+      },
       child_1: {
         sessionId: "child_1",
         name: "reviewer",
@@ -42,6 +78,17 @@ describe("agent-switcher", () => {
         observation: {
           status: "following",
           conversation: child,
+          position: 1,
+          caughtUp: true,
+        },
+      },
+      closed_child: {
+        sessionId: "child_closed",
+        name: "retired",
+        owner: { callId: "call_5" },
+        observation: {
+          status: "following",
+          conversation: endedConversation(),
           position: 1,
           caughtUp: true,
         },
@@ -63,17 +110,14 @@ describe("agent-switcher", () => {
       { id: ROOT_AGENT_ID, name: "main", depth: 0, readOnly: false },
       { id: "child_1", name: "reviewer", depth: 1, readOnly: false },
       { id: "child_2", name: "checker", depth: 2, readOnly: true },
+      { id: "child_idle", name: "unit-tests", depth: 1, readOnly: false },
     ]);
   });
 
   it("keeps the real child name and uses the first prompt as a subtitle", () => {
-    const childWithPrompt: ConversationState = {
-      view: emptySessionView(),
-      messages: [
-        { id: "m1", role: "user", parts: [{ type: "text", text: "Review PR #8452\nfor bugs" }] },
-      ],
-      agents: {},
-    };
+    const childWithPrompt = workingConversation({}, [
+      { id: "m1", role: "user", parts: [{ type: "text", text: "Review PR #8452\nfor bugs" }] },
+    ]);
     const root = emptyConversation({
       c1: {
         sessionId: "c1",
@@ -92,7 +136,7 @@ describe("agent-switcher", () => {
         owner: { callId: "call_2" },
         observation: {
           status: "following",
-          conversation: emptyConversation(),
+          conversation: workingConversation(),
           position: 0,
           caughtUp: true,
         },
@@ -116,7 +160,7 @@ describe("agent-switcher", () => {
           owner: { callId: "call_1" },
           observation: {
             status: "following",
-            conversation: emptyConversation(),
+            conversation: workingConversation(),
             position: 0,
             caughtUp: true,
           },
@@ -136,7 +180,7 @@ describe("agent-switcher", () => {
 
     expect(rows).toEqual([
       "    main                            idle",
-      "  › └ reviewer                      idle",
+      "  › └ reviewer                   working",
     ]);
   });
 

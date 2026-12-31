@@ -21,6 +21,14 @@ export interface AgentTreeNode {
   readonly readOnly: boolean;
 }
 
+const STATUS_PRIORITY: Readonly<Record<AgentNodeStatus, number>> = {
+  approval: 0,
+  working: 1,
+  error: 2,
+  idle: 3,
+  done: 4,
+};
+
 function sanitizeLabel(raw: string, fallback: string): string {
   const cleaned = stripAnsi(raw).replace(/\s+/gu, " ").trim();
   return cleaned.length > 0 ? cleaned : fallback;
@@ -53,13 +61,20 @@ export function buildAgentTree(
   });
 
   const visit = (state: ConversationState, depth: number): void => {
+    const parentTables = sessionTables(state.view);
+    const liveChildren: AgentTreeNode[] = [];
     for (const agent of Object.values(state.agents)) {
       if (agent.observation.status === "not-followed" || seen.has(agent.sessionId)) continue;
-      seen.add(agent.sessionId);
+      const parentTask = agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId];
+      const parentCall = agent.callId === undefined ? undefined : parentTables.calls[agent.callId];
+      if (parentTask?.status === "ended" || parentCall?.closedAt !== undefined) continue;
       const child = agent.observation.conversation;
+      const childTables = sessionTables(child.view);
+      if (childTables.session.status === "ended") continue;
+      seen.add(agent.sessionId);
       const childStatus = nodeStatus(child, nowMs);
       const activity = latestChildActivity(child) ?? firstUserPromptSummary(child);
-      nodes.push({
+      liveChildren.push({
         id: agent.sessionId,
         name: sanitizeLabel(agent.name, "agent"),
         depth,
@@ -69,7 +84,11 @@ export function buildAgentTree(
         conversation: child,
         readOnly: !canWriteChild || readOnlyIds?.has(agent.sessionId) === true,
       });
-      visit(child, depth + 1);
+    }
+    liveChildren.sort((a, b) => STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status]);
+    for (const childNode of liveChildren) {
+      nodes.push(childNode);
+      visit(childNode.conversation, depth + 1);
     }
   };
 
@@ -136,7 +155,7 @@ function nodeStatus(
     const elapsedMs = earliest === undefined ? undefined : Math.max(0, nowMs - earliest);
     return elapsedMs === undefined ? { status: "working" } : { status: "working", elapsedMs };
   }
-  if (tables.session.status === "ended" || latestTurn?.outcome === "completed") {
+  if (tables.session.status === "ended") {
     return { status: "done" };
   }
   return { status: "idle" };
@@ -164,11 +183,12 @@ export function renderAgentSwitcherRows(input: {
   readonly nodes: readonly AgentTreeNode[];
   readonly selectedIndex: number;
   readonly query: string;
+  readonly closeArmedId?: string;
   readonly width: number;
   readonly maxRows?: number;
   readonly theme: Theme;
 }): string[] {
-  const { nodes, selectedIndex, query, width, theme } = input;
+  const { nodes, selectedIndex, query, closeArmedId, width, theme } = input;
   const c = theme.colors;
   const limit = Math.max(1, input.maxRows ?? 8);
   const out: string[] = [];
@@ -194,7 +214,10 @@ export function renderAgentSwitcherRows(input: {
     const nameText = `${indent}${node.name}`;
     const label = selected ? c.bold(nameText) : nameText;
     const detail = node.activity !== undefined ? c.dim(` ${theme.glyph.dot} ${node.activity}`) : "";
-    const statusText = formatNodeStatus(node, theme);
+    const statusText =
+      selected && closeArmedId === node.id
+        ? c.yellow("Backspace again to close")
+        : formatNodeStatus(node, theme);
     const left = `  ${pointer} ${label}${detail}`;
     const rightWidth = visibleLength(statusText);
     const gap = width - visibleLength(left) - rightWidth;

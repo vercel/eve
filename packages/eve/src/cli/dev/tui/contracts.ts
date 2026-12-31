@@ -41,6 +41,7 @@ export type AgentTUISessionOptions = {
 export type AgentTUIInput =
   | { type: "submit"; text: string; agentId?: string }
   | { type: "cancel"; agentId?: string }
+  | { type: "close-agent"; agentId: string }
   | { type: "interrupt" };
 
 export type AgentTUIInputContext = {

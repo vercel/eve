@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { extractSelectedText, highlightViewportRow, ViewportScroll } from "./viewport.js";
+import { ViewportScroll } from "./viewport.js";
 
 describe("ViewportScroll", () => {
   const lines = Array.from({ length: 10 }, (_, index) => `row-${index}`);
@@ -41,18 +41,5 @@ describe("ViewportScroll", () => {
     expect(viewport.anchorTop).toBe(4);
     expect(viewport.scrollDown(10)).toBe(true);
     expect(viewport.anchorTop).toBeUndefined();
-  });
-
-  it("highlights and extracts dragged text selections", () => {
-    const selection = {
-      anchor: { line: 0, column: 2 },
-      head: { line: 1, column: 4 },
-      dragging: true,
-    };
-    const highlighted = highlightViewportRow("hello world", 0, selection, 11);
-    expect(highlighted).toBe("he\x1b[7mllo world\x1b[27m");
-    expect(extractSelectedText(["\x1b[1mhello world\x1b[22m", "second line"], selection)).toBe(
-      "llo world\nsecon",
-    );
   });
 });

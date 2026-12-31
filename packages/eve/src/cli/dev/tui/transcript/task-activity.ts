@@ -135,6 +135,7 @@ export function renderCompactTaskStrip(
     }
   }
 
+  const rule = c.dim(theme.glyph.dash.repeat(Math.max(1, width)));
   const hidden = ordered.length - shown.length;
   if (hidden > 0 || options.showAgentsHint === true) {
     const left = hidden > 0 ? `  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}` : "";
@@ -151,6 +152,5 @@ export function renderCompactTaskStrip(
     }
   }
 
-  rows.push("");
-  return rows;
+  return [rule, ...rows, rule, ""];
 }
