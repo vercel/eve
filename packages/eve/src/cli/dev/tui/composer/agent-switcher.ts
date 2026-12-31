@@ -40,12 +40,14 @@ export function buildAgentTree(
     readonly rootName?: string;
     readonly nowMs?: number;
     readonly readOnlyIds?: ReadonlySet<string>;
+    readonly closedIds?: ReadonlySet<string>;
     readonly canWriteChild?: boolean;
   } = {},
 ): AgentTreeNode[] {
   const nowMs = options.nowMs ?? Date.now();
   const canWriteChild = options.canWriteChild ?? false;
   const readOnlyIds = options.readOnlyIds;
+  const closedIds = options.closedIds;
   const nodes: AgentTreeNode[] = [];
   const seen = new Set<string>();
 
@@ -64,8 +66,17 @@ export function buildAgentTree(
     const parentTables = sessionTables(state.view);
     const liveChildren: AgentTreeNode[] = [];
     for (const agent of Object.values(state.agents)) {
-      if (agent.observation.status === "not-followed" || seen.has(agent.sessionId)) continue;
-      const parentTask = agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId];
+      if (
+        agent.observation.status === "not-followed" ||
+        agent.observation.status === "unavailable" ||
+        closedIds?.has(agent.sessionId) === true ||
+        seen.has(agent.sessionId)
+      ) {
+        continue;
+      }
+      const parentTask =
+        (agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId]) ??
+        parentTables.tasks[agent.name];
       if (parentTask?.status === "ended") continue;
       const child = agent.observation.conversation;
       const childTables = sessionTables(child.view);

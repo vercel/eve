@@ -179,6 +179,7 @@ export class EveTUIRunner {
   #sentMessage?: { readonly text: string; deliveryId?: string };
   #cancelRequested = false;
   readonly #readOnlyChildIds = new Set<string>();
+  readonly #closedChildIds = new Set<string>();
   #agentTree: readonly AgentTreeNode[] = [];
   #renderedResuming = false;
   #resumeTask?: Promise<void>;
@@ -791,6 +792,7 @@ export class EveTUIRunner {
       rootName: this.#environment.agentInfo?.agent.name ?? this.#name,
       canWriteChild: this.#client !== undefined,
       readOnlyIds: this.#readOnlyChildIds,
+      closedIds: this.#closedChildIds,
     });
     this.#renderer.setAgentTree?.(this.#agentTree);
   }
@@ -897,6 +899,7 @@ export class EveTUIRunner {
 
   #clearRunnerState(): void {
     this.#readOnlyChildIds.clear();
+    this.#closedChildIds.clear();
     this.#agentTree = [];
     this.#hitl.reset();
     this.#observers.reset();
@@ -905,11 +908,15 @@ export class EveTUIRunner {
   #closeChildSession(agentId: string): void {
     const client = this.#client;
     if (client === undefined || agentId === ROOT_AGENT_ID) return;
+    this.#closedChildIds.add(agentId);
+    this.#pushAgentTree(this.#store.snapshot);
     void client.sessions
       .attach(agentId)
       .end({ reason: "Closed from TUI" })
       .catch((error: unknown) => {
         if (this.#disposed || isAbortError(error)) return;
+        this.#closedChildIds.delete(agentId);
+        this.#pushAgentTree(this.#store.snapshot);
         this.#renderer.renderNotice?.(`Couldn't close the subagent: ${toErrorMessage(error)}`);
       });
   }
