@@ -232,11 +232,46 @@ export class BlockStream {
   }): { readonly committed: string[]; readonly liveRows: string[] } {
     const { width, height, startupHeader, footer, theme, isHiddenLog, renderBlock } = input;
     const maxBlockRows = Math.max(0, height - startupHeader.length - footer.length);
-    const { newlyCommitted, liveTail } = this.#settleAndRender(width, isHiddenLog, renderBlock);
-    const committed = [...this.#pendingCommittedRows.splice(0), ...newlyCommitted];
+    const committed: string[] = this.#pendingCommittedRows.splice(0);
+    let previous = this.#lastCommitted;
+
+    const groups = groupToolBlocksForDisplay(this.#blocks);
+    let settled = 0;
+    while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
+
+    if (settled > 0) {
+      const committedMembers = new Set(groups.slice(0, settled).flatMap((group) => group.members));
+      for (let i = this.#blocks.length - 1; i >= 0; i -= 1) {
+        if (committedMembers.has(this.#blocks[i]!)) this.#blocks.splice(i, 1);
+      }
+    }
+    for (const group of groups.slice(0, settled)) {
+      for (const block of group.members) {
+        this.#transcriptBlocks.push(block);
+        if (block.id) {
+          this.#committedIds.add(block.id);
+          this.#blockById.delete(block.id);
+        }
+      }
+      if (isHiddenLog(group.display)) continue;
+      const rows = renderBlock(group.display, width, previous);
+      previous = previousBlockOf(group.display);
+      this.#lastCommitted = previous;
+      committed.push(...rows);
+      this.#committedTranscriptRows.push(...rows);
+    }
+
+    const flat: string[] = [];
+    for (const { display: block } of groups.slice(settled)) {
+      if (isHiddenLog(block)) continue;
+      const rows = renderBlock(block, width, previous);
+      previous = previousBlockOf(block);
+      flat.push(...rows);
+    }
+
     const liveRows = [
       ...startupHeader,
-      ...clipLiveRows(liveTail, maxBlockRows, width, theme),
+      ...clipLiveRows(flat, maxBlockRows, width, theme),
       ...footer,
     ];
     return { committed, liveRows };
@@ -318,53 +353,5 @@ export class BlockStream {
       previous = previousBlockOf(block);
     }
     return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
-  }
-
-  #settleAndRender(
-    width: number,
-    isHiddenLog: (block: Block) => boolean,
-    renderBlock: (
-      block: DisplayBlock,
-      width: number,
-      previous: PreviousBlock | undefined,
-    ) => string[],
-    groupOptions?: Parameters<typeof groupToolBlocksForDisplay>[1],
-  ): { readonly newlyCommitted: string[]; readonly liveTail: string[] } {
-    const newlyCommitted: string[] = [];
-    let previous = this.#lastCommitted;
-    const groups = groupToolBlocksForDisplay(this.#blocks, groupOptions);
-    let settled = 0;
-    while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
-
-    if (settled > 0) {
-      const committedMembers = new Set(groups.slice(0, settled).flatMap((group) => group.members));
-      for (let i = this.#blocks.length - 1; i >= 0; i -= 1) {
-        if (committedMembers.has(this.#blocks[i]!)) this.#blocks.splice(i, 1);
-      }
-    }
-    for (const group of groups.slice(0, settled)) {
-      for (const block of group.members) {
-        this.#transcriptBlocks.push(block);
-        if (block.id) {
-          this.#committedIds.add(block.id);
-          this.#blockById.delete(block.id);
-        }
-      }
-      if (isHiddenLog(group.display)) continue;
-      const rows = renderBlock(group.display, width, previous);
-      previous = previousBlockOf(group.display);
-      this.#lastCommitted = previous;
-      newlyCommitted.push(...rows);
-      this.#committedTranscriptRows.push(...rows);
-    }
-
-    const liveTail: string[] = [];
-    for (const { display: block } of groups.slice(settled)) {
-      if (isHiddenLog(block)) continue;
-      const rows = renderBlock(block, width, previous);
-      previous = previousBlockOf(block);
-      liveTail.push(...rows);
-    }
-    return { newlyCommitted, liveTail };
   }
 }

@@ -244,6 +244,7 @@ function treePrefixes(nodes: readonly AgentTreeNode[], unicode: boolean): string
 export function renderAgentRailRows(input: {
   readonly nodes: readonly AgentTreeNode[];
   readonly activeAgentId?: string;
+  readonly title?: string;
   readonly selecting: boolean;
   readonly selectedIndex?: number;
   readonly query?: string;
@@ -255,6 +256,7 @@ export function renderAgentRailRows(input: {
 }): string[] {
   const { nodes, selecting, closeArmedId, width, theme } = input;
   const activeAgentId = input.activeAgentId ?? ROOT_AGENT_ID;
+  const railTitle = input.title ?? "Agents";
   const query = input.query ?? "";
   const c = theme.colors;
   const safeWidth = Math.max(1, width - 1);
@@ -262,13 +264,13 @@ export function renderAgentRailRows(input: {
   const rule = c.dim(theme.glyph.dash.repeat(safeWidth));
   const topRail = selecting
     ? formatRailHeader(
-        query.length > 0 ? `Agents · ${query}` : "Agents",
+        query.length > 0 ? `${railTitle} · ${query}` : railTitle,
         "Enter focus · Esc back",
         width,
         theme,
       )
     : formatRailHeader(
-        "Agents",
+        railTitle,
         input.showAgentsHint === true ? `${theme.glyph.arrowDown} agents` : "",
         width,
         theme,
@@ -325,21 +327,6 @@ export function renderAgentRailRows(input: {
 
   out.push(rule);
   return out;
-}
-
-export function renderAgentSwitcherRows(input: {
-  readonly nodes: readonly AgentTreeNode[];
-  readonly selectedIndex: number;
-  readonly query: string;
-  readonly closeArmedId?: string;
-  readonly width: number;
-  readonly maxRows?: number;
-  readonly theme: Theme;
-}): string[] {
-  return renderAgentRailRows({
-    ...input,
-    selecting: true,
-  });
 }
 
 function formatNodeStatus(node: AgentTreeNode, theme: Theme, emphasized = false): string {

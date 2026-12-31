@@ -8,7 +8,7 @@ import {
   buildAgentTree,
   filterAgentNodes,
   renderAgentBreadcrumb,
-  renderAgentSwitcherRows,
+  renderAgentRailRows,
   ROOT_AGENT_ID,
 } from "./agent-switcher.js";
 
@@ -170,8 +170,9 @@ describe("agent-switcher", () => {
 
     expect(filterAgentNodes(nodes, "REV").map((node) => node.name)).toEqual(["reviewer"]);
 
-    const rows = renderAgentSwitcherRows({
+    const rows = renderAgentRailRows({
       nodes,
+      selecting: true,
       selectedIndex: 1,
       query: "",
       width: 40,
@@ -216,8 +217,9 @@ describe("agent-switcher", () => {
       },
     });
 
-    const rows = renderAgentSwitcherRows({
+    const rows = renderAgentRailRows({
       nodes: buildAgentTree(root),
+      selecting: true,
       selectedIndex: 0,
       query: "",
       width: 40,
