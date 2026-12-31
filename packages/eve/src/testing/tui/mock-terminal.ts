@@ -4,6 +4,9 @@ import type { TerminalInput, TerminalOutput } from "#cli/dev/tui/terminal-render
 const ansiControlSequencePattern = new RegExp(
   `^${String.fromCharCode(27)}\\[([0-9?;]*)([ -/]*)([@-~])`,
 );
+const oscSequencePattern = new RegExp(
+  `^${String.fromCharCode(27)}\\][^${String.fromCharCode(27)}\\x07]*(?:\\x07|${String.fromCharCode(27)}\\\\)`,
+);
 
 export class MockUserInput extends EventEmitter implements TerminalInput {
   isTTY = true;
@@ -238,7 +241,14 @@ export class MockScreen extends EventEmitter implements TerminalOutput {
   }
 
   #applyEscape(input: string, startIndex: number) {
-    const match = input.slice(startIndex).match(ansiControlSequencePattern);
+    const remaining = input.slice(startIndex);
+    const oscMatch = remaining.match(oscSequencePattern);
+
+    if (oscMatch) {
+      return startIndex + oscMatch[0].length;
+    }
+
+    const match = remaining.match(ansiControlSequencePattern);
 
     if (!match) {
       return startIndex;
