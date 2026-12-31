@@ -670,10 +670,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   openAgentSwitcher(): void {
     if (this.#agentTree.length === 0) return;
-    const selectedIndex = Math.max(
+    const activeIndex = Math.max(
       0,
       this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
     );
+    const selectedIndex =
+      this.#activeAgentId === ROOT_AGENT_ID && this.#agentTree.length > 1 ? 1 : activeIndex;
     this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
     this.#agentSwitcher = {
       originId: this.#activeAgentId,

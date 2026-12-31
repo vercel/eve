@@ -1,10 +1,5 @@
 import type { Block, TaskKind } from "./block-types.js";
 import { agentTaskLabel, isSelfModificationAgent } from "./tool-presentation.js";
-import type { Theme } from "../terminal/theme.js";
-import { formatTurnDuration } from "../session/format-metrics.js";
-import { formatRailHeader } from "../composer/agent-switcher.js";
-import { truncate } from "./tool-format.js";
-import { clipVisible, visibleLength } from "#shared/terminal-text.js";
 
 export type { TaskKind } from "./block-types.js";
 
@@ -42,110 +37,7 @@ export function signInLabel(names: readonly string[]): string {
   return `Waiting for ${String(unique.length)} sign-ins`;
 }
 
-function currentActivity(entry: TaskEntry): { text: string; attention: boolean } {
-  if (entry.finishing === true) return { text: "Finishing", attention: false };
-  const tools = [...entry.childTools.values()];
-  const awaiting = tools.findLast((tool) => tool.status === "approval");
-  if (awaiting !== undefined) {
-    return { text: `Needs your approval: ${awaiting.title ?? "tool"}`, attention: true };
-  }
-  const running = tools.findLast((tool) => tool.status === "running");
-  if (running !== undefined) return { text: running.title ?? "Working", attention: false };
-  const latest = tools.at(-1);
-  if (latest?.title !== undefined) return { text: latest.title, attention: false };
-  if (entry.step !== undefined) return { text: entry.step, attention: false };
-  return { text: "", attention: false };
-}
-
 function taskLabel(entry: TaskEntry): string {
   if (entry.kind !== "agent") return entry.name;
   return agentTaskLabel(entry.name);
-}
-
-function flattenTasks(entries: readonly TaskEntry[]): TaskEntry[] {
-  const rows: TaskEntry[] = [];
-  const visit = (tasks: readonly TaskEntry[]): void => {
-    for (const entry of tasks) {
-      rows.push(entry);
-      if (entry.children !== undefined) visit(entry.children);
-    }
-  };
-  visit(entries);
-  return rows;
-}
-
-export function renderCompactTaskStrip(
-  entries: readonly TaskEntry[],
-  options: {
-    readonly width: number;
-    readonly theme: Theme;
-    readonly nowMs?: number;
-    readonly showAgentsHint?: boolean;
-    readonly maxTasks?: number;
-  },
-): string[] {
-  if (entries.length === 0) return [];
-  const { width, theme } = options;
-  const safeWidth = Math.max(1, width - 1);
-  const nowMs = options.nowMs ?? Date.now();
-  const c = theme.colors;
-  const tasks = flattenTasks(entries);
-  const attention = tasks.filter((entry) => currentActivity(entry).attention);
-  const ordered = [...attention, ...tasks.filter((entry) => !attention.includes(entry))];
-  const limit = Math.max(1, options.maxTasks ?? 6);
-  const shown = ordered.slice(0, limit);
-  const rows: string[] = [];
-
-  for (const entry of shown) {
-    const activity = currentActivity(entry);
-    const lead = activity.attention ? `  ${c.yellow(theme.glyph.warning)} ` : "  ";
-    const title = truncate(entry.name, Math.min(60, Math.max(12, safeWidth - 16)));
-    const detailText =
-      activity.text.length > 0
-        ? activity.text
-        : entry.purpose !== undefined && entry.purpose.length > 0
-          ? truncate(entry.purpose, 44)
-          : "";
-    const detail =
-      detailText.length > 0
-        ? activity.attention
-          ? ` ${c.dim(theme.glyph.dot)} ${c.yellow(detailText)}`
-          : c.dim(` ${theme.glyph.dot} ${detailText}`)
-        : "";
-    const elapsed =
-      entry.startedAtMs > 0
-        ? c.dim(
-            formatTurnDuration(Math.max(0, Math.floor((nowMs - entry.startedAtMs) / 1000) * 1000)),
-          )
-        : "";
-    const left = `${lead}${activity.attention ? title : c.dim(title)}${detail}`;
-    const gap = elapsed.length > 0 ? safeWidth - visibleLength(left) - visibleLength(elapsed) : -1;
-    if (gap >= 2) {
-      rows.push(clipVisible(`${left}${" ".repeat(gap)}${elapsed}`, safeWidth));
-    } else if (elapsed.length > 0) {
-      const compactLeft = `${lead}${activity.attention ? title : c.dim(title)}`;
-      const compactGap = safeWidth - visibleLength(compactLeft) - visibleLength(elapsed);
-      rows.push(
-        compactGap >= 2
-          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${elapsed}`, safeWidth)
-          : clipVisible(compactLeft, safeWidth),
-      );
-    } else {
-      rows.push(clipVisible(left, safeWidth));
-    }
-  }
-
-  const hidden = ordered.length - shown.length;
-  if (hidden > 0) {
-    rows.push(clipVisible(`  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}`, safeWidth));
-  }
-
-  const topRail = formatRailHeader(
-    "Agents",
-    options.showAgentsHint === true ? `${theme.glyph.arrowDown} agents` : "",
-    width,
-    theme,
-  );
-  const bottomRail = c.dim(theme.glyph.dash.repeat(safeWidth));
-  return [topRail, ...rows, bottomRail, ""];
 }

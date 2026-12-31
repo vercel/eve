@@ -71,7 +71,10 @@ export function buildAgentTree(
       const childTables = sessionTables(child.view);
       if (childTables.session.status === "ended") continue;
       seen.add(agent.sessionId);
-      const childStatus = nodeStatus(child, nowMs);
+      const childStatus =
+        agent.observation.status === "queued"
+          ? { status: "working" as const }
+          : nodeStatus(child, nowMs);
       const activity = latestChildActivity(child) ?? firstUserPromptSummary(child);
       liveChildren.push({
         id: agent.sessionId,

@@ -809,11 +809,11 @@ export class EveTUIRunner {
   }
 
   #flushSnapshot(snapshot: SessionStoreSnapshot): void {
+    if (snapshot.status !== "resuming") this.#pushAgentTree(snapshot);
     const data = tuiSessionData(snapshot);
     this.#renderer.renderConversation?.(
       conversationView(snapshot, data, this.#appRoot === undefined ? undefined : localFailureHint),
     );
-    if (snapshot.status !== "resuming") this.#pushAgentTree(snapshot);
     if (this.#observers.markReportedError(snapshot.error) && !data.sessionFailed) {
       if (!this.#renderStrandedSession(snapshot.error)) {
         this.#remoteConnection?.reportFailure(snapshot.error);
