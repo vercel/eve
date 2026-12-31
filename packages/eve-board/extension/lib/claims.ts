@@ -2,7 +2,7 @@ import { defineState } from "eve/context";
 import type { HookDefinition } from "eve/hooks";
 import { createLogger } from "eve/internal/channels";
 
-import { selectSessionBoard } from "./boards.ts";
+import { DEFAULT_BOARD_KEY, selectSessionBoard } from "./boards.ts";
 import {
   boardAllows,
   boardErrorCode,
@@ -26,7 +26,9 @@ const RENEW_EVERY_MS = 30_000;
 const RECENT_RENEWAL_MS = 60_000;
 const SETTLE_ATTEMPTS = 3;
 const SETTLE_BACKOFF_MS = 500;
+const MAX_VERIFIED_TASK_CANCELS = 1_000;
 const SETTLEMENTS = new Set<WatchSettlementKind>(["completed", "failed", "blocked", "released"]);
+const TERMINAL_TASK_STATES = new Set(["completed", "canceled"]);
 const SETTLE_TOOL = /^(?:.+__)?(?:complete|fail|block|release)_task$/u;
 
 export type WatchSettlementKind = "completed" | "failed" | "blocked" | "released";
@@ -129,6 +131,63 @@ export function settlementOf(
     ...(record.reason !== undefined && { reason: record.reason }),
     ...(record.kind !== undefined && { kind: record.kind }),
   };
+}
+
+export interface VerifiedBoardTaskCancel {
+  readonly board: string;
+  readonly boardId?: string;
+  readonly task: string;
+}
+
+const verifiedTaskCancels = new Map<string, VerifiedBoardTaskCancel>();
+
+export function isTerminalTaskState(state: unknown): boolean {
+  return typeof state === "string" && TERMINAL_TASK_STATES.has(state);
+}
+
+export function recordVerifiedTaskCancel(callId: string, cancel: VerifiedBoardTaskCancel): void {
+  if (verifiedTaskCancels.size >= MAX_VERIFIED_TASK_CANCELS && !verifiedTaskCancels.has(callId)) {
+    const oldest = verifiedTaskCancels.keys().next().value;
+    if (oldest !== undefined) verifiedTaskCancels.delete(oldest);
+  }
+  verifiedTaskCancels.set(callId, cancel);
+}
+
+function sameBoardRef(
+  heldBoard: string | null | undefined,
+  canceledBoard: string | undefined,
+  canceledBoardId: string | undefined,
+): boolean {
+  if (canceledBoard === undefined) return false;
+  if (heldBoard == null) return canceledBoard === DEFAULT_BOARD_KEY;
+  return (
+    heldBoard === canceledBoard || (canceledBoardId !== undefined && heldBoard === canceledBoardId)
+  );
+}
+
+export function consumeVerifiedTaskCancel(
+  callId: string,
+  heldBoard: string | null | undefined,
+  taskId: string,
+): boolean {
+  const cancel = verifiedTaskCancels.get(callId);
+  if (cancel === undefined) return false;
+  if (cancel.task !== taskId || !sameBoardRef(heldBoard, cancel.board, cancel.boardId)) {
+    return false;
+  }
+  verifiedTaskCancels.delete(callId);
+  return true;
+}
+
+export function looksLikeCancelResultFor(output: unknown, taskId: string): boolean {
+  if (typeof output !== "object" || output === null) return false;
+  const record = output as {
+    readonly canceled?: unknown;
+    readonly task?: { readonly id?: unknown; readonly task?: { readonly state?: unknown } | null };
+  };
+  if (record.task?.id !== taskId) return false;
+  if (record.canceled === true) return true;
+  return record.canceled === false && isTerminalTaskState(record.task?.task?.state);
 }
 
 function temporaryBoardFailure(error: unknown): boolean {
