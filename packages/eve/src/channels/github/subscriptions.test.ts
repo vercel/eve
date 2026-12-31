@@ -726,8 +726,12 @@ describe("GitHub channel subscriptions", () => {
       expect(message.length).toBeLessThan(8_800);
     });
 
-    it("passes a string through and null to drop the event", async () => {
+    it("passes a string or message-with-metadata object through and null to drop the event", async () => {
       expect(await run(() => "custom")).toBe("custom");
+      expect(await run(() => ({ message: "custom", metadata: { prNumber: 7 } }))).toEqual({
+        message: "custom",
+        metadata: { prNumber: 7 },
+      });
       expect(await run(() => null)).toBeNull();
     });
 

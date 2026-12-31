@@ -90,18 +90,20 @@ describe("defineChannel delivery", () => {
     ).toBeUndefined();
   });
 
-  it("runs a deliver-only channel and preserves private context on a replacement", async () => {
+  it("runs a deliver-only channel and preserves private context and metadata on a replacement", async () => {
     const adapter = adapterOf(
       defineChannel({
         routes: [],
         deliver: () => ({ message: "Transformed message" }),
       }),
     );
-    const payload = attachClientContext(attachInputText({ message: "Original message" }, "yes"), [
-      "Turn-only context",
-    ]);
+    const payload = attachClientContext(
+      attachInputText({ message: "Original message", metadata: { prNumber: 42 } }, "yes"),
+      ["Turn-only context"],
+    );
     const result = await adapter.deliver!(payload, buildAdapterContext(adapter, sessionContext()));
     expect(result?.message).toBe("Transformed message");
+    expect(result?.metadata).toEqual({ prNumber: 42 });
     expect(readInputText(result ?? undefined)).toBe("yes");
     expect(readClientContext(result ?? undefined)).toEqual(["Turn-only context"]);
   });

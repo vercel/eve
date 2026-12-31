@@ -470,7 +470,13 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
           : { ...payload, answerText }) as ChannelDelivery<TState>,
         adapterCtx as TCtx & ChannelContext,
       );
-      const delivered = defaultDeliverResult(replacement ?? payload);
+      const delivered = defaultDeliverResult(
+        replacement === undefined
+          ? payload
+          : payload.metadata === undefined
+            ? replacement
+            : { metadata: payload.metadata, ...replacement },
+      );
       if (delivered === undefined) return undefined;
       return attachClientContext(
         attachInputText(delivered, replacement?.answerText ?? answerText),

@@ -17,8 +17,9 @@ import type {
   SubscriptionBinding,
 } from "#execution/subscriptions/state.js";
 import type { SubscriptionSourceRuntime } from "#execution/subscriptions/sources/types.js";
+import { parseTurnMetadataValue } from "#protocol/session-http.js";
 import type { ChannelEvent, ChannelSubscription } from "#shared/channel-subscriptions.js";
-import { parseJsonObject } from "#shared/json.js";
+import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
 function channelOf(binding: SubscriptionBinding): ChannelSubscriptionSource {
   if (binding.source.kind !== "channel")
@@ -38,6 +39,65 @@ function subscriptionOf(binding: SubscriptionBinding): ChannelSubscription {
     event: source.event,
     input: source.input,
   };
+}
+
+type ResolvedChannelEventDecision =
+  | { readonly kind: "drop" }
+  | { readonly kind: "retire" }
+  | { readonly kind: "send"; readonly message: string; readonly metadata?: JsonObject };
+
+function invalidDecisionError(channelName: string, received: string): Error {
+  return new Error(
+    `The "${channelName}" channel's onEvent must return a message, { message, metadata? }, null, or { retire: true }, not ${received}.`,
+  );
+}
+
+function resolveChannelEventDecision(
+  channelName: string,
+  decision: unknown,
+): ResolvedChannelEventDecision {
+  if (decision === null) return { kind: "drop" };
+  if (typeof decision === "string") {
+    if (decision === "") throw invalidDecisionError(channelName, "an empty string");
+    return { kind: "send", message: decision };
+  }
+  if (typeof decision === "object" && !Array.isArray(decision)) {
+    const record = decision as Record<string, unknown>;
+    if (record.retire === true) {
+      if (record.message !== undefined || record.metadata !== undefined) {
+        throw invalidDecisionError(
+          channelName,
+          "an object combining retire with message or metadata",
+        );
+      }
+      return { kind: "retire" };
+    }
+    if (typeof record.message === "string" && record.message !== "") {
+      if (record.retire !== undefined) {
+        throw invalidDecisionError(channelName, "an object with retire and message");
+      }
+      const parsedMeta = parseTurnMetadataValue(record.metadata);
+      if (!parsedMeta.ok) {
+        throw new Error(
+          `The "${channelName}" channel's onEvent returned invalid metadata: ${parsedMeta.error}`,
+        );
+      }
+      return {
+        kind: "send",
+        message: record.message,
+        ...(parsedMeta.value !== undefined && { metadata: parsedMeta.value }),
+      };
+    }
+    if ("message" in record) {
+      throw invalidDecisionError(
+        channelName,
+        record.message === ""
+          ? "an object with an empty message"
+          : "an object with a non-string message",
+      );
+    }
+  }
+  throw invalidDecisionError(channelName, Array.isArray(decision) ? "an array" : typeof decision);
 }
 
 async function retire(bindingId: string): Promise<void> {
@@ -77,12 +137,9 @@ export const channelSource: SubscriptionSourceRuntime = {
       event: channelEvent,
       subscription: subscriptionOf(binding),
     });
-    if (decision === null) return;
-    if (typeof decision === "object" && decision.retire === true) return retire(binding.id);
-    if (typeof decision !== "string" || decision === "")
-      throw new Error(
-        `The "${source.name}" channel's onEvent must return a message or null or { retire: true }, not ${decision === "" ? "an empty string" : typeof decision}.`,
-      );
+    const resolved = resolveChannelEventDecision(source.name, decision);
+    if (resolved.kind === "drop") return;
+    if (resolved.kind === "retire") return retire(binding.id);
     if (
       installedInProcessRuntime() === undefined &&
       (target.compiledArtifactsSource === undefined ||
@@ -109,10 +166,11 @@ export const channelSource: SubscriptionSourceRuntime = {
       },
     );
     try {
-      await attach(binding.sessionId).send(decision, {
+      await attach(binding.sessionId).send(resolved.message, {
         auth: binding.auth,
         turnPolicy: "queue",
         idempotencyKey: deliveryIdempotencyKey(binding.id, event.id),
+        ...(resolved.metadata !== undefined && { metadata: resolved.metadata }),
       });
     } catch (error) {
       if (!SessionNotActiveError.is(error) || error.retryable) throw error;
