@@ -527,6 +527,7 @@ export async function cancelInlineResumableContinuation(
   ).catch(() => {});
 }
 
+/** Defines a durable resumable tool that can park across wakes, human questions, child sessions, or background tasks. */
 export const defineResumableTool = <
   TInput = unknown,
   TState extends JsonValue = JsonValue,
@@ -536,6 +537,7 @@ export const defineResumableTool = <
   extra?: Pick<DurableRegistration, "batch" | "tasks">,
 ): ToolDefinition<TInput, TOutput> => brandResumableTool(config, extra);
 
+/** Defines a durable resumable tool that dispatches child tool call batches across checkpoints. */
 export const defineBatchResumableTool = <
   TInput = unknown,
   TState extends JsonValue = JsonValue,

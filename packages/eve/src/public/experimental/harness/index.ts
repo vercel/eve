@@ -104,4 +104,27 @@ export {
   type ToolOutputFileStorageControl,
   type ToolVisibility,
 } from "#shared/harness-definition.js";
+export type {
+  BaseOpenChildSessionOptions,
+  ChildApprovalRelay,
+  ChildSandboxMode,
+  ChildSessionApprovalRequest,
+  ChildSessionEvent,
+  ChildSessionStatus,
+  ChildSessionsPort,
+  ChildSettlePolicy,
+  ChildUsageAttribution,
+  OpenChildSessionOptions,
+} from "#execution/core/sessions-port.js";
+export {
+  defineBatchResumableTool,
+  defineResumableTool,
+  type ResumableToolConfig,
+  type ResumableToolContext,
+  type ResumableToolSpec,
+  type ToolQuestion,
+  type ToolTransition,
+  type ToolWait,
+  type ToolWakeEvent,
+} from "#hosts/fenced/durable-tools.js";
 export type { InstructionsInput } from "#shared/instructions.js";
