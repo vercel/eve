@@ -342,9 +342,10 @@ export function parseCandidateUrl(candidate: string | URL): URL | undefined {
 
 export function canonicalUrlParts(
   url: URL,
-  upgradeHttp: boolean,
+  upgradeDefaultHttp: boolean,
 ): { readonly base: string; readonly full: string } {
-  const protocol = upgradeHttp && url.protocol === "http:" ? "https:" : url.protocol;
+  const protocol =
+    upgradeDefaultHttp && url.protocol === "http:" && url.port === "" ? "https:" : url.protocol;
   const hostname = url.hostname.toLowerCase().replace(/\.+$/u, "");
   const isDefaultPort =
     url.port === "" ||

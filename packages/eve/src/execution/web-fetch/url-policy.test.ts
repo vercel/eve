@@ -797,5 +797,26 @@ describe("seenUrls policy", () => {
         url: "https://shared.example/doc",
       }),
     ).rejects.toThrow("blocked by web_fetch urlPolicy");
+
+    const customPortMessages: HistoryMessage[] = [
+      createUserMessage(
+        "user",
+        "Check http://custom-port.example:8080/api and http://wrong-port.example:443/doc",
+      ),
+    ];
+    await expect(
+      evaluate(seenUrls(), customPortMessages, { url: "https://custom-port.example:8080/api" }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    await expect(
+      evaluate(seenUrls(), customPortMessages, { url: "https://wrong-port.example/doc" }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
+    expect(
+      delegatedUrlGrants({
+        isSubagent: false,
+        message:
+          "Fetch https://custom-port.example:8080/api http://custom-port.example:8080/api https://wrong-port.example/doc",
+        messages: customPortMessages,
+      }),
+    ).toEqual([]);
   });
 });
