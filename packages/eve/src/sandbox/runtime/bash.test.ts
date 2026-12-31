@@ -404,6 +404,50 @@ describe("executeBashOnSandbox", () => {
     expect(result.stdout).not.toContain("line-7");
     expect(launched).toContain("tail -c 8192");
   });
+
+  it("skips the background job launcher and claimRunningJob when supportsBackgroundJobs is false", async () => {
+    const runSpy = vi.fn(async () => ({ exitCode: 0, stderr: "", stdout: "" }));
+    const killSpy = vi.fn(async () => {});
+    let spawnedCommand = "";
+    const sandbox = withSessionFastPaths(
+      {
+        ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+        run: runSpy,
+        spawn: async ({ command }: { readonly command: string }) => {
+          spawnedCommand = command;
+          const deferred = Promise.withResolvers<{ exitCode: number }>();
+          return {
+            kill: async () => {
+              await killSpy();
+              deferred.resolve({ exitCode: 124 });
+            },
+            stderr: new ReadableStream<Uint8Array>({
+              start(c) {
+                c.close();
+              },
+            }),
+            stdout: new ReadableStream<Uint8Array>({
+              start(c) {
+                c.close();
+              },
+            }),
+            wait: () => deferred.promise,
+          };
+        },
+      },
+      { supportsBackgroundJobs: false },
+    );
+
+    const result = await executeBashOnSandbox(
+      sandbox,
+      { command: "echo direct", timeout: 1 },
+      { yieldSeconds: 1 },
+    );
+    expect(spawnedCommand).toBe("echo direct");
+    expect(runSpy).not.toHaveBeenCalled();
+    expect(killSpy).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ exitCode: 124, status: "completed" });
+  });
 });
 
 function createTestSandboxSession(result: SandboxCommandResult): SandboxSession {

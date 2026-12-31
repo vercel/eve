@@ -1,13 +1,20 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { dirname } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { pathExists } from "#sandbox/runtime/bindings/local-provider-utils.js";
-import { adaptMultiplexedCommandToSandboxProcess } from "#sandbox/runtime/multiplexed-command.js";
-import { shellQuote } from "#shared/shell-quote.js";
-import { importOptionalEnginePackage } from "#internal/application/optional-package-import.js";
+import { createJustBashWorkerExecutor } from "#sandbox/runtime/bindings/just-bash-worker.js";
+import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
+import {
+  importOptionalEnginePackage,
+  resolveInstalledEnginePackageEntrypointHref,
+} from "#internal/application/optional-package-import.js";
 import { loadOptionalEnginePackage } from "#internal/application/optional-package-install.js";
 import type {
   JustBashFilesystem,
+  JustBashNetworkOptions,
   JustBashSandboxCreateOptions,
 } from "#sandbox/contracts/just-bash-sandbox.js";
 import { SANDBOX_AGENT_ENV, type SandboxConnection } from "#public/sandbox/provider.js";
@@ -61,9 +68,11 @@ export async function importJustBashModule(appRoot: string): Promise<JustBashMod
 }
 
 export async function createBashSandbox(input: {
+  readonly commandTimeoutMs?: number;
   readonly experimental?: JustBashSandboxCreateOptions["experimental"];
   readonly javascript?: boolean;
   readonly justBash: JustBashModule;
+  readonly network?: JustBashNetworkOptions | false;
   readonly python?: boolean;
   resolveProjectPath(path: string): string;
   readonly rootPath: string;
@@ -85,6 +94,7 @@ export async function createBashSandbox(input: {
     justBash.DefenseInDepthBox,
   );
   let filesystem: JustBashFilesystem = defaultFilesystem;
+  let usesCustomFilesystem = false;
   const customFilesystem = input.experimental?.filesystem;
   if (customFilesystem !== undefined) {
     try {
@@ -98,53 +108,56 @@ export async function createBashSandbox(input: {
       throw new Error("Failed to create the custom just-bash filesystem.", { cause: error });
     }
     if (filesystem !== defaultFilesystem) {
+      usesCustomFilesystem = true;
       filesystem = runFilesystemMutationsTrusted(filesystem, justBash.DefenseInDepthBox);
     }
   }
 
   await filesystem.mkdir(WORKSPACE_ROOT, { recursive: true });
+  if (usesCustomFilesystem && typeof Reflect.get(filesystem, "writeFileSync") === "function") {
+    new justBash.Bash({
+      customCommands: [
+        justBash.defineCommand("realpath", async () => ({ exitCode: 1, stderr: "", stdout: "" })),
+        ...(input.experimental?.customCommands ?? []).map((command) =>
+          justBash.defineCommand(command.name, async () => ({
+            exitCode: 1,
+            stderr: "",
+            stdout: "",
+          })),
+        ),
+      ],
+      cwd: WORKSPACE_ROOT,
+      fs: filesystem,
+    });
+  }
 
-  const sandbox = await justBash.Sandbox.create({
-    cwd: WORKSPACE_ROOT,
-    customCommands: [
-      justBash.defineCommand("realpath", async (args, context) => {
-        const path = args.at(-1);
-        if (
-          args.length !== 4 ||
-          args[0] !== "-e" ||
-          args[1] !== "-z" ||
-          args[2] !== "--" ||
-          !path
-        ) {
-          return { stdout: "", stderr: "realpath: expected -e -z -- path", exitCode: 2 };
-        }
-        try {
-          const real = await context.fs.realpath(path);
-          await context.fs.stat(real);
-          return { stdout: real + "\0", stderr: "", exitCode: 0 };
-        } catch (error) {
-          return { stdout: "", stderr: `realpath: ${String(error)}`, exitCode: 1 };
-        }
-      }),
-      ...(input.experimental?.customCommands ?? []),
-    ],
-    env: metadata === null ? { ...JUST_BASH_BASE_ENV } : { ...JUST_BASH_BASE_ENV, ...metadata.env },
-    fs: filesystem,
+  const initialEnv =
+    metadata === null ? { ...JUST_BASH_BASE_ENV } : { ...JUST_BASH_BASE_ENV, ...metadata.env };
+  const resolvedNetwork = resolveJustBashNetwork(input.network);
+  const justBashEntrypoint = await resolveJustBashEntrypoint(input.resolveProjectPath("."));
+  const workerExecutor = createJustBashWorkerExecutor({
+    commandTimeoutMs: input.commandTimeoutMs,
+    customCommands: input.experimental?.customCommands,
+    filesystem,
+    filesystemRootPath: usesCustomFilesystem ? null : filesystemRootPath,
+    initialEnv,
     javascript: input.javascript,
-    network: {
-      dangerouslyAllowFullInternetAccess: true,
-    },
+    justBashEntrypoint,
+    network: resolvedNetwork,
     python: input.python,
   });
 
-  return {
+  const connection: BashSandbox = {
     homeDir: "/",
     skillsRoot: JUST_BASH_SKILLS_ROOT,
     async captureState() {
       await writeLocalMetadata(metadataPath, {
-        env: { ...sandbox.bashEnvInstance.getEnv() },
+        env: workerExecutor.getEnv(),
         version: LOCAL_SANDBOX_METADATA_VERSION,
       });
+    },
+    async close() {
+      await workerExecutor.dispose();
     },
     async readFile({ path }) {
       try {
@@ -167,22 +180,15 @@ export async function createBashSandbox(input: {
       if (options.stdin === true) {
         throw new Error("The just-bash sandbox does not support `stdin` on spawn yet.");
       }
-      const wrapped = `( cd ${shellQuote(options.workingDirectory)} && {\n${options.command}\n} )`;
-      const command = await sandbox.runCommand({
-        args: [wrapped],
-        cmd: "eval",
-        detached: true,
+      return await workerExecutor.spawn({
+        command: options.command,
         env: { ...JUST_BASH_BASE_ENV, ...options.env },
         signal: options.signal,
-      });
-      return adaptMultiplexedCommandToSandboxProcess({
-        abortSignal: options.signal,
-        command,
-        getOutput: (log) => log.type,
+        workingDirectory: options.workingDirectory,
       });
     },
     async stop() {
-      await sandbox.stop();
+      await workerExecutor.dispose();
     },
     async writeFiles({ files }) {
       for (const file of files) {
@@ -191,6 +197,37 @@ export async function createBashSandbox(input: {
       }
     },
   };
+
+  return withConnectionFastPaths(connection, {
+    supportsBackgroundJobs: false,
+  });
+}
+
+function resolveJustBashNetwork(
+  network: JustBashNetworkOptions | false | undefined,
+): JustBashNetworkOptions | undefined {
+  if (network === false) return undefined;
+  if (network === undefined) return { dangerouslyAllowFullInternetAccess: true };
+  return network;
+}
+
+async function resolveJustBashEntrypoint(appRoot: string): Promise<string> {
+  try {
+    return await resolveInstalledEnginePackageEntrypointHref({
+      appRoot,
+      packageName: "just-bash",
+    });
+  } catch {
+    if (typeof import.meta.resolve === "function") {
+      try {
+        return import.meta.resolve("just-bash");
+      } catch {}
+    }
+    const require = createRequire(import.meta.url);
+    const resolved = require.resolve("just-bash");
+    const esmCandidate = resolved.replace(/\.cjs$/u, ".js");
+    return pathToFileURL(existsSync(esmCandidate) ? esmCandidate : resolved).href;
+  }
 }
 
 function resolveLocalSandboxFilesystemRootPath(rootPath: string): string {

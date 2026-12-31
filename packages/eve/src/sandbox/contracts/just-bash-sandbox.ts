@@ -1,3 +1,12 @@
+import type { JustBashNetworkOptions } from "#sandbox/contracts/just-bash-network.js";
+
+export type {
+  JustBashAllowedUrlEntry,
+  JustBashHttpMethod,
+  JustBashNetworkOptions,
+  JustBashRequestTransform,
+} from "#sandbox/contracts/just-bash-network.js";
+
 /**
  * The filesystem a just-bash interpreter runs on. just-bash's own filesystems,
  * such as `ReadWriteFs`, `OverlayFs`, and `MountableFs`, satisfy it.
@@ -132,6 +141,20 @@ export interface JustBashSandboxCreateOptions {
    */
   readonly autoInstall?: boolean;
   /**
+   * Hard per-command execution timeout in milliseconds. Commands run in an
+   * isolated worker thread so synchronous work (such as large regex searches)
+   * cannot block the server event loop and is interrupted at the deadline with
+   * exit code `124`.
+   */
+  readonly commandTimeoutMs?: number;
+  /**
+   * Network configuration for commands like `curl` and `wget`. Pass `false` to
+   * disable network access completely, or a {@link JustBashNetworkOptions}
+   * object to restrict allowed URLs and methods. Defaults to full internet
+   * access for backward compatibility.
+   */
+  readonly network?: JustBashNetworkOptions | false;
+  /**
    * Enables just-bash's bundled `python3` and `python` commands, a
    * stdlib-only CPython compiled to WebAssembly. Available in template
    * preparation and in live sessions. Defaults to `false`.
@@ -155,10 +178,13 @@ export interface JustBashSandboxCreateOptions {
      * just-bash interpreter. Custom commands can participate in normal shell
      * composition, including pipelines and redirections.
      *
-     * Custom commands are not available during environment preparation. They run in
-     * eve's host process, outside the virtual filesystem security boundary, and
-     * are responsible for validating their own inputs and cleaning up host
-     * resources.
+     * Custom commands run on the host process via RPC from the isolated
+     * command worker and receive `cwd`, `env`, `fs`, `signal`, and `stdin`.
+     * The `signal` is aborted on command timeout, `kill()`, external abort,
+     * and sandbox disposal. Custom commands are not available during
+     * environment preparation. They run outside the virtual filesystem
+     * security boundary and are responsible for validating their own inputs
+     * and cleaning up host resources.
      */
     readonly customCommands?: ReadonlyArray<JustBashCustomCommand>;
     /**
