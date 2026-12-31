@@ -557,7 +557,6 @@ test("only a settle tool's tagged result settles the claimed task and arbitrary 
   const completeTool = defineBoardCompleteTaskTool();
   const failTool = defineBoardFailTaskTool();
   const blockTool = defineBoardBlockTaskTool();
-  const releaseTool = defineBoardReleaseTaskTool();
   assert.deepEqual(taskSettlementMetaOf(completeTool), {
     settlement: "completed",
     settlesWatchClaim: true,
@@ -570,10 +569,7 @@ test("only a settle tool's tagged result settles the claimed task and arbitrary 
     settlement: "blocked",
     settlesWatchClaim: true,
   });
-  assert.deepEqual(taskSettlementMetaOf(releaseTool), {
-    settlement: "released",
-    settlesWatchClaim: true,
-  });
+  assert.equal(taskSettlementMetaOf(defineBoardReleaseTaskTool()), undefined);
   assert.equal(taskSettlementMetaOf(defineBoardPostTool(settings)), undefined);
 
   const output = { result: "Done.", settled: "completed" as const, task: "42" };
@@ -603,20 +599,8 @@ test("only a settle tool's tagged result settles the claimed task and arbitrary 
     undefined,
   );
   const released = tagBoardSettlement({ settled: "released", task: "42" });
-  assert.deepEqual(settlementOf(released, "42", { kind: "tool", name: "board__release_task" }), {
-    settled: "released",
-    task: "42",
-  });
-  assert.deepEqual(
-    settlementOf(released, "42", {
-      kind: "tool",
-      name: "ops__renamed_release",
-      tool: releaseTool,
-    }),
-    { settled: "released", task: "42" },
-  );
   assert.equal(
-    settlementOf(released, "42", { kind: "tool", name: "ops__renamed_release", tool: failTool }),
+    settlementOf(released, "42", { kind: "tool", name: "board__release_task" }),
     undefined,
   );
   assert.equal(
