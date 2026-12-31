@@ -22,7 +22,7 @@ import {
   type SessionInboxTransport,
 } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
-import { failSession, type SessionBoot } from "#execution/session/program.js";
+import { failSession, type SessionBoot } from "#hosts/workflow/session/program.js";
 import { DEFAULT_SESSION_TIMEOUT_MS } from "#execution/session/timeout.js";
 import type { SessionTimeoutControl, SessionTimeouts } from "#execution/session/timeout.js";
 import { createTurnControl, type TurnControl } from "#execution/session/turn-control.js";

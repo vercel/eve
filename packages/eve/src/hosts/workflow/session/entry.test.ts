@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { workflowOwnerPorts } from "#hosts/workflow/session/entry.js";
-import { bootInitialOwner } from "#execution/session/owner-boot.js";
+import { bootInitialOwner } from "#hosts/workflow/session/owner-boot.js";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { startSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
 import { resolveInitialTurnCallerStep } from "#hosts/workflow/subagents/parent-notification.js";
@@ -30,7 +30,7 @@ vi.mock("@workflow/core", () => ({
   getWritable: mocks.getWritable,
 }));
 
-vi.mock("../../../execution/session/program.js", () => ({
+vi.mock("./program.js", () => ({
   failSession: mocks.failSession,
   runPreparedSession: vi.fn(),
 }));

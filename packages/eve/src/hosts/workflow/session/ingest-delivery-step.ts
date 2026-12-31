@@ -18,7 +18,7 @@ import {
   waitingTasks,
   type IngestDecision,
   type IngestDeliveryInput,
-} from "#execution/session/ingest-delivery.js";
+} from "#hosts/workflow/session/ingest-delivery-facts.js";
 import type { WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import { cancelWorkflowWork } from "#execution/tools/workflow/cancel-work.js";
