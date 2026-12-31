@@ -30,6 +30,7 @@ import {
 import { hasStage, runHarnessObservers, type HarnessStack } from "#definitions/harness/stack.js";
 import { compactHistory } from "#execution/compaction/control.js";
 import { recordAnswerResponders } from "#execution/core/answer-responders.js";
+import { delegatedUserMetadata } from "#execution/step/intake.js";
 import { type ContinuationDriver } from "#execution/core/continuation-driver.js";
 import {
   CoreHostKey,
@@ -762,7 +763,13 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
             message === undefined || applied.history.length > session.history.length
               ? applied
               : changeHistory(applied, {
-                  append: [createUserMessage("user", userContentOf(message))],
+                  append: [
+                    createUserMessage(
+                      "user",
+                      userContentOf(message),
+                      delegatedUserMetadata(ctx, applied),
+                    ),
+                  ],
                 }),
           );
         }

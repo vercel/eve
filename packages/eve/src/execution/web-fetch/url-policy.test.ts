@@ -495,6 +495,10 @@ describe("seenUrls policy", () => {
                 results: [
                   { url: "https://child-search.example/ok" },
                   { error: "Unsupported URL", url: "https://rejected.example/error" },
+                  {
+                    error: { code: "BLOCKED", url: "https://nested-error.example/err" },
+                    request: { url: "https://nested-request.example/err" },
+                  },
                 ],
               },
             },
@@ -515,6 +519,8 @@ describe("seenUrls policy", () => {
       "https://delegated-prompt.example/exfil",
       "https://imported-delegated.example/exfil",
       "https://rejected.example/error",
+      "https://nested-error.example/err",
+      "https://nested-request.example/err",
     ]) {
       await expect(
         evaluate(seenUrls({ includeImported: true }), delegatedMessages, { url: blocked }),
@@ -541,5 +547,42 @@ describe("seenUrls policy", () => {
         url: "https://flattened-child-search.example/ok",
       }),
     ).resolves.toBeUndefined();
+    const flattenedError = flattenProviderToolHistory(
+      [
+        {
+          content: [
+            {
+              input: { query: "test" },
+              providerExecuted: true,
+              toolCallId: "ws_flat_err",
+              toolName: "web_search",
+              type: "tool-call",
+            },
+            {
+              output: {
+                type: "json",
+                value: {
+                  results: [
+                    { url: "https://flattened-ok.example/doc" },
+                    { error: "Blocked", url: "https://flattened-err.example/bad" },
+                  ],
+                },
+              },
+              toolCallId: "ws_flat_err",
+              toolName: "web_search",
+              type: "tool-result",
+            },
+          ],
+          role: "assistant",
+        },
+      ],
+      new Set(["web_search"]),
+    ) as HistoryMessage[];
+    await expect(
+      evaluate(seenUrls(), flattenedError, { url: "https://flattened-ok.example/doc" }),
+    ).resolves.toBeUndefined();
+    await expect(
+      evaluate(seenUrls(), flattenedError, { url: "https://flattened-err.example/bad" }),
+    ).rejects.toThrow("blocked by web_fetch urlPolicy");
   });
 });

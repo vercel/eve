@@ -3,6 +3,7 @@ import type { ModelMessage, UserContent } from "ai";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 import type { Answer } from "#shared/input.js";
+import type { EveMessageOrigin } from "#shared/eve-message.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
 import { TURN_ANCHOR_KEY, turnAnchorOf } from "#shared/turn-anchor.js";
 import type { HarnessStepInput } from "#harness/types.js";
@@ -185,11 +186,11 @@ export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: 
   return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
-export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+export function messageOriginOf(message: HarnessModelMessage): EveMessageOrigin | undefined {
   const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
     MESSAGE_ORIGIN_KEY
   ];
-  return origin === "injected" ? "injected" : undefined;
+  return origin === "injected" || origin === "delegated" ? origin : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
