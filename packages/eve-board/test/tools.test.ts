@@ -28,14 +28,17 @@ import {
   defineBoardScheduleTool,
   defineBoardSchedulesTool,
   defineBoardTasksTool,
+  defineBoardUnblockTaskTool,
   defineBoardUnwatchTool,
   defineBoardWatchesTool,
   defineBoardWatchTool,
   gateBoardTool,
 } from "../extension/lib/tools.ts";
 import { tagBoardSettlement } from "../extension/lib/claims.ts";
-import { createBoardClient } from "../extension/lib/client.ts";
+import { createBoardClient, type BoardThreadSummary } from "../extension/lib/client.ts";
+import { summarizeTaskIndexPage, TASK_INDEX_COLUMNS } from "../extension/lib/tools/summarizers.ts";
 import noReplyTool from "../extension/tools/no_reply.ts";
+import unblockTaskTool from "../extension/tools/unblock_task.ts";
 import { EVE_PRINCIPAL, accepts, runTool, startBoard } from "./helpers.ts";
 import { setVercelBoardInterceptor } from "./setup.ts";
 
@@ -185,7 +188,7 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   });
   const tasks = defineBoardTasksTool(settings);
 
-  const open = await run(tasks, { channel: "work/" }, "t3");
+  const open = await run(tasks, { channel: "work/", view: "full" }, "t3");
   assert.deepEqual(
     open.tasks.map((task: { id: string }) => task.id),
     [first.id, second.id, String(assigned.id)],
@@ -197,26 +200,50 @@ test("tasks lists a queue's tasks oldest first with owner, assignee, dependencie
   assert.equal(open.tasks[2].task.owner, "vercel:user:alice");
   assert.equal(open.tasks[2].task.for, "vercel:user:alice+pi");
 
+  const indexed = await run(tasks, { channel: "work/" }, "t3-index");
+  assert.deepEqual(indexed.columns, TASK_INDEX_COLUMNS);
+  assert.deepEqual(indexed.labelColumns, ["role"]);
+  assert.deepEqual(
+    indexed.tasks.map((row: unknown[]) => row[0]),
+    [first.id, second.id, String(assigned.id)],
+  );
+  assert.equal(indexed.tasks[0][2], "ready");
+  assert.equal(indexed.tasks[0][3], "Fix the limiter.");
+  assert.equal(indexed.actors[indexed.tasks[0][4]], EVE_PRINCIPAL);
+  assert.deepEqual(
+    indexed.tasks[1][7].map((idx: number) =>
+      idx < indexed.tasks.length
+        ? [indexed.tasks[idx][0], indexed.tasks[idx][2]]
+        : indexed.needs[idx - indexed.tasks.length],
+    ),
+    [[first.id, "ready"]],
+  );
+  assert.equal(indexed.needs.length, 0);
+  assert.equal(indexed.tasks[1][2], "waiting");
+  assert.deepEqual(indexed.tasks[1][9], ["review"]);
+  assert.equal(indexed.actors[indexed.tasks[2][4]], "vercel:user:alice");
+  assert.equal(indexed.actors[indexed.tasks[2][5]], "vercel:user:alice+pi");
+
   const dependents = await run(tasks, { channel: "work/", needs: first.id }, "t4");
   assert.deepEqual(
-    dependents.tasks.map((task: { id: string }) => task.id),
+    dependents.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 
   const reviews = await run(tasks, { channel: "work/", label: ["role=review"] }, "t5");
   assert.deepEqual(
-    reviews.tasks.map((task: { id: string }) => task.id),
+    reviews.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 
   const page = await run(tasks, { channel: "work/", limit: 1 }, "t6");
   assert.deepEqual(
-    page.tasks.map((task: { id: string }) => task.id),
+    page.tasks.map((row: unknown[]) => row[0]),
     [first.id],
   );
   const next = await run(tasks, { after: page.cursor, channel: "work/", limit: 1 }, "t7");
   assert.deepEqual(
-    next.tasks.map((task: { id: string }) => task.id),
+    next.tasks.map((row: unknown[]) => row[0]),
     [second.id],
   );
 });
@@ -303,7 +330,7 @@ test("claim_task works end-to-end from a non-board session for complete, fail, b
   await runTool(claim, { id: String(third.id) }, { ...slack, callId: "cl4" });
   await runTool(fail, { reason: "Superseded." }, { ...slack, callId: "fa1" });
 
-  const all = await run(tasks, { channel: "eve/perf", state: "all" }, "ls1");
+  const all = await run(tasks, { channel: "eve/perf", state: "all", view: "full" }, "ls1");
   assert.deepEqual(
     all.tasks.map(
       (task: { task: { state: string; result: string | null; reason: string | null } }) => [
@@ -795,6 +822,8 @@ test("idle_tools_offered: rare tools are deferred and all four task settlement t
     defineBoardChannelsTool,
     defineBoardActorsTool,
     defineBoardCreateTaskTool,
+    defineBoardCancelTaskTool,
+    defineBoardUnblockTaskTool,
     defineBoardTasksTool,
     defineBoardClaimTaskTool,
     defineBoardWatchTool,
@@ -1088,11 +1117,11 @@ test("authorizeTool gates every board tool fail-closed and memoizes per turn", a
         null,
         `${name} must be hidden on github turns`,
       );
-      if (name === "watch") {
+      if (name === "watch" || name === "unblock_task") {
         assert.equal(
           await resolve(tool, null, { kind: "board", metadata: heldMeta }),
           null,
-          `${name} must be hidden when denied`,
+          `${name} must be hidden when denied or missing explicit opt-in`,
         );
       } else {
         assert.notEqual(
@@ -1290,6 +1319,530 @@ test("cancel_task cancels ready, waiting, blocked, and claimed tasks within scop
     ),
     /owner|own/iu,
   );
+});
+
+test("unblock_task requires explicit authorizeUnblock opt-in even with broad authorizeTool, lifts holds truthfully under concurrency, and enforces scope and ownership", async () => {
+  const { as } = await startBoard();
+  assert.ok(BOARD_TOOL_NAMES.includes("unblock_task"));
+
+  const dynCtx = {
+    channel: { kind: "board", metadata: {} },
+    memo: async <T>(_key: unknown, fn: () => T | Promise<T>) => await fn(),
+    session: { auth: { current: null } },
+    turn: { id: "turn-ub-gate" },
+  };
+  const mountedResolve = Reflect.get(unblockTaskTool, Symbol.for("eve.dynamic")) as (
+    ctx: unknown,
+  ) => Promise<unknown>;
+
+  extension({ can: { "work/a": ["read", "post", "label"] }, profile: "builder" });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ channel, tool }) => channel.kind === "board" && tool !== "watch",
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "builder",
+  });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ tool }) => tool !== "unblock_task",
+    authorizeUnblock: () => true,
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "builder",
+  });
+  assert.equal(await mountedResolve(dynCtx), null);
+
+  extension({
+    authorizeTool: ({ tool }) => tool === "unblock_task",
+    authorizeUnblock: () => true,
+    can: { "work/a": ["read", "post", "label"] },
+    profile: "orchestrator",
+  });
+  assert.notEqual(await mountedResolve(dynCtx), null);
+
+  const unconfiguredUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeTool: ({ channel, tool }) => channel.kind === "board" && tool !== "watch",
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+  const deniedUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: () => false,
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+  const throwingUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: () => {
+      throw new Error("secret unblock db failure");
+    },
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "builder",
+  }));
+
+  const allowUnblock = () => true;
+  const scopedSettings = () => ({
+    authorizeUnblock: allowUnblock,
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "helper",
+  });
+  const create = defineBoardCreateTaskTool(scopedSettings);
+  const unblock = defineBoardUnblockTaskTool(scopedSettings);
+  const claim = defineBoardClaimTaskTool(scopedSettings);
+  const complete = defineBoardCompleteTaskTool(scopedSettings);
+  const workerClient = createBoardClient({ profile: "worker" });
+
+  const standalone = await run(create, { channel: "work/a", text: "Standalone task" }, "ub-1");
+  const heldStandalone = await workerClient.claim(standalone.id);
+  await workerClient
+    .held(heldStandalone)
+    .block("[waiting on vercel:user:alice] Merge PR #410?", { kind: "awaiting_approval" });
+
+  await assert.rejects(
+    run(unconfiguredUnblock, { id: standalone.id }, "ub-unconfigured"),
+    /authorizeUnblock/iu,
+  );
+  await assert.rejects(run(deniedUnblock, { id: standalone.id }, "ub-denied"), /not authorized/iu);
+  await assert.rejects(run(throwingUnblock, { id: standalone.id }, "ub-throw"), /not authorized/iu);
+
+  const [concurrentA, concurrentB] = await Promise.all([
+    run(unblock, { id: standalone.id, reason: "  PR #410 merged on GitHub  " }, "ub-2a"),
+    run(unblock, { id: standalone.id }, "ub-2b"),
+  ]);
+  assert.equal("unblocked" in concurrentA, false);
+  assert.equal("unblocked" in concurrentB, false);
+  assert.equal(concurrentA.reason, "PR #410 merged on GitHub");
+  assert.equal(concurrentB.reason, undefined);
+  assert.equal(concurrentA.task.task.state, "ready");
+  assert.equal(concurrentA.task.task.blocked, null);
+  assert.equal(concurrentB.task.task.state, "ready");
+  assert.equal(concurrentB.task.task.blocked, null);
+
+  const prereq = await run(create, { channel: "work/a", text: "Prereq" }, "ub-prereq");
+  const depBlocked = await createBoardClient({ profile: "helper" }).createTask("work/a", {
+    needs: [prereq.id],
+    text: "Blocked dependent",
+  });
+  await run(claim, { id: standalone.id }, "ub-claim");
+  const unblockedClaimed = await run(unblock, { id: standalone.id }, "ub-claimed");
+  assert.equal(unblockedClaimed.task.task.state, "claimed");
+
+  await run(complete, { result: "Done" }, "ub-complete");
+  const unblockedCompleted = await run(unblock, { id: standalone.id }, "ub-completed");
+  assert.equal(unblockedCompleted.task.task.state, "completed");
+
+  const readOnlyUnblock = defineBoardUnblockTaskTool(() => ({
+    authorizeUnblock: allowUnblock,
+    can: { "work/a": ["read"] as const },
+    profile: "helper",
+  }));
+  await assert.rejects(run(readOnlyUnblock, { id: standalone.id }, "ub-ro-done"), /owner|own/iu);
+  await assert.rejects(run(readOnlyUnblock, { id: depBlocked.id }, "ub-ro-wait"), /owner|own/iu);
+
+  const outOfScope = await createBoardClient({ profile: "helper" }).createTask("work/b", {
+    text: "Out of scope task",
+  });
+  const heldOob = await workerClient.claim(outOfScope.id);
+  await workerClient.held(heldOob).block("Blocked out of scope");
+  await assert.rejects(run(unblock, { id: outOfScope.id }, "ub-oob"), /not found/iu);
+
+  const { task: alices } = await as("alice", "/tasks", { channel: "work/a", text: "Alice task" });
+  await assert.rejects(run(unblock, { id: String(alices.id) }, "ub-unowned"), /owner|own/iu);
+});
+
+test("tasks index view resolves 120 off-page needs, distinguishes truncated needs, fits 120 realistic hosted-ID mixed tasks under 32 KB, and updates read copy", async () => {
+  await startBoard();
+  const readDesc = defineBoardReadTool(settings).description.toLowerCase();
+  assert.equal(readDesc.includes("no search"), false);
+  assert.ok(readDesc.includes("at least 3 characters"));
+
+  const scopedSettings = () => ({
+    can: { "work/a": ["read", "post", "label"] as const },
+    profile: "helper",
+  });
+  const create = defineBoardCreateTaskTool(scopedSettings);
+  const tasks = defineBoardTasksTool(scopedSettings);
+  const workerClient = createBoardClient({ profile: "worker" });
+
+  const failedPrereq = await run(
+    create,
+    { channel: "work/a", labels: { role: "backend" }, text: "Failed prerequisite\nDetails" },
+    "idx-fail-prereq",
+  );
+  const failedClaim = await workerClient.claim(failedPrereq.id);
+  await workerClient.held(failedClaim).fail("Broken upstream");
+
+  const completedTask = await run(
+    create,
+    { channel: "work/a", text: "Completed task" },
+    "idx-complete-task",
+  );
+  const completedClaim = await workerClient.claim(completedTask.id);
+  await workerClient.held(completedClaim).complete("Merged PR #411");
+
+  const oobPrereq = await createBoardClient({ profile: "helper" }).createTask("work/secret", {
+    text: "Secret prerequisite",
+  });
+
+  const longReason = "x".repeat(200);
+  const blocked = await createBoardClient({ profile: "helper" }).createTask("work/a", {
+    labels: {
+      "goal.slug": "close-loops",
+      "intent.parent": "persist and retrieve intent",
+      "origin.thread": "msg_origin_1",
+      pr: "https://github.com/org/repo/pull/410",
+      role: "review",
+      verdict: "ship",
+    },
+    needs: [failedPrereq.id, oobPrereq.id],
+    text: `Implement Board schedule mutex\n${"Very long multi-line brief\n".repeat(100)}`,
+  });
+  const reply = await workerClient.reply(blocked.id, { text: "Progress reply" });
+
+  const held = await run(
+    create,
+    {
+      channel: "work/a",
+      labels: { role: "review" },
+      text: "Held task\nWaiting on approval",
+    },
+    "idx-held",
+  );
+  const heldClaim = await workerClient.claim(held.id);
+  await workerClient
+    .held(heldClaim)
+    .block(`[waiting on vercel:user:alice] ${longReason}`, { kind: "awaiting_approval" });
+
+  const page = await run(tasks, { channel: "work/a", state: "open" }, "idx-list");
+  assert.equal(page.tasks.length, 2);
+  assert.equal(page.truncatedNeeds, undefined);
+  assert.deepEqual(page.columns, TASK_INDEX_COLUMNS);
+  assert.deepEqual(page.labelColumns, [
+    "role",
+    "goal.slug",
+    "intent.parent",
+    "origin.thread",
+    "pr",
+    "verdict",
+  ]);
+  assert.deepEqual(page.strings, ["review"]);
+
+  const waitingRow = page.tasks.find((row: unknown[]) => row[0] === blocked.id);
+  assert.equal(page.channels[waitingRow[1]], "work/a");
+  assert.equal(waitingRow[2], "waiting");
+  assert.equal(waitingRow[3], "Implement Board schedule mutex");
+  assert.equal(page.actors[waitingRow[4]], EVE_PRINCIPAL);
+  assert.deepEqual(
+    waitingRow[7].map((idx: number) =>
+      idx < page.tasks.length
+        ? [page.tasks[idx][0], page.tasks[idx][2]]
+        : page.needs[idx - page.tasks.length],
+    ),
+    [
+      [failedPrereq.id, "failed"],
+      [oobPrereq.id, "unknown"],
+    ],
+  );
+  assert.equal(waitingRow[8], null);
+  assert.deepEqual(waitingRow[9], [
+    0,
+    "close-loops",
+    "persist and retrieve intent",
+    "msg_origin_1",
+    "https://github.com/org/repo/pull/410",
+    "ship",
+  ]);
+  assert.equal(waitingRow[10], 1);
+  assert.equal(waitingRow[12], Date.parse(reply.createdAt));
+
+  const heldRow = page.tasks.find((row: unknown[]) => row[0] === held.id);
+  assert.equal(heldRow[2], "blocked");
+  assert.equal(heldRow[3], "Held task");
+  assert.equal(heldRow[8][0], "awaiting_approval");
+  assert.equal(page.actors[heldRow[8][1]], "vercel:user:alice");
+  assert.equal(heldRow[8][2].length, 160);
+  assert.ok(heldRow[8][2].endsWith("…"));
+  assert.deepEqual(heldRow[9], [0]);
+
+  const failedPage = await run(tasks, { channel: "work/a", state: "failed" }, "idx-failed");
+  assert.equal(failedPage.tasks.length, 1);
+  assert.deepEqual(failedPage.labelColumns, ["role"]);
+  assert.equal(failedPage.actors[failedPage.tasks[0][4]], EVE_PRINCIPAL);
+  assert.deepEqual(failedPage.tasks[0][9], ["backend"]);
+  assert.equal(failedPage.tasks[0][13], null);
+  assert.equal(failedPage.tasks[0][14], "Broken upstream");
+
+  const completedPage = await run(tasks, { channel: "work/a", state: "completed" }, "idx-done");
+  assert.equal(completedPage.tasks.length, 1);
+  assert.deepEqual(completedPage.labelColumns, []);
+  assert.equal(completedPage.tasks[0][13], "Merged PR #411");
+  assert.equal(completedPage.tasks[0][14], undefined);
+
+  await assert.rejects(
+    run(tasks, { channel: "work/a", limit: 101, view: "full" }, "idx-full-limit"),
+    /limit.*100/iu,
+  );
+
+  const benchClient = createBoardClient({ profile: "helper" });
+  const largeBrief = "Detailed multi-paragraph task brief. ".repeat(60);
+  const prereqIds: string[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const p = await benchClient.createTask("bench/prereqs", { text: `Prereq ${i}` });
+    const c = await workerClient.claim(p.id);
+    await workerClient.held(c).fail("upstream failed");
+    prereqIds.push(p.id);
+  }
+  for (let i = 0; i < 120; i += 1) {
+    await benchClient.createTask("bench/journal", {
+      for: `${EVE_PRINCIPAL}+builder`,
+      labels: {
+        "origin.thread": "msg_root_1",
+        role: "builder",
+      },
+      needs: [prereqIds[i]!],
+      text: `Open loop task #${i + 1}\n${largeBrief}`,
+    });
+  }
+  const benchTasks = defineBoardTasksTool(settings);
+  const benchPage = await run(benchTasks, { channel: "bench/journal", state: "open" }, "idx-120");
+  assert.equal(benchPage.tasks.length, 120);
+  assert.equal(benchPage.truncatedNeeds, undefined);
+  for (let i = 0; i < 120; i += 1) {
+    assert.deepEqual(
+      benchPage.tasks[i][7].map((idx: number) =>
+        idx < benchPage.tasks.length
+          ? [benchPage.tasks[idx][0], benchPage.tasks[idx][2]]
+          : benchPage.needs[idx - benchPage.tasks.length],
+      ),
+      [[prereqIds[i], "failed"]],
+    );
+  }
+  const liveBytes = Buffer.byteLength(JSON.stringify(benchPage), "utf8");
+  assert.ok(liveBytes < 32_768, `Expected 120 assigned live rows < 32 KB, got ${liveBytes} bytes`);
+
+  const hostedId = (i: number) => `msg_${String(i).padStart(8, "0")}-aaaa-bbbb-cccc-000000000001_1`;
+  const hostedActors = [
+    "tenant:project:prj_0000000000000000000000000001:production+agent-builder",
+    "tenant:project:prj_0000000000000000000000000001:production+agent-reviewer",
+    "tenant:project:prj_0000000000000000000000000001:production+agent-lead",
+  ];
+  const hostedChannels = ["team/alpha/journal", "team/beta/journal", "team/gamma/journal"];
+  const hostedIntents = [
+    "persist and retrieve intent to close loops",
+    "stabilize task queue throughput and recovery",
+    "ship board search and compact task index",
+  ];
+  const hostedNeedStates = new Map<string, string>();
+  const onPagePrereqs = [
+    ...Array.from({ length: 36 }, (_, idx) => hostedId(idx)),
+    ...Array.from({ length: 4 }, (_, idx) => hostedId(87 + idx)),
+  ];
+  const offPagePrereqs = Array.from({ length: 24 }, (_, idx) => {
+    const id = hostedId(2000 + idx);
+    hostedNeedStates.set(id, "failed");
+    return id;
+  });
+  const distinctPrereqs = [...onPagePrereqs, ...offPagePrereqs];
+  const longHoldReason = `[waiting on tenant:user:0000000000000001] ${"PR ready for merge review after green CI checks, reviewer ship verdict, and owner sign-off on deployment rollout across all regions. ".padEnd(135, ".")}`;
+  const hostedSummaries: BoardThreadSummary[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const isHeld = i < 36;
+    const isWaiting = i >= 36 && i < 87;
+    const state = isHeld ? "blocked" : isWaiting ? "waiting" : "ready";
+    const waitIdx = i - 36;
+    const taskNeeds = isWaiting
+      ? waitIdx < 36
+        ? [distinctPrereqs[waitIdx % 64]!, distinctPrereqs[(waitIdx + 36) % 64]!]
+        : [distinctPrereqs[waitIdx % 64]!]
+      : [];
+    const labels: Record<string, string> = {
+      "intent.parent": hostedIntents[i % hostedIntents.length]!,
+      "origin.thread": hostedId(1000 + (i % 57)),
+    };
+    if (i % 2 === 0) labels.pr = `https://github.com/acme/repo/pull/${8300 + i}`;
+    if (i % 3 === 0) labels.verdict = i % 6 === 0 ? "ship" : "fix-first";
+    if (i % 4 === 0) labels["goal.slug"] = "close-open-loops";
+    const createdAt = `2026-12-29T04:00:00.${String(100 + i).padStart(3, "0")}Z`;
+    const hasReplies = i < 84;
+    const lastCreatedAt = hasReplies
+      ? `2026-12-29T04:30:00.${String(200 + i).padStart(3, "0")}Z`
+      : createdAt;
+    const msg = {
+      attachments: [],
+      author: null,
+      by: { actor: hostedActors[0]!, principal: EVE_PRINCIPAL, profile: "agent-builder" },
+      channel: hostedChannels[i % hostedChannels.length]!,
+      createdAt,
+      deleted: false,
+      id: hostedId(i),
+      labels,
+      noSync: false,
+      re: null,
+      task: {
+        blocked: isHeld ? { kind: "awaiting_approval", reason: longHoldReason } : null,
+        claim: null,
+        for: hostedActors[i % hostedActors.length]!,
+        needs: taskNeeds,
+        owner: EVE_PRINCIPAL,
+        reason: null,
+        result: null,
+        state,
+      },
+      text: `Implement feature slice #${i + 1} for compact board queue\n${largeBrief}`,
+      thread: hostedId(i),
+    };
+    hostedSummaries.push({
+      last: hasReplies ? { ...msg, createdAt: lastCreatedAt, id: hostedId(5000 + i) } : null,
+      message: msg,
+      replies: hasReplies ? 5 : 0,
+    });
+  }
+  const hostedPage = summarizeTaskIndexPage(
+    hostedId(119),
+    hostedSummaries,
+    hostedNeedStates,
+    false,
+  );
+  assert.ok(hostedPage.strings.includes(hostedIntents[0]!));
+  assert.equal(hostedPage.needs.length, 24);
+  assert.equal(String(hostedPage.tasks[0][3]).length, 35);
+  assert.equal(String((hostedPage.tasks[0][8] as readonly unknown[])[2]).length, 135);
+  const hostedBytes = Buffer.byteLength(JSON.stringify(hostedPage), "utf8");
+  assert.ok(
+    hostedBytes < 32_768,
+    `Expected 120 heavy-dependency hosted-ID mixed rows < 32 KB, got ${hostedBytes} bytes`,
+  );
+
+  const labelTitledSummaries: BoardThreadSummary[] = hostedSummaries.map((summary, i) => ({
+    ...summary,
+    message: {
+      ...summary.message,
+      labels: {
+        ...summary.message.labels,
+        summary: `Implement feature slice #${i + 1} for compact board queue`,
+      },
+      text: largeBrief,
+    },
+  }));
+  const labelTitledPage = summarizeTaskIndexPage(
+    hostedId(119),
+    labelTitledSummaries,
+    hostedNeedStates,
+    false,
+    { titleLabel: "summary" },
+  );
+  assert.ok(!labelTitledPage.labelColumns.includes("summary"));
+  assert.ok(labelTitledPage.labelColumns.includes("origin.thread"));
+  assert.equal(String(labelTitledPage.tasks[0][3]), "Implement feature slice #1 for com…");
+  const labelTitledBytes = Buffer.byteLength(JSON.stringify(labelTitledPage), "utf8");
+  assert.ok(
+    labelTitledBytes < 32_768,
+    `Expected 120 label-titled hosted-ID mixed rows < 32 KB, got ${labelTitledBytes} bytes`,
+  );
+
+  const titledTasksTool = defineBoardTasksTool(() => ({ titleLabel: "summary" }));
+  const titledTask = await benchClient.createTask("titled/journal", {
+    labels: { role: "review", summary: "Review compact board task index design" },
+    text: "Repeated boilerplate brief prefix\nDetails",
+  });
+  const titledIndex = await run(titledTasksTool, { channel: "titled/journal" }, "idx-titled-index");
+  assert.equal(titledIndex.tasks.length, 1);
+  assert.equal(titledIndex.tasks[0][3], "Review compact board task index de…");
+  assert.deepEqual(titledIndex.labelColumns, ["role"]);
+  const titledFull = await run(
+    titledTasksTool,
+    { channel: "titled/journal", view: "full" },
+    "idx-titled-full",
+  );
+  assert.equal(titledFull.tasks[0].id, titledTask.id);
+  assert.equal(titledFull.tasks[0].labels.summary, "Review compact board task index design");
+
+  const sparseIds: string[] = [];
+  for (let i = 0; i < 120; i += 1) {
+    const tag = `tag${String(i).padStart(3, "0")}`;
+    const created = await benchClient.createTask("sparse/journal", {
+      labels: i === 119 ? { [tag]: "one", tag000: "zero" } : { [tag]: "one" },
+      text: `Sparse task ${i}`,
+    });
+    sparseIds.push(created.id);
+  }
+  const sparsePage = await run(benchTasks, { channel: "sparse/journal" }, "idx-sparse");
+  assert.equal(sparsePage.tasks.length, 120);
+  const sparseBytes = Buffer.byteLength(JSON.stringify(sparsePage), "utf8");
+  assert.ok(
+    sparseBytes < 16_384,
+    `Expected 120 disjoint-label sparse rows < 16 KB, got ${sparseBytes} bytes`,
+  );
+  const decodeLabels = (
+    cell: unknown,
+    columns: readonly string[],
+    strings: readonly string[],
+  ): Record<string, string> => {
+    const out: Record<string, string> = {};
+    if (cell === null || cell === undefined) return out;
+    const resolve = (val: unknown) => (typeof val === "number" ? strings[val]! : String(val));
+    if (Array.isArray(cell)) {
+      cell.forEach((val, idx) => {
+        if (val !== null) out[columns[idx]!] = resolve(val);
+      });
+      return out;
+    }
+    for (const [colIdx, val] of Object.entries(cell as Record<string, unknown>)) {
+      out[columns[Number(colIdx)]!] = resolve(val);
+    }
+    return out;
+  };
+  let sawSparseIndexZero = false;
+  for (let i = 0; i < 120; i += 1) {
+    const row = sparsePage.tasks[i];
+    assert.equal(row[0], sparseIds[i]);
+    const tag = `tag${String(i).padStart(3, "0")}`;
+    const decoded = decodeLabels(row[9], sparsePage.labelColumns, sparsePage.strings);
+    if (i === 119) {
+      assert.ok(!Array.isArray(row[9]) && typeof row[9] === "object" && row[9] !== null);
+      assert.ok(Object.hasOwn(row[9] as Record<string, unknown>, "0"));
+      sawSparseIndexZero = true;
+      assert.deepEqual(decoded, { [tag]: "one", tag000: "zero" });
+    } else {
+      assert.deepEqual(decoded, { [tag]: "one" });
+    }
+  }
+  assert.equal(sawSparseIndexZero, true);
+
+  const truncatedPage = summarizeTaskIndexPage(
+    hostedId(0),
+    [hostedSummaries[0]!],
+    new Map([[hostedId(9999), "truncated"]]),
+    true,
+  );
+  assert.equal(truncatedPage.truncatedNeeds, true);
+
+  const protoPage = summarizeTaskIndexPage(
+    hostedId(1),
+    [
+      {
+        ...hostedSummaries[0]!,
+        message: {
+          ...hostedSummaries[0]!.message,
+          id: hostedId(9001),
+          labels: { constructor: "v1", toString: "s1" },
+        },
+      },
+      {
+        ...hostedSummaries[1]!,
+        message: {
+          ...hostedSummaries[1]!.message,
+          id: hostedId(9002),
+          labels: {},
+        },
+      },
+    ],
+    new Map(),
+    false,
+  );
+  assert.deepEqual(protoPage.labelColumns, ["constructor", "toString"]);
+  assert.deepEqual(protoPage.tasks[0][9], ["v1", "s1"]);
+  assert.equal(protoPage.tasks[1][9], null);
+  assert.deepEqual(JSON.parse(JSON.stringify(protoPage)), protoPage);
 });
 
 test("profile: null writes as the deployment principal with no profile", async () => {
