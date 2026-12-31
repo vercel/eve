@@ -63,8 +63,18 @@ import { inputContextLabel } from "./modals/question-panel.js";
 import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
-import { renderTaskPanelRows } from "./transcript/task-activity.js";
+import { renderCompactTaskStrip } from "./transcript/task-activity.js";
+import {
+  filterAgentNodes,
+  renderAgentBreadcrumb,
+  renderAgentSwitcherRows,
+  ROOT_AGENT_ID,
+  type AgentTreeNode,
+} from "./composer/agent-switcher.js";
+import { tuiSessionData } from "./transcript/conversation-view.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
+import type { TerminalKey } from "./terminal/key-stream.js";
+import { ViewportScroll } from "./terminal/viewport.js";
 import {
   ProgramStatusReporter,
   supportsProgramStatus,
@@ -105,6 +115,7 @@ type TerminalRendererOptions = {
   logs?: LogDisplayMode;
   color?: boolean;
   unicode?: boolean;
+  altScreen?: boolean;
   renderMarkdown?: boolean;
   diagnostics?: DevDiagnostics;
   availablePromptCommands?: readonly PromptCommandSpec[];
@@ -119,7 +130,21 @@ const TURN_STATS_MIN_INPUT_TOKENS = 20_000;
 export class TerminalRenderer implements AgentTUIRenderer {
   readonly #host: TerminalHost;
   readonly #programStatus: ProgramStatusReporter;
+  readonly #altScreenEnabled: boolean;
+  readonly #viewport = new ViewportScroll();
+  readonly #scrollByAgent = new Map<string, number>();
+  readonly #draftByAgent = new Map<string, LineState>();
   readonly #blocks = new BlockStream();
+  readonly #childBlocks = new BlockStream();
+  #renderedChildId?: string;
+  #lastMaxScroll = 0;
+  #agentTree: readonly AgentTreeNode[] = [];
+  #activeAgentId = ROOT_AGENT_ID;
+  #agentSwitcher?: {
+    readonly originId: string;
+    query: string;
+    selectedIndex: number;
+  };
   readonly #logCapture: LogCapture;
   readonly #typeahead: TypeaheadController;
   readonly #setupFlowHost: SetupFlowHost;
@@ -210,6 +235,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
 
+    this.#altScreenEnabled = options?.altScreen ?? process.env.EVE_TUI_ALT_SCREEN !== "0";
     this.#programStatus = new ProgramStatusReporter(
       output.write.bind(output),
       Boolean(output.isTTY) && supportsProgramStatus(),
@@ -220,6 +246,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       onKey: (key) => {
         this.#killRing.interruptYank(key);
         this.#acknowledgeSettledStatus();
+        this.#handleViewportScrollKey(key);
       },
       onBackgroundColor: (background) => this.#traceView?.setTerminalBackground(background),
       onProcessExit: () => this.#programStatus.clear(),
@@ -462,8 +489,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
         reject(interruptedError());
       };
       const cancel = () => {
-        this.#cancelRequested = true;
-        finish({ type: "cancel" });
+        if (this.#activeAgentId === ROOT_AGENT_ID) this.#cancelRequested = true;
+        finish(
+          this.#activeAgentId === ROOT_AGENT_ID
+            ? { type: "cancel" }
+            : { type: "cancel", agentId: this.#activeAgentId },
+        );
       };
 
       keyHandle = this.#host.pushKeyConsumer((key) => {
@@ -471,12 +502,41 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#exitArmed = false;
           this.#paint();
         }
+        if (this.#agentSwitcher !== undefined) {
+          this.#handleAgentSwitcherKey(key, (next) => {
+            editor = next;
+            this.#draft = next;
+            this.#syncInput(editor);
+            this.#syncTypeahead(next.text);
+          });
+          return;
+        }
+        if (key.type === "ctrl-x") {
+          this.#openAgentSwitcher();
+          return;
+        }
+        if (this.#isFocusedChildReadOnly()) {
+          if (key.type === "escape") {
+            this.#switchToAgent(ROOT_AGENT_ID, (next) => {
+              editor = next;
+              this.#draft = next;
+              this.#syncInput(editor);
+            });
+          } else if (key.type === "ctrl-c") {
+            this.#requestExit();
+            interrupt();
+          }
+          return;
+        }
         const edited = this.#killRing.apply(editor, key, { multiline: true });
         if (edited !== undefined) {
           apply(edited);
           return;
         }
-        const working = this.#view?.working === true;
+        const working =
+          this.#activeAgentId === ROOT_AGENT_ID
+            ? this.#view?.working === true
+            : this.#displayedAgentNode()?.status === "working";
         switch (key.type) {
           case "up":
           case "ctrl-p":
@@ -498,8 +558,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             {
               const moved = movePromptLine(editor, "down", promptInputBudget(this.#host.width()));
-              if (moved !== undefined) apply(moved);
-              else recall(this.#promptHistory.next());
+              if (moved !== undefined) {
+                apply(moved);
+              } else {
+                const next = this.#promptHistory.next();
+                if (next !== undefined) apply(lineOf(next));
+                else if (editor.text.length === 0 && this.#agentTree.length > 1) {
+                  this.#openAgentSwitcher();
+                }
+              }
             }
             break;
           case "tab": {
@@ -512,7 +579,17 @@ export class TerminalRenderer implements AgentTUIRenderer {
               this.#paint();
               break;
             }
-            if (working && !this.#cancelRequested) cancel();
+            if (working && !this.#cancelRequested) {
+              cancel();
+              break;
+            }
+            if (this.#activeAgentId !== ROOT_AGENT_ID && editor.text.length === 0) {
+              this.#switchToAgent(ROOT_AGENT_ID, (next) => {
+                editor = next;
+                this.#draft = next;
+                this.#syncInput(editor);
+              });
+            }
             break;
           case "enter": {
             const action = this.#typeahead.resolveEnter(editor.text);
@@ -522,6 +599,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
+            this.#viewport.scrollToBottom();
+            if (this.#activeAgentId !== ROOT_AGENT_ID) {
+              this.#draft = EMPTY_LINE;
+              this.#draftByAgent.set(this.#activeAgentId, EMPTY_LINE);
+              this.#syncInput(EMPTY_LINE);
+              finish({ type: "submit", text: prompt, agentId: this.#activeAgentId });
+              break;
+            }
             if (promptCommandSpec(prompt)?.spec.history !== "omit") this.#promptHistory.add(prompt);
             this.#draft = EMPTY_LINE;
             this.#syncInput(EMPTY_LINE);
@@ -578,6 +663,21 @@ export class TerminalRenderer implements AgentTUIRenderer {
         }
       });
     });
+  }
+
+  setAgentTree(nodes: readonly AgentTreeNode[]): void {
+    this.#agentTree = nodes;
+    if (
+      this.#activeAgentId !== ROOT_AGENT_ID &&
+      !nodes.some((node) => node.id === this.#activeAgentId)
+    ) {
+      this.#activeAgentId = ROOT_AGENT_ID;
+    }
+    this.#paint();
+  }
+
+  openAgentSwitcher(): void {
+    this.#openAgentSwitcher();
   }
 
   renderConversation(view: AgentTUIConversationView): void {
@@ -672,6 +772,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   reset(): void {
     this.#blocks.reset();
+    this.#childBlocks.reset();
+    this.#renderedChildId = undefined;
+    this.#agentTree = [];
+    this.#activeAgentId = ROOT_AGENT_ID;
+    this.#agentSwitcher = undefined;
+    this.#scrollByAgent.clear();
+    this.#draftByAgent.clear();
+    this.#viewport.scrollToBottom();
     this.#clearConversationState();
     this.#blockedStatus = undefined;
     this.#settledStatus = undefined;
@@ -684,7 +792,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
     this.#syncProgramStatus();
     if (this.#host.isInteractive) {
-      this.#host.live.clearAll();
+      if (!this.#host.altScreen.active) this.#host.live.clearAll();
       this.#paint();
     }
   }
@@ -831,7 +939,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #start(options?: AgentTUISessionOptions): void {
     this.#title = options?.title ?? this.#title;
-    this.#host.start(() => this.#logCapture.install());
+    this.#host.start(() => this.#logCapture.install(), { altScreen: this.#altScreenEnabled });
   }
 
   #stop(): void {
@@ -1044,10 +1152,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
     session.dispose();
     this.#traceViewKeyHandle?.release();
     this.#traceViewKeyHandle = undefined;
-    this.#host.altScreen.exit();
-    this.#host.live.hideCursor();
-    this.#paint();
-    this.#host.live.showCursor();
+    if (!this.#altScreenEnabled) {
+      this.#host.altScreen.exit();
+      this.#host.live.hideCursor();
+      this.#paint();
+      this.#host.live.showCursor();
+    } else {
+      this.#paint();
+    }
     const resolve = this.#traceViewClose;
     this.#traceViewClose = undefined;
     resolve?.();
@@ -1114,6 +1226,22 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
 
     const width = this.#host.width();
+    const height = this.#host.height();
+
+    if (this.#host.altScreen.active) {
+      const allRows = this.#displayedTranscriptRows(width);
+      let footer = this.#footerRows(width);
+      const viewportHeight = Math.max(0, height - footer.length);
+      const sliced = this.#viewport.slice(allRows, viewportHeight);
+      this.#lastMaxScroll = sliced.maxScroll;
+      if (sliced.hiddenBelow > 0) {
+        footer = this.#footerRows(width, sliced.hiddenBelow);
+      }
+      const screenRows = [...sliced.rows, ...footer];
+      this.#host.altScreen.paint(screenRows, height);
+      return;
+    }
+
     const footer = this.#footerRows(width);
     const startupHeader =
       this.#startupHeader === undefined
@@ -1125,7 +1253,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const { committed, liveRows } = this.#blocks.commitAndRender({
       width,
-      height: this.#host.height(),
+      height,
       startupHeader,
       footer,
       theme: this.#theme,
@@ -1137,8 +1265,192 @@ export class TerminalRenderer implements AgentTUIRenderer {
     else this.#host.live.update(liveRows);
   }
 
+  #displayedAgentId(): string {
+    if (this.#agentSwitcher !== undefined) {
+      const filtered = filterAgentNodes(this.#agentTree, this.#agentSwitcher.query);
+      const target = filtered[this.#agentSwitcher.selectedIndex];
+      if (target !== undefined) return target.id;
+    }
+    return this.#activeAgentId;
+  }
+
+  #displayedAgentNode(): AgentTreeNode | undefined {
+    const id = this.#displayedAgentId();
+    return this.#agentTree.find((node) => node.id === id);
+  }
+
+  #isFocusedChildReadOnly(): boolean {
+    if (this.#activeAgentId === ROOT_AGENT_ID) return false;
+    const node = this.#agentTree.find((candidate) => candidate.id === this.#activeAgentId);
+    return node?.readOnly === true;
+  }
+
+  #displayedTranscriptRows(width: number): string[] {
+    const displayedId = this.#displayedAgentId();
+    if (displayedId !== ROOT_AGENT_ID) {
+      const node = this.#agentTree.find((candidate) => candidate.id === displayedId);
+      if (node !== undefined) {
+        if (this.#renderedChildId !== displayedId) {
+          this.#childBlocks.reset();
+          this.#renderedChildId = displayedId;
+        }
+        const data = tuiSessionData(node.conversation);
+        const failures = data.failures.map(({ error, turnId }) => {
+          const item: { message: string; turnId?: string } = { message: error.message };
+          if (turnId !== undefined) item.turnId = turnId;
+          return item;
+        });
+        this.#childBlocks.applyConversation(
+          {
+            conversation: node.conversation,
+            data,
+            failures,
+            working: node.status === "working",
+          },
+          this.#transcriptOptions(),
+        );
+        return this.#childBlocks.renderAllRows({
+          width,
+          headerRows: [],
+          isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
+          renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
+        });
+      }
+    }
+    const headerRows =
+      this.#startupHeader !== undefined
+        ? [
+            ...this.#startupPreamble.map((row) => clipVisible(row, width)),
+            ...this.#renderAgentHeaderRows(),
+          ]
+        : this.#renderAgentHeaderRows();
+    return this.#blocks.renderAllRows({
+      width,
+      headerRows,
+      isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
+      renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
+    });
+  }
+
+  #handleViewportScrollKey(key: TerminalKey): void {
+    if (!this.#host.altScreen.active || this.#traceView !== undefined) return;
+    if (
+      key.type === "mouse" &&
+      key.action === "press" &&
+      (key.button === 64 || key.button === 65)
+    ) {
+      const changed =
+        key.button === 64
+          ? this.#viewport.scrollUp(3, this.#lastMaxScroll)
+          : this.#viewport.scrollDown(3);
+      if (changed) this.#paint();
+      return;
+    }
+    if (key.type === "page-up") {
+      const step = Math.max(1, Math.floor(this.#host.height() / 2));
+      if (this.#viewport.scrollUp(step, this.#lastMaxScroll)) this.#paint();
+      return;
+    }
+    if (key.type === "page-down") {
+      const step = Math.max(1, Math.floor(this.#host.height() / 2));
+      if (this.#viewport.scrollDown(step)) this.#paint();
+    }
+  }
+
+  #openAgentSwitcher(): void {
+    if (this.#agentTree.length === 0) return;
+    const selectedIndex = Math.max(
+      0,
+      this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
+    );
+    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.offsetFromBottom);
+    this.#agentSwitcher = {
+      originId: this.#activeAgentId,
+      query: "",
+      selectedIndex,
+    };
+    this.#paint();
+  }
+
+  #switchToAgent(targetId: string, setEditor?: (next: LineState) => void): void {
+    if (targetId === this.#activeAgentId) {
+      this.#paint();
+      return;
+    }
+    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.offsetFromBottom);
+    this.#draftByAgent.set(this.#activeAgentId, this.#draft);
+    this.#activeAgentId = targetId;
+    this.#viewport.setOffset(this.#scrollByAgent.get(targetId) ?? 0);
+    const restored = this.#draftByAgent.get(targetId) ?? EMPTY_LINE;
+    this.#draft = restored;
+    setEditor?.(restored);
+    this.#paint();
+  }
+
+  #handleAgentSwitcherKey(key: TerminalKey, setEditor: (next: LineState) => void): void {
+    const switcher = this.#agentSwitcher;
+    if (switcher === undefined) return;
+    const filtered = filterAgentNodes(this.#agentTree, switcher.query);
+
+    switch (key.type) {
+      case "up":
+      case "ctrl-p":
+        if (filtered.length > 0) {
+          switcher.selectedIndex = (switcher.selectedIndex - 1 + filtered.length) % filtered.length;
+          this.#viewport.setOffset(
+            this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id) ?? 0,
+          );
+          this.#paint();
+        }
+        return;
+      case "down":
+      case "ctrl-n":
+        if (filtered.length > 0) {
+          switcher.selectedIndex = (switcher.selectedIndex + 1) % filtered.length;
+          this.#viewport.setOffset(
+            this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id) ?? 0,
+          );
+          this.#paint();
+        }
+        return;
+      case "enter": {
+        const chosen = filtered[switcher.selectedIndex]?.id ?? switcher.originId;
+        this.#agentSwitcher = undefined;
+        this.#switchToAgent(chosen, setEditor);
+        return;
+      }
+      case "escape":
+      case "ctrl-x":
+      case "ctrl-c": {
+        const origin = switcher.originId;
+        this.#agentSwitcher = undefined;
+        this.#viewport.setOffset(this.#scrollByAgent.get(origin) ?? 0);
+        this.#paint();
+        return;
+      }
+      case "backspace":
+        if (switcher.query.length > 0) {
+          switcher.query = switcher.query.slice(0, -1);
+          switcher.selectedIndex = 0;
+          this.#paint();
+        }
+        return;
+      case "text":
+        switcher.query += key.value;
+        switcher.selectedIndex = 0;
+        this.#paint();
+        return;
+      default:
+        return;
+    }
+  }
+
   #replayTranscript(): void {
     if (!this.#host.isInteractive) return;
+    if (this.#host.altScreen.active) {
+      this.#paint();
+      return;
+    }
     const width = this.#host.width();
     const { committed, liveRows } = this.#blocks.replayFrames({
       width,
@@ -1178,27 +1490,44 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return (block.depth ?? 0) === 0 && leadsWithGap(block, previous) ? ["", ...rows] : rows;
   }
 
-  #taskPanelRows(
-    width: number,
-    maxRows = Math.max(8, Math.floor(this.#host.height() / 2)),
-  ): string[] {
+  #taskPanelRows(width: number): string[] {
+    if (this.#displayedAgentId() !== ROOT_AGENT_ID) return [];
     const tasks = this.#blocks.transcript.tasks;
     if (tasks.length === 0) return [];
-    const working = this.#view?.working === true && this.#flowlessStatus === undefined;
-    const now = Date.now();
-    const activity =
-      working && this.#view !== undefined ? turnActivity(this.#view, tasks) : "Working";
-    return renderTaskPanelRows(tasks, {
+    return renderCompactTaskStrip(tasks, {
       width,
       theme: this.#theme,
-      nowMs: now,
-      maxRows,
-      activity: activity.startsWith("Waiting for ") ? "Waiting" : activity,
-      turnElapsedMs: working ? Math.max(0, now - (this.#turnClock.startedAtMs ?? now)) : undefined,
+      showAgentsHint: this.#agentTree.length > 1,
     });
   }
 
-  #footerRows(width: number): string[] {
+  #footerRows(width: number, hiddenBelow?: number): string[] {
+    const switcher = this.#agentSwitcher;
+    const agentSwitcherRows =
+      switcher === undefined
+        ? undefined
+        : renderAgentSwitcherRows({
+            nodes: filterAgentNodes(this.#agentTree, switcher.query),
+            selectedIndex: switcher.selectedIndex,
+            query: switcher.query,
+            width,
+            theme: this.#theme,
+          });
+    const activeNode =
+      this.#activeAgentId === ROOT_AGENT_ID
+        ? undefined
+        : this.#agentTree.find((node) => node.id === this.#activeAgentId);
+    const rootName = this.#agentTree[0]?.name ?? "main";
+    const agentBreadcrumb =
+      activeNode === undefined
+        ? undefined
+        : renderAgentBreadcrumb({
+            rootName,
+            agentName: activeNode.name,
+            readOnly: activeNode.readOnly,
+            width,
+            theme: this.#theme,
+          });
     return renderFooter({
       width,
       height: this.#host.height(),
@@ -1214,7 +1543,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       hasStartupEditor: this.#startupEditor !== undefined,
       view: this.#view,
       tasks: this.#blocks.transcript.tasks,
-      taskPanelRows: (w, max) => this.#taskPanelRows(w, max),
+      taskPanelRows: (w) => this.#taskPanelRows(w),
       startupQueue: this.#startupQueue,
       flowlessStatus: this.#flowlessStatus,
       cancelRequested: this.#cancelRequested,
@@ -1239,6 +1568,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
       agentHeader: this.#agentHeader,
       vercelStatus: this.#vercelStatus,
       remoteConnection: this.#remoteConnection,
+      agentSwitcherRows,
+      agentBreadcrumb,
+      agentReadOnly: activeNode?.readOnly === true,
+      hiddenBelow,
     });
   }
 }

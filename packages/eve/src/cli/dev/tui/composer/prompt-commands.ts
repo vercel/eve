@@ -8,6 +8,7 @@ export type PromptCommand =
   | { type: "clear" }
   | { type: "compact" }
   | { type: "exit" }
+  | { type: "agents" }
   | { type: "help" }
   | { type: "info" }
   | { type: "loglevel"; argument: string }
@@ -40,6 +41,15 @@ const PROMPT_COMMAND_DEFINITIONS = [
     typeahead: { maxArguments: 2, loadingLabel: "models" },
     build: (argument) => ({ type: "extension", name: "model", argument }),
     targets: ["local"],
+  },
+  {
+    name: "agents",
+    history: "omit",
+    aliases: [],
+    description: "Switch between main and subagent sessions",
+    takesArgument: false,
+    build: () => ({ type: "agents" }),
+    targets: ["local", "remote"],
   },
   {
     name: "new",

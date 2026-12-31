@@ -328,7 +328,7 @@ describe("renderBlockLines", () => {
     expect(render({ kind: "user", body: "hello" })).toEqual(["│ hello"]);
   });
 
-  it("colors the steered message gutter yellow", () => {
+  it("keeps the steered message gutter uncolored", () => {
     const colorTheme = createTheme({ color: true, unicode: true });
     const rows = renderBlockLines(
       { kind: "user", body: "go", promptOrigin: "steer" },
@@ -336,7 +336,7 @@ describe("renderBlockLines", () => {
       colorTheme,
       { activityPulse: "▪" },
     );
-    expect(rows).toEqual(["\x1b[33m│\x1b[39m \x1b[1mgo\x1b[22m"]);
+    expect(rows).toEqual(["│ \x1b[1mgo\x1b[22m"]);
   });
 
   it("bolds a sent user message behind an uncolored gutter", () => {

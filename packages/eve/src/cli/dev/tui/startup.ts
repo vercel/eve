@@ -75,6 +75,7 @@ export interface DevelopmentTuiStartup {
 export async function startDevelopmentTuiStartup(
   input: TuiDisplayOptions & {
     readonly appRoot: string;
+    readonly altScreen?: boolean;
     readonly initialInput?: string;
     readonly queuedInput?: readonly string[];
     readonly phase?: "installing";

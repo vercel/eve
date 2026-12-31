@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { stripAnsi, visibleLength } from "#shared/terminal-text.js";
-import { renderTaskPanelRows, type TaskEntry } from "./task-activity.js";
+import { renderCompactTaskStrip, renderTaskPanelRows, type TaskEntry } from "./task-activity.js";
 import { createTheme } from "../terminal/theme.js";
 
 const theme = createTheme({ color: false, unicode: true });
@@ -133,5 +133,22 @@ describe("live task panel", () => {
       expect(rows.length).toBeLessThanOrEqual(2);
       expect(rows.every((row) => visibleLength(row) <= width)).toBe(true);
     }
+  });
+
+  it("renders a single-line compact task strip with attention first and agents hint", () => {
+    const approval = task("reviewer");
+    approval.childTools.set("approve", {
+      kind: "tool",
+      title: "bash",
+      status: "approval",
+      live: false,
+    });
+    const rows = renderCompactTaskStrip([task("unit-tests"), approval], {
+      width: 60,
+      theme,
+      showAgentsHint: true,
+    }).map(stripAnsi);
+
+    expect(rows).toEqual(["  ⚠ reviewer · unit-tests                           ↓ agents", ""]);
   });
 });

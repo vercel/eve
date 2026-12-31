@@ -338,4 +338,28 @@ export class BlockStream {
       liveRows: [...clipLiveRows(flat, maxBlockRows, width, theme), ...footer],
     };
   }
+
+  renderAllRows(input: {
+    readonly width: number;
+    readonly headerRows: readonly string[];
+    readonly isHiddenLog: (block: Block) => boolean;
+    readonly renderBlock: (
+      block: DisplayBlock,
+      width: number,
+      previous: PreviousBlock | undefined,
+    ) => string[];
+  }): string[] {
+    const { width, headerRows, isHiddenLog, renderBlock } = input;
+    const rows: string[] = [...headerRows];
+    let previous: PreviousBlock | undefined;
+    for (const { display: block } of groupToolBlocksForDisplay(
+      [...this.#transcriptBlocks, ...this.#blocks],
+      { logCoalescing: "runs" },
+    )) {
+      if (isHiddenLog(block)) continue;
+      rows.push(...renderBlock(block, width, previous));
+      previous = previousBlockOf(block);
+    }
+    return rows;
+  }
 }

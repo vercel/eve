@@ -102,12 +102,16 @@ export class TerminalHost {
     return Math.max(8, this.output.rows || 24);
   }
 
-  start(onAfterStart?: () => void): boolean {
+  start(onAfterStart?: () => void, options?: { readonly altScreen?: boolean }): boolean {
     if (this.#interactive) return false;
     this.#interactive = true;
     this.#everInteractive = true;
-    this.live.reset();
-    this.live.hideCursor();
+    if (options?.altScreen === true) {
+      this.altScreen.enter({ cursor: "hidden", mouse: true });
+    } else {
+      this.live.reset();
+      this.live.hideCursor();
+    }
     onAfterStart?.();
 
     if (this.input.isTTY) {
@@ -134,14 +138,16 @@ export class TerminalHost {
     if (!this.#interactive) return;
 
     options.beforeRelease?.();
-    if (options.frameKept) {
+    if (this.altScreen.active) {
+      this.altScreen.exit();
+    } else if (options.frameKept) {
       this.live.release();
     } else {
       this.live.clear();
       this.live.showCursor();
     }
     options.afterRelease?.();
-    if (!options.handingOff) this.live.newline();
+    if (!options.handingOff && !options.frameKept) this.live.newline();
 
     if (this.input.isTTY) {
       this.live.emitBracketedPaste(false);

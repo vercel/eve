@@ -4,7 +4,12 @@ import {
   PROGRESS_PULSE_GLYPH,
 } from "#cli/ui/progress-pulse.js";
 import { readGatewayServiceTier } from "../gateway-service-tier.js";
-import { clipVisible, renderInputText, renderInputWithBlockCursor } from "#shared/terminal-text.js";
+import {
+  clipVisible,
+  renderInputText,
+  renderInputWithBlockCursor,
+  visibleLength,
+} from "#shared/terminal-text.js";
 
 import type { AgentTUIAgentHeader } from "../contracts.js";
 import type { AgentTUIConversationView, TokenUsage } from "../transcript/conversation-view.js";
@@ -174,12 +179,20 @@ export interface FooterState {
   readonly agentHeader?: AgentTUIAgentHeader;
   readonly vercelStatus?: VercelStatusSnapshot;
   readonly remoteConnection?: RemoteConnectionSnapshot;
+  readonly agentSwitcherRows?: readonly string[];
+  readonly agentBreadcrumb?: string;
+  readonly agentReadOnly?: boolean;
+  readonly hiddenBelow?: number;
 }
 
 export function renderFooter(state: FooterState): string[] {
   const { width, height, theme } = state;
   const c = theme.colors;
-  const rows: string[] = [""];
+  const topSpacer =
+    state.hiddenBelow !== undefined && state.hiddenBelow > 0
+      ? rightAlignedHint(c.dim(`${theme.glyph.arrowDown} ${state.hiddenBelow} below`), width)
+      : "";
+  const rows: string[] = [topSpacer];
 
   if (state.transientPanel !== undefined) {
     const drawer = state.transientPanel(width);
@@ -238,6 +251,22 @@ export function renderFooter(state: FooterState): string[] {
       );
     }
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");
+  }
+
+  if (state.agentSwitcherRows !== undefined) {
+    rows.push(...state.agentSwitcherRows, "");
+    pushStatusLine(rows, state);
+    return rows;
+  }
+
+  if (state.agentBreadcrumb !== undefined) {
+    rows.push(state.agentBreadcrumb);
+  }
+
+  if (state.agentReadOnly === true) {
+    rows.push("");
+    pushStatusLine(rows, state);
+    return rows;
   }
 
   if (state.inputActive) {
@@ -393,6 +422,12 @@ function pushRemoteStatusLine(
   if (line !== undefined) {
     rows.push("", clipVisible(`${STATUS_LINE_LEFT_PADDING}${line}`, width));
   }
+}
+
+function rightAlignedHint(hint: string, width: number): string {
+  const hintWidth = visibleLength(hint);
+  if (hintWidth >= width) return clipVisible(hint, width);
+  return `${" ".repeat(width - hintWidth)}${hint}`;
 }
 
 function statusMeta(state: FooterState): string {

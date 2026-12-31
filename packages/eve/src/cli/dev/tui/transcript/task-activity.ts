@@ -78,6 +78,58 @@ function panelEntries(
   return rows;
 }
 
+export function renderCompactTaskStrip(
+  entries: readonly TaskEntry[],
+  options: {
+    readonly width: number;
+    readonly theme: Theme;
+    readonly showAgentsHint?: boolean;
+  },
+): string[] {
+  if (entries.length === 0) return [];
+  const { width, theme } = options;
+  const c = theme.colors;
+  const tasks = panelEntries(entries);
+  const attention = tasks.filter(({ entry }) => currentActivity(entry).attention);
+  const ordered = [...attention, ...tasks.filter((task) => !attention.includes(task))];
+  const chips: string[] = [];
+  for (const { entry } of ordered) {
+    const label = entry.name;
+    chips.push(
+      currentActivity(entry).attention ? c.yellow(`${theme.glyph.warning} ${label}`) : c.dim(label),
+    );
+  }
+  const sep = c.dim(` ${theme.glyph.dot} `);
+  const hint = options.showAgentsHint === true ? c.dim(`${theme.glyph.arrowDown} agents`) : "";
+  const hintWidth = hint.length > 0 ? visibleLength(hint) + 2 : 0;
+  const leftBudget = Math.max(1, width - 2 - hintWidth);
+
+  let left = "";
+  let shown = 0;
+  for (const chip of chips) {
+    const candidate = left.length === 0 ? chip : `${left}${sep}${chip}`;
+    if (shown > 0 && visibleLength(candidate) > leftBudget) break;
+    left = candidate;
+    shown += 1;
+  }
+  const hidden = chips.length - shown;
+  if (hidden > 0) {
+    const more = c.dim(`+${hidden}`);
+    if (visibleLength(`${left}${sep}${more}`) <= leftBudget) {
+      left = `${left}${sep}${more}`;
+    }
+  }
+
+  const body = `  ${left}`;
+  if (hint.length > 0) {
+    const gap = width - visibleLength(body) - visibleLength(hint);
+    if (gap >= 2) {
+      return [clipVisible(`${body}${" ".repeat(gap)}${hint}`, width), ""];
+    }
+  }
+  return [clipVisible(body, width), ""];
+}
+
 export function renderTaskPanelRows(
   entries: readonly TaskEntry[],
   options: {

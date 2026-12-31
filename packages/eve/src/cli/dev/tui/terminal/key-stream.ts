@@ -14,6 +14,8 @@ export type TerminalKey =
   | { type: "right" }
   | { type: "home" }
   | { type: "end" }
+  | { type: "page-up" }
+  | { type: "page-down" }
   | { type: "tab" }
   | { type: "escape" }
   | {
@@ -37,6 +39,7 @@ export type TerminalKey =
   | { type: "ctrl-p" }
   | { type: "ctrl-u" }
   | { type: "ctrl-w" }
+  | { type: "ctrl-x" }
   | { type: "ctrl-y" }
   | { type: "ctrl-l" }
   | { type: "ctrl-r" }
@@ -221,6 +224,8 @@ export function parseKey(chunk: Buffer): TerminalKey {
       return { type: "ctrl-u" };
     case "\u0017":
       return { type: "ctrl-w" };
+    case "\u0018":
+      return { type: "ctrl-x" };
     case "\u0019":
       return { type: "ctrl-y" };
     case "\u0003":
@@ -264,6 +269,10 @@ export function parseKey(chunk: Buffer): TerminalKey {
       return { type: "end" };
     case "\x1B[3~":
       return { type: "delete" };
+    case "\x1B[5~":
+      return { type: "page-up" };
+    case "\x1B[6~":
+      return { type: "page-down" };
     case "\x1B[127;3u":
     case "\x1B[8;3u":
     case "\x1B[27;3;127~":
