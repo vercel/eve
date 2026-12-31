@@ -2,6 +2,7 @@ import type { Block, TaskKind } from "./block-types.js";
 import { agentTaskLabel, isSelfModificationAgent } from "./tool-presentation.js";
 import type { Theme } from "../terminal/theme.js";
 import { formatTurnDuration } from "../session/format-metrics.js";
+import { formatRailHeader } from "../composer/agent-switcher.js";
 import { truncate } from "./tool-format.js";
 import { clipVisible, visibleLength } from "#shared/terminal-text.js";
 
@@ -85,6 +86,7 @@ export function renderCompactTaskStrip(
 ): string[] {
   if (entries.length === 0) return [];
   const { width, theme } = options;
+  const safeWidth = Math.max(1, width - 1);
   const nowMs = options.nowMs ?? Date.now();
   const c = theme.colors;
   const tasks = flattenTasks(entries);
@@ -96,10 +98,8 @@ export function renderCompactTaskStrip(
 
   for (const entry of shown) {
     const activity = currentActivity(entry);
-    const glyph = activity.attention
-      ? c.yellow(theme.glyph.warning)
-      : c.dim(theme.glyph.connection);
-    const title = truncate(entry.name, Math.min(60, Math.max(12, width - 16)));
+    const lead = activity.attention ? `  ${c.yellow(theme.glyph.warning)} ` : "  ";
+    const title = truncate(entry.name, Math.min(60, Math.max(12, safeWidth - 16)));
     const detailText =
       activity.text.length > 0
         ? activity.text
@@ -118,39 +118,34 @@ export function renderCompactTaskStrip(
             formatTurnDuration(Math.max(0, Math.floor((nowMs - entry.startedAtMs) / 1000) * 1000)),
           )
         : "";
-    const left = `  ${glyph} ${activity.attention ? title : c.dim(title)}${detail}`;
-    const gap = elapsed.length > 0 ? width - visibleLength(left) - visibleLength(elapsed) : -1;
+    const left = `${lead}${activity.attention ? title : c.dim(title)}${detail}`;
+    const gap = elapsed.length > 0 ? safeWidth - visibleLength(left) - visibleLength(elapsed) : -1;
     if (gap >= 2) {
-      rows.push(clipVisible(`${left}${" ".repeat(gap)}${elapsed}`, width));
+      rows.push(clipVisible(`${left}${" ".repeat(gap)}${elapsed}`, safeWidth));
     } else if (elapsed.length > 0) {
-      const compactLeft = `  ${glyph} ${activity.attention ? title : c.dim(title)}`;
-      const compactGap = width - visibleLength(compactLeft) - visibleLength(elapsed);
+      const compactLeft = `${lead}${activity.attention ? title : c.dim(title)}`;
+      const compactGap = safeWidth - visibleLength(compactLeft) - visibleLength(elapsed);
       rows.push(
         compactGap >= 2
-          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${elapsed}`, width)
-          : clipVisible(compactLeft, width),
+          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${elapsed}`, safeWidth)
+          : clipVisible(compactLeft, safeWidth),
       );
     } else {
-      rows.push(clipVisible(left, width));
+      rows.push(clipVisible(left, safeWidth));
     }
   }
 
-  const rule = c.dim(theme.glyph.dash.repeat(Math.max(1, width)));
   const hidden = ordered.length - shown.length;
-  if (hidden > 0 || options.showAgentsHint === true) {
-    const left = hidden > 0 ? `  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}` : "";
-    const hint = options.showAgentsHint === true ? c.dim(`${theme.glyph.arrowDown} agents`) : "";
-    if (hint.length > 0) {
-      const gap = width - visibleLength(left) - visibleLength(hint);
-      rows.push(
-        gap >= 2
-          ? clipVisible(`${left}${" ".repeat(gap)}${hint}`, width)
-          : clipVisible(left || `  ${hint}`, width),
-      );
-    } else if (left.length > 0) {
-      rows.push(clipVisible(left, width));
-    }
+  if (hidden > 0) {
+    rows.push(clipVisible(`  ${c.dim(`${theme.glyph.ellipsis} +${hidden} more`)}`, safeWidth));
   }
 
-  return [rule, ...rows, rule, ""];
+  const topRail = formatRailHeader(
+    "Agents",
+    options.showAgentsHint === true ? `${theme.glyph.arrowDown} agents` : "",
+    width,
+    theme,
+  );
+  const bottomRail = c.dim(theme.glyph.dash.repeat(safeWidth));
+  return [topRail, ...rows, bottomRail, ""];
 }

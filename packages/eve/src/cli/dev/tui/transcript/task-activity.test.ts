@@ -35,11 +35,10 @@ describe("renderCompactTaskStrip", () => {
     }).map(stripAnsi);
 
     expect(rows).toEqual([
-      "─".repeat(64),
+      "── Agents ───────────────────────────────────────── ↓ agents ──",
       "  ⚠ reviewer · Needs your approval: bash",
-      "  ● agent · Review PR #8452",
-      "                                                        ↓ agents",
-      "─".repeat(64),
+      "  agent · Review PR #8452",
+      "─".repeat(63),
       "",
     ]);
   });

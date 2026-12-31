@@ -179,8 +179,10 @@ describe("agent-switcher", () => {
     }).map(stripAnsi);
 
     expect(rows).toEqual([
-      "    main                            idle",
-      "  › └ reviewer                   working",
+      "── Agents ─── Enter focus · Esc back ──",
+      "    main                           idle",
+      "  › └ reviewer                  working",
+      "─".repeat(39),
     ]);
   });
 

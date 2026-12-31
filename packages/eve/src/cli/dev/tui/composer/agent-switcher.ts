@@ -101,7 +101,8 @@ function firstUserPromptSummary(state: ConversationState): string | undefined {
     for (const part of message.parts) {
       if (part.type !== "text") continue;
       const cleaned = stripAnsi(part.text).replace(/\s+/gu, " ").trim();
-      if (cleaned.length > 0) return truncate(cleaned, 44);
+      if (cleaned.length === 0 || cleaned.startsWith("You are the subagent ")) continue;
+      return truncate(cleaned, 44);
     }
   }
   return undefined;
@@ -178,6 +179,27 @@ export function clampAgentIndex(nodes: readonly AgentTreeNode[], index: number):
   return Math.max(0, Math.min(index, nodes.length - 1));
 }
 
+export function formatRailHeader(
+  title: string,
+  rightHint: string,
+  width: number,
+  theme: Theme,
+): string {
+  const c = theme.colors;
+  const dash = theme.glyph.dash;
+  const safeWidth = Math.max(1, width - 1);
+  const left = `${dash}${dash} ${title} `;
+  const right = rightHint.length > 0 ? ` ${rightHint} ${dash}${dash}` : "";
+  const fill = safeWidth - visibleLength(left) - visibleLength(right);
+  if (fill >= 1) {
+    return c.dim(`${left}${dash.repeat(fill)}${right}`);
+  }
+  return clipVisible(
+    c.dim(`${left}${dash.repeat(Math.max(0, safeWidth - visibleLength(left)))}`),
+    safeWidth,
+  );
+}
+
 export function renderAgentSwitcherRows(input: {
   readonly nodes: readonly AgentTreeNode[];
   readonly selectedIndex: number;
@@ -189,15 +211,19 @@ export function renderAgentSwitcherRows(input: {
 }): string[] {
   const { nodes, selectedIndex, query, closeArmedId, width, theme } = input;
   const c = theme.colors;
+  const safeWidth = Math.max(1, width - 1);
   const limit = Math.max(1, input.maxRows ?? 8);
-  const out: string[] = [];
-
-  if (query.length > 0) {
-    out.push(clipVisible(`  ${c.dim("filter:")} ${query}`, width));
-  }
+  const rule = c.dim(theme.glyph.dash.repeat(safeWidth));
+  const topRail = formatRailHeader(
+    query.length > 0 ? `Agents · ${query}` : "Agents",
+    "Enter focus · Esc back",
+    width,
+    theme,
+  );
+  const out: string[] = [topRail];
 
   if (nodes.length === 0) {
-    out.push(clipVisible(`  ${c.dim("No matching agents")}`, width));
+    out.push(clipVisible(`  ${c.dim("No matching agents")}`, safeWidth), rule);
     return out;
   }
 
@@ -219,20 +245,21 @@ export function renderAgentSwitcherRows(input: {
         : formatNodeStatus(node, theme);
     const left = `  ${pointer} ${label}${detail}`;
     const rightWidth = visibleLength(statusText);
-    const gap = width - visibleLength(left) - rightWidth;
+    const gap = safeWidth - visibleLength(left) - rightWidth;
     if (gap >= 2) {
-      out.push(clipVisible(`${left}${" ".repeat(gap)}${statusText}`, width));
+      out.push(clipVisible(`${left}${" ".repeat(gap)}${statusText}`, safeWidth));
     } else {
       const compactLeft = `  ${pointer} ${label}`;
-      const compactGap = width - visibleLength(compactLeft) - rightWidth;
+      const compactGap = safeWidth - visibleLength(compactLeft) - rightWidth;
       out.push(
         compactGap >= 2
-          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${statusText}`, width)
-          : clipVisible(`${compactLeft}  ${statusText}`, width),
+          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${statusText}`, safeWidth)
+          : clipVisible(`${compactLeft}  ${statusText}`, safeWidth),
       );
     }
   }
 
+  out.push(rule);
   return out;
 }
 

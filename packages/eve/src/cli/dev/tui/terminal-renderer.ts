@@ -1521,7 +1521,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #taskPanelRows(width: number): string[] {
-    if (this.#displayedAgentId() !== ROOT_AGENT_ID) return [];
+    if (this.#agentSwitcher !== undefined || this.#displayedAgentId() !== ROOT_AGENT_ID) return [];
     const now = Date.now();
     const entries = [...this.#blocks.transcript.tasks];
     const trackedNames = new Set(entries.map((entry) => entry.name));
