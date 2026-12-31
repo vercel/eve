@@ -20,6 +20,7 @@ export { gateBoardTool } from "./tools/gate.ts";
 export {
   defineBoardAssignTaskTool,
   defineBoardBlockTaskTool,
+  defineBoardCancelTaskTool,
   defineBoardClaimTaskTool,
   defineBoardCompleteTaskTool,
   defineBoardCreateTaskTool,
