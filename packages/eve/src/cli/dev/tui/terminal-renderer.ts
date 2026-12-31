@@ -1557,6 +1557,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return [
       ...renderAgentRailRows({
         nodes: passiveNodes,
+        activeAgentId: this.#activeAgentId,
         selecting: false,
         showAgentsHint: this.#agentTree.length > 1,
         width,

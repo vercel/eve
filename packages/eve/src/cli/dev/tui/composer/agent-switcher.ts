@@ -71,10 +71,7 @@ export function buildAgentTree(
       const childTables = sessionTables(child.view);
       if (childTables.session.status === "ended") continue;
       seen.add(agent.sessionId);
-      const childStatus =
-        agent.observation.status === "queued"
-          ? { status: "working" as const }
-          : nodeStatus(child, nowMs);
+      const childStatus = nodeStatus(child, nowMs);
       const activity = latestChildActivity(child) ?? firstUserPromptSummary(child);
       liveChildren.push({
         id: agent.sessionId,
@@ -235,6 +232,7 @@ function treePrefixes(nodes: readonly AgentTreeNode[], unicode: boolean): string
 
 export function renderAgentRailRows(input: {
   readonly nodes: readonly AgentTreeNode[];
+  readonly activeAgentId?: string;
   readonly selecting: boolean;
   readonly selectedIndex?: number;
   readonly query?: string;
@@ -245,6 +243,7 @@ export function renderAgentRailRows(input: {
   readonly theme: Theme;
 }): string[] {
   const { nodes, selecting, closeArmedId, width, theme } = input;
+  const activeAgentId = input.activeAgentId ?? ROOT_AGENT_ID;
   const query = input.query ?? "";
   const c = theme.colors;
   const safeWidth = Math.max(1, width - 1);
@@ -279,7 +278,7 @@ export function renderAgentRailRows(input: {
 
   for (let i = top; i < top + visibleCount; i += 1) {
     const node = nodes[i]!;
-    const focused = selecting && i === clamped;
+    const focused = selecting ? i === clamped : node.id === activeAgentId;
     const prefix = c.dim(prefixes[i]!);
     const title = truncate(node.name, Math.min(52, Math.max(12, safeWidth - 20)));
     const styledName = focused
