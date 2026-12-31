@@ -12,15 +12,11 @@ import {
 } from "#shared/harness-definition.js";
 
 describe("defineHarness internal stage gate", () => {
-  it.each(["scheduleToolCalls", "admitLengthCalls"] as const)(
-    "rejects internal stage %s in public defineHarness()",
-    (stage) => {
-      const layer = { [stage]: () => undefined };
-      expect(() => defineHarness(layer as never)).toThrow(
-        new RegExp(`A harness layer has no "${stage}" stage`),
-      );
-    },
-  );
+  it("rejects internal length admission in public defineHarness()", () => {
+    expect(() => defineHarness({ admitLengthCalls: () => true } as never)).toThrow(
+      /A harness layer has no "admitLengthCalls" stage/,
+    );
+  });
 
   it("accepts public toolResult and steerWork stages in defineHarness()", () => {
     const layer = defineHarness({
@@ -38,15 +34,17 @@ describe("defineHarness internal stage gate", () => {
     expect(publicStage).toBe("steerWork");
   });
 
-  it("accepts scheduleToolCalls and admitLengthCalls in defineInternalHarness() and sets stage bitmasks", () => {
-    const scheduling = defineInternalHarness({
+  it("registers scheduleToolCalls through defineHarness()", () => {
+    const scheduling = defineHarness({
       scheduleToolCalls: () => [],
     });
     expect(activeStagesOf(scheduling) & HARNESS_STAGE.scheduleToolCalls).toBe(
       HARNESS_STAGE.scheduleToolCalls,
     );
     expect(activeStagesOf(scheduling) & HARNESS_STAGE.admitLengthCalls).toBe(0);
+  });
 
+  it("registers admitLengthCalls with or without scheduleToolCalls in defineInternalHarness()", () => {
     const admission = defineInternalHarness({
       admitLengthCalls: () => true,
     });
@@ -67,9 +65,9 @@ describe("defineHarness internal stage gate", () => {
     );
   });
 
-  it("rejects non-function values for internal scheduling and admission stages", () => {
+  it("rejects non-function values for scheduling and admission stages", () => {
     expect(() =>
-      defineInternalHarness({
+      defineHarness({
         scheduleToolCalls: "bad" as never,
       }),
     ).toThrow(/Harness layer "scheduleToolCalls" must be of type function/);
@@ -122,7 +120,7 @@ describe("defineHarness internal stage gate", () => {
     const invalidAction: HarnessAction = { fail: "y", settle: "x" };
     expect(invalidAction).toBeDefined();
     // @ts-expect-error Internal stages are excluded from public HarnessStage.
-    const internalStage: HarnessStage = "scheduleToolCalls";
-    expect(internalStage).toBe("scheduleToolCalls");
+    const internalStage: HarnessStage = "admitLengthCalls";
+    expect(internalStage).toBe("admitLengthCalls");
   });
 });

@@ -335,12 +335,22 @@ describe("packed public declarations", () => {
           `
 import { createAgent, createFetchHandler } from "eve/experimental/agent";
 import { memory } from "eve/experimental/agent/storage";
-import { defineHarness } from "eve/experimental/harness";
+import {
+  defineHarness,
+  type HarnessToolScheduleContext,
+  type ScheduledToolCallInput,
+  type ToolCallScheduleDirective,
+  type ToolCallScheduleResult,
+} from "eve/experimental/harness";
 import { createTranscriptBlockState, reduceTranscriptBlocks, turns } from "eve/events";
 import { webSearch } from "eve/tools/web_search";
 
 const harness = defineHarness({
   next: () => ({ cancel: "policy-stop" }),
+  scheduleToolCalls: async (ctx: HarnessToolScheduleContext, calls: readonly ScheduledToolCallInput[]): Promise<ToolCallScheduleResult> => {
+    const directive: ToolCallScheduleDirective = { eager: false, lock: ctx.session.id };
+    return Object.fromEntries(calls.map((call) => [call.toolCallId, directive]));
+  },
   request: async (ctx, below) => {
     const meta = ctx.turn?.metadata;
     void meta;

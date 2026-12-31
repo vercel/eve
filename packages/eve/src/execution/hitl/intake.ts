@@ -21,6 +21,7 @@ import {
   type SignInInterruptInput,
 } from "#execution/core/hitl-handlers.js";
 import {
+  failTurn,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -89,6 +90,7 @@ import {
   preserveClientContext,
   readClientContext,
 } from "#shared/client-context.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
@@ -361,17 +363,21 @@ async function runApproved(
     } & Awaited<ReturnType<typeof runApprovedCalls>>
   >[];
   try {
-    const allApprovals = groups.flatMap((g) => g.approvals);
-    const modelId = effectiveModelId(runtime.ctx);
-    const sharedSchedule =
-      allApprovals.length > 1
-        ? await scheduleBatchIfConfigured(
-            runtime.config.harness,
-            store,
-            allApprovals.map((a) => a.call),
-            modelId === undefined ? undefined : { id: modelId },
-          )
-        : undefined;
+    let sharedSchedule: Awaited<ReturnType<typeof scheduleBatchIfConfigured>>;
+    if (calls.length > 1) {
+      const modelId = effectiveModelId(runtime.ctx);
+      try {
+        sharedSchedule = await scheduleBatchIfConfigured(
+          runtime.config.harness,
+          store,
+          calls.map((a) => a.call),
+          modelId === undefined ? undefined : { id: modelId },
+        );
+      } catch (error) {
+        if (!(error instanceof DefinitionFailedError)) throw error;
+        return await failTurn(runtime, store, error, "REACTION_FAILED");
+      }
+    }
     const sharedLockQueue =
       sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
     const runGroup = async ({ approvals, parked, tools }: (typeof groups)[number]) => {
