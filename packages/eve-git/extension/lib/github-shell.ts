@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { getToken } from "@vercel/connect";
 import type { SessionAuthContext } from "eve/context";
 import type { SandboxSession } from "eve/sandbox";
-import type { ToolAuthProvider, ToolContext } from "eve/tools";
+import type { ToolContext } from "eve/tools";
 
 import {
   attributeCommand,
@@ -173,6 +173,8 @@ const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new
   ["workflow", new Set(["list", "view"])],
 ]);
 const GITHUB_UNAUTHORIZED = /HTTP 401\b|Bad credentials|Authentication failed for|failed: 401\b/u;
+const GITHUB_SAML =
+  /^(?:(?:[a-z][a-z -]*: )*(?:GraphQL: |HTTP 403: |GitHub [^\n:]+: )?Resource protected by organization SAML enforcement\b|remote: The '([a-zA-Z0-9-]+)' organization has enabled or enforced SAML SSO\.)/mu;
 const GITHUB_USERNAME_UNAVAILABLE =
   /could not read Username for 'https:\/\/github\.com(?:\/[^'\r\n]*)?'/iu;
 const GIT_UNAUTHORIZED =
@@ -237,7 +239,7 @@ export async function executeGitHubShell(
         : "App tokens need repository set to an owner or owner/name.",
     );
   }
-  let userAuth: ToolAuthProvider | undefined;
+  let userAuth: ReturnType<typeof connectUserAuthorization> | undefined;
   if (config.principalType === "user") {
     if (!dependencies.getToken || !dependencies.requireAuth)
       throw new Error("User-scoped GitHub access requires ctx.getToken and ctx.requireAuth.");
@@ -376,15 +378,36 @@ export async function executeGitHubShell(
     owner !== null &&
     result.exitCode !== 0 &&
     namesOtherRepository(result.stderr, owner, name);
+  const saml = userAuth && result.exitCode !== 0 && GITHUB_SAML.exec(result.stderr);
   let diagnostic = "";
   if (outsideLease) {
     diagnostic = `This git command's GitHub credential covers only https://github.com/${repository ?? `${owner}/`}. Set repository to the repository it fetches from or pushes to.`;
+  } else if (userAuth && saml) {
+    const matchesOwner = !owner || !saml[1] || saml[1].toLowerCase() === owner.toLowerCase();
+    const target = matchesOwner ? (owner ?? saml[1]) : null;
+    const sso = target
+      ? ` at https://github.com/orgs/${target}/sso`
+      : " for the repository's organization";
+    diagnostic = `First complete GitHub single sign-on${sso}. Then return here and sign in to GitHub in the same browser.`;
+    if (matchesOwner && repository && !userAuth.justAuthorized) {
+      if (!canResumeAfterSso(argv, repository)) {
+        diagnostic += ` Do not replay this command. To request sign-in, use the read-only command "gh repo view ${repository} --json nameWithOwner" with the same repository. Check for partial effects before retrying.`;
+      } else if (
+        (await checkGitHubCredential(token, dependencies.abortSignal, repository)) === "sso"
+      ) {
+        userAuth.instructions = diagnostic;
+        dependencies.requireAuth!(userAuth);
+      }
+    } else if (userAuth.justAuthorized) {
+      diagnostic +=
+        " GitHub still requires SSO after sign-in. Do not retry. See https://docs.github.com/en/apps/using-github-apps/saml-and-github-apps for recovery.";
+    }
   } else if (
     userAuth &&
     result.exitCode !== 0 &&
     (GITHUB_UNAUTHORIZED.test(result.stderr) || GITHUB_USERNAME_UNAVAILABLE.test(result.stderr))
   ) {
-    const status = await checkGitHubUser(token, dependencies.abortSignal);
+    const status = await checkGitHubCredential(token, dependencies.abortSignal);
     if (status === 401) dependencies.requireAuth!(userAuth);
     diagnostic =
       status === 200
@@ -405,19 +428,55 @@ export async function executeGitHubShell(
   };
 }
 
-async function checkGitHubUser(token: string, signal?: AbortSignal): Promise<number | undefined> {
+function canResumeAfterSso(argv: readonly string[], repository: string): boolean {
+  if (argv[0] === "gh" && argv[1] === "repo" && (argv[2] === "view" || argv[2] === "clone")) {
+    return argv[3]?.toLowerCase() === repository.toLowerCase();
+  }
+  if (argv[0] === "git") return argv[1] === "clone" || argv[1] === "ls-remote";
+  return (
+    argv.length === 3 && argv[0] === "gh" && argv[1] === "api" && argv[2] === `repos/${repository}`
+  );
+}
+
+async function requiresGitHubSso(response: Response): Promise<boolean> {
+  if (/^required(?:;|$)/iu.test(response.headers.get("x-github-sso") ?? "")) return true;
+  if (!response.body) return false;
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    if (size > 8192) return false;
+    chunks.push(chunk);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return (
+    typeof body?.message === "string" &&
+    /^Resource protected by organization SAML enforcement\b/u.test(body.message)
+  );
+}
+
+async function checkGitHubCredential(
+  token: string,
+  signal?: AbortSignal,
+  repository?: string,
+): Promise<number | "sso" | undefined> {
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(5000);
   try {
-    const response = await fetch("https://api.github.com/user", {
+    const path = repository ? `repos/${repository}` : "user";
+    const response = await fetch(`https://api.github.com/${path}`, {
       headers: { authorization: `Bearer ${token}` },
       cache: "no-store",
       redirect: "error",
       signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
     });
-    void response.body?.cancel().catch(() => {});
-    signal?.throwIfAborted();
-    return response.status;
+    try {
+      const sso = repository && response.status === 403 && (await requiresGitHubSso(response));
+      signal?.throwIfAborted();
+      return sso ? "sso" : response.status;
+    } finally {
+      void response.body?.cancel().catch(() => {});
+    }
   } catch {
     signal?.throwIfAborted();
     return undefined;

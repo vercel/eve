@@ -1,12 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import { compileFromMemory } from "#testing/compile-from-memory.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
+import { resolveSubscriptionTarget } from "#execution/subscriptions/runtime-target.js";
 import {
+  EMPTY_MODEL_METADATA,
+  getRuntimeCompiledArtifactsCacheKey,
   installBundledCompiledArtifacts,
+  installCompiledArtifactsOverride,
   resolveSessionAgentFromSource,
 } from "#execution/session/runtime-artifacts-source.js";
+import {
+  readRequestLegacyAgentNames,
+  requestMayReachSessionAgent,
+} from "#execution/request-agent.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
+import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 
 async function installEmptyBundledArtifacts(): Promise<void> {
   const { agentConfig, hostMetadata } = await compileFromMemory({
@@ -58,7 +69,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
     });
   });
 
-  it("preserves agentId on bundled and disk artifact sources", async () => {
+  it("preserves agentId and hosted legacyAgentNames on bundled sources and agentId on disk sources", async () => {
     await withScopedRuntimeSession(async () => {
       await installEmptyBundledArtifacts();
 
@@ -71,6 +82,7 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       ).toEqual({
         agentId: "alpha",
         kind: "bundled",
+        legacyAgentNames: ["test-agent"],
         sandboxScope: "test-sandbox-scope",
       });
 
@@ -122,6 +134,116 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       expect(() => resolveNitroCompiledArtifactsSource(productionConfig)).toThrow(
         "requires bundled artifacts",
       );
+    });
+  });
+
+  it("binds hosted requests with legacy fallback metadata while keeping compiled-artifacts overrides strict", async () => {
+    await withScopedRuntimeSession(async () => {
+      const { agentConfig, hostMetadata } = await compileFromMemory({
+        model: "openai/gpt-5.4",
+        name: "sales-agent",
+      });
+      installBundledCompiledArtifacts({
+        agentConfig,
+        hostMetadata,
+        loadRootChannels: async () => [],
+      });
+      const config = {
+        agentId: "route:/eve/sales",
+        kind: "production" as const,
+        legacyAgentNames: ["sales-agent"],
+        sandboxScope: "test-sandbox-scope",
+      };
+
+      const hostedReq = new Request("https://eve.test/eve/sales/v1/sessions/s1");
+      const hostedBundle = await resolveNitroChannelRuntimeBundle(config, hostedReq);
+      expect(requestMayReachSessionAgent(hostedReq, "route:/eve/sales")).toBe(true);
+      expect(readRequestLegacyAgentNames(hostedReq)).toEqual(["sales-agent"]);
+
+      installCompiledArtifactsOverride({
+        materialize: async () => undefined,
+        resolve: () => ({
+          agentConfig,
+          appRoot: "/virtual",
+          hostMetadata,
+          id: "override-1",
+          kind: "memory",
+          metadata: null,
+          modelMetadata: EMPTY_MODEL_METADATA,
+        }),
+      });
+      try {
+        const overrideReq = new Request("https://eve.test/eve/sales/v1/sessions/s1");
+        const bundle = await resolveNitroChannelRuntimeBundle(config, overrideReq);
+        expect(requestMayReachSessionAgent(overrideReq, "memory:override-1")).toBe(true);
+        expect(readRequestLegacyAgentNames(overrideReq)).toBeUndefined();
+        expect(bundle.compiledArtifactsSource.legacyAgentNames).toBeUndefined();
+        expect(getRuntimeCompiledArtifactsCacheKey(hostedBundle.compiledArtifactsSource)).not.toBe(
+          getRuntimeCompiledArtifactsCacheKey({
+            ...hostedBundle.compiledArtifactsSource,
+            legacyAgentNames: undefined,
+          }),
+        );
+      } finally {
+        delete (globalThis as Record<PropertyKey, unknown>)[
+          Symbol.for("eve.compiledArtifactsOverride")
+        ];
+      }
+    });
+  });
+
+  it("hydrates hostedAgentId and hostedLegacyAgentNames onto legacy bundled session sources without affecting already-scoped or override sources", async () => {
+    await withScopedRuntimeSession(async () => {
+      const { agentConfig, hostMetadata } = await compileFromMemory({
+        model: "openai/gpt-5.4",
+        name: "sales-agent",
+      });
+      installBundledCompiledArtifacts({
+        agentConfig,
+        hostedAgentId: "route:/eve/sales",
+        hostedLegacyAgentNames: ["sales-agent"],
+        hostMetadata,
+      });
+
+      const legacyCtx = await deserializeContext({
+        "eve.bundle": { source: { kind: "bundled", sandboxScope: "test-scope" } },
+      });
+      expect(legacyCtx.get(SessionAgentKey)?.source).toEqual({
+        agentId: "route:/eve/sales",
+        kind: "bundled",
+        legacyAgentNames: ["sales-agent"],
+        sandboxScope: "test-scope",
+      });
+      expect(resolveSubscriptionTarget(legacyCtx).agentId).toBe("route:/eve/sales");
+      expect(serializeContext(legacyCtx)["eve.bundle"]).toEqual({
+        nodeId: undefined,
+        source: {
+          agentId: "route:/eve/sales",
+          kind: "bundled",
+          legacyAgentNames: ["sales-agent"],
+          sandboxScope: "test-scope",
+        },
+      });
+
+      const alreadyScoped = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: { agentId: "route:/eve/other", kind: "bundled" },
+      });
+      expect(alreadyScoped.source?.agentId).toBe("route:/eve/other");
+      expect(alreadyScoped.source?.legacyAgentNames).toBeUndefined();
+
+      const memoryOverride = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: {
+          agentConfig,
+          appRoot: "/virtual",
+          hostMetadata,
+          id: "override-1",
+          kind: "memory",
+          metadata: null,
+          modelMetadata: EMPTY_MODEL_METADATA,
+        },
+      });
+      expect(memoryOverride.source?.agentId).toBeUndefined();
+      expect(memoryOverride.source?.legacyAgentNames).toBeUndefined();
     });
   });
 });

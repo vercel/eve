@@ -1,5 +1,7 @@
+import type { ModelMessage } from "ai";
 import { describe, expect, it } from "vitest";
 
+import { applyConversationCacheControl } from "#execution/model-port/prompt-cache.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 
 function serializedTokens(value: unknown): number {
@@ -181,13 +183,17 @@ describe("estimateTokens", () => {
     }
   });
 
-  it("drops encrypted provider content and counts file parts as media", () => {
+  it("drops wire providerOptions metadata while keeping model-visible tool outputs and file media estimates", () => {
+    const baseOpaque = { type: "custom" };
     const opaque = {
-      type: "custom",
-      providerOptions: { openai: { encryptedContent: "x".repeat(5000), itemId: "i" } },
+      ...baseOpaque,
+      providerOptions: {
+        openai: { encryptedContent: "x".repeat(5000), itemId: "i" },
+        unknownFutureProvider: { opaqueBlob: "Z".repeat(50_000) },
+      },
     };
-    expect(estimateTokens([opaque])).toBeLessThan(100);
-    const geminiToolCall = {
+    expect(estimateTokens([opaque])).toBe(estimateTokens([baseOpaque]));
+    const baseAssistant = {
       role: "assistant",
       content: [
         {
@@ -195,14 +201,29 @@ describe("estimateTokens", () => {
           toolCallId: "call_1",
           toolName: "read_file",
           input: { filePath: "a.ts" },
+        },
+        {
+          type: "reasoning",
+          text: "ok",
+        },
+      ],
+    };
+    const geminiToolCall = {
+      ...baseAssistant,
+      providerOptions: {
+        anthropic: { cacheControl: { type: "ephemeral" } },
+        unknownFutureProvider: { opaqueBlob: "W".repeat(80_000) },
+      },
+      content: [
+        {
+          ...baseAssistant.content[0],
           providerOptions: {
             googleVertex: { thoughtSignature: "A".repeat(80_000) },
             vertex: { thoughtSignature: "A".repeat(80_000) },
           },
         },
         {
-          type: "reasoning",
-          text: "ok",
+          ...baseAssistant.content[1],
           providerOptions: {
             anthropic: { signature: "B".repeat(20_000) },
             openai: { reasoningEncryptedContent: "C".repeat(20_000) },
@@ -210,7 +231,7 @@ describe("estimateTokens", () => {
         },
       ],
     };
-    expect(estimateTokens([geminiToolCall])).toBeLessThan(200);
+    expect(estimateTokens([geminiToolCall])).toBe(estimateTokens([baseAssistant]));
     const modelVisibleToolResult = {
       role: "tool",
       content: [
@@ -231,5 +252,43 @@ describe("estimateTokens", () => {
     expect(
       Math.abs(estimateTokens({ messages: [file] }) - estimateTokens({ messages: [] }) - media),
     ).toBeLessThanOrEqual(1);
+  });
+
+  it("excludes nested wire providerOptions in provider-opaque payloads, content tool outputs, and prompt cache breakpoints", () => {
+    const blob = { unknownFutureProvider: { opaqueBlob: "Z".repeat(40_000) } };
+    const opaquePayload = { id: "cmp_1", kind: "openai.compaction" };
+    const opaqueMsg = (payload: Record<string, unknown>) => ({
+      content: [{ payload, type: "provider-opaque" }],
+      role: "assistant",
+    });
+    expect(
+      estimateTokens([opaqueMsg({ ...opaquePayload, providerOptions: blob })]) -
+        estimateTokens([opaqueMsg(opaquePayload)]),
+    ).toBe(0);
+
+    const toolMsg = (output: unknown) => ({
+      content: [{ output, toolCallId: "c1", toolName: "lookup", type: "tool-result" }],
+      role: "tool",
+    });
+    const baseContent = toolMsg({ type: "content", value: [{ text: "summary", type: "text" }] });
+    const decoratedContent = toolMsg({
+      providerOptions: blob,
+      type: "content",
+      value: [{ providerOptions: blob, text: "summary", type: "text" }],
+    });
+    expect(estimateTokens([decoratedContent]) - estimateTokens([baseContent])).toBe(0);
+
+    const conversation: ModelMessage[] = [
+      { content: "Summarize the deployment status.", role: "user" },
+      { content: [{ text: "All services are healthy.", type: "text" }], role: "assistant" },
+      baseContent as ModelMessage,
+    ];
+    expect(
+      estimateTokens(applyConversationCacheControl(conversation, { ttl: "1h" })) -
+        estimateTokens(conversation),
+    ).toBe(0);
+
+    const visibleJson = toolMsg({ type: "json", value: { providerOptions: blob } });
+    expect(estimateTokens([visibleJson])).toBeGreaterThan(9_000);
   });
 });

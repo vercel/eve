@@ -20,6 +20,7 @@ import {
   currentModel,
   invalidateHarnessCaches,
   modelSnapshotOf,
+  type HydrateModelReference,
   type ModelChoice,
   type ResolveHarnessModel,
 } from "#definitions/harness/model-stage.js";
@@ -81,6 +82,7 @@ export {
   liveSessionKeyOf,
   modelSnapshotOf,
   touchLiveSession,
+  type HydrateModelReference,
   type ModelChoice,
   type ResolvedModelChoice,
   type ResolveHarnessModel,
@@ -234,6 +236,7 @@ export type HarnessLayer = {
 export type HarnessStack = {
   readonly activeStages: number;
   readonly hitl?: HitlExecutionHandlers;
+  readonly hydrateModelReference?: HydrateModelReference;
   readonly layers: readonly HarnessLayer[];
   readonly naked: boolean;
 };

@@ -154,6 +154,14 @@ export function encryptedStorage(
     async cas(key, expectedVersion, value) {
       return inner.cas(key, expectedVersion, await encryptValue(key, value));
     },
+    ...(inner.casMany !== undefined && {
+      async casMany(ops) {
+        const encrypted = await Promise.all(
+          ops.map(async (op) => ({ ...op, value: await encryptValue(op.key, op.value) })),
+        );
+        return inner.casMany!(encrypted);
+      },
+    }),
     close: inner.close?.bind(inner),
     delete: (key) => inner.delete(key),
     ...(inner.deletePrefix !== undefined && {

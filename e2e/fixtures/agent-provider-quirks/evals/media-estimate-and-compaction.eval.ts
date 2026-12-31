@@ -1,26 +1,14 @@
 import assert from "node:assert/strict";
-import { defineEval, type EveEvalTurn } from "eve/evals";
+import { defineEval } from "eve/evals";
 import { satisfies } from "eve/evals/expect";
+import { modelInputTokens, type CalibrationSessionTelemetry } from "@eve-e2e/config";
 import { expectHealthyTurn } from "@eve-e2e/config/cache-checks";
 
 import { APPENDIX_CANARY_CODE, MEDIA_CANARY_CODE, MEDIA_COMPACTION_CASE } from "../agent/lib/cases";
-import type { QuirkSessionTelemetry } from "../agent/lib/telemetry";
 
 const MIN_ACTUAL_INPUT_TOKENS = 8_000;
 const MIN_ESTIMATE_RATIO = 0.4;
 const MAX_ESTIMATE_RATIO = 1.8;
-
-function modelInputTokens(turn: EveEvalTurn): number[] {
-  return turn.events.flatMap((event) =>
-    event.type === "usage.recorded" &&
-    event.data.kind === "model" &&
-    event.data.owner !== undefined &&
-    "runId" in event.data.owner &&
-    typeof event.data.usage.inputTokens === "number"
-      ? [event.data.usage.inputTokens]
-      : [],
-  );
-}
 
 /**
  * Verifies multimodal tool results (prose + PNG + PDF) end-to-end on real providers:
@@ -52,7 +40,7 @@ export default defineEval({
       true,
       `telemetry route failed (${firstTelemetryResponse.status})`,
     );
-    const firstTelemetry = (await firstTelemetryResponse.json()) as QuirkSessionTelemetry;
+    const firstTelemetry = (await firstTelemetryResponse.json()) as CalibrationSessionTelemetry;
     const firstTurnCalls = firstTelemetry.calls.filter((entry) => entry.purpose === "turn");
     const firstActualInputs = modelInputTokens(first);
     const mediaEstimated = firstTurnCalls.at(-1)?.estimatedInputTokens;

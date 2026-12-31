@@ -242,7 +242,7 @@ function stringifyIterative(
 
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
-  const target = stripMessageOpaqueProviderPayloads(value);
+  const target = stripMessageProviderOptions(value);
   const replacer = (_key: string, candidate: unknown): unknown => {
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
@@ -332,51 +332,47 @@ function denseTextTokens(
   return bonus >= minBonus ? bonus : 0;
 }
 
-const OPAQUE_PROVIDER_OPTION_KEYS = new Set([
-  "encryptedContent",
-  "reasoningEncryptedContent",
-  "redactedData",
-  "signature",
-  "thoughtSignature",
-]);
-
-function withoutOpaqueProviderPayloads(
-  providerOptions: Readonly<Record<string, unknown>>,
+function omitProviderOptions(
+  record: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
-  return Object.fromEntries(
-    Object.entries(providerOptions).map(([provider, options]) => [
-      provider,
-      isObject(options)
-        ? Object.fromEntries(
-            Object.entries(options).filter(([key]) => !OPAQUE_PROVIDER_OPTION_KEYS.has(key)),
-          )
-        : options,
-    ]),
-  );
+  if (!Object.hasOwn(record, "providerOptions")) return record;
+  const { providerOptions: _ignored, ...rest } = record;
+  return rest;
+}
+
+function stripToolResultOutputProviderOptions(
+  output: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  let next = omitProviderOptions(output);
+  if (next.type === "content" && Array.isArray(next.value)) {
+    const items = next.value as readonly unknown[];
+    const nextValue = items.map(stripPartProviderOptions);
+    if (nextValue.some((entry, index) => entry !== items[index])) {
+      next = { ...next, value: nextValue };
+    }
+  }
+  return next;
 }
 
 function stripPartProviderOptions(part: unknown): unknown {
   if (!isObject(part)) return part;
-  if (isObject(part.providerOptions)) {
-    return { ...part, providerOptions: withoutOpaqueProviderPayloads(part.providerOptions) };
+  let next: Readonly<Record<string, unknown>> = omitProviderOptions(part);
+  if (next.type === "provider-opaque" && isObject(next.payload)) {
+    const cleanedPayload = stripPartProviderOptions(next.payload);
+    if (cleanedPayload !== next.payload) {
+      next = { ...next, payload: cleanedPayload };
+    }
   }
-  if (
-    part.type === "provider-opaque" &&
-    isObject(part.payload) &&
-    isObject(part.payload.providerOptions)
-  ) {
-    return {
-      ...part,
-      payload: {
-        ...part.payload,
-        providerOptions: withoutOpaqueProviderPayloads(part.payload.providerOptions),
-      },
-    };
+  if (next.type === "tool-result" && isObject(next.output)) {
+    const cleanedOutput = stripToolResultOutputProviderOptions(next.output);
+    if (cleanedOutput !== next.output) {
+      next = { ...next, output: cleanedOutput };
+    }
   }
-  return part;
+  return next;
 }
 
-function stripMessageOpaqueProviderPayloads(value: unknown): unknown {
+function stripMessageProviderOptions(value: unknown): unknown {
   if (!isObject(value)) return value;
   const cleaned = stripPartProviderOptions(value) as Readonly<Record<string, unknown>>;
   const { content } = cleaned;

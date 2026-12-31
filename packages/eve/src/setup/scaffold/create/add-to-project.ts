@@ -83,7 +83,7 @@ export async function addAgentToProject(
     );
   }
 
-  const files = agentTemplateFiles(options.model, options.reasoning);
+  const files = await agentTemplateFiles(options.model, options.reasoning);
   const conflicts: string[] = [];
   for (const relativePath of Object.keys(files)) {
     if (await pathExists(join(options.projectRoot, relativePath))) {
