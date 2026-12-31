@@ -142,7 +142,7 @@ export async function threadContext(input: {
   readonly client: BoardClient;
   readonly cursor: string | null | undefined;
   readonly limits: ThreadContextLimits;
-  readonly self: string;
+  readonly self?: string;
   readonly threadId: string;
   readonly trigger: string;
 }): Promise<{
@@ -164,16 +164,24 @@ export async function threadContext(input: {
   let messages: readonly BoardMessage[];
   let resumed = input.cursor != null;
   let lost = false;
+  let self = input.self;
   if (input.cursor == null) {
     messages = await latest();
   } else {
-    try {
-      const found = await repliesAfter(client, threadId, input.cursor, trigger, input.bounded);
-      messages = found.messages;
-      truncated = found.truncated;
-    } catch (error) {
-      const code = boardErrorCode(error);
-      if (code !== "invalid_request" && code !== "message_not_found") throw error;
+    const selfLookup =
+      self !== undefined ? Promise.resolve(self) : client.me().then((who) => who.actor);
+    const [repliesResult, selfResult] = await Promise.allSettled([
+      repliesAfter(client, threadId, input.cursor, trigger, input.bounded),
+      selfLookup,
+    ]);
+    if (repliesResult.status === "fulfilled") {
+      messages = repliesResult.value.messages;
+      truncated = repliesResult.value.truncated;
+      if (selfResult.status === "rejected") throw selfResult.reason;
+      self = selfResult.value;
+    } else {
+      const code = boardErrorCode(repliesResult.reason);
+      if (code !== "invalid_request" && code !== "message_not_found") throw repliesResult.reason;
       messages = await latest();
       resumed = false;
       lost = true;
@@ -190,7 +198,7 @@ export async function threadContext(input: {
       (input.boardOnly || message.noSync !== true) &&
       message.id !== trigger &&
       (!input.bounded || compareMessageIds(message.id, trigger) < 0) &&
-      !(resumed && message.by.actor === input.self),
+      !(resumed && message.by.actor === self),
   );
   const shown = resumed ? unseen : unseen.slice(-limits.catchupLimit);
   if (shown.length === 0) {

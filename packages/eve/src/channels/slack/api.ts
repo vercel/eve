@@ -646,6 +646,15 @@ export function buildSlackBinding(input: {
       threadTs: slackThreadTsParam(threadTs),
     });
     if (bound) recordThreadPost("files.completeUploadExternal", result.raw);
+    if (
+      result.raw.ok &&
+      result.fileIds.length > 0 &&
+      hasSessionThread() &&
+      channelId === input.channelId &&
+      threadTs === postThreadTs()
+    ) {
+      threadHasReplies = true;
+    }
     return result;
   }
 

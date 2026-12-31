@@ -1,6 +1,11 @@
-import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
+import { readRemoteReplySecret } from "#execution/child-binding.js";
+import {
+  isRemoteReplyHookToken,
+  parseDirectSessionReplyHookToken,
+} from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { z } from "zod";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
@@ -141,8 +146,33 @@ export async function handleSessionCallbackRequest(
 
   try {
     const payload = forwarded ?? { kind: "runtime-action-result", results: [result] };
-    if (!(await deliverToHostedHook(token, payload))) {
-      await resumeRunnableHook(token, payload);
+    let targetToken = token;
+    const direct = parseDirectSessionReplyHookToken(token);
+    if (direct !== undefined) {
+      const { parentSessionId, secret } = direct;
+      const binding = await readRemoteReplySecret(parentSessionId, secret);
+      if (binding === undefined) return callbackNotPending();
+      if (forwarded !== undefined) {
+        const isInteraction =
+          Reflect.get(forwarded, "kind") === "subagent-interaction" &&
+          typeof Reflect.get(forwarded, "callId") === "string" &&
+          typeof Reflect.get(forwarded, "childSessionId") === "string";
+        if (!isInteraction) return callbackNotPending();
+        const interaction = forwarded as SubagentInteractionHookPayload;
+        if (interaction.callId !== binding.callId) return callbackNotPending();
+        if (
+          binding.childSessionId !== undefined &&
+          interaction.childSessionId !== binding.childSessionId
+        ) {
+          return callbackNotPending();
+        }
+      } else if (result === undefined || result.callId !== binding.callId) {
+        return callbackNotPending();
+      }
+      targetToken = sessionInboxHookToken(sessionCommandHookToken(parentSessionId));
+    }
+    if (!(await deliverToHostedHook(targetToken, payload))) {
+      await resumeRunnableHook(targetToken, payload);
     }
   } catch {
     return callbackNotPending();

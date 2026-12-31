@@ -1,9 +1,23 @@
+import { TASK_ID_INPUT_DESCRIPTION } from "#execution/tasks/render.js";
+import { TASK_ID_INPUT } from "#protocol/task-tools.js";
+import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import type { AgentSessionOptions } from "#tools/workflow-definition.js";
 import { defineJsonSchema } from "#tools/schema.js";
 
-/** The model's input to an agent tool; eve adds the optional `taskId`. */
+export function programCallOutputSchema(
+  programCall: boolean | undefined,
+  input: unknown,
+): JsonObject | undefined {
+  if (programCall !== true || !isObject(input)) return undefined;
+  const raw = Reflect.get(input, "outputSchema");
+  return isObject(raw) ? (raw as JsonObject) : undefined;
+}
+
+/** The model's input to an agent tool. */
 export interface AgentToolInput {
   readonly message: string;
+  readonly taskId?: string;
 }
 
 /** The model's input to an `agent({ models })` tool. */
@@ -22,12 +36,28 @@ export const AGENT_TOOL_DESCRIPTION = [
   "Specify the goal, expected output, and whether it may edit files (if so, give it a non-overlapping scope).",
 ].join(" ");
 
-export const SUBAGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<AgentToolInput>({
+export const SUBAGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<Pick<AgentToolInput, "message">>({
   type: "object",
   properties: {
     message: {
       type: "string",
       description: "Self-contained instructions for the agent.",
+    },
+  },
+  required: ["message"],
+  additionalProperties: false,
+});
+
+export const AGENT_TOOL_INPUT_SCHEMA = defineJsonSchema<AgentToolInput>({
+  type: "object",
+  properties: {
+    message: {
+      type: "string",
+      description: "Self-contained instructions for the agent.",
+    },
+    [TASK_ID_INPUT]: {
+      type: "string",
+      description: TASK_ID_INPUT_DESCRIPTION,
     },
   },
   required: ["message"],

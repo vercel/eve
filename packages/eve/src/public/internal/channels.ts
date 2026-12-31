@@ -20,6 +20,7 @@ export { renderTextInteraction } from "#shared/resolve-text.js";
 export type { RouteHandler } from "#channel/routes.js";
 export { ContextKey, type ContextAccessor } from "#context/key.js";
 export { createLogger } from "#context/logging.js";
+export { traceChannelSpan, type ChannelSpanAttributes } from "#channel/trace-span.js";
 export {
   createWorkflowCallbackUrl,
   resolveWorkflowCallbackBaseUrl,

@@ -1,7 +1,9 @@
 import { getWorkflowMetadata } from "@workflow/core";
+import { recordRemoteChildBinding } from "#execution/child-binding.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { turnStepOn, type SessionStepHost } from "#execution/session/turn-step.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
+import { workflowAgentSessions } from "#hosts/workflow/agent-sessions/steps.js";
 import { workflowHost } from "#hosts/workflow/host/host.js";
 import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
@@ -18,8 +20,10 @@ function workflowStepHost(retention?: AgentWorkflowRetentionDefinition): Session
       callbackBaseUrl = resolveWorkflowCallbackBaseUrl(metadata.url);
   } catch {}
   return {
+    agentSessions: workflowAgentSessions,
     callbackBaseUrl,
     createRuntime: createWorkflowRuntime,
+    recordRemoteBinding: recordRemoteChildBinding,
     setAttributes: setEveAttributes,
     startWorkflowRun:
       retention === undefined

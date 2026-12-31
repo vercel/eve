@@ -908,4 +908,32 @@ describe("buildApplication", () => {
       warn.mockRestore();
     }
   });
+
+  it("refreshes compiled artifacts data with the hosted agentId and legacy names for custom-prefix builds even when sandbox prewarm is skipped", async () => {
+    vi.stubEnv("VERCEL", "");
+    const appRoot = await createScratchDirectory("eve-build-application-hosted-agent-id-");
+
+    prepareProductionApplicationHostMock.mockImplementationOnce(prepareHostBuildWorkspace);
+    createHostNitroMock.mockImplementationOnce(async (spec: HostSpec) =>
+      createNitroStub(spec.locations.outputDir),
+    );
+
+    const { buildApplication } = await import("#internal/nitro/host/build-application.js");
+    await buildApplication(appRoot, {
+      publicRoutePrefix: "/sales",
+      skipSandboxPrewarm: true,
+    });
+
+    expect(refreshProductionCompiledArtifactsMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ appRoot }),
+      expect.any(String),
+      {
+        hostedAgentId: "route:/sales",
+        hostedLegacyAgentNames: ["scenario-test-agent"],
+      },
+    );
+    expect(refreshProductionCompiledArtifactsMock.mock.invocationCallOrder[0]).toBeLessThan(
+      buildNitroMock.mock.invocationCallOrder[0]!,
+    );
+  });
 });

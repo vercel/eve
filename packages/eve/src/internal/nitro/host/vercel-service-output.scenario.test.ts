@@ -20,7 +20,7 @@ describe("Vercel service build output", () => {
     vi.unstubAllEnvs();
   });
 
-  it("keeps each queue consumer's own function, trigger, and route", async () => {
+  it("keeps each queue consumer's own private function and trigger", async () => {
     const { appRoot } = await createAppRoot("eve-vercel-service-output-", {
       packageName: AGENT_NAME,
       files: {
@@ -70,7 +70,7 @@ describe("Vercel service build output", () => {
         ),
       ) as { readonly experimentalTriggers?: readonly { readonly topic?: string }[] };
       expect(functionConfig.experimentalTriggers).toEqual([expect.objectContaining({ topic })]);
-      expect(config.routes).toContainEqual(expect.objectContaining({ dest: route }));
+      expect(config.routes).not.toContainEqual(expect.objectContaining({ dest: route }));
     }
 
     await expect(
