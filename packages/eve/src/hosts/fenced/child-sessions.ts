@@ -50,7 +50,11 @@ import {
   openInteractions,
 } from "#protocol/session-projection/selectors.js";
 import type { CallRow, InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
-import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  ChildSandboxMode,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -71,8 +75,10 @@ const CANCELLED = "The subagent call was cancelled before it finished.";
 const FAILED = "Subagent failed.";
 
 export interface ChildSessionRuntimeOverrides {
+  readonly childMetadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly sandbox?: ChildSandboxMode;
 }
 
 export interface ChildSessionRecord {
@@ -97,6 +103,7 @@ export interface ChildSessionRecord {
   readonly relayApprovals: SP.ChildApprovalRelay;
   readonly resumable?: true;
   readonly route: readonly string[];
+  readonly sandbox?: ChildSandboxMode;
   readonly seq?: number;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly target: string;
@@ -142,9 +149,12 @@ export interface SubagentTaskRef {
   readonly taskId: string;
 }
 
-export interface ChildSessionsHostAdapter<
-  TDef = Exclude<SP.OpenChildSessionOptions["agent"], string>,
-> {
+type InlineChildAgentDef = Exclude<
+  Extract<SP.OpenChildSessionOptions, { readonly agent: unknown }>["agent"],
+  string
+>;
+
+export interface ChildSessionsHostAdapter<TDef = InlineChildAgentDef> {
   readonly baseRoute?: readonly string[];
   readonly child: (
     target: string,
@@ -671,18 +681,21 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
 }
 
 export const childOverridesOf = (
-  rec: Pick<ChildSessionRecord, "model" | "reasoning">,
+  rec: Pick<ChildSessionRecord, "childMetadata" | "model" | "reasoning" | "sandbox">,
 ): ChildSessionRuntimeOverrides | undefined =>
-  rec.model === undefined && rec.reasoning === undefined
+  rec.model === undefined &&
+  rec.reasoning === undefined &&
+  rec.childMetadata === undefined &&
+  rec.sandbox === undefined
     ? undefined
     : {
+        ...(rec.childMetadata !== undefined && { childMetadata: rec.childMetadata }),
         ...(rec.model !== undefined && { model: rec.model }),
         ...(rec.reasoning !== undefined && { reasoning: rec.reasoning }),
+        ...(rec.sandbox !== undefined && { sandbox: rec.sandbox }),
       };
 
-export function createChildSessionsHost<
-  TDef extends object = Exclude<SP.OpenChildSessionOptions["agent"], string>,
->(
+export function createChildSessionsHost<TDef extends object = InlineChildAgentDef>(
   predefined: Readonly<Record<string, TDef>>,
   adapter: ChildSessionsHostAdapter<TDef>,
 ): SP.ChildSessionsHostPort & {
@@ -724,7 +737,12 @@ export function createChildSessionsHost<
               .filter(([, value]) => value !== undefined)
               .sort(([a], [b]) => a.localeCompare(b)),
           );
-    return `${target}\0${JSON.stringify({ model: stableModel, reasoning: overrides.reasoning })}`;
+    return `${target}\0${JSON.stringify({
+      childMetadata: overrides.childMetadata,
+      model: stableModel,
+      reasoning: overrides.reasoning,
+      sandbox: overrides.sandbox,
+    })}`;
   };
   const dynamicDefs = new Map<string, TDef>();
   const running = new Map<string, Promise<unknown>>();
@@ -755,7 +773,7 @@ export function createChildSessionsHost<
             : undefined)));
     if (!def) return undefined;
     if (inlineDef && !Object.hasOwn(predefined, target)) dynamicDefs.set(target, inlineDef);
-    const hasOverrides = overrides?.model !== undefined || overrides?.reasoning !== undefined;
+    const hasOverrides = overrides !== undefined && childOverridesOf(overrides) !== undefined;
     if (!hasOverrides) {
       return (
         runtimes.get(target) ??
@@ -1083,13 +1101,24 @@ export function createChildSessionsHost<
         const p = pid();
         const existing = (await readMap(p, env.store))[name];
         const target =
-          typeof options.agent === "string"
-            ? options.agent
-            : (options.target ?? options.agent.id ?? options.agent.name ?? name);
-        const openOverrides = childOverridesOf(options);
+          options.inherit === "parent"
+            ? "agent"
+            : typeof options.agent === "string"
+              ? options.agent
+              : (options.target ?? options.agent.id ?? options.agent.name ?? name);
+        const openOverrides = childOverridesOf({
+          childMetadata: options.metadata,
+          model: options.model,
+          reasoning: options.reasoning,
+          sandbox: options.sandbox,
+        });
+        const inlineDef =
+          options.inherit === "parent" || typeof options.agent === "string"
+            ? undefined
+            : (options.agent as TDef);
         const child = runtimeFor(
           target,
-          typeof options.agent === "string" ? undefined : (options.agent as TDef),
+          inlineDef,
           openOverrides,
           existing?.closed === true ? undefined : existing?.childSessionId,
         );
@@ -1153,6 +1182,7 @@ export function createChildSessionsHost<
                 relayApprovals,
                 ...(resumable && { resumable }),
                 route: [...baseRoute, target],
+                ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
                 target,
                 ...(toolName !== undefined && { toolName }),
                 turnId: env.store?.position().turnId,

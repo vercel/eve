@@ -38,6 +38,8 @@ export interface SessionFrame {
      * parent and the call that opened this session; `rootSessionId` names the top-level session.
      */
     readonly parent?: SessionParent;
+    /** Serializable metadata passed when this child session was opened via `ctx.sessions.open()`. */
+    readonly childMetadata?: JsonObject;
   };
   /** Channel metadata for the request that triggered this resolve. */
   readonly channel: InstrumentationChannel;

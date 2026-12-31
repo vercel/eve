@@ -24,6 +24,7 @@ import {
 import { isAgentDelegationBuiltin, registrations } from "#execution/core/tool-registration.js";
 import type { HarnessLayer, HarnessStack } from "#definitions/harness/stack.js";
 import { defaultHitlHandlers } from "#execution/hitl/intake.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
 import { readLiveRuntimeModelObject } from "#shared/live-models.js";
 import {
   addUsage,
@@ -143,20 +144,34 @@ export function buildChildSubagentDefinition(
       : ((overrideReference.liveModelId !== undefined
           ? readLiveRuntimeModelObject(overrideReference.liveModelId)
           : undefined) ?? overrideReference.id);
+  const runtimeOverrides: AgentSessionRuntimeOverrides | undefined =
+    overrideReference === undefined &&
+    overrides?.reasoning === undefined &&
+    overrides?.childMetadata === undefined &&
+    overrides?.sandbox === undefined
+      ? undefined
+      : {
+          ...(overrides?.childMetadata !== undefined && {
+            childMetadata: overrides.childMetadata,
+          }),
+          ...(overrideReference !== undefined && { model: overrideReference }),
+          ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
+          ...(overrides?.sandbox !== undefined && { sandbox: overrides.sandbox }),
+        };
   const overrideModelLayer: HarnessLayer | undefined =
-    overrideReference === undefined && overrides?.reasoning === undefined
+    runtimeOverrides === undefined
       ? undefined
       : {
           id: "core.child-model-override",
+          install: (ctx) => {
+            ctx.set(AgentSessionRuntimeOverridesKey, runtimeOverrides);
+          },
           label: "core#child-model-override",
           resolveModel: async (run, below) => {
-            if (run.where.model?.purpose === "compaction") return below();
             if (run.container instanceof ContextContainer) {
-              run.container.set(AgentSessionRuntimeOverridesKey, {
-                ...(overrideReference !== undefined && { model: overrideReference }),
-                ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
-              });
+              run.container.set(AgentSessionRuntimeOverridesKey, runtimeOverrides);
             }
+            if (run.where.model?.purpose === "compaction") return below();
             if (overrideReference === undefined) {
               const resolved = await below();
               if (resolved === undefined || overrides?.reasoning === undefined) return resolved;
@@ -174,6 +189,21 @@ export function buildChildSubagentDefinition(
                 };
           },
         };
+  const baseStepLifecycle = coreAgentStepLifecycleOf(def) ?? parentStepLifecycle;
+  const effectiveStepLifecycle: StepLifecyclePort | undefined =
+    baseStepLifecycle !== undefined && runtimeOverrides !== undefined
+      ? {
+          ...baseStepLifecycle,
+          ...(baseStepLifecycle.openStep !== undefined && {
+            openStep: async (stepInput) => {
+              if (stepInput.ctx instanceof ContextContainer) {
+                stepInput.ctx.set(AgentSessionRuntimeOverridesKey, runtimeOverrides);
+              }
+              return await baseStepLifecycle.openStep!(stepInput);
+            },
+          }),
+        }
+      : baseStepLifecycle;
   return bindCoreAgentStepLifecycle(
     {
       ...def,
@@ -194,7 +224,7 @@ export function buildChildSubagentDefinition(
       id: def.id ?? target,
       name: def.name ?? target,
     },
-    coreAgentStepLifecycleOf(def) ?? parentStepLifecycle,
+    effectiveStepLifecycle,
   );
 }
 
@@ -247,11 +277,7 @@ export function createCoreActorRuntime(
   );
   const defs =
     agent.subagents || extractedTargets ? { ...extractedTargets, ...agent.subagents } : undefined;
-  const harnessOpts = defs
-    ? (getSubagentsHarnessOptions(defs) ??
-      (agent.subagents ? getSubagentsHarnessOptions(agent.subagents) : undefined) ??
-      (extractedTargets ? getSubagentsHarnessOptions(extractedTargets) : undefined))
-    : undefined;
+  const harnessOpts = agent.subagents ? getSubagentsHarnessOptions(agent.subagents) : undefined;
   const ledger = childLedgerOf.get(options) ?? createChildUsageLedger(options.onChildUsage);
   const mergedOpts: CoreSubagentDriverOptions = {
     ...options,

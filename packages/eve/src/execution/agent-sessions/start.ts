@@ -6,6 +6,7 @@ import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type {
   AgentReasoningDefinition,
   AgentSessionRuntimeOverrides,
+  ChildSandboxMode,
   RuntimeModelReference,
 } from "#shared/agent-definition.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
@@ -64,9 +65,11 @@ export interface AgentSessionMessage {
 export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly context: AgentSessionContext;
   readonly key: string;
+  readonly metadata?: JsonObject;
   readonly model?: AgentSessionModelSelection | RuntimeModelReference;
   readonly name: string;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly sandbox?: ChildSandboxMode;
   readonly toolName?: string;
 };
 
@@ -157,7 +160,13 @@ export function prepareLocalAgentSession(
     inheritedConversation: context.conversation,
     initiatorAuth: auth.initiator,
     parent: createParentContext(context, input.replyTo),
+    ...(input.runtimeOverrides?.childMetadata !== undefined && {
+      childMetadata: input.runtimeOverrides.childMetadata,
+    }),
     ...(input.replyId !== undefined && { replyId: input.replyId }),
+    ...(input.runtimeOverrides?.sandbox !== undefined && {
+      sandboxMode: input.runtimeOverrides.sandbox,
+    }),
     sandboxSessionId: context.sandbox.sessionId,
     selfAgent: target.source.type === "runtime",
     session: {
@@ -227,7 +236,7 @@ export async function resolveAgentSessionStart(
       );
     }
   }
-  const runtimeOverrides =
+  const modelOverrides =
     input.model === undefined && input.reasoning === undefined
       ? undefined
       : await roster.runtimeOverrides(
@@ -238,6 +247,14 @@ export async function resolveAgentSessionStart(
           },
           input.toolName,
         );
+  const runtimeOverrides: AgentSessionRuntimeOverrides | undefined =
+    modelOverrides === undefined && input.metadata === undefined && input.sandbox === undefined
+      ? undefined
+      : {
+          ...modelOverrides,
+          ...(input.metadata !== undefined && { childMetadata: input.metadata }),
+          ...(input.sandbox !== undefined && { sandbox: input.sandbox }),
+        };
   return {
     agentName: action.name,
     auth: input.auth,

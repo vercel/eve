@@ -46,6 +46,7 @@ import {
   getSandboxEnvironmentRuntime,
   runWithSandboxConstructorRuntime,
 } from "#context/sandbox-environment.js";
+import type { JsonObject } from "#shared/json.js";
 import { isSandboxPreparedArtifact, type SandboxDeleteOptions } from "#shared/sandbox-provider.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
@@ -53,6 +54,7 @@ import { SandboxTemplateNotProvisionedError } from "#shared/sandbox-template-err
 import { ToolSessionSandboxUnsupportedError } from "#shared/sandbox-tool-session-error.js";
 
 interface EnsureSandboxAccessInput extends AgentSandboxTemplate {
+  readonly childMetadata?: JsonObject;
   readonly nodeId: string;
   readonly ownsSandbox?: boolean;
   readonly pool?: SandboxConnectionPoolScope;
@@ -395,7 +397,11 @@ export async function ensureSandboxAccess(
           open: ({ environment, options, provider }) =>
             open(provider, options, environment, context),
         },
-        async () => definition.selector({ session: context.session }),
+        async () =>
+          definition.selector({
+            ...(input.childMetadata !== undefined && { child: { metadata: input.childMetadata } }),
+            session: context.session,
+          }),
       );
       if (opened === undefined || selected !== opened.sandbox) {
         throw new Error(`Sandbox "${definition.logicalPath}" must return the sandbox it opens.`);

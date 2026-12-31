@@ -5,7 +5,11 @@ import type { ResumableStepEnv, ResumableWaitResult } from "#hosts/fenced/durabl
 import type { ContinuationSummary } from "#kernel/continuation.js";
 import { principalOf, type PrincipalAuth } from "#kernel/principal.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
-import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  ChildSandboxMode,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -22,8 +26,9 @@ export const rootSessionIdOf = (sessionId: string): string | undefined => {
 export type ChildApprovalRelay = "human" | "parent";
 export type ChildSettlePolicy = "deliver" | "manual";
 
-export interface OpenChildSessionOptions {
-  readonly agent: CoreSubagentDefinition | string;
+export type { ChildSandboxMode };
+
+export interface BaseOpenChildSessionOptions {
   readonly displayName?: string;
   readonly metadata?: JsonObject;
   readonly model?: string | RuntimeModelReference;
@@ -32,9 +37,20 @@ export interface OpenChildSessionOptions {
   readonly reasoning?: AgentReasoningDefinition;
   readonly relayApprovals?: ChildApprovalRelay;
   readonly resumable?: boolean;
-  readonly target?: string;
+  readonly sandbox?: ChildSandboxMode;
   readonly toolName?: string;
 }
+
+export type OpenChildSessionOptions =
+  | (BaseOpenChildSessionOptions & {
+      readonly agent: CoreSubagentDefinition | string;
+      readonly inherit?: never;
+      readonly target?: string;
+    })
+  | (BaseOpenChildSessionOptions & {
+      readonly inherit: "parent";
+      readonly agent?: never;
+    });
 
 export interface ChildSessionApprovalRequest {
   readonly call?: { readonly callId?: string; readonly input?: JsonValue; readonly name: string };

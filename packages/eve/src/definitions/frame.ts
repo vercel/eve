@@ -1,6 +1,7 @@
 import { resolveKey, type ContextKey, type ContextReader } from "#context/key.js";
 import { CHANNEL_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
+  AgentSessionRuntimeOverridesKey,
   ChannelInstrumentationKey,
   ContinuationTokenKey,
   ParentSessionKey,
@@ -50,6 +51,7 @@ export function sessionFrameOf(
   if (!isNonEmptyString(id)) throw new Error("Reaction state requires a session ID.");
   const conversation = ctx.get(ConversationContextKey);
   const parent = ctx.get(ParentSessionKey);
+  const childMetadata = ctx.get(AgentSessionRuntimeOverridesKey)?.childMetadata;
   const view = input.view ?? currentView(ctx);
   const outputSchema = input.outputSchema ?? appliedSession<HarnessSession>(ctx)?.outputSchema;
   const reactionsKey = resolveKey("eve.reactions") as
@@ -68,6 +70,7 @@ export function sessionFrameOf(
     ...(parentSessionId !== undefined && { parentSessionId }),
     session: {
       auth: sessionAuthSummary(ctx),
+      ...(childMetadata !== undefined && { childMetadata }),
       id,
       ...(parent !== undefined && { parent }),
       predecessor: ctx.get(SessionPredecessorKey),

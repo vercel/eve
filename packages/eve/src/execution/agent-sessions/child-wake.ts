@@ -7,7 +7,11 @@ import type { SessionStateMap } from "#harness/types.js";
 import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import { SESSION_STATE_KEYS, sessionStateSlot } from "#kernel/session-state.js";
 import type { RuntimeActionResult, RuntimeSubagentChildResult } from "#shared/action-types.js";
-import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/agent-definition.js";
+import type {
+  AgentReasoningDefinition,
+  ChildSandboxMode,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 
@@ -62,6 +66,7 @@ export interface WorkflowChildSessionRecord {
   readonly remoteReplySeed?: string;
   readonly remoteReplyToken?: string;
   readonly resumable?: true;
+  readonly sandbox?: ChildSandboxMode;
   readonly seq: number;
   readonly state: "cancelled" | "closed" | "completed" | "failed" | "idle" | "pending" | "working";
   readonly target: string;

@@ -4,9 +4,11 @@ import { z } from "zod";
 import { bindCoreAgentStepLifecycle, createBareCoreAgent } from "#embed/bare-core-agent.js";
 import { conversationOf } from "#client/conversation.js";
 import { ContextKey } from "#context/key.js";
+import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
 import { contextStorage } from "#context/container.js";
 import { children as projectedChildren } from "#protocol/session-projection/public-view.js";
 import { defineHarness } from "#shared/harness-definition.js";
+import { buildSubagentRunInput } from "#subagents/tool.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   createCoreActorRuntime,
@@ -2877,5 +2879,202 @@ describe("durable core subagents", () => {
     } finally {
       await session.close();
     }
+  });
+
+  it("supports { inherit: 'parent' } with childMetadata in defineHarness stages and sandbox mode propagation", async () => {
+    const seenChildInstructions: string[] = [];
+    const seenChildTools: string[][] = [];
+    const seenStepOverrides: unknown[] = [];
+
+    const childModel = createScriptedModel(async (call) => {
+      seenChildInstructions.push(
+        call.prompt
+          .filter((message) => message.role === "system")
+          .map((message) => (typeof message.content === "string" ? message.content : ""))
+          .join("\n"),
+      );
+      seenChildTools.push((call.tools ?? []).map((tool) => tool.name));
+      return "Review complete.";
+    });
+
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-review",
+          input: {
+            instructions: "Only inspect files; do not edit.",
+            name: "reviewer",
+          },
+          name: "subagent",
+        },
+      },
+      "Parent got review.",
+    ]);
+
+    const dynamicHarness = defineHarness({
+      instructions: async (ctx, below) => {
+        const base = await below();
+        const extra = ctx.session.childMetadata?.instructions;
+        return typeof extra === "string" ? [...base, { role: "system", text: extra }] : base;
+      },
+      selectTools: async (ctx, below) => {
+        const tools = await below();
+        const allow = ctx.session.childMetadata?.allowTools;
+        if (!Array.isArray(allow)) return tools;
+        const allowedSet = new Set(allow);
+        return Object.fromEntries(
+          Object.entries(tools).filter(([toolName]) => allowedSet.has(toolName)),
+        );
+      },
+      tools: {
+        subagent: defineResumableTool<
+          { readonly instructions: string; readonly name: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          description: "Spawn a dynamic inherited subagent.",
+          inputSchema: z.object({ instructions: z.string(), name: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ instructions, name }, ctx) => {
+            await ctx.sessions!.open(name, {
+              displayName: name,
+              inherit: "parent",
+              metadata: { allowTools: ["read_only"], instructions, driveMode: "snapshot" },
+              model: "child-model",
+              onSettle: "manual",
+              relayApprovals: "human",
+              sandbox: "isolated",
+            });
+            await ctx.sessions!.send(name, "Review the diff.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        defaultTools: false,
+        harness: dynamicHarness,
+        instructions: "Base system rules.",
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "dynamic-harness-parent",
+        resolveModel: async (ref) =>
+          ref.id === "child-model" ? childModel.model : parentModel.model,
+        tools: {
+          read_only: defineTool({
+            description: "Read-only tool.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+          write_tool: defineTool({
+            description: "Write tool.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      {
+        openStep: async ({ ctx, session }) => {
+          const overrides = ctx.get(AgentSessionRuntimeOverridesKey);
+          if (overrides !== undefined) seenStepOverrides.push(overrides);
+          return {
+            commit: async (next) => next,
+            dispose: async () => undefined,
+            session,
+          };
+        },
+      },
+    );
+
+    const session = createCoreSession({
+      agent,
+      sessionId: "dynamic-harness-parent",
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("Run a reviewer.");
+      expect(result.settledTurn?.output).toBe("Parent got review.");
+      expect(seenChildInstructions[0]).toContain("Base system rules.");
+      expect(seenChildInstructions[0]).toContain("Only inspect files; do not edit.");
+      expect(seenChildTools[0]).toEqual(["read_only"]);
+      expect(seenStepOverrides[0]).toMatchObject({
+        childMetadata: {
+          allowTools: ["read_only"],
+          driveMode: "snapshot",
+          instructions: "Only inspect files; do not edit.",
+        },
+        sandbox: "isolated",
+      });
+
+      const events = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      const opened = events.find((event) => event.type === "child.opened");
+      expect(opened?.data).toMatchObject({
+        name: "reviewer",
+        sessionId: "dynamic-harness-parent::sub::reviewer",
+        target: "agent",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("honors sandboxMode='isolated' and childMetadata in buildSubagentRunInput even when selfAgent is true", () => {
+    const baseInput = {
+      action: {
+        callId: "call-1",
+        description: "",
+        input: { message: "Run isolated." },
+        kind: "subagent-call" as const,
+        name: "agent",
+        nodeId: "root",
+        subagentName: "agent",
+      },
+      auth: null,
+      continuationKey: "k1",
+      initiatorAuth: null,
+      parent: {
+        continuationToken: "tok-parent",
+        conversationId: "conv-1",
+        lineage: {
+          callId: "call-1",
+          rootSessionId: "s-root",
+          sessionId: "s-root",
+          turn: { id: "turn_0", sequence: 0 },
+        },
+      },
+      selfAgent: true,
+      session: {
+        continuationToken: "tok-parent",
+        sandboxState: { session: null },
+        sessionId: "s-root",
+      },
+      source: { type: "runtime" as const },
+    };
+
+    const isolated = buildSubagentRunInput({
+      ...baseInput,
+      childMetadata: { driveMode: "snapshot" },
+      sandboxMode: "isolated",
+    });
+    const isolatedState = isolated.runInput.adapter.state as Record<string, unknown>;
+    expect(isolatedState.parentSandboxState).toBeUndefined();
+    expect(isolatedState.sandboxSessionId).toBeUndefined();
+    expect(isolatedState.childSandboxMetadata).toEqual({ driveMode: "snapshot" });
+
+    const shared = buildSubagentRunInput({
+      ...baseInput,
+      childMetadata: { driveMode: "snapshot" },
+      sandboxMode: "shared",
+    });
+    const sharedState = shared.runInput.adapter.state as Record<string, unknown>;
+    expect(sharedState.parentSandboxState).toEqual({ session: null });
+    expect(sharedState.sandboxSessionId).toBe("s-root");
+    expect(sharedState.childSandboxMetadata).toBeUndefined();
   });
 });
