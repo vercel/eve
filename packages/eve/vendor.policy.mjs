@@ -1,5 +1,5 @@
 export default {
-  dependencies: ["@opentelemetry/api", "nitro", "rolldown", "zod"],
+  dependencies: ["@opentelemetry/api", "rolldown", "zod"],
   peers: [
     "@linqapp/sdk",
     "@nuxt/kit",
@@ -50,14 +50,18 @@ export default {
     "chokidar",
     "commander",
     "croner",
+    "crossws",
+    "h3",
     "jose",
     "js-yaml",
     "jsonc-parser",
     "just-secrets",
     "marked",
+    "nf3",
     "picocolors",
     "run",
     "semver",
+    "srvx",
   ],
   neutralEntries: ["@workflow/errors"],
   extraEntries: [
@@ -103,6 +107,26 @@ export default {
       file: "dist/private.js",
       issue: "https://github.com/vercel/eve/issues/7292",
       sunset: "when @workflow/core exports ./private in package.json",
+    },
+    {
+      kind: "package-file",
+      importer: "nf3",
+      specifiers: ["@vercel/nft"],
+      package: "@vercel/nft",
+      file: "out/index.js",
+      issue: "https://github.com/vercel/eve/pull/8433",
+      sunset:
+        "when nf3 declares @vercel/nft as a dependency instead of bundling stripped dist/node_modules",
+    },
+    {
+      kind: "package-file",
+      importer: "nf3",
+      specifiers: ["semver"],
+      package: "semver",
+      file: "index.js",
+      issue: "https://github.com/vercel/eve/pull/8433",
+      sunset:
+        "when nf3 declares semver as a dependency instead of bundling stripped dist/node_modules",
     },
     {
       kind: "stamp-package-version",

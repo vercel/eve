@@ -10,7 +10,7 @@ import { readTurnState } from "#harness/session-machine/state.js";
 import { ownOpenRequestIds, storedProjection } from "#harness/session-machine/view.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 import {

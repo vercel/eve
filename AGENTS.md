@@ -101,9 +101,8 @@ integration or scenario runs.
 4. **Code is liability.** Reuse shared abstractions and contain accidental
    complexity.
 5. **Wrap third-party dependencies.** Never expose third-party APIs as eve
-   public APIs. Keep `eve` runtime `dependencies` to `nitro`, `rolldown`, `zod`,
-   and `@opentelemetry/api`; pass `rolldown` to Nitro via `deps.paths` so Nitro
-   never resolves/installs packages on demand. List internal vendored packages
+   public APIs. Keep `eve` runtime `dependencies` to `@opentelemetry/api`,
+   `rolldown`, and `zod`. List internal vendored packages
    in `devDependencies` and govern them through `packages/eve/vendor.policy.mjs`
    (built into `dist/vendor/` with generated `THIRD_PARTY_NOTICES.txt` and SBOM).
    Never grow optional `peerDependencies` on `eve`—ship heavy opt-in runtimes
@@ -125,9 +124,9 @@ integration or scenario runs.
     `@license`, `SPDX-License-Identifier`). Every published export needs JSDoc;
     never add inline comments during fixes/refactors—encode invariants as types,
     named asserts, or `guard:invariants` rules (Rules 67–68, zero baseline).
-11. **Data-driven Nitro host.** Follow
-    [`packages/eve/src/internal/nitro/AGENTS.md`](./packages/eve/src/internal/nitro/AGENTS.md)
-    when touching `internal/nitro/`.
+11. **Direct-Rolldown production build host.** Follow
+    [`packages/eve/src/internal/build/AGENTS.md`](./packages/eve/src/internal/build/AGENTS.md)
+    when touching `internal/build/`.
 
 12. **Sealed `@eve/core`.** `pnpm guard:eve-core` bundles
     `embed/core-entry.ts` with Rolldown to enforce core's closure (`compiled=[]`,

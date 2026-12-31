@@ -321,10 +321,10 @@
  *             production file under `packages/eve/src/` outside the explicit
  *             quarantine allowlist (`hosts/workflow/`, `hosts/world/`,
  *             `hosts/local/`, `internal/workflow-build/`,
- *             `internal/nitro/host/`, `backcompat/`, `public/workflow/`,
+ *             `internal/build/host/`, `backcompat/`, `public/workflow/`,
  *             `public/experimental/workflow/`, `hosts/runtime/workflow-host.ts`,
  *             `hosts/runtime/world-strategy.ts`,
- *             `internal/nitro/routes/runtime-stack.ts`,
+ *             `routes/runtime-stack.ts`,
  *             `internal/package-imports.ts`, `cli/commands/logs-events.ts`,
  *             `cli/dev/diagnostic-dump.ts`,
  *             `public/internal/workflow-step-execution.ts`) may import

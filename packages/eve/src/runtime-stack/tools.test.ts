@@ -33,7 +33,7 @@ import { askQuestion } from "#public/tools/ask-question.js";
 import { sleep } from "#public/tools/sleep.js";
 import { workflow } from "#public/tools/workflow.js";
 import { toolsLayer } from "./tools.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { always } from "#tools/approval/policies.js";
 import { coreTestSession, withMockSandbox } from "#testing/core-session.js";

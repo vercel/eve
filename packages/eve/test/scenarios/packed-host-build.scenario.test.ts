@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { cp, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -50,7 +51,8 @@ describe("packed host build", () => {
       JSON.parse(await readFile(join(app.appRoot, "node_modules", path, "package.json"), "utf8"))
         .dependencies as Record<string, string> | undefined;
     expect((await manifest("eve"))?.rolldown).toBeDefined();
-    expect((await manifest("nitro"))?.rolldown).toBeUndefined();
+    expect((await manifest("eve"))?.nitro).toBeUndefined();
+    expect(existsSync(join(app.appRoot, "node_modules", "nitro"))).toBe(false);
     const { stdout: rolldownInstances } = await runFile("npm", ["query", "#rolldown"], {
       cwd: app.appRoot,
     });
