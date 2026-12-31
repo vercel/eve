@@ -136,7 +136,7 @@ function diffRowsInPlace(previous: readonly string[], next: readonly string[]): 
     if (delta < 0) out += `${ESC}[${-delta}F`;
     else if (delta > 0) out += `${ESC}[${delta}E`;
     else out += "\r";
-    out += `${next[i]}${CLEAR_LINE}`;
+    out += `${CLEAR_LINE}${next[i]}`;
     cursor = i;
   }
   if (cursor < lastIndex) {

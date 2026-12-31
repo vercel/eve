@@ -74,9 +74,7 @@ export function buildAgentTree(
       ) {
         continue;
       }
-      const parentTask =
-        (agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId]) ??
-        parentTables.tasks[agent.name];
+      const parentTask = agent.taskId === undefined ? undefined : parentTables.tasks[agent.taskId];
       if (parentTask?.status === "ended") continue;
       const child = agent.observation.conversation;
       const childTables = sessionTables(child.view);
@@ -165,8 +163,14 @@ function nodeStatus(
   for (const task of Object.values(tables.tasks)) {
     if (task.status !== "running") continue;
     hasRunningTask = true;
-    if (typeof task.startedAt === "number") {
-      earliest = earliest === undefined ? task.startedAt : Math.min(earliest, task.startedAt);
+    const started =
+      typeof task.startedAt === "number"
+        ? task.startedAt
+        : typeof task.startedAt === "string"
+          ? Date.parse(task.startedAt)
+          : Number.NaN;
+    if (Number.isFinite(started)) {
+      earliest = earliest === undefined ? started : Math.min(earliest, started);
     }
   }
   if (hasRunningTask) {

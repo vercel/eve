@@ -85,25 +85,29 @@ export class AgentPager {
     this.#draftByAgent.set(agentId, EMPTY_LINE);
   }
 
-  setAgentTree(nodes: readonly AgentTreeNode[]): void {
+  setAgentTree(
+    nodes: readonly AgentTreeNode[],
+    currentDraft: LineState = EMPTY_LINE,
+  ): { readonly restoredDraft?: LineState } {
     this.#agentTree = nodes;
     for (const id of this.#cancellingAgents) {
       if (nodes.find((node) => node.id === id)?.status !== "working") {
         this.#cancellingAgents.delete(id);
       }
     }
+    let restoredDraft: LineState | undefined;
     if (
       this.#activeAgentId !== ROOT_AGENT_ID &&
       !nodes.some((node) => node.id === this.#activeAgentId)
     ) {
-      this.#activeAgentId = ROOT_AGENT_ID;
-      this.#focusedChildView = undefined;
-      this.#onFocusChange?.(ROOT_AGENT_ID);
+      const switched = this.switchTo(ROOT_AGENT_ID, currentDraft);
+      if (switched.changed) restoredDraft = switched.draft;
     }
     if (this.#switcher !== undefined) {
       const filtered = filterAgentNodes(nodes, this.#switcher.query);
       this.#switcher.selectedIndex = clampAgentIndex(filtered, this.#switcher.selectedIndex);
     }
+    return restoredDraft === undefined ? {} : { restoredDraft };
   }
 
   setFocusedChildView(agentId: string, view: AgentTUIConversationView | undefined): boolean {
@@ -184,6 +188,7 @@ export class AgentPager {
             return;
           }
           switcher.selectedIndex = current - 1;
+          this.viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
           callbacks.onPaint();
         }
         return;
@@ -194,6 +199,7 @@ export class AgentPager {
           const current = clampAgentIndex(filtered, switcher.selectedIndex);
           if (current + 1 < filtered.length) {
             switcher.selectedIndex = current + 1;
+            this.viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
             callbacks.onPaint();
           }
         }
@@ -317,16 +323,22 @@ export class AgentPager {
 
   renderPassiveRailRows(input: {
     readonly width: number;
+    readonly maxRows?: number;
+    readonly hideSubagents?: boolean;
     readonly theme: Theme;
     readonly rootTasks: readonly TaskEntry[];
     readonly fallbackRootView?: AgentTUIConversationView;
   }): string[] {
     if (this.#switcher !== undefined || this.displayedAgentId() !== ROOT_AGENT_ID) return [];
     const now = Date.now();
-    const activeChildren = this.#agentTree.filter(
-      (node) =>
-        node.id !== ROOT_AGENT_ID && (node.status === "working" || node.status === "approval"),
-    );
+    const activeChildren =
+      input.hideSubagents === true
+        ? []
+        : this.#agentTree.filter(
+            (node) =>
+              node.id !== ROOT_AGENT_ID &&
+              (node.status === "working" || node.status === "approval"),
+          );
     const activeToolTasks: AgentTreeNode[] = [];
     for (const task of input.rootTasks) {
       if (task.kind === "agent") continue;
@@ -352,6 +364,7 @@ export class AgentPager {
       ...activeChildren,
       ...activeToolTasks,
     ];
+    const rowBudget = input.maxRows === undefined ? 7 : Math.max(1, Math.min(7, input.maxRows - 3));
     return [
       ...renderAgentRailRows({
         nodes: passiveNodes,
@@ -360,7 +373,7 @@ export class AgentPager {
         selecting: false,
         showAgentsHint: this.#agentTree.length > 1,
         width: input.width,
-        maxRows: 7,
+        maxRows: rowBudget,
         theme: input.theme,
       }),
       "",

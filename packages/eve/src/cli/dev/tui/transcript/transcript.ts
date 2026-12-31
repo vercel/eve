@@ -226,20 +226,27 @@ export class ConversationTranscript {
     const placed = this.#placeBlocks(blocks);
     const arrivals = this.#taskActivity(view, taskCalls, options, now);
     for (const block of arrivals) {
-      const endMatch = block.id?.match(/^task:(.+):end$/u);
-      const startId =
-        endMatch === null || endMatch === undefined ? undefined : `task:${endMatch[1]}:start`;
+      const taskMatch = block.id?.match(/^task:([^:]+):/u);
+      const taskCallId = taskMatch?.[1];
+      const startId = taskCallId === undefined ? undefined : `task:${taskCallId}:start`;
       const startIndex =
-        startId !== undefined && !knownTaskCalls.has(endMatch![1]!)
+        startId !== undefined && taskCallId !== undefined && !knownTaskCalls.has(taskCallId)
           ? placed.findIndex((candidate) => candidate.id === startId)
           : -1;
       if (startIndex !== -1) {
+        let insertAt = startIndex + 1;
+        while (
+          insertAt < placed.length &&
+          placed[insertAt]?.id?.startsWith(`task:${taskCallId}:`)
+        ) {
+          insertAt += 1;
+        }
         const after = placed
-          .slice(Math.max(0, startIndex + 1 - PLACEMENT_ANCHORS), startIndex + 1)
+          .slice(Math.max(0, insertAt - PLACEMENT_ANCHORS), insertAt)
           .map((candidate) => candidate.id!);
         this.#placed.push({ block, after });
         this.#placedIds.add(block.id!);
-        placed.splice(startIndex + 1, 0, block);
+        placed.splice(insertAt, 0, block);
         continue;
       }
       const after = placed.slice(-PLACEMENT_ANCHORS).map((candidate) => candidate.id!);

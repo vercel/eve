@@ -411,6 +411,22 @@ export class EveTUIRunner {
           continue;
         }
         if (input.agentId !== undefined && input.agentId !== ROOT_AGENT_ID) {
+          const localCommand = parsePromptCommand(input.text);
+          if (
+            localCommand !== null &&
+            (localCommand.type === "agents" ||
+              localCommand.type === "exit" ||
+              localCommand.type === "help" ||
+              localCommand.type === "cancel")
+          ) {
+            if (localCommand.type === "cancel") {
+              this.#cancelTurn(input.agentId);
+              continue;
+            }
+            const outcome = await this.#commands.run(localCommand, title);
+            if (outcome === "exit") return;
+            continue;
+          }
           this.#submitChildMessage(input.agentId, input.text);
           continue;
         }
@@ -541,7 +557,9 @@ export class EveTUIRunner {
           break;
         }
       }
-      if (this.#isStopped()) return false;
+      if (this.#isStopped() || this.#store.snapshot.session?.sessionId !== this.#initialSessionId) {
+        return !this.#isStopped();
+      }
       await this.#store.resume();
       if (this.#isStopped()) return false;
       if (this.#initialSessionId !== undefined) {
@@ -777,11 +795,13 @@ export class EveTUIRunner {
     if (agentId === ROOT_AGENT_ID || this.#client === undefined || this.#disposed) return;
     const store = new SessionStore({
       client: this.#client,
+      followAgents: true,
       initialSession: { sessionId: agentId, streamIndex: 0 },
     });
     const emit = () => {
       if (this.#disposed || this.#focusedChild?.id !== agentId) return;
       const snapshot = store.snapshot;
+      if (snapshot.events.length === 0 && snapshot.error !== undefined) return;
       const data = tuiSessionData(snapshot);
       this.#renderer.setFocusedChildView?.(
         agentId,
@@ -820,23 +840,24 @@ export class EveTUIRunner {
         : node?.status === "working"
           ? "steer"
           : "queue";
-    const sendPromise =
-      focusedStore !== undefined
-        ? focusedStore.send({ message, turnPolicy })
-        : client.sessions.attach(agentId).send(message, { turnPolicy });
-    void sendPromise.catch((error: unknown) => {
-      if (this.#disposed || isAbortError(error)) return;
-      if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
-        this.#readOnlyChildIds.add(agentId);
-        this.#pushAgentTree(this.#store.snapshot);
-        this.#renderer.restoreDraft?.(message, { notice: false });
-        this.#renderer.renderNotice?.(
-          `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
-        );
-        return;
-      }
-      this.#renderSendError("Error", error);
-    });
+    void client.sessions
+      .attach(agentId)
+      .send(message, { turnPolicy })
+      .catch((error: unknown) => {
+        if (this.#disposed || isAbortError(error)) return;
+        if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
+          this.#readOnlyChildIds.add(agentId);
+          this.#pushAgentTree(this.#store.snapshot);
+          if (this.#focusedChild?.id === agentId) {
+            this.#renderer.restoreDraft?.(message, { notice: false });
+          }
+          this.#renderer.renderNotice?.(
+            `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
+          );
+          return;
+        }
+        this.#renderSendError("Error", error);
+      });
   }
 
   #pushAgentTree(snapshot: SessionStoreSnapshot): void {

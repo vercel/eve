@@ -155,7 +155,7 @@ export interface FooterState {
   readonly hasStartupEditor: boolean;
   readonly view?: AgentTUIConversationView;
   readonly tasks: readonly TaskEntry[];
-  readonly taskPanelRows: (width: number) => string[];
+  readonly taskPanelRows: (width: number, maxRows?: number) => string[];
   readonly startupQueue: MessageQueue;
   readonly flowlessStatus?: string;
   readonly cancelRequested: boolean;
@@ -198,7 +198,7 @@ export function renderFooter(state: FooterState): string[] {
   if (state.hitlDrawer !== undefined) {
     const drawer = state.hitlDrawer(width);
     const available = height - drawer.rows.length - drawer.controls.length - 1;
-    const activity = available >= 4 ? state.taskPanelRows(width) : [];
+    const activity = available >= 4 ? state.taskPanelRows(width, available + 1) : [];
     return [...activity.slice(0, -1), ...drawer.rows, ...drawer.controls].map((row) =>
       clipVisible(row, width),
     );
@@ -243,10 +243,7 @@ export function renderFooter(state: FooterState): string[] {
     if (taskRows.length === 0) rows.push(streamingTurnBar(state));
     if (state.cancelRequested) {
       rows.push(
-        clipVisible(
-          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Ctrl+C to stop waiting, then again to exit")}`,
-          width,
-        ),
+        clipVisible(`${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn…")}`, width),
       );
     }
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");
