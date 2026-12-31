@@ -118,11 +118,12 @@ function childTraceRoot(ctx: ContextReader, sessionId: string): SessionTraceRoot
 export function captureAgentSessionContextFromContainer(input: {
   readonly callId: string;
   readonly ctx: ContextContainer;
+  readonly includeUrlGrants?: boolean;
   readonly sequence: number;
   readonly session: HarnessSessionBase;
   readonly turnId: string;
 }): AgentSessionContext {
-  const { callId, ctx, sequence, session, turnId } = input;
+  const { callId, ctx, includeUrlGrants = false, sequence, session, turnId } = input;
   const owner = sessionAgent(ctx);
   const adapter = ctx.require(ChannelKey);
   const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(adapter.state, session);
@@ -131,14 +132,16 @@ export function captureAgentSessionContextFromContainer(input: {
     ctx.get(LiveStepScopeKey)?.store.session().history ??
     (session as Partial<HarnessSession>).history ??
     [];
-  const urlGrants = snapshotUrlGrants({
-    ctx,
-    isSubagent:
-      ctx.get(ParentSessionKey) !== undefined ||
-      ctx.get(SessionCallbackKey) !== undefined ||
-      (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId),
-    messages: liveHistory,
-  });
+  const urlGrants = includeUrlGrants
+    ? snapshotUrlGrants({
+        ctx,
+        isSubagent:
+          ctx.get(ParentSessionKey) !== undefined ||
+          ctx.get(SessionCallbackKey) !== undefined ||
+          (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId),
+        messages: liveHistory,
+      })
+    : [];
   return captureAgentSessionContext(
     {
       batch: { event: { sequence, stepIndex: 0, turnId } },

@@ -767,7 +767,7 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
                     createUserMessage(
                       "user",
                       userContentOf(message),
-                      delegatedUserMetadata(ctx, applied),
+                      delegatedUserMetadata(ctx, applied, effectiveInput?.urlGrants),
                     ),
                   ],
                 }),

@@ -35,8 +35,13 @@ export function turnInputOnly(input: ResolvedStepInput | undefined): HarnessStep
   if (input.message !== undefined && input.messageConsumed !== true) result.message = input.message;
   if (input.metadata !== undefined && input.messageConsumed !== true)
     result.metadata = input.metadata;
-  if ((input.urlGrants?.length ?? 0) > 0 && input.messageConsumed !== true)
+  if (
+    input.message !== undefined &&
+    input.messageConsumed !== true &&
+    (input.urlGrants?.length ?? 0) > 0
+  ) {
     result.urlGrants = input.urlGrants;
+  }
   const turnInput: {
     auth?: HarnessStepInput["auth"];
     uploadPolicy?: HarnessStepInput["uploadPolicy"];
@@ -86,7 +91,9 @@ export function compactInput(input: ResolvedStepInput | undefined): ResolvedStep
   if (input.metadata !== undefined) result.metadata = input.metadata;
   if (input.outputSchema !== undefined) result.outputSchema = input.outputSchema;
   if (input.uploadPolicy !== undefined) result.uploadPolicy = input.uploadPolicy;
-  if ((input.urlGrants?.length ?? 0) > 0) result.urlGrants = input.urlGrants;
+  if (input.message !== undefined && (input.urlGrants?.length ?? 0) > 0) {
+    result.urlGrants = input.urlGrants;
+  }
   if (input.auth !== undefined && Object.keys(result).length > 0) result.auth = input.auth;
   return preserveFrameworkKind(
     preserveClientContext(result, input),

@@ -23,7 +23,7 @@ export async function preserveCancelledTurnMessage(
   return changeHistory(session, {
     append: [
       frameworkMessageKind === undefined
-        ? createUserMessage("user", content, delegatedUserMetadata(ctx, session))
+        ? createUserMessage("user", content, delegatedUserMetadata(ctx, session, input?.urlGrants))
         : createFrameworkUserMessage(frameworkMessageKind, content),
     ],
   });

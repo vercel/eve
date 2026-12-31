@@ -62,6 +62,7 @@ export function captureCallAgentContext(
     captureAgentSessionContextFromContainer({
       callId: state.callId,
       ctx: als,
+      includeUrlGrants: true,
       sequence: state.sequence,
       session: store.session(),
       turnId: state.turnId,

@@ -497,7 +497,11 @@ async function runSessionStepBody(
       if (resolved !== undefined && delivery.auth !== undefined && resolved.auth === undefined) {
         resolved = { ...resolved, auth: delivery.auth };
       }
-      if (resolved !== undefined && (delivery.urlGrants?.length ?? 0) > 0) {
+      if (
+        resolved !== undefined &&
+        resolved.message !== undefined &&
+        (delivery.urlGrants?.length ?? 0) > 0
+      ) {
         resolved = {
           ...resolved,
           urlGrants: [...(resolved.urlGrants ?? []), ...delivery.urlGrants!],

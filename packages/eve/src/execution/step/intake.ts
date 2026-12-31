@@ -31,6 +31,7 @@ import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { URL_GRANTS_METADATA_KEY, type UrlGrant } from "#shared/url-grant.js";
 
 export function consumeTaskWake(
   _runtime: Pick<StepRuntime, "hostPorts">,
@@ -148,12 +149,19 @@ export interface TurnInput {
 export function delegatedUserMetadata(
   ctx: Pick<ContextReader, "get">,
   session: Pick<HarnessSessionBase, "rootSessionId" | "sessionId">,
+  urlGrants?: readonly UrlGrant[],
 ): Record<string, unknown> | undefined {
-  const isDelegated =
+  const isLocalChild =
     ctx.get(ParentSessionKey) !== undefined ||
-    ctx.get(SessionCallbackKey) !== undefined ||
     (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId);
-  return isDelegated ? { [MESSAGE_ORIGIN_KEY]: "delegated" } : undefined;
+  const isRemoteChild = ctx.get(SessionCallbackKey) !== undefined;
+  if (!isLocalChild && !isRemoteChild) return undefined;
+  const grants =
+    isLocalChild && !isRemoteChild && (urlGrants?.length ?? 0) > 0 ? urlGrants : undefined;
+  return {
+    [MESSAGE_ORIGIN_KEY]: "delegated",
+    ...(grants !== undefined && { [URL_GRANTS_METADATA_KEY]: grants }),
+  };
 }
 
 export async function prepareTurnInput(
@@ -199,7 +207,7 @@ export async function prepareTurnInput(
     if (isContinuation(store, input)) {
       messages.push(anchorToTurn(note(CONTINUATION_NOTE), turnId));
     }
-    const userMetadata = delegatedUserMetadata(ctx, session);
+    const userMetadata = delegatedUserMetadata(ctx, session, input?.urlGrants);
     messages.push(
       anchorToTurn(
         kind === undefined

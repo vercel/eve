@@ -21,6 +21,7 @@ const MAX_EXTRACTED_URLS_PER_TEXT = 200;
 const MAX_SOURCE_WALK_DEPTH = 16;
 const MAX_SOURCE_WALK_NODES = 2_000;
 const MAX_SNAPSHOT_URL_GRANTS = 500;
+const MAX_SNAPSHOT_URLS_PER_TOOL = 100;
 const TRAILING_PUNCTUATION = new Set([".", ",", ";", ":", "!", "?", "'", '"']);
 const TEXT_URL_PATTERN = /(?<![a-z0-9+.-])https?:\/\/[^\s<>"{}|\\^`]+/gi;
 
@@ -259,21 +260,8 @@ export function delegatedUrlGrants(input: {
   if (candidates.length === 0) return [];
   const source = resolveProvenanceMessages(input.messages, input.ctx);
   const records = source.map((message) => classifySingleMessage(message, input.isSubagent));
-  const sources = buildGrantSources(records);
-  const grants: UrlGrant[] = [];
-  const seen = new Set<string>();
-  for (const candidate of candidates) {
-    if (candidate.username !== "" || candidate.password !== "") continue;
-    const upgraded = parseCandidateUrl(canonicalUrlParts(candidate, true).full);
-    if (upgraded === undefined) continue;
-    const key = canonicalUrlParts(upgraded, false).full;
-    if (seen.has(key)) continue;
-    const matched = sources.find(({ index }) => matchesSeenUrl(upgraded, index));
-    if (matched === undefined) continue;
-    seen.add(key);
-    grants.push(matched.tool === undefined ? { url: key } : { tool: matched.tool, url: key });
-  }
-  return grants;
+  const { byTool, user } = buildSourceUrlIndices(records);
+  return collectMatchingGrants(candidates, user, byTool);
 }
 
 export function snapshotUrlGrants(input: {
@@ -283,25 +271,40 @@ export function snapshotUrlGrants(input: {
 }): readonly UrlGrant[] {
   const source = resolveProvenanceMessages(input.messages, input.ctx);
   const records = source.map((message) => classifySingleMessage(message, input.isSubagent));
-  const sources = buildGrantSources(records);
+  const { byTool, user } = buildSourceUrlIndices(records);
   const grants: UrlGrant[] = [];
-  const seen = new Set<string>();
-  for (const { index, tool } of sources) {
+  const userUrls = new Set<string>();
+  const appendIndex = (index: SeenUrlIndex, tool: string | undefined, limit: number): void => {
+    let added = 0;
     const coveredBases = new Set<string>();
-    for (const full of index.withHash) {
-      if (grants.length >= MAX_SNAPSHOT_URL_GRANTS) return grants;
+    const withHash = [...index.withHash].reverse();
+    const withoutHash = [...index.withoutHash].reverse();
+    for (const full of withHash) {
+      if (grants.length >= MAX_SNAPSHOT_URL_GRANTS || added >= limit) return;
       const hashIndex = full.indexOf("#");
       if (hashIndex > 0) coveredBases.add(full.slice(0, hashIndex));
-      if (seen.has(full)) continue;
-      seen.add(full);
+      if (tool !== undefined && userUrls.has(full)) continue;
+      if (tool === undefined) userUrls.add(full);
       grants.push(tool === undefined ? { url: full } : { tool, url: full });
+      added += 1;
     }
-    for (const base of index.withoutHash) {
-      if (grants.length >= MAX_SNAPSHOT_URL_GRANTS) return grants;
-      if (coveredBases.has(base) || seen.has(base)) continue;
-      seen.add(base);
+    for (const base of withoutHash) {
+      if (grants.length >= MAX_SNAPSHOT_URL_GRANTS || added >= limit) return;
+      if (coveredBases.has(base)) continue;
+      if (tool !== undefined && userUrls.has(base)) continue;
+      if (tool === undefined) userUrls.add(base);
       grants.push(tool === undefined ? { url: base } : { tool, url: base });
+      added += 1;
     }
+  };
+  appendIndex(user, undefined, MAX_SNAPSHOT_URL_GRANTS);
+  const orderedTools = [
+    ...(byTool.has("web_search") ? ["web_search"] : []),
+    ...[...byTool.keys()].filter((tool) => tool !== "web_search"),
+  ];
+  for (const tool of orderedTools) {
+    if (grants.length >= MAX_SNAPSHOT_URL_GRANTS) break;
+    appendIndex(byTool.get(tool)!, tool, MAX_SNAPSHOT_URLS_PER_TOOL);
   }
   return grants;
 }
@@ -313,34 +316,16 @@ export function narrowUrlGrants(
   if (grants === undefined || grants.length === 0) return [];
   const candidates = extractUrlsFromMessageContent(message);
   if (candidates.length === 0) return [];
-  const byTool = new Map<string | undefined, SeenUrlIndex>();
+  const user: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
+  const byTool = new Map<string, SeenUrlIndex>();
   for (const grant of grants) {
-    let index = byTool.get(grant.tool);
-    if (index === undefined) {
-      index = { withHash: new Set(), withoutHash: new Set() };
-      byTool.set(grant.tool, index);
+    if (grant.tool === undefined) {
+      addRawUrl(grant.url, user);
+    } else {
+      addRawUrl(grant.url, indexForTool(byTool, grant.tool));
     }
-    addRawUrl(grant.url, index);
   }
-  const orderedTools: Array<string | undefined> = [
-    ...(byTool.has(undefined) ? [undefined] : []),
-    ...[...byTool.keys()].filter((tool): tool is string => tool !== undefined),
-  ];
-  const narrowed: UrlGrant[] = [];
-  const seen = new Set<string>();
-  for (const candidate of candidates) {
-    if (candidate.username !== "" || candidate.password !== "") continue;
-    const upgraded = parseCandidateUrl(canonicalUrlParts(candidate, true).full);
-    if (upgraded === undefined) continue;
-    const key = canonicalUrlParts(upgraded, false).full;
-    if (seen.has(key)) continue;
-    const matchedTool = orderedTools.find((tool) => matchesSeenUrl(upgraded, byTool.get(tool)!));
-    if (matchedTool === undefined && !byTool.has(undefined)) continue;
-    if (matchedTool === undefined && !matchesSeenUrl(upgraded, byTool.get(undefined)!)) continue;
-    seen.add(key);
-    narrowed.push(matchedTool === undefined ? { url: key } : { tool: matchedTool, url: key });
-  }
-  return narrowed;
+  return collectMatchingGrants(candidates, user, byTool);
 }
 
 export function parseCandidateUrl(candidate: string | URL): URL | undefined {
@@ -387,46 +372,95 @@ export function isSameCanonicalUrl(first: URL, second: URL): boolean {
   );
 }
 
-function buildGrantSources(
-  records: readonly ClassifiedMessageRecord[],
-): ReadonlyArray<{ readonly index: SeenUrlIndex; readonly tool: string | undefined }> {
-  const toolNames = new Set<string>();
+function indexForTool(byTool: Map<string, SeenUrlIndex>, tool: string): SeenUrlIndex {
+  let index = byTool.get(tool);
+  if (index === undefined) {
+    index = { withHash: new Set(), withoutHash: new Set() };
+    byTool.set(tool, index);
+  }
+  return index;
+}
+
+function collectMatchingGrants(
+  candidates: readonly URL[],
+  user: SeenUrlIndex,
+  byTool: ReadonlyMap<string, SeenUrlIndex>,
+): readonly UrlGrant[] {
+  const grants: UrlGrant[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (candidate.username !== "" || candidate.password !== "") continue;
+    const upgraded = parseCandidateUrl(canonicalUrlParts(candidate, true).full);
+    if (upgraded === undefined) continue;
+    const key = canonicalUrlParts(upgraded, false).full;
+    if (matchesSeenUrl(upgraded, user)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        grants.push({ url: key });
+      }
+      continue;
+    }
+    for (const [tool, index] of byTool) {
+      if (!matchesSeenUrl(upgraded, index)) continue;
+      const grantKey = `${tool}\0${key}`;
+      if (seen.has(grantKey)) continue;
+      seen.add(grantKey);
+      grants.push({ tool, url: key });
+    }
+  }
+  return grants;
+}
+
+function buildSourceUrlIndices(records: readonly ClassifiedMessageRecord[]): {
+  readonly byTool: Map<string, SeenUrlIndex>;
+  readonly user: SeenUrlIndex;
+} {
+  const user: SeenUrlIndex = { withHash: new Set(), withoutHash: new Set() };
+  const byTool = new Map<string, SeenUrlIndex>();
+
   for (const record of records) {
-    for (const grant of record.urlGrants) {
-      if (grant.tool !== undefined) toolNames.add(grant.tool);
+    const { entry } = record;
+    if (entry.role === "user") {
+      for (const grant of record.urlGrants) {
+        if (grant.tool === undefined) {
+          addRawUrl(grant.url, user);
+        } else {
+          addRawUrl(grant.url, indexForTool(byTool, grant.tool));
+        }
+      }
+      if (!entry.untrusted) {
+        addTextUrls(record.directText, user);
+        for (const fileUrl of record.fileUrls) addRawUrl(fileUrl, user);
+      }
+      const isGenuineFlattenedToolMessage =
+        !entry.imported &&
+        !entry.injected &&
+        !record.delegated &&
+        entry.kind === undefined &&
+        record.directText.length === 0 &&
+        !entry.hasSlackThreadContext &&
+        record.fileUrls.length === 0;
+      if (isGenuineFlattenedToolMessage) {
+        for (const flattened of record.flattenedToolOutputs) {
+          addStructuredJsonUrlsFromText(flattened.body, indexForTool(byTool, flattened.toolName));
+        }
+      }
+      continue;
     }
-    for (const flattened of record.flattenedToolOutputs) {
-      toolNames.add(flattened.toolName);
-    }
-    const { message } = record.entry;
+
     if (
-      (message.role === "tool" || message.role === "assistant") &&
-      Array.isArray(message.content)
+      (entry.message.role === "tool" || entry.message.role === "assistant") &&
+      Array.isArray(entry.message.content)
     ) {
-      for (const part of message.content) {
-        if (part.type === "tool-result") toolNames.add(part.toolName);
+      for (const part of entry.message.content) {
+        if (part.type !== "tool-result") continue;
+        if (part.toolCallId.startsWith(IMPORTED_CALL_ID_PREFIX)) continue;
+        addToolResultUrls(part.output, indexForTool(byTool, part.toolName));
       }
     }
   }
-  const userIndex = buildSeenUrlIndex(records, {
-    includeImported: false,
-    includeThreadContext: false,
-    trustedTools: new Set(),
-  });
-  const sources: Array<{ readonly index: SeenUrlIndex; readonly tool: string | undefined }> = [
-    { index: userIndex, tool: undefined },
-  ];
-  for (const tool of toolNames) {
-    sources.push({
-      index: buildSeenUrlIndex(records, {
-        includeImported: false,
-        includeThreadContext: false,
-        trustedTools: new Set([tool]),
-      }),
-      tool,
-    });
-  }
-  return sources;
+
+  return { byTool, user };
 }
 
 function readUrlGrants(raw: unknown): UrlGrant[] {
@@ -578,7 +612,8 @@ function collectStructuredUrls(value: unknown, index: SeenUrlIndex): void {
       return;
     }
     if (!isObject(node)) return;
-    if (typeof node.url === "string" && !hasTruthyErrorField(node)) addRawUrl(node.url, index);
+    if (hasTruthyErrorField(node)) return;
+    if (typeof node.url === "string") addRawUrl(node.url, index);
     for (const child of Object.values(node)) walk(child, depth - 1);
   };
   walk(value, MAX_SOURCE_WALK_DEPTH);
