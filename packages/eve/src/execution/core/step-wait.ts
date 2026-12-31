@@ -125,6 +125,7 @@ export type InlineStartResult =
   | {
       readonly kind: "detach";
       readonly continuation: ToolContinuation;
+      readonly pendingOutput?: JsonValue;
       readonly receipt: string;
     };
 

@@ -506,7 +506,12 @@ export async function startInlineResumableContinuation(
     },
   );
   return "detach" in tr
-    ? { continuation, kind: "detach", receipt: tr.detach.receipt }
+    ? {
+        continuation,
+        kind: "detach",
+        ...(tr.pendingOutput !== undefined && { pendingOutput: tr.pendingOutput as JsonValue }),
+        receipt: tr.detach.receipt,
+      }
     : { continuation, kind: "continuation" };
 }
 
