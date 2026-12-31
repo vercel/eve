@@ -511,10 +511,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
           });
           return;
         }
-        if (key.type === "ctrl-x") {
-          this.openAgentSwitcher();
-          return;
-        }
         if (this.#activeAgentNode()?.readOnly === true) {
           if (key.type === "escape") {
             this.#switchToAgent(ROOT_AGENT_ID, setEditor);
@@ -1408,16 +1404,30 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     switch (key.type) {
       case "up":
-      case "ctrl-p":
+      case "ctrl-p": {
+        if (filtered.length > 0) {
+          const current = clampAgentIndex(filtered, switcher.selectedIndex);
+          if (current === 0) {
+            const chosen = filtered[0]?.id ?? switcher.originId;
+            this.#agentSwitcher = undefined;
+            this.#switchToAgent(chosen, setEditor);
+            return;
+          }
+          switcher.selectedIndex = current - 1;
+          this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
+          this.#paint();
+        }
+        return;
+      }
       case "down":
       case "ctrl-n": {
         if (filtered.length > 0) {
-          const delta = key.type === "up" || key.type === "ctrl-p" ? -1 : 1;
-          switcher.selectedIndex =
-            (clampAgentIndex(filtered, switcher.selectedIndex) + delta + filtered.length) %
-            filtered.length;
-          this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
-          this.#paint();
+          const current = clampAgentIndex(filtered, switcher.selectedIndex);
+          if (current + 1 < filtered.length) {
+            switcher.selectedIndex = current + 1;
+            this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
+            this.#paint();
+          }
         }
         return;
       }
@@ -1429,7 +1439,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
         return;
       }
       case "escape":
-      case "ctrl-x":
       case "ctrl-c": {
         const origin = switcher.originId;
         this.#agentSwitcher = undefined;

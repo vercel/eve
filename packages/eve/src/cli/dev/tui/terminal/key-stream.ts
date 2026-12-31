@@ -39,7 +39,6 @@ export type TerminalKey =
   | { type: "ctrl-p" }
   | { type: "ctrl-u" }
   | { type: "ctrl-w" }
-  | { type: "ctrl-x" }
   | { type: "ctrl-y" }
   | { type: "ctrl-l" }
   | { type: "ctrl-r" }
@@ -224,8 +223,6 @@ export function parseKey(chunk: Buffer): TerminalKey {
       return { type: "ctrl-u" };
     case "\u0017":
       return { type: "ctrl-w" };
-    case "\u0018":
-      return { type: "ctrl-x" };
     case "\u0019":
       return { type: "ctrl-y" };
     case "\u0003":

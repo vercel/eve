@@ -243,10 +243,10 @@ export class EveTUIRunner {
     const followAgents: FollowAgents = (child) => {
       if (this.#store === undefined) return true;
       const snapshot = this.#store.snapshot;
-      if (snapshot.status === "resuming") return false;
-      const tables = sessionTables(snapshot.view);
-      if ("taskId" in child.owner && tables.tasks[child.owner.taskId]?.status === "ended") {
-        return false;
+      if ("taskId" in child.owner) {
+        if (snapshot.status === "resuming") return false;
+        const tables = sessionTables(snapshot.view);
+        if (tables.tasks[child.owner.taskId]?.status === "ended") return false;
       }
       return true;
     };
