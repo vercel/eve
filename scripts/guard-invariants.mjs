@@ -1619,9 +1619,6 @@ async function main() {
   // Rule 101 shrink-only Tarjan runtime value-import SCCs
   checkRule101RuntimeValueSccs(state.rule101.edgesByFile, state.rule101.baseline, violations);
 
-  // Rule 101 shrink-only Tarjan runtime value-import SCCs
-  checkRule101RuntimeValueSccs(state.rule101.edgesByFile, state.rule101.baseline, violations);
-
   // Rule 94 shrink-only ratchet (ambient ALS context reads/scopes)
   for (const { file, was, now } of diffCounts(
     state.rule94.ambientContextByFile,
