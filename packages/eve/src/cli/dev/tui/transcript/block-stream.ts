@@ -24,7 +24,6 @@ export class BlockStream {
 
   readonly #transcript = new ConversationTranscript();
   #conversationBlockIds = new Set<string>();
-  readonly #steeredMessages: string[] = [];
   #agentHeaderRendered = false;
   #agentHeaderBody?: string;
 
@@ -79,10 +78,6 @@ export class BlockStream {
     this.#agentHeaderRendered = true;
     this.#agentHeaderBody = body;
     this.#pendingCommittedRows.push(...rows);
-  }
-
-  recordSteeredMessage(text: string): void {
-    this.#steeredMessages.push(text);
   }
 
   pushCommandEcho(body: string, beforePush?: (block: Block) => void): void {
@@ -148,13 +143,6 @@ export class BlockStream {
         this.#blockById.set(id, block);
         continue;
       }
-      if (block.kind === "user") {
-        const steered = this.#steeredMessages.indexOf(block.body ?? "");
-        if (steered !== -1) {
-          this.#steeredMessages.splice(steered, 1);
-          block.promptOrigin = "steer";
-        }
-      }
       this.#insertConversationBlock(block, projected.slice(index + 1), beforePush);
     }
     for (const id of this.#conversationBlockIds) {
@@ -188,7 +176,6 @@ export class BlockStream {
   clearConversation(): void {
     this.#transcript.reset();
     this.#conversationBlockIds = new Set();
-    this.#steeredMessages.length = 0;
   }
 
   appendSessionBoundary(
@@ -245,46 +232,11 @@ export class BlockStream {
   }): { readonly committed: string[]; readonly liveRows: string[] } {
     const { width, height, startupHeader, footer, theme, isHiddenLog, renderBlock } = input;
     const maxBlockRows = Math.max(0, height - startupHeader.length - footer.length);
-    const committed: string[] = this.#pendingCommittedRows.splice(0);
-    let previous = this.#lastCommitted;
-
-    const groups = groupToolBlocksForDisplay(this.#blocks);
-    let settled = 0;
-    while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
-
-    if (settled > 0) {
-      const committedMembers = new Set(groups.slice(0, settled).flatMap((group) => group.members));
-      for (let i = this.#blocks.length - 1; i >= 0; i -= 1) {
-        if (committedMembers.has(this.#blocks[i]!)) this.#blocks.splice(i, 1);
-      }
-    }
-    for (const group of groups.slice(0, settled)) {
-      for (const block of group.members) {
-        this.#transcriptBlocks.push(block);
-        if (block.id) {
-          this.#committedIds.add(block.id);
-          this.#blockById.delete(block.id);
-        }
-      }
-      if (isHiddenLog(group.display)) continue;
-      const rows = renderBlock(group.display, width, previous);
-      previous = previousBlockOf(group.display);
-      this.#lastCommitted = previous;
-      committed.push(...rows);
-      this.#committedTranscriptRows.push(...rows);
-    }
-
-    const flat: string[] = [];
-    for (const { display: block } of groups.slice(settled)) {
-      if (isHiddenLog(block)) continue;
-      const rows = renderBlock(block, width, previous);
-      previous = previousBlockOf(block);
-      flat.push(...rows);
-    }
-
+    const { newlyCommitted, liveTail } = this.#settleAndRender(width, isHiddenLog, renderBlock);
+    const committed = [...this.#pendingCommittedRows.splice(0), ...newlyCommitted];
     const liveRows = [
       ...startupHeader,
-      ...clipLiveRows(flat, maxBlockRows, width, theme),
+      ...clipLiveRows(liveTail, maxBlockRows, width, theme),
       ...footer,
     ];
     return { committed, liveRows };
@@ -357,9 +309,25 @@ export class BlockStream {
     }
     this.#committedWidth = width;
     this.#pendingCommittedRows.length = 0;
+    const { liveTail } = this.#settleAndRender(width, isHiddenLog, renderBlock, {
+      logCoalescing: "runs",
+    });
+    return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
+  }
 
+  #settleAndRender(
+    width: number,
+    isHiddenLog: (block: Block) => boolean,
+    renderBlock: (
+      block: DisplayBlock,
+      width: number,
+      previous: PreviousBlock | undefined,
+    ) => string[],
+    groupOptions?: Parameters<typeof groupToolBlocksForDisplay>[1],
+  ): { readonly newlyCommitted: string[]; readonly liveTail: string[] } {
+    const newlyCommitted: string[] = [];
     let previous = this.#lastCommitted;
-    const groups = groupToolBlocksForDisplay(this.#blocks, { logCoalescing: "runs" });
+    const groups = groupToolBlocksForDisplay(this.#blocks, groupOptions);
     let settled = 0;
     while (settled < groups.length && groups[settled]!.display.live === false) settled += 1;
 
@@ -381,6 +349,7 @@ export class BlockStream {
       const rows = renderBlock(group.display, width, previous);
       previous = previousBlockOf(group.display);
       this.#lastCommitted = previous;
+      newlyCommitted.push(...rows);
       this.#committedTranscriptRows.push(...rows);
     }
 
@@ -391,6 +360,6 @@ export class BlockStream {
       previous = previousBlockOf(block);
       liveTail.push(...rows);
     }
-    return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
+    return { newlyCommitted, liveTail };
   }
 }

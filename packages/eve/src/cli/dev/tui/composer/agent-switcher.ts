@@ -1,7 +1,7 @@
 import type { ConversationState } from "#client/conversation-state.js";
 import { activeTurn, openInteractions } from "#protocol/session-projection/public-view.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
-import { clipVisible, stripTerminalControls, visibleLength } from "#shared/terminal-text.js";
+import { clipVisible, stripAnsi, visibleLength } from "#shared/terminal-text.js";
 import { formatTurnDuration } from "../session/format-metrics.js";
 import type { Theme } from "../terminal/theme.js";
 import { truncate } from "../transcript/tool-format.js";
@@ -21,6 +21,11 @@ export interface AgentTreeNode {
   readonly readOnly: boolean;
 }
 
+function sanitizeLabel(raw: string, fallback: string): string {
+  const cleaned = stripAnsi(raw).replace(/\s+/gu, " ").trim();
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
 export function buildAgentTree(
   root: ConversationState,
   options: {
@@ -37,50 +42,33 @@ export function buildAgentTree(
   const seen = new Set<string>();
 
   const rootStatus = nodeStatus(root, nowMs);
-  const rootNode: AgentTreeNode = {
+  nodes.push({
     id: ROOT_AGENT_ID,
-    name: options.rootName ?? "main",
+    name: sanitizeLabel(options.rootName ?? "main", "main"),
     depth: 0,
     status: rootStatus.status,
+    ...(rootStatus.elapsedMs !== undefined && { elapsedMs: rootStatus.elapsedMs }),
     conversation: root,
     readOnly: false,
-  };
-  nodes.push(
-    rootStatus.elapsedMs !== undefined
-      ? { ...rootNode, elapsedMs: rootStatus.elapsedMs }
-      : rootNode,
-  );
+  });
 
   const visit = (state: ConversationState, depth: number): void => {
     for (const agent of Object.values(state.agents)) {
-      if (agent.observation.status === "not-followed") continue;
-      if (seen.has(agent.sessionId)) continue;
+      if (agent.observation.status === "not-followed" || seen.has(agent.sessionId)) continue;
       seen.add(agent.sessionId);
       const child = agent.observation.conversation;
       const childStatus = nodeStatus(child, nowMs);
-      const readOnly = !canWriteChild || readOnlyIds?.has(agent.sessionId) === true;
-      const promptSummary = firstUserPromptSummary(child);
-      const activity = latestChildActivity(child) ?? promptSummary;
-      const node: {
-        id: string;
-        name: string;
-        activity?: string;
-        depth: number;
-        status: AgentNodeStatus;
-        elapsedMs?: number;
-        conversation: ConversationState;
-        readOnly: boolean;
-      } = {
+      const activity = latestChildActivity(child) ?? firstUserPromptSummary(child);
+      nodes.push({
         id: agent.sessionId,
-        name: agent.name,
+        name: sanitizeLabel(agent.name, "agent"),
         depth,
         status: childStatus.status,
+        ...(activity !== undefined && { activity }),
+        ...(childStatus.elapsedMs !== undefined && { elapsedMs: childStatus.elapsedMs }),
         conversation: child,
-        readOnly,
-      };
-      if (activity !== undefined) node.activity = activity;
-      if (childStatus.elapsedMs !== undefined) node.elapsedMs = childStatus.elapsedMs;
-      nodes.push(node);
+        readOnly: !canWriteChild || readOnlyIds?.has(agent.sessionId) === true,
+      });
       visit(child, depth + 1);
     }
   };
@@ -94,7 +82,7 @@ function firstUserPromptSummary(state: ConversationState): string | undefined {
     if (message.role !== "user") continue;
     for (const part of message.parts) {
       if (part.type !== "text") continue;
-      const cleaned = stripTerminalControls(part.text).replace(/\s+/gu, " ").trim();
+      const cleaned = stripAnsi(part.text).replace(/\s+/gu, " ").trim();
       if (cleaned.length > 0) return truncate(cleaned, 44);
     }
   }
@@ -114,7 +102,7 @@ function latestChildActivity(state: ConversationState): string | undefined {
           part.state === "streaming" ||
           part.state === "approval")
       ) {
-        return stripTerminalControls(part.name);
+        return sanitizeLabel(part.name, "tool");
       }
     }
   }
@@ -126,24 +114,25 @@ function nodeStatus(
   nowMs: number,
 ): { readonly status: AgentNodeStatus; readonly elapsedMs?: number } {
   if (openInteractions(state.view).length > 0) return { status: "approval" };
-  const open = activeTurn(state.view);
-  if (open !== undefined) {
-    return { status: "working" };
-  }
+  if (activeTurn(state.view) !== undefined) return { status: "working" };
   const tables = sessionTables(state.view);
-  const latestTurnId = tables.session.latestTurnId;
-  const latestTurn = latestTurnId === undefined ? undefined : tables.turns[latestTurnId];
+  const latestTurn =
+    tables.session.latestTurnId === undefined
+      ? undefined
+      : tables.turns[tables.session.latestTurnId];
   if (tables.session.outcome === "failed" || latestTurn?.outcome === "failed") {
     return { status: "error" };
   }
-  const hasRunningTask = Object.values(tables.tasks).some((task) => task.status === "running");
-  if (hasRunningTask) {
-    let earliest: number | undefined;
-    for (const task of Object.values(tables.tasks)) {
-      if (task.status === "running" && typeof task.startedAt === "number") {
-        earliest = earliest === undefined ? task.startedAt : Math.min(earliest, task.startedAt);
-      }
+  let hasRunningTask = false;
+  let earliest: number | undefined;
+  for (const task of Object.values(tables.tasks)) {
+    if (task.status !== "running") continue;
+    hasRunningTask = true;
+    if (typeof task.startedAt === "number") {
+      earliest = earliest === undefined ? task.startedAt : Math.min(earliest, task.startedAt);
     }
+  }
+  if (hasRunningTask) {
     const elapsedMs = earliest === undefined ? undefined : Math.max(0, nowMs - earliest);
     return elapsedMs === undefined ? { status: "working" } : { status: "working", elapsedMs };
   }
@@ -164,6 +153,11 @@ export function filterAgentNodes(
       node.name.toLowerCase().includes(needle) ||
       (node.activity?.toLowerCase().includes(needle) ?? false),
   );
+}
+
+export function clampAgentIndex(nodes: readonly AgentTreeNode[], index: number): number {
+  if (nodes.length === 0) return 0;
+  return Math.max(0, Math.min(index, nodes.length - 1));
 }
 
 export function renderAgentSwitcherRows(input: {
@@ -188,7 +182,7 @@ export function renderAgentSwitcherRows(input: {
     return out;
   }
 
-  const clamped = Math.max(0, Math.min(selectedIndex, nodes.length - 1));
+  const clamped = clampAgentIndex(nodes, selectedIndex);
   const visibleCount = Math.min(limit, nodes.length);
   const top = Math.max(0, Math.min(clamped - visibleCount + 1, nodes.length - visibleCount));
 
@@ -202,19 +196,18 @@ export function renderAgentSwitcherRows(input: {
     const detail = node.activity !== undefined ? c.dim(` ${theme.glyph.dot} ${node.activity}`) : "";
     const statusText = formatNodeStatus(node, theme);
     const left = `  ${pointer} ${label}${detail}`;
-    const leftWidth = visibleLength(left);
     const rightWidth = visibleLength(statusText);
-    const gap = width - leftWidth - rightWidth;
+    const gap = width - visibleLength(left) - rightWidth;
     if (gap >= 2) {
       out.push(clipVisible(`${left}${" ".repeat(gap)}${statusText}`, width));
     } else {
       const compactLeft = `  ${pointer} ${label}`;
       const compactGap = width - visibleLength(compactLeft) - rightWidth;
-      if (compactGap >= 2) {
-        out.push(clipVisible(`${compactLeft}${" ".repeat(compactGap)}${statusText}`, width));
-      } else {
-        out.push(clipVisible(`${compactLeft}  ${statusText}`, width));
-      }
+      out.push(
+        compactGap >= 2
+          ? clipVisible(`${compactLeft}${" ".repeat(compactGap)}${statusText}`, width)
+          : clipVisible(`${compactLeft}  ${statusText}`, width),
+      );
     }
   }
 
@@ -245,13 +238,14 @@ export function renderAgentBreadcrumb(input: {
   readonly rootName: string;
   readonly agentName: string;
   readonly readOnly: boolean;
+  readonly working?: boolean;
   readonly width: number;
   readonly theme: Theme;
 }): string {
-  const { rootName, agentName, readOnly, width, theme } = input;
+  const { rootName, agentName, readOnly, working, width, theme } = input;
   const c = theme.colors;
   const left = `  ${c.dim(rootName)} ${c.dim(theme.glyph.pointer)} ${agentName}${readOnly ? c.dim(" · read-only") : ""}`;
-  const right = c.dim("Esc back");
+  const right = c.dim(working === true && !readOnly ? "Esc cancel" : "Esc back");
   const gap = width - visibleLength(left) - visibleLength(right);
   if (gap >= 2) {
     return clipVisible(`${left}${" ".repeat(gap)}${right}`, width);

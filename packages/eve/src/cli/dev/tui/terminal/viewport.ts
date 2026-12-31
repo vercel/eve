@@ -15,7 +15,6 @@ export interface ViewportSlice {
   readonly rows: readonly string[];
   readonly startLine: number;
   readonly hiddenBelow: number;
-  readonly maxScroll: number;
 }
 
 export class ViewportScroll {
@@ -24,10 +23,6 @@ export class ViewportScroll {
 
   get anchorTop(): number | undefined {
     return this.#anchorTop;
-  }
-
-  get isPinned(): boolean {
-    return this.#anchorTop === undefined;
   }
 
   setAnchor(anchorTop: number | undefined): void {
@@ -57,12 +52,6 @@ export class ViewportScroll {
     return true;
   }
 
-  scrollToBottom(): boolean {
-    if (this.#anchorTop === undefined) return false;
-    this.#anchorTop = undefined;
-    return true;
-  }
-
   slice(contentRows: readonly string[], viewportHeight: number): ViewportSlice {
     const height = Math.max(0, viewportHeight);
     const maxScroll = Math.max(0, contentRows.length - height);
@@ -76,12 +65,11 @@ export class ViewportScroll {
       rows: contentRows.slice(startLine, end),
       startLine,
       hiddenBelow: contentRows.length - end,
-      maxScroll,
     };
   }
 }
 
-export function orderedSelection(selection: ViewportSelection): {
+function orderedSelection(selection: ViewportSelection): {
   readonly start: ViewportPoint;
   readonly end: ViewportPoint;
 } {

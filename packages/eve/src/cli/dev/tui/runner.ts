@@ -50,7 +50,7 @@ import {
   localFailureHint,
 } from "./session/errors.js";
 import { HitlAdapter } from "./modals/hitl-adapter.js";
-import { buildAgentTree, ROOT_AGENT_ID } from "./composer/agent-switcher.js";
+import { buildAgentTree, ROOT_AGENT_ID, type AgentTreeNode } from "./composer/agent-switcher.js";
 import { coalesceQueuedMessages, MessageQueue } from "./composer/message-queue.js";
 import {
   parsePromptCommand,
@@ -178,6 +178,7 @@ export class EveTUIRunner {
   #sentMessage?: { readonly text: string; deliveryId?: string };
   #cancelRequested = false;
   readonly #readOnlyChildIds = new Set<string>();
+  #agentTree: readonly AgentTreeNode[] = [];
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -737,11 +738,7 @@ export class EveTUIRunner {
   #submitChildMessage(agentId: string, message: string): void {
     const client = this.#client;
     if (client === undefined) return;
-    const node = buildAgentTree(this.#store.snapshot, {
-      rootName: this.#name,
-      canWriteChild: true,
-      readOnlyIds: this.#readOnlyChildIds,
-    }).find((candidate) => candidate.id === agentId);
+    const node = this.#agentTree.find((candidate) => candidate.id === agentId);
     const turnPolicy = node?.status === "working" ? "steer" : "queue";
     void client.sessions
       .attach(agentId)
@@ -751,10 +748,10 @@ export class EveTUIRunner {
         if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
           this.#readOnlyChildIds.add(agentId);
           this.#pushAgentTree(this.#store.snapshot);
+          this.#renderer.restoreDraft?.(message, { notice: false });
           this.#renderer.renderNotice?.(
             `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
           );
-          this.#renderer.restoreDraft?.(message, { notice: false });
           return;
         }
         this.#renderSendError("Error", error);
@@ -762,13 +759,12 @@ export class EveTUIRunner {
   }
 
   #pushAgentTree(snapshot: SessionStoreSnapshot): void {
-    this.#renderer.setAgentTree?.(
-      buildAgentTree(snapshot, {
-        rootName: this.#name,
-        canWriteChild: this.#client !== undefined,
-        readOnlyIds: this.#readOnlyChildIds,
-      }),
-    );
+    this.#agentTree = buildAgentTree(snapshot, {
+      rootName: this.#name,
+      canWriteChild: this.#client !== undefined,
+      readOnlyIds: this.#readOnlyChildIds,
+    });
+    this.#renderer.setAgentTree?.(this.#agentTree);
   }
 
   #renderSnapshot(): void {
@@ -861,6 +857,7 @@ export class EveTUIRunner {
 
   #clearRunnerState(): void {
     this.#readOnlyChildIds.clear();
+    this.#agentTree = [];
     this.#hitl.reset();
     this.#observers.reset();
   }

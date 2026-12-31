@@ -1,5 +1,5 @@
 import { eveVersionTag } from "#cli/banner.js";
-import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
+import { clipVisible, stripTerminalControls, visibleLength } from "#shared/terminal-text.js";
 
 import type { DevDiagnostics } from "../diagnostics.js";
 import { buildAgentHeader } from "./session/agent-header.js";
@@ -65,6 +65,7 @@ import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
 import { renderCompactTaskStrip } from "./transcript/task-activity.js";
 import {
+  clampAgentIndex,
   filterAgentNodes,
   renderAgentBreadcrumb,
   renderAgentSwitcherRows,
@@ -148,6 +149,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #textSelection?: ViewportSelection;
   #agentTree: readonly AgentTreeNode[] = [];
   #activeAgentId = ROOT_AGENT_ID;
+  readonly #cancellingAgents = new Set<string>();
   #agentSwitcher?: {
     readonly originId: string;
     query: string;
@@ -496,8 +498,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#stop();
         reject(interruptedError());
       };
+      const setEditor = (next: LineState) => {
+        editor = next;
+      };
       const cancel = () => {
         if (this.#activeAgentId === ROOT_AGENT_ID) this.#cancelRequested = true;
+        else this.#cancellingAgents.add(this.#activeAgentId);
         finish(
           this.#activeAgentId === ROOT_AGENT_ID
             ? { type: "cancel" }
@@ -511,25 +517,16 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         }
         if (this.#agentSwitcher !== undefined) {
-          this.#handleAgentSwitcherKey(key, (next) => {
-            editor = next;
-            this.#draft = next;
-            this.#syncInput(editor);
-            this.#syncTypeahead(next.text);
-          });
+          this.#handleAgentSwitcherKey(key, setEditor);
           return;
         }
         if (key.type === "ctrl-x") {
-          this.#openAgentSwitcher();
+          this.openAgentSwitcher();
           return;
         }
-        if (this.#isFocusedChildReadOnly()) {
+        if (this.#activeAgentNode()?.readOnly === true) {
           if (key.type === "escape") {
-            this.#switchToAgent(ROOT_AGENT_ID, (next) => {
-              editor = next;
-              this.#draft = next;
-              this.#syncInput(editor);
-            });
+            this.#switchToAgent(ROOT_AGENT_ID, setEditor);
           } else if (key.type === "ctrl-c") {
             this.#requestExit();
             interrupt();
@@ -544,7 +541,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
         const working =
           this.#activeAgentId === ROOT_AGENT_ID
             ? this.#view?.working === true
-            : this.#displayedAgentNode()?.status === "working";
+            : this.#activeAgentNode()?.status === "working";
+        const cancelling =
+          this.#activeAgentId === ROOT_AGENT_ID
+            ? this.#cancelRequested
+            : this.#cancellingAgents.has(this.#activeAgentId);
         switch (key.type) {
           case "up":
           case "ctrl-p":
@@ -571,8 +572,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
               } else {
                 const next = this.#promptHistory.next();
                 if (next !== undefined) apply(lineOf(next));
-                else if (editor.text.length === 0 && this.#agentTree.length > 1) {
-                  this.#openAgentSwitcher();
+                else if (
+                  editor.text.length === 0 &&
+                  this.#host.altScreen.active &&
+                  this.#agentTree.length > 1
+                ) {
+                  this.openAgentSwitcher();
                 }
               }
             }
@@ -587,16 +592,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
               this.#paint();
               break;
             }
-            if (working && !this.#cancelRequested) {
+            if (working && !cancelling) {
               cancel();
               break;
             }
-            if (this.#activeAgentId !== ROOT_AGENT_ID && editor.text.length === 0) {
-              this.#switchToAgent(ROOT_AGENT_ID, (next) => {
-                editor = next;
-                this.#draft = next;
-                this.#syncInput(editor);
-              });
+            if (this.#activeAgentId !== ROOT_AGENT_ID) {
+              this.#switchToAgent(ROOT_AGENT_ID, setEditor);
             }
             break;
           case "enter": {
@@ -607,7 +608,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
-            this.#viewport.scrollToBottom();
+            this.#viewport.setAnchor(undefined);
             if (this.#activeAgentId !== ROOT_AGENT_ID) {
               this.#draft = EMPTY_LINE;
               this.#draftByAgent.set(this.#activeAgentId, EMPTY_LINE);
@@ -628,7 +629,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             } else {
               this.#hasUserMessage = true;
               this.#diagnostics?.recordPrompt();
-              if (working) this.#blocks.recordSteeredMessage(prompt);
             }
             finish({ type: "submit", text: prompt });
             break;
@@ -675,17 +675,44 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   setAgentTree(nodes: readonly AgentTreeNode[]): void {
     this.#agentTree = nodes;
+    for (const id of this.#cancellingAgents) {
+      if (nodes.find((node) => node.id === id)?.status !== "working") {
+        this.#cancellingAgents.delete(id);
+      }
+    }
     if (
       this.#activeAgentId !== ROOT_AGENT_ID &&
       !nodes.some((node) => node.id === this.#activeAgentId)
     ) {
       this.#activeAgentId = ROOT_AGENT_ID;
     }
+    if (this.#agentSwitcher !== undefined) {
+      const filtered = filterAgentNodes(nodes, this.#agentSwitcher.query);
+      this.#agentSwitcher.selectedIndex = clampAgentIndex(
+        filtered,
+        this.#agentSwitcher.selectedIndex,
+      );
+    }
     this.#paint();
   }
 
   openAgentSwitcher(): void {
-    this.#openAgentSwitcher();
+    if (!this.#host.altScreen.active) {
+      this.renderNotice("Agent switcher requires alt-screen mode (unset EVE_TUI_ALT_SCREEN=0).");
+      return;
+    }
+    if (this.#agentTree.length === 0) return;
+    const selectedIndex = Math.max(
+      0,
+      this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
+    );
+    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
+    this.#agentSwitcher = {
+      originId: this.#activeAgentId,
+      query: "",
+      selectedIndex,
+    };
+    this.#paint();
   }
 
   renderConversation(view: AgentTUIConversationView): void {
@@ -780,14 +807,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   reset(): void {
     this.#blocks.reset();
-    this.#childBlocks.reset();
-    this.#renderedChildId = undefined;
-    this.#agentTree = [];
-    this.#activeAgentId = ROOT_AGENT_ID;
-    this.#agentSwitcher = undefined;
-    this.#scrollByAgent.clear();
-    this.#draftByAgent.clear();
-    this.#viewport.scrollToBottom();
+    this.#resetAgentViewState();
     this.#clearConversationState();
     this.#blockedStatus = undefined;
     this.#settledStatus = undefined;
@@ -810,8 +830,21 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#blocks.appendSessionBoundary(this.#transcriptOptions(), this.#theme, (block) =>
       this.#beforePushBlock(block),
     );
+    this.#resetAgentViewState();
     this.#clearConversationState();
     this.#paint();
+  }
+
+  #resetAgentViewState(): void {
+    this.#childBlocks.reset();
+    this.#renderedChildId = undefined;
+    this.#agentTree = [];
+    this.#activeAgentId = ROOT_AGENT_ID;
+    this.#cancellingAgents.clear();
+    this.#agentSwitcher = undefined;
+    this.#scrollByAgent.clear();
+    this.#draftByAgent.clear();
+    this.#viewport.setAnchor(undefined);
   }
 
   renderNotice(text: string): void {
@@ -826,6 +859,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
     text: string,
     options?: { readonly merge?: boolean; readonly notice?: boolean },
   ): void {
+    if (this.#activeAgentNode()?.readOnly === true) {
+      this.#switchToAgent(ROOT_AGENT_ID);
+    }
     const apply = this.#inputActive ? this.#applyDraft : undefined;
     const current = apply === undefined ? this.#draft.text : this.#inputText;
     if (current.length > 0 && options?.merge !== true) return;
@@ -1239,13 +1275,18 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (this.#host.altScreen.active) {
       const allRows = this.#displayedTranscriptRows(width);
       this.#lastContentRows = allRows;
-      let footer = this.#footerRows(width);
+      const footer = this.#footerRows(width);
       const viewportHeight = Math.max(0, height - footer.length);
       this.#lastViewportHeight = viewportHeight;
       const sliced = this.#viewport.slice(allRows, viewportHeight);
       this.#lastStartLine = sliced.startLine;
-      if (sliced.hiddenBelow > 0) {
-        footer = this.#footerRows(width, sliced.hiddenBelow);
+      if (sliced.hiddenBelow > 0 && footer[0] === "") {
+        const hint = this.#theme.colors.dim(
+          `${this.#theme.glyph.arrowDown} ${sliced.hiddenBelow} below`,
+        );
+        const hintWidth = visibleLength(hint);
+        footer[0] =
+          hintWidth >= width ? clipVisible(hint, width) : `${" ".repeat(width - hintWidth)}${hint}`;
       }
       const selection = this.#textSelection;
       const visibleRows =
@@ -1254,8 +1295,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
               highlightViewportRow(row, sliced.startLine + index, selection, width),
             )
           : sliced.rows;
-      const screenRows = [...visibleRows, ...footer];
-      this.#host.altScreen.paint(screenRows, height);
+      this.#host.altScreen.paint([...visibleRows, ...footer], height);
       return;
     }
 
@@ -1285,21 +1325,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #displayedAgentId(): string {
     if (this.#agentSwitcher !== undefined) {
       const filtered = filterAgentNodes(this.#agentTree, this.#agentSwitcher.query);
-      const target = filtered[this.#agentSwitcher.selectedIndex];
+      const target = filtered[clampAgentIndex(filtered, this.#agentSwitcher.selectedIndex)];
       if (target !== undefined) return target.id;
     }
     return this.#activeAgentId;
   }
 
-  #displayedAgentNode(): AgentTreeNode | undefined {
-    const id = this.#displayedAgentId();
-    return this.#agentTree.find((node) => node.id === id);
-  }
-
-  #isFocusedChildReadOnly(): boolean {
-    if (this.#activeAgentId === ROOT_AGENT_ID) return false;
-    const node = this.#agentTree.find((candidate) => candidate.id === this.#activeAgentId);
-    return node?.readOnly === true;
+  #activeAgentNode(): AgentTreeNode | undefined {
+    if (this.#activeAgentId === ROOT_AGENT_ID) return undefined;
+    return this.#agentTree.find((node) => node.id === this.#activeAgentId);
   }
 
   #displayedTranscriptRows(width: number): string[] {
@@ -1405,32 +1439,21 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
   }
 
-  #openAgentSwitcher(): void {
-    if (!this.#host.altScreen.active || this.#agentTree.length === 0) return;
-    const selectedIndex = Math.max(
-      0,
-      this.#agentTree.findIndex((node) => node.id === this.#activeAgentId),
-    );
-    this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
-    this.#agentSwitcher = {
-      originId: this.#activeAgentId,
-      query: "",
-      selectedIndex,
-    };
-    this.#paint();
-  }
-
   #switchToAgent(targetId: string, setEditor?: (next: LineState) => void): void {
     if (targetId === this.#activeAgentId) {
       this.#paint();
       return;
     }
     this.#scrollByAgent.set(this.#activeAgentId, this.#viewport.anchorTop);
-    this.#draftByAgent.set(this.#activeAgentId, this.#draft);
+    if (this.#activeAgentNode()?.readOnly !== true) {
+      this.#draftByAgent.set(this.#activeAgentId, this.#draft);
+    }
     this.#activeAgentId = targetId;
     this.#viewport.setAnchor(this.#scrollByAgent.get(targetId));
     const restored = this.#draftByAgent.get(targetId) ?? EMPTY_LINE;
     this.#draft = restored;
+    this.#syncInput(restored);
+    this.#syncTypeahead(restored.text);
     setEditor?.(restored);
     this.#paint();
   }
@@ -1443,22 +1466,21 @@ export class TerminalRenderer implements AgentTUIRenderer {
     switch (key.type) {
       case "up":
       case "ctrl-p":
-        if (filtered.length > 0) {
-          switcher.selectedIndex = (switcher.selectedIndex - 1 + filtered.length) % filtered.length;
-          this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
-          this.#paint();
-        }
-        return;
       case "down":
-      case "ctrl-n":
+      case "ctrl-n": {
         if (filtered.length > 0) {
-          switcher.selectedIndex = (switcher.selectedIndex + 1) % filtered.length;
+          const delta = key.type === "up" || key.type === "ctrl-p" ? -1 : 1;
+          switcher.selectedIndex =
+            (clampAgentIndex(filtered, switcher.selectedIndex) + delta + filtered.length) %
+            filtered.length;
           this.#viewport.setAnchor(this.#scrollByAgent.get(filtered[switcher.selectedIndex]!.id));
           this.#paint();
         }
         return;
+      }
       case "enter": {
-        const chosen = filtered[switcher.selectedIndex]?.id ?? switcher.originId;
+        const chosen =
+          filtered[clampAgentIndex(filtered, switcher.selectedIndex)]?.id ?? switcher.originId;
         this.#agentSwitcher = undefined;
         this.#switchToAgent(chosen, setEditor);
         return;
@@ -1479,11 +1501,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         }
         return;
-      case "text":
-        switcher.query += key.value;
-        switcher.selectedIndex = 0;
-        this.#paint();
+      case "text": {
+        const clean = stripPromptControlCharacters(key.value);
+        if (clean.length > 0) {
+          switcher.query += clean;
+          switcher.selectedIndex = 0;
+          this.#paint();
+        }
         return;
+      }
       default:
         return;
     }
@@ -1546,7 +1572,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     });
   }
 
-  #footerRows(width: number, hiddenBelow?: number): string[] {
+  #footerRows(width: number): string[] {
     const switcher = this.#agentSwitcher;
     const agentSwitcherRows =
       switcher === undefined
@@ -1558,10 +1584,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             width,
             theme: this.#theme,
           });
-    const activeNode =
-      this.#activeAgentId === ROOT_AGENT_ID
-        ? undefined
-        : this.#agentTree.find((node) => node.id === this.#activeAgentId);
+    const activeNode = this.#activeAgentNode();
     const rootName = this.#agentTree[0]?.name ?? "main";
     const agentBreadcrumb =
       activeNode === undefined
@@ -1570,6 +1593,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
             rootName,
             agentName: activeNode.name,
             readOnly: activeNode.readOnly,
+            working: activeNode.status === "working",
             width,
             theme: this.#theme,
           });
@@ -1616,7 +1640,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
       agentSwitcherRows,
       agentBreadcrumb,
       agentReadOnly: activeNode?.readOnly === true,
-      hiddenBelow,
     });
   }
 }

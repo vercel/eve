@@ -4,12 +4,7 @@ import {
   PROGRESS_PULSE_GLYPH,
 } from "#cli/ui/progress-pulse.js";
 import { readGatewayServiceTier } from "../gateway-service-tier.js";
-import {
-  clipVisible,
-  renderInputText,
-  renderInputWithBlockCursor,
-  visibleLength,
-} from "#shared/terminal-text.js";
+import { clipVisible, renderInputText, renderInputWithBlockCursor } from "#shared/terminal-text.js";
 
 import type { AgentTUIAgentHeader } from "../contracts.js";
 import type { AgentTUIConversationView, TokenUsage } from "../transcript/conversation-view.js";
@@ -154,7 +149,7 @@ export interface FooterState {
   readonly hasStartupEditor: boolean;
   readonly view?: AgentTUIConversationView;
   readonly tasks: readonly TaskEntry[];
-  readonly taskPanelRows: (width: number, maxRows?: number) => string[];
+  readonly taskPanelRows: (width: number) => string[];
   readonly startupQueue: MessageQueue;
   readonly flowlessStatus?: string;
   readonly cancelRequested: boolean;
@@ -182,17 +177,12 @@ export interface FooterState {
   readonly agentSwitcherRows?: readonly string[];
   readonly agentBreadcrumb?: string;
   readonly agentReadOnly?: boolean;
-  readonly hiddenBelow?: number;
 }
 
 export function renderFooter(state: FooterState): string[] {
   const { width, height, theme } = state;
   const c = theme.colors;
-  const topSpacer =
-    state.hiddenBelow !== undefined && state.hiddenBelow > 0
-      ? rightAlignedHint(c.dim(`${theme.glyph.arrowDown} ${state.hiddenBelow} below`), width)
-      : "";
-  const rows: string[] = [topSpacer];
+  const rows: string[] = [""];
 
   if (state.transientPanel !== undefined) {
     const drawer = state.transientPanel(width);
@@ -202,7 +192,7 @@ export function renderFooter(state: FooterState): string[] {
   if (state.hitlDrawer !== undefined) {
     const drawer = state.hitlDrawer(width);
     const available = height - drawer.rows.length - drawer.controls.length - 1;
-    const activity = available >= 4 ? state.taskPanelRows(width, available + 1) : [];
+    const activity = available >= 4 ? state.taskPanelRows(width) : [];
     return [...activity.slice(0, -1), ...drawer.rows, ...drawer.controls].map((row) =>
       clipVisible(row, width),
     );
@@ -422,12 +412,6 @@ function pushRemoteStatusLine(
   if (line !== undefined) {
     rows.push("", clipVisible(`${STATUS_LINE_LEFT_PADDING}${line}`, width));
   }
-}
-
-function rightAlignedHint(hint: string, width: number): string {
-  const hintWidth = visibleLength(hint);
-  if (hintWidth >= width) return clipVisible(hint, width);
-  return `${" ".repeat(width - hintWidth)}${hint}`;
 }
 
 function statusMeta(state: FooterState): string {

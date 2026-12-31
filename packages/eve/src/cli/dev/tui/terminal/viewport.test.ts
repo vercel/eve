@@ -7,12 +7,11 @@ describe("ViewportScroll", () => {
 
   it("stays pinned to the bottom by default and tracks new content", () => {
     const viewport = new ViewportScroll();
-    expect(viewport.isPinned).toBe(true);
+    expect(viewport.anchorTop).toBeUndefined();
     expect(viewport.slice(lines, 4)).toEqual({
       rows: ["row-6", "row-7", "row-8", "row-9"],
       startLine: 6,
       hiddenBelow: 0,
-      maxScroll: 6,
     });
   });
 
@@ -20,12 +19,10 @@ describe("ViewportScroll", () => {
     const viewport = new ViewportScroll();
     viewport.slice(lines, 4);
     expect(viewport.scrollUp(3)).toBe(true);
-    expect(viewport.isPinned).toBe(false);
     expect(viewport.slice(lines, 4)).toEqual({
       rows: ["row-3", "row-4", "row-5", "row-6"],
       startLine: 3,
       hiddenBelow: 3,
-      maxScroll: 6,
     });
 
     const grown = [...lines, "row-10", "row-11"];
@@ -33,7 +30,6 @@ describe("ViewportScroll", () => {
       rows: ["row-3", "row-4", "row-5", "row-6"],
       startLine: 3,
       hiddenBelow: 5,
-      maxScroll: 8,
     });
   });
 
@@ -44,8 +40,7 @@ describe("ViewportScroll", () => {
     expect(viewport.scrollDown(2)).toBe(true);
     expect(viewport.anchorTop).toBe(4);
     expect(viewport.scrollDown(10)).toBe(true);
-    expect(viewport.isPinned).toBe(true);
-    expect(viewport.scrollToBottom()).toBe(false);
+    expect(viewport.anchorTop).toBeUndefined();
   });
 
   it("highlights and extracts dragged text selections", () => {

@@ -314,29 +314,13 @@ describe("renderBlockLines", () => {
     ]);
   });
 
-  it("renders steered and queued messages without extra arrow rows", () => {
-    const steered = render({
-      kind: "user",
-      body: "need to be\n\nsuper accurate",
-      promptOrigin: "steer",
-    });
-    expect(steered).toEqual(["│ need to be", "│ ", "│ super accurate"]);
-
-    const queued = render({ kind: "user", body: "later then", promptOrigin: "queue" });
-    expect(queued).toEqual(["│ later then"]);
-
+  it("renders multiline and single-line user messages without extra arrow rows", () => {
+    expect(render({ kind: "user", body: "need to be\n\nsuper accurate" })).toEqual([
+      "│ need to be",
+      "│ ",
+      "│ super accurate",
+    ]);
     expect(render({ kind: "user", body: "hello" })).toEqual(["│ hello"]);
-  });
-
-  it("keeps the steered message gutter uncolored", () => {
-    const colorTheme = createTheme({ color: true, unicode: true });
-    const rows = renderBlockLines(
-      { kind: "user", body: "go", promptOrigin: "steer" },
-      80,
-      colorTheme,
-      { activityPulse: "▪" },
-    );
-    expect(rows).toEqual(["│ \x1b[1mgo\x1b[22m"]);
   });
 
   it("bolds a sent user message behind an uncolored gutter", () => {
