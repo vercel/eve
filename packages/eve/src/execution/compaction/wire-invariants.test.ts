@@ -1,26 +1,57 @@
 import "#hosts/register-eve-host.js";
 
-import type { ModelMessage } from "ai";
+import type { ModelMessage, ToolSet } from "ai";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { withoutAnthropicCompaction } from "#execution/compaction/anthropic.js";
 import { checkHistory } from "#execution/compaction/check.js";
+import { getInputTokenCount } from "#execution/compaction/engine.js";
+import { withoutOpenAICompaction } from "#execution/compaction/openai.js";
+import { compactMessages } from "#execution/compaction/strategies/default-engine.js";
+import { textCompactionStrategy } from "#execution/compaction/strategies/text.js";
 import { isRetryableStatus } from "#execution/model-port/call/errors.js";
+import {
+  modelInstructions,
+  prepareStepRequest,
+  withTrailingUserNote,
+} from "#execution/model-port/call/request.js";
 import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import {
   applyConversationCacheControl,
+  applyLastToolCacheBreakpoint,
   applySystemCacheBreakpoint,
+  resolveBaseModelProfile,
 } from "#execution/model-port/prompt-cache.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { createUserMessage, type HarnessModelMessage } from "#harness/messages.js";
+import type { HarnessSession } from "#harness/types.js";
 import { CompactionResultOverLimitError } from "#shared/compaction-over-limit-error.js";
 import { isObject } from "#shared/guards.js";
 import { defineHarness } from "#shared/harness-definition.js";
+import {
+  attachAdversarialProviderOptions,
+  mutateWireTranscript,
+  PROVIDER_WIRE_CORPUS,
+  type CorpusProvider,
+} from "#testing/provider-wire-corpus.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
 
 const ANTHROPIC_MAX_CACHE_BREAKPOINTS = 4;
+const TARGET_PROVIDERS: readonly {
+  readonly model: { readonly modelId: string; readonly provider: string };
+  readonly provider: CorpusProvider;
+}[] = [
+  { model: { modelId: "claude-sonnet-4-6", provider: "anthropic" }, provider: "anthropic" },
+  { model: { modelId: "gpt-5.4", provider: "openai.responses" }, provider: "openai" },
+  { model: { modelId: "gemini-2.5-pro", provider: "google.vertex" }, provider: "google" },
+];
 
-function countAnthropicCacheBreakpoints(messages: readonly ModelMessage[]): number {
+function countAnthropicCacheBreakpoints(
+  messages: readonly ModelMessage[],
+  tools: ToolSet = {},
+): number {
   let count = 0;
   const hasCacheControl = (providerOptions: unknown): boolean => {
     if (!isObject(providerOptions)) return false;
@@ -37,77 +68,241 @@ function countAnthropicCacheBreakpoints(messages: readonly ModelMessage[]): numb
       }
     }
   }
+  for (const tool of Object.values(tools)) {
+    if (
+      isObject(tool) &&
+      hasCacheControl((tool as { readonly providerOptions?: unknown }).providerOptions)
+    ) {
+      count += 1;
+    }
+  }
   return count;
 }
 
-function mulberry32(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+function assertDeeplyFrozen(value: unknown, path = "root"): void {
+  if (value === null || typeof value !== "object" || ArrayBuffer.isView(value)) return;
+  expect(Object.isFrozen(value), `${path} must be frozen`).toBe(true);
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => assertDeeplyFrozen(item, `${path}[${index}]`));
+    return;
+  }
+  for (const [key, item] of Object.entries(value)) {
+    assertDeeplyFrozen(item, `${path}.${key}`);
+  }
 }
 
-function generateValidConversation(seed: number): HarnessModelMessage[] {
-  const next = mulberry32(seed);
-  const turns = 2 + Math.floor(next() * 4);
-  const out: HarnessModelMessage[] = [];
-  for (let i = 0; i < turns; i += 1) {
-    out.push(createUserMessage("user", `user-${seed}-${i}`));
-    if (next() < 0.6) {
-      const callId = `call_${seed}_${i}`;
-      out.push({
-        content: [
-          {
-            input: { index: i },
-            toolCallId: callId,
-            toolName: "lookup",
-            type: "tool-call",
-          },
-        ],
-        role: "assistant",
-      });
-      out.push({
-        content: [
-          {
-            output: { type: "json", value: { ok: true, turn: i } },
-            toolCallId: callId,
-            toolName: "lookup",
-            type: "tool-result",
-          },
-        ],
-        role: "tool",
-      });
-    }
-    out.push({
-      content: [{ text: `assistant-${seed}-${i}`, type: "text" }],
-      role: "assistant",
-    });
-  }
+function stripCrossProviderCompaction(
+  messages: readonly HarnessModelMessage[],
+  target: CorpusProvider,
+): HarnessModelMessage[] {
+  let out = [...messages];
+  if (target !== "anthropic") out = withoutAnthropicCompaction(out);
+  if (target !== "openai") out = withoutOpenAICompaction(out);
   return out;
 }
 
-describe("model-port and compaction wire invariants (seeded property fuzzer)", () => {
-  it("preserves codec round-trips, checkHistory invariants, and <= 4 Anthropic cache breakpoints across 30 seeds", () => {
+function extractMessageText(message: ModelMessage): string {
+  if (typeof message.content === "string") return message.content;
+  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join(" ");
+}
+
+describe("model-port and compaction wire invariants (corpus + seeded property fuzzer)", () => {
+  it("preserves codec round-trips, deep immutability, checkHistory, and <= 4 Anthropic breakpoints across corpus + 30 seeded mutations", () => {
     const cache = { ttl: "5m" as const };
-    for (let seed = 1; seed <= 30; seed += 1) {
-      const messages = generateValidConversation(seed);
-      const decoded = fromAiSdkMessages(messages);
+    const sampleTools: ToolSet = {
+      lookup: { description: "Lookup.", inputSchema: z.object({ query: z.string() }) },
+    };
+    const cases: readonly {
+      readonly id: string;
+      readonly messages: readonly HarnessModelMessage[];
+    }[] = [
+      ...PROVIDER_WIRE_CORPUS.map((entry) => ({
+        id: `corpus:${entry.id}`,
+        messages: attachAdversarialProviderOptions(entry.messages, 2_048),
+      })),
+      ...Array.from({ length: 30 }, (_, index) => {
+        const seed = index + 1;
+        const base = PROVIDER_WIRE_CORPUS[index % PROVIDER_WIRE_CORPUS.length]!;
+        return {
+          id: `seed:${seed}`,
+          messages: mutateWireTranscript(base.messages, seed, { adversarialBlobSize: 2_048 }),
+        };
+      }),
+    ];
+
+    for (const testCase of cases) {
+      const decoded = fromAiSdkMessages(testCase.messages);
+      decoded.forEach((msg, index) => assertDeeplyFrozen(msg, `${testCase.id}[${index}]`));
+
       const reencoded = toAiSdkMessages(decoded) as HarnessModelMessage[];
-      expect(checkHistory(messages, reencoded, { limit: 1_000_000 })).toHaveLength(messages.length);
+      reencoded.forEach((msg, index) =>
+        assertDeeplyFrozen(msg, `${testCase.id}:encoded[${index}]`),
+      );
+      expect(
+        checkHistory(testCase.messages, reencoded, { limit: 1_000_000 }),
+        testCase.id,
+      ).toHaveLength(testCase.messages.length);
 
       const system = applySystemCacheBreakpoint([{ content: "sys", role: "system" }], cache);
       const cached = applyConversationCacheControl(reencoded, cache);
-      expect(countAnthropicCacheBreakpoints([...system, ...cached]) + 1).toBeLessThanOrEqual(
-        ANTHROPIC_MAX_CACHE_BREAKPOINTS,
+      const cachedTools = applyLastToolCacheBreakpoint(sampleTools, cache);
+      expect(
+        countAnthropicCacheBreakpoints([...system, ...cached], cachedTools),
+        testCase.id,
+      ).toBeLessThanOrEqual(ANTHROPIC_MAX_CACHE_BREAKPOINTS);
+    }
+  });
+
+  it("compacts oversized corpus transcripts below threshold without re-triggering, preserves the active turn, and respects the <= 4 breakpoint cap", async () => {
+    const cache = { ttl: "5m" as const };
+    const sampleTools: ToolSet = {
+      lookup: { description: "Lookup.", inputSchema: z.object({ query: z.string() }) },
+    };
+
+    for (const [index, entry] of PROVIDER_WIRE_CORPUS.entries()) {
+      const oversized = mutateWireTranscript(entry.messages, 100 + index, {
+        adversarialBlobSize: 100_000,
+        extraTurns: 6,
+        payloadRepeat: 60,
+      });
+      const beforeTokens = estimateTokens(oversized);
+      const threshold = Math.max(400, Math.floor(beforeTokens * 0.45));
+      expect(getInputTokenCount(oversized, {}), entry.id).toBeGreaterThan(threshold);
+
+      const compacted = await compactMessages(
+        oversized,
+        {
+          estimate: estimateTokens,
+          nextStepRoom: "optional",
+          recentWindowSize: 2,
+          target: Math.floor(threshold * 0.7),
+          threshold,
+        },
+        async () => "Concise checkpoint summary preserving key facts and next actions.",
       );
+
+      const checked = checkHistory(oversized, compacted.messages, { limit: threshold });
+      const afterTokens = estimateTokens(checked);
+      expect(afterTokens, entry.id).toBeLessThanOrEqual(threshold);
+      expect(afterTokens, entry.id).toBeLessThan(beforeTokens);
+      expect(getInputTokenCount(checked, {}), entry.id).toBeLessThanOrEqual(threshold);
+
+      const expectedActiveText = extractMessageText(oversized.at(-1)!);
+      expect(extractMessageText(checked.at(-1)!), entry.id).toContain(expectedActiveText);
+
+      const system = applySystemCacheBreakpoint([{ content: "sys", role: "system" }], cache);
+      const cached = applyConversationCacheControl(checked, cache);
+      const cachedTools = applyLastToolCacheBreakpoint(sampleTools, cache);
+      expect(
+        countAnthropicCacheBreakpoints([...system, ...cached], cachedTools),
+        entry.id,
+      ).toBeLessThanOrEqual(ANTHROPIC_MAX_CACHE_BREAKPOINTS);
+    }
+
+    let compactionRewrites = 0;
+    const baseTextCompact = textCompactionStrategy({ thresholdTokens: 600 });
+    const { model } = createScriptedModel(
+      (call) => {
+        const sys = call.prompt[0];
+        if (
+          sys?.role === "system" &&
+          typeof sys.content === "string" &&
+          sys.content.includes("Summarize")
+        ) {
+          return "Compact session checkpoint.";
+        }
+        return "Acknowledged after compaction.";
+      },
+      { chunkDelayInMs: null, modelId: "claude-sonnet-4-6", provider: "anthropic" },
+    );
+    const session = createCoreSession({
+      agent: {
+        harness: defineHarness({
+          compact: async (ctx, below) => {
+            const rewritten = await baseTextCompact(ctx, below);
+            if (rewritten !== undefined) compactionRewrites += 1;
+            return rewritten;
+          },
+        }),
+        model,
+        modelContextWindowTokens: 4_000,
+      },
+      storage: memory(),
+    });
+    try {
+      await session.send(`Initial large payload ${"alpha beta gamma ".repeat(120)}`);
+      const turn2 = await session.send("Follow-up turn should compact once and settle.");
+      expect(turn2.settledTurn?.isError).not.toBe(true);
+      expect(turn2.settledTurn?.output).toBe("Acknowledged after compaction.");
+      const rewritesAfterTurn2 = compactionRewrites;
+      expect(rewritesAfterTurn2).toBe(1);
+      const turn3 = await session.send("Short next turn should not immediately re-compact.");
+      expect(turn3.settledTurn?.isError).not.toBe(true);
+      expect(turn3.settledTurn?.output).toBe("Acknowledged after compaction.");
+      expect(compactionRewrites).toBe(rewritesAfterTurn2);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("replays every provider corpus transcript cleanly across Anthropic, OpenAI, and Google request shaping", () => {
+    const sampleTools: ToolSet = {
+      inspect_chart: { description: "Inspect chart.", inputSchema: z.object({}) },
+    };
+    const stubSession: HarnessSession = {
+      compaction: {},
+      continuationToken: "tok",
+      history: [],
+      sessionId: "cross-provider-replay",
+    };
+
+    for (const source of PROVIDER_WIRE_CORPUS) {
+      const decoded = fromAiSdkMessages(attachAdversarialProviderOptions(source.messages, 4_096));
+      const reencoded = toAiSdkMessages(decoded) as HarnessModelMessage[];
+
+      for (const target of TARGET_PROVIDERS) {
+        const profile = resolveBaseModelProfile(target.model as never);
+        const stripped = stripCrossProviderCompaction(reencoded, target.provider);
+        const shapedTail = withTrailingUserNote(
+          stripped,
+          undefined,
+          profile,
+        ) as HarnessModelMessage[];
+        const prepared = prepareStepRequest({
+          messages: shapedTail,
+          profile,
+          session: stubSession,
+        });
+        const instructions = modelInstructions({
+          instructions: ["Core system policy.", "Operational guidance."],
+          profile,
+        });
+        const systemMessages =
+          instructions === undefined || typeof instructions === "string"
+            ? []
+            : Array.isArray(instructions)
+              ? instructions
+              : [instructions];
+        const tools = profile.anthropicCache
+          ? applyLastToolCacheBreakpoint(sampleTools, profile.anthropicCache)
+          : sampleTools;
+
+        const preparedMessages = prepared.messages ?? [];
+        const label = `${source.id} -> ${target.provider}`;
+        expect(
+          checkHistory(stripped, preparedMessages, { limit: 1_000_000 }).length,
+          label,
+        ).toBeGreaterThan(0);
+        expect(
+          countAnthropicCacheBreakpoints([...systemMessages, ...preparedMessages], tools),
+          label,
+        ).toBeLessThanOrEqual(ANTHROPIC_MAX_CACHE_BREAKPOINTS);
+      }
     }
   });
 
   it("enforces balanced tool call/result IDs and token limits in checkHistory", () => {
-    const base = generateValidConversation(3);
+    const base = PROVIDER_WIRE_CORPUS[0]!.messages;
     const orphaned: HarnessModelMessage[] = [
       createUserMessage("user", "hi"),
       {
@@ -134,19 +329,22 @@ describe("model-port and compaction wire invariants (seeded property fuzzer)", (
 
   it("enforces context-limit invariants through production compaction", async () => {
     const overLimitModel = createScriptedModel(() => "ok", {
+      chunkDelayInMs: null,
       modelId: "wire-limit-test",
       provider: "anthropic",
     });
     const overLimitSession = createCoreSession({
       agent: {
         harness: defineHarness({
-          compact: (ctx) =>
-            ctx.history.length >= 2
+          compact: async (ctx) => {
+            const history = await ctx.getHistory();
+            return history.length >= 2
               ? [
-                  ...ctx.history,
+                  ...history,
                   { content: "oversized payload ".repeat(500), kind: "user", role: "user" },
                 ]
-              : undefined,
+              : undefined;
+          },
         }),
         model: overLimitModel.model,
         modelContextWindowTokens: 500,
@@ -159,7 +357,7 @@ describe("model-port and compaction wire invariants (seeded property fuzzer)", (
       expect(result.settledTurn?.isError).toBe(true);
       expect(result.settledTurn?.output).toContain("the limit is");
     } finally {
-      overLimitSession.close();
+      await overLimitSession.close();
     }
   });
 

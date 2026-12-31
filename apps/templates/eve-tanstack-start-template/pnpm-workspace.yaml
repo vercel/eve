@@ -8,8 +8,6 @@ overrides:
   "@mongodb-js/zstd:optional": "-"
   "node-liblzma:optional": "-"
 minimumReleaseAgeExclude:
-  - "typescript@7.1.2"
-  - "@typescript/*@7.1.2"
   - "@ai-sdk/*"
   - ai
   - eve
@@ -17,3 +15,4 @@ minimumReleaseAgeExclude:
   - "@vercel/*"
   - "@json-render/*"
   - eslint-plugin-jsdoc@65.3.0
+  - nitro@3.0.26123000

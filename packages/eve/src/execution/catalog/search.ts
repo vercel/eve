@@ -8,6 +8,7 @@ import {
   SKILL_TOOL_NAME,
   SUBSCRIBE_TOOL,
 } from "#protocol/catalog-tools.js";
+import { eveNamespaceReservation } from "#protocol/runtime-tools.js";
 import { readEventCatalog } from "#execution/subscriptions/event-definitions.js";
 import type { ChannelEventDefinition } from "#shared/channel-subscriptions.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
@@ -136,6 +137,11 @@ export interface SearchCandidateBatch {
 }
 
 export interface SearchCandidateContext {
+  readonly completeSignIn?: (
+    registry: ConnectionRegistry,
+    connection: ResolvedConnectionDefinition,
+    ctx?: ContextReader,
+  ) => Promise<ConnectionSession>;
   readonly ctx?: ContextReader;
   readonly directory: ToolDirectory;
   readonly inScope: (name: string) => boolean;
@@ -178,16 +184,85 @@ export async function searchDirectoryCatalog(input: {
       `${searchToolName} needs at least one word in query, such as a capability ("list open issues") or a name or connection prefix ("linear__").`,
     );
   }
-  const namespace = parseNamespace(query);
+  const { namespace, remainder, word } = parseNamespaceQuery(query);
+  if (isReservedEveNamespace(namespace)) {
+    throw new Error(reservedEveNamespaceMessage(word, remainder, searchToolName));
+  }
   const inScope = (name: string) =>
     !exclude?.has(name) && (namespace === undefined || inNamespace(name, namespace));
 
   const hidden = directory.entries.filter(
     (entry) => entry.visibility === "deferred" && inScope(entry.name),
   );
-  const described = await Promise.all(
+  const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
+  const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
+  const registry = ctx?.get(ConnectionRegistryKey);
+  const visibleConnections =
+    registry === undefined
+      ? []
+      : registry
+          .getConnections()
+          .filter(({ connectionName }) => allowedConnections.has(connectionName));
+
+  const signInSessions = new Map<string, Promise<ConnectionSession>>();
+  const completeSignIn = (
+    targetRegistry: ConnectionRegistry,
+    connection: ResolvedConnectionDefinition,
+    targetCtx?: ContextReader,
+  ): Promise<ConnectionSession> => {
+    const existing = signInSessions.get(connection.connectionName);
+    if (existing !== undefined) return existing;
+    const pending = completeConnectionSignIn(targetRegistry, connection, targetCtx);
+    signInSessions.set(connection.connectionName, pending);
+    return pending;
+  };
+
+  const describePromise = Promise.all(
     hidden.map(async (entry) => (await directory.describe(entry.name)) ?? entry),
   );
+  const collectorsPromise =
+    extraCollectors !== undefined && extraCollectors.length > 0
+      ? Promise.all(
+          extraCollectors.map(
+            async (collect) =>
+              await collect({ completeSignIn, ctx, directory, inScope, namespace, query }),
+          ),
+        )
+      : Promise.resolve<SearchCandidateBatch[]>([]);
+  const connectionsPromise =
+    registry !== undefined
+      ? Promise.all(
+          visibleConnections
+            .filter(
+              ({ connectionName }) =>
+                namespace === undefined || mayOwnNamespace(connectionName, namespace),
+            )
+            .map((connection) =>
+              searchConnection(
+                registry,
+                connection,
+                directory.has(SKILL_TOOL_NAME),
+                ctx,
+                completeSignIn,
+              ),
+            ),
+        ).then((found) => ({ found, kind: "registry" as const }))
+      : connectionNamespaces.length > 0
+        ? (async () => ({
+            kind: "listed" as const,
+            listed: await directory.list({
+              ...(namespace !== undefined && { namespace }),
+              visibility: "deferred",
+            }),
+          }))()
+        : Promise.resolve<{ readonly kind: "none" }>({ kind: "none" });
+
+  const [described, batches, connectionSearch] = await Promise.all([
+    describePromise,
+    collectorsPromise,
+    connectionsPromise,
+  ]);
+
   const candidateKey = (c: SearchCandidate) => `${c.kind ?? "tool"}:${c.fullName}`;
   const candidates = described.map(directoryEntryCandidate);
   const known = new Set(candidates.map(candidateKey));
@@ -205,45 +280,18 @@ export async function searchDirectoryCatalog(input: {
     candidates.push(candidate);
   };
 
-  const batches =
-    extraCollectors !== undefined && extraCollectors.length > 0
-      ? await Promise.all(
-          extraCollectors.map((collect) => collect({ ctx, directory, inScope, namespace, query })),
-        )
-      : [];
   for (const batch of batches) {
     for (const item of batch.unavailable ?? []) reportUnavailable(item);
     for (const candidate of batch.candidates) addCandidate(candidate);
   }
 
-  const connectionNamespaces = directory.namespaces.filter((ns) => ns.kind === "connection");
-  const allowedConnections = new Set(connectionNamespaces.map((ns) => ns.name));
-  const registry = ctx?.get(ConnectionRegistryKey);
-  const visibleConnections =
-    registry === undefined
-      ? []
-      : registry
-          .getConnections()
-          .filter(({ connectionName }) => allowedConnections.has(connectionName));
-
-  if (registry !== undefined) {
-    const connections = visibleConnections.filter(
-      ({ connectionName }) => namespace === undefined || mayOwnNamespace(connectionName, namespace),
-    );
-    const found = await Promise.all(
-      connections.map((connection) =>
-        searchConnection(registry, connection, directory.has(SKILL_TOOL_NAME), ctx),
-      ),
-    );
-    for (const connection of found) {
+  if (connectionSearch.kind === "registry") {
+    for (const connection of connectionSearch.found) {
       if (connection.unavailable) reportUnavailable(connection.unavailable);
       for (const candidate of connection.candidates) addCandidate(candidate);
     }
-  } else if (connectionNamespaces.length > 0) {
-    for (const entry of await directory.list({
-      ...(namespace !== undefined && { namespace }),
-      visibility: "deferred",
-    })) {
+  } else if (connectionSearch.kind === "listed") {
+    for (const entry of connectionSearch.listed) {
       addCandidate(directoryEntryCandidate(entry));
     }
   }
@@ -330,10 +378,43 @@ function unknownNamespaceMessage(
   return `No entries are named "${namespace}__…". ${hint}`;
 }
 
-function parseNamespace(query: string): string | undefined {
-  const word = (query.trim().split(/\s+/u)[0] ?? "").replace(/^[^A-Za-z0-9_-]+/u, "");
-  const namespace = word.slice(0, Math.max(0, word.lastIndexOf("__"))).replace(/_+$/u, "");
-  return namespace === "" ? undefined : namespace;
+function isReservedEveNamespace(namespace: string | undefined): boolean {
+  return namespace !== undefined && eveNamespaceReservation(namespace) !== undefined;
+}
+
+function reservedEveNamespaceMessage(word: string, remainder: string, searchToolName: string) {
+  const target = word.endsWith("__") ? "them directly if they are" : `"${word}" directly if it is`;
+  const quoted = JSON.stringify(remainder);
+  const retry = isReservedEveNamespace(parseNamespaceQuery(remainder).namespace)
+    ? `call ${searchToolName} with plain words`
+    : `call ${searchToolName}({ query: ${quoted} })`;
+  const details = isEmptyQuery(remainder)
+    ? ` Call ${target} in your tool list, or call ${searchToolName} with plain words.`
+    : ` Your other terms (${quoted}) were not searched. Call ${target} in your tool list, or ${retry}.`;
+  return `"eve__…" names are built-in framework tools, not searchable catalog entries.${details}`;
+}
+
+function isWordChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 45 ||
+    code === 95
+  );
+}
+
+function parseNamespaceQuery(query: string) {
+  const [first = "", ...rest] = query.trim().split(/\s+/u);
+  let start = 0;
+  let end = first.length;
+  while (start < end && !isWordChar(first.charCodeAt(start))) start++;
+  while (end > start && !isWordChar(first.charCodeAt(end - 1))) end--;
+  const word = first.slice(start, end);
+  let namespaceEnd = Math.max(0, word.lastIndexOf("__"));
+  while (namespaceEnd > 0 && word.charCodeAt(namespaceEnd - 1) === 95) namespaceEnd--;
+  const namespace = word.slice(0, namespaceEnd);
+  return { namespace: namespace === "" ? undefined : namespace, remainder: rest.join(" "), word };
 }
 
 function inNamespace(name: string, namespace: string): boolean {
@@ -349,11 +430,12 @@ async function searchConnection(
   connection: ResolvedConnectionDefinition,
   includeSkills: boolean,
   ctx?: ContextReader,
+  completeSignIn: typeof completeConnectionSignIn = completeConnectionSignIn,
 ): Promise<{ candidates: SearchCandidate[]; unavailable?: UnavailableConnection }> {
   const name = connection.connectionName;
   const candidates: SearchCandidate[] = [];
   try {
-    const session = await completeConnectionSignIn(registry, connection, ctx);
+    const session = await completeSignIn(registry, connection, ctx);
     const [listing, remote] = await Promise.all([
       listConnectionTools(connection, session),
       includeSkills ? listConnectionSkills(connection, session) : { skills: [] },
@@ -418,6 +500,7 @@ export async function searchConnectionEvents(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
   ctx?: ContextReader,
+  completeSignIn: typeof completeConnectionSignIn = completeConnectionSignIn,
 ): Promise<
   | { readonly candidates: readonly SearchCandidate[]; readonly signIn?: SearchCandidate }
   | { readonly unavailable: UnavailableConnection }
@@ -425,7 +508,7 @@ export async function searchConnectionEvents(
   const name = connection.connectionName;
   let session: ConnectionSession | undefined;
   try {
-    session = await completeConnectionSignIn(registry, connection, ctx);
+    session = await completeSignIn(registry, connection, ctx);
     const eventActions = registry.getClient(name).eventActions;
     const events =
       eventActions === undefined

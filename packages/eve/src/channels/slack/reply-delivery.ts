@@ -94,18 +94,23 @@ export async function postCompletedSlackReply(
   await deliverCompletedSlackReply(channel, reply, {});
 }
 
+export type SlackReplyDeliveryResult =
+  | { readonly kind: "dropped" }
+  | { readonly kind: "message"; readonly ts: string }
+  | { readonly kind: "snippet"; readonly fileIds: readonly string[]; readonly anchorTs?: string };
+
 export async function deliverCompletedSlackReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   { rootGone, ...logFields }: { readonly rootGone?: Promise<boolean>; readonly turnId?: string },
-): Promise<void> {
+): Promise<SlackReplyDeliveryResult> {
   if (await (rootGone ?? checkThreadRootGone(channel))) {
     log.warn(ROOT_GONE_LOG, logFields);
-    return;
+    return { kind: "dropped" };
   }
   precheckedPosts.add(channel.slack);
   try {
-    await postReply(channel, reply, logFields);
+    return await postReply(channel, reply, logFields);
   } finally {
     precheckedPosts.delete(channel.slack);
   }
@@ -115,7 +120,7 @@ async function postReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   logFields: { readonly turnId?: string },
-): Promise<void> {
+): Promise<SlackReplyDeliveryResult> {
   const { blocks, markdown, text } = typeof reply === "string" ? { markdown: reply } : reply;
   const rawMarkdown = unlinkedMarkdownForSnippet(channel, markdown);
   let slackError: string | undefined;
@@ -132,8 +137,8 @@ async function postReply(
                 ? linkSlackEntityIds(markdown)
                 : markdown,
             );
-      await channel.thread.post({ blocks: linkedBlocks, text: linkedText });
-      return;
+      const posted = await channel.thread.post({ blocks: linkedBlocks, text: linkedText });
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = slackErrorCode(error, (code) => BLOCKS_FALLBACK_ERRORS.has(code));
       if (slackError === undefined) throw error;
@@ -146,8 +151,8 @@ async function postReply(
       log.warn(FALLBACK_LOG, { fallback: "inline", slackError, ...logFields });
     }
     try {
-      await channel.thread.post(inlineMarkdown);
-      return;
+      const posted = await channel.thread.post(inlineMarkdown);
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = refusedPayloadError(error);
       if (slackError === undefined) throw error;
@@ -156,7 +161,7 @@ async function postReply(
   if (slackError !== undefined) {
     log.warn(FALLBACK_LOG, { fallback: "snippet", slackError, ...logFields });
   }
-  await uploadReplySnippet(channel, rawMarkdown);
+  return await uploadReplySnippet(channel, rawMarkdown);
 }
 
 export async function checkThreadRootGone({
@@ -183,7 +188,10 @@ export async function checkThreadRootGone({
   }
 }
 
-async function uploadReplySnippet(channel: SlackContext, message: string): Promise<void> {
+async function uploadReplySnippet(
+  channel: SlackContext,
+  message: string,
+): Promise<SlackReplyDeliveryResult> {
   const file = {
     data: new Blob([message], { type: "text/markdown" }),
     filename: LONG_RESPONSE_FILENAME,
@@ -191,16 +199,29 @@ async function uploadReplySnippet(channel: SlackContext, message: string): Promi
   };
 
   const hasThread = channel.slack.codeChannel || channel.slack.threadTs.length > 0;
+  let anchorTs = "";
   if (!hasThread) {
     const anchor = await channel.thread.post(LONG_RESPONSE_NOTICE);
     if (!anchor.id || channel.slack.threadTs.length === 0) {
       throw new Error("Slack did not return a thread timestamp for the long response notice.");
     }
+    anchorTs = anchor.id;
   }
-  await channel.slack.uploadFiles([file], {
+  const uploaded = await channel.slack.uploadFiles([file], {
     initialComment: hasThread ? LONG_RESPONSE_NOTICE : undefined,
     snippetType: "markdown",
   });
+  if (anchorTs) {
+    return {
+      kind: "snippet",
+      fileIds: uploaded.fileIds,
+      anchorTs,
+    };
+  }
+  return {
+    kind: "snippet",
+    fileIds: uploaded.fileIds,
+  };
 }
 
 export function isRefusedPayloadCode(code: unknown): code is string {

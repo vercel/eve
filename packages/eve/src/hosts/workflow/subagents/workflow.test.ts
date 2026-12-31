@@ -20,8 +20,9 @@ const agent = vi.hoisted(() => ({
 }));
 
 vi.mock("#hosts/workflow/runtime/workflow-registry.js", async () => {
-  const { agentToolServeWorkflow, agentModelsServeWorkflow } =
-    await import("#hosts/workflow/subagents/workflow.js");
+  const { agentToolServeWorkflow } = await import("#hosts/workflow/subagents/workflow.js");
+  const { agentModelsServeWorkflow } =
+    await import("#backcompat/v26/legacy-agent-models/workflow.js");
   return {
     readRegisteredWorkflow: (workflowId: string) =>
       workflowId.includes("agentModels") ? agentModelsServeWorkflow : agentToolServeWorkflow,

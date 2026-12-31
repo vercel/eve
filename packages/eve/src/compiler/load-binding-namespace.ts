@@ -91,6 +91,7 @@ export function createCompiledBindingNamespaceLoader(input: {
         }
         return await loadAuthoredModuleNamespace(binding.backing.sourcePath, {
           appRoot: binding.owner.kind === "application" ? input.appRoot : undefined,
+          evaluationId: input.evaluationId,
           extension:
             mountId === undefined
               ? undefined

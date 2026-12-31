@@ -11,12 +11,12 @@ import type { ResolvedConnectionDefinition, ResolvedDynamicDefinition } from "#c
 import { parseJsonValue, type JsonObject } from "#shared/json.js";
 import {
   authoredEvaluate,
-  digestOf,
   dynamicConnectionVersions,
   dynamicLayer,
   sessionConnectionNames,
   slotsOf,
 } from "#definitions/cached-slot.js";
+import { canonicalJson, digestCanonicalList } from "#definitions/memo-version.js";
 import { createConnectionLazySource } from "#execution/catalog/step-catalog.js";
 import type { HarnessLayer } from "#definitions/harness/stack.js";
 import { namedEntries, type EntryKind } from "#definitions/named.js";
@@ -27,6 +27,7 @@ export { dynamicConnectionVersions, sessionConnectionNames };
 const MAX_CACHED_KEYS_PER_DEFINITION = 16;
 
 interface CachedResolvedConnection {
+  readonly canonicalTarget: string;
   readonly resolved: ResolvedConnectionDefinition;
   readonly slotDigest: string;
   readonly slotValue: readonly JsonObject[];
@@ -48,8 +49,15 @@ function cachedDynamicConnection(
   const build = (): CachedResolvedConnection => {
     const resolved = resolveDynamicConnectionValue(value, source);
     const targetValue = parseJsonValue(target(resolved)) as JsonObject;
+    const canonicalTarget = canonicalJson(targetValue);
     const slotValue = [targetValue] as const;
-    return { resolved, slotDigest: digestOf(slotValue), slotValue, targetValue };
+    return {
+      canonicalTarget,
+      resolved,
+      slotDigest: digestCanonicalList([canonicalTarget]),
+      slotValue,
+      targetValue,
+    };
   };
   if (typeof value !== "object" || value === null) return build();
   const key = `${source.sourceId}\0${source.exportName ?? ""}\0${source.logicalPath}\0${source.connectionName}`;
@@ -182,7 +190,11 @@ export function connectionLayer(
           const only = entries[0]!;
           return { digest: only.slotDigest, live: resolved, value: only.slotValue };
         }
-        return { live: resolved, value: entries.map((entry) => entry.targetValue) };
+        return {
+          digest: digestCanonicalList(entries.map(({ canonicalTarget }) => canonicalTarget)),
+          live: resolved,
+          value: entries.map((entry) => entry.targetValue),
+        };
       },
       tools: (lower) => lower,
     },

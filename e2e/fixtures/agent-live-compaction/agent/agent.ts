@@ -11,12 +11,8 @@ import {
   LIVE_COMPACTION_KEEP_RECENT_TOKENS,
   LIVE_COMPACTION_THRESHOLD_TOKENS,
 } from "./lib/packets";
-import {
-  isLiveCompactionSession,
-  markLiveCompactionSession,
-  recordCallTelemetry,
-  recordCompactTelemetry,
-} from "./lib/telemetry";
+
+const liveCompactionSessions = new Set<string>();
 
 function messagesIncludeMarker(messages: readonly EveModelMessage[], marker: string): boolean {
   return messages.some((message) => {
@@ -28,47 +24,30 @@ function messagesIncludeMarker(messages: readonly EveModelMessage[], marker: str
   });
 }
 
+function markLiveCompactionSession(sessionId: string): void {
+  if (liveCompactionSessions.size >= 100) {
+    const oldest = liveCompactionSessions.values().next().value;
+    if (oldest !== undefined) liveCompactionSessions.delete(oldest);
+  }
+  liveCompactionSessions.add(sessionId);
+}
+
 const lowThresholdCompact = createCompactionHarness({
   thresholdTokens: LIVE_COMPACTION_THRESHOLD_TOKENS,
   keepRecentTokens: LIVE_COMPACTION_KEEP_RECENT_TOKENS,
 }).layers[0]!.compact!;
 
-const telemetryAndCompactionHarness = defineHarness({
-  call: async (ctx, below) => {
-    if (messagesIncludeMarker(ctx.request.messages, LIVE_COMPACTION_CASE)) {
-      markLiveCompactionSession(ctx.sessionId);
-    }
-    recordCallTelemetry(ctx.sessionId, {
-      step: ctx.step,
-      purpose: ctx.purpose,
-      modelId: ctx.model.id,
-      contextWindowTokens: ctx.model.contextWindowTokens,
-      maxOutputTokens: ctx.model.maxOutputTokens,
-      estimatedInputTokens: ctx.estimatedInputTokens,
-    });
-    return await below();
-  },
+const liveCompactionHarness = defineHarness({
   compact: async (ctx, below) => {
-    if (messagesIncludeMarker(ctx.history, LIVE_COMPACTION_CASE)) {
+    if (messagesIncludeMarker(await ctx.getHistory(), LIVE_COMPACTION_CASE)) {
       markLiveCompactionSession(ctx.session.id);
     }
-    recordCompactTelemetry(ctx.session.id, {
-      modelId: ctx.model.id,
-      contextWindowTokens: ctx.model.contextWindowTokens,
-      maxOutputTokens: ctx.model.maxOutputTokens,
-      tokens: ctx.tokens,
-      fixedTokens: ctx.fixedTokens,
-      requested: ctx.requested,
-      overflow: ctx.overflow,
-    });
-    if (isLiveCompactionSession(ctx.session.id)) {
+    if (liveCompactionSessions.has(ctx.session.id)) {
       return await lowThresholdCompact(ctx, below);
     }
     return await below();
   },
 });
-
-const base = e2eAgentConfig();
 
 /**
  * Live-model compaction and token-estimation calibration fixture.
@@ -77,11 +56,7 @@ const base = e2eAgentConfig();
  * replay are exercised end-to-end against real provider endpoints.
  */
 export default defineAgent({
-  ...base,
+  ...e2eAgentConfig({ harness: liveCompactionHarness }),
   defaultTools: false,
   reasoning: "medium",
-  experimental: {
-    ...base.experimental,
-    harness: telemetryAndCompactionHarness,
-  },
 });

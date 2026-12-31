@@ -301,6 +301,228 @@ test("returns a failed write without replay or sign-in when GitHub rejection is 
   assert.equal(runs.length, 4);
 });
 
+test("confirms a GitHub SAML denial and resumes a clone with a fresh token after organization SSO", async (t) => {
+  const oidc = process.env.VERCEL_OIDC_TOKEN;
+  t.after(() => {
+    if (oidc === undefined) delete process.env.VERCEL_OIDC_TOKEN;
+    else process.env.VERCEL_OIDC_TOKEN = oidc;
+  });
+  const claims = { sub: "test", exp: Math.floor(Date.now() / 1000) + 3600 };
+  process.env.VERCEL_OIDC_TOKEN = `test.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.test`;
+  const probes: Array<[string, string | null, RequestRedirect | undefined]> = [];
+  const policies: NetworkPolicy[] = [];
+  const target = "https://api.github.com/repos/vercel/internal-agents";
+  const signInUrl = "https://connect.example/sign-in";
+  let token = "old-token";
+  t.mock.method(globalThis, "fetch", async (...[url, init]: Parameters<typeof fetch>) => {
+    if (String(url).includes("/v1/connect/authorize/")) return Response.json({ url: signInUrl });
+    if (String(url).includes("/v1/connect/token/")) {
+      return Response.json({ token, expiresAt: Date.now() + 3600000 });
+    }
+    const authorization = new Headers(init?.headers).get("authorization");
+    probes.push([String(url), authorization, init?.redirect]);
+    if (url !== target || authorization === "Bearer new-token") return new Response(null);
+    return Response.json(
+      { message: "Resource protected by organization SAML enforcement." },
+      { status: 403 },
+    );
+  });
+  const caller = {
+    principal: { type: "user" as const, id: "sso-test", issuer: "https://example.org" },
+    connection: { url: "" },
+  };
+  const callbackUrl = "https://agent.example/callback";
+  const runs: Parameters<SandboxSession["run"]>[0][] = [];
+  let requested: Parameters<ToolContext["requireAuth"]>[0] | undefined;
+  const denied = {
+    exitCode: 128,
+    stdout: "",
+    stderr:
+      "remote: The 'vercel' organization has enabled or enforced SAML SSO.\nfatal: unable to access 'https://github.com/vercel/internal-agents.git/': The requested URL returned error: 403",
+  };
+  const run = (getToken: ToolContext["getToken"]) =>
+    executeGitHubShell(
+      CLONE,
+      { ...CONFIG, principalType: "user" },
+      {
+        sessionId: "sso",
+        getToken,
+        requireAuth(provider) {
+          requested = provider;
+          throw new Error("authorization required");
+        },
+        getSandbox: async () =>
+          fakeSandbox(
+            runs,
+            token === "old-token" ? denied : { exitCode: 0, stdout: "", stderr: "" },
+            policies,
+          ),
+      },
+    );
+  await assert.rejects(
+    run((provider) => provider.getToken(caller)),
+    /authorization required/u,
+  );
+  assert.ok(requested?.startAuthorization);
+  await requested.evict?.(caller);
+  const { challenge, resume } = await requested.startAuthorization({ ...caller, callbackUrl });
+  assert.equal(challenge.url, signInUrl);
+  assert.match(challenge.instructions ?? "", /https:\/\/github\.com\/orgs\/vercel\/sso/u);
+  assert.doesNotMatch(JSON.stringify({ challenge, resume }), /old-token|internal-agents/u);
+  await requested.getToken(caller);
+  token = "new-token";
+  const result = await run((provider) =>
+    provider.completeAuthorization!({
+      ...caller,
+      callbackUrl,
+      resume,
+      callback: { method: "GET", params: {} },
+    }),
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(runs.length, 2);
+  assert.match(JSON.stringify(policies.at(-2)), /new-token/u);
+  token = "old-token";
+  const stillBlocked = await run((provider) =>
+    provider.completeAuthorization!({
+      ...caller,
+      callbackUrl,
+      callback: { method: "GET", params: {} },
+    }),
+  );
+  assert.equal(stillBlocked.exitCode, 128);
+  assert.match(
+    stillBlocked.stderr,
+    /https:\/\/docs.github.com\/en\/apps\/using-github-apps\/saml-and-github-apps/u,
+  );
+  assert.deepEqual(probes, [[target, "Bearer old-token", "error"]]);
+});
+
+test("only prompts for a verified, repository-specific SSO failure on a user command", async (t) => {
+  const failure = "Resource protected by organization SAML enforcement.";
+  const graphql = `GraphQL: ${failure} (repository)`;
+  const clone = "remote: The 'vercel' organization has enabled or enforced SAML SSO.";
+  const check = t.mock.method(
+    globalThis,
+    "fetch",
+    async () =>
+      new Response(null, {
+        status: 403,
+        headers: {
+          "X-GitHub-SSO":
+            "required; url=https://github.com/orgs/vercel/sso?authorization_request=private",
+        },
+      }),
+  );
+  const run = (
+    input: GitHubShellInput,
+    stderr: string,
+    exitCode = 1,
+    principalType: "app" | "user" = "user",
+  ) =>
+    executeGitHubShell(
+      input,
+      { ...CONFIG, principalType },
+      {
+        sessionId: "sso-controls",
+        getToken: async () => ({ token: "old-token" }),
+        getConnectToken: async () => "app-token",
+        requireAuth() {
+          throw new Error("authorization required");
+        },
+        getSandbox: async () => fakeSandbox([], { exitCode, stdout: "", stderr }),
+      },
+    );
+  const view = { ...READ, command: "gh repo view vercel/internal-agents --json nameWithOwner" };
+  await assert.rejects(run(CLONE, clone), /authorization required/u);
+  await assert.rejects(run(view, `GraphQL: ${failure}`), /authorization required/u);
+  await assert.rejects(
+    run({ ...READ, command: "gh api repos/vercel/internal-agents" }, `gh: ${failure} (HTTP 403)`),
+    /authorization required/u,
+  );
+  for (const [command, stderr] of [
+    ["gh pr create --repo vercel/internal-agents", `pull request create failed: ${graphql}`],
+    ["gh api repos/vercel/internal-agents -X PATCH", `gh: ${failure} (HTTP 403)`],
+    [WRITE.command, clone],
+  ] as const) {
+    const blocked = await run({ ...READ, command }, stderr);
+    assert.equal(blocked.exitCode, 1);
+    assert.ok(blocked.stderr.includes(view.command));
+    assert.match(blocked.stderr, /https:\/\/github\.com\/orgs\/vercel\/sso/u);
+  }
+  for (const stderr of [
+    "HTTP 403: Forbidden",
+    "gh: API rate limit exceeded (HTTP 403)",
+    `error: path docs/${failure}`,
+  ]) {
+    assert.equal((await run(view, stderr)).stderr, stderr);
+  }
+  assert.equal((await run(view, graphql, 0)).stderr, graphql);
+  assert.equal((await run(view, graphql, 1, "app")).stderr, graphql);
+  assert.match(
+    (
+      await run(
+        WRITE,
+        `${clone}\nfatal: unable to access 'https://github.com/acme/other.git/': The requested URL returned error: 403`,
+      )
+    ).stderr,
+    /covers only/u,
+  );
+  const unscoped = await run(
+    { command: "gh api user/repos", description: "List repositories" },
+    graphql,
+  );
+  assert.doesNotMatch(unscoped.stderr, /github.com\/orgs\//u);
+  const mismatched = await run(CLONE, clone.replace("vercel", "other"));
+  assert.doesNotMatch(mismatched.stderr, /github.com\/orgs\//u);
+  assert.equal(check.mock.callCount(), 3);
+  for (const response of [
+    new Response(null),
+    Response.json({ message: `${failure}${" ".repeat(9000)}` }, { status: 403 }),
+    new Response("private", {
+      status: 403,
+      headers: { "X-GitHub-SSO": "partial-results; organizations=1" },
+    }),
+    Response.json({ message: "rate limited" }, { status: 403 }),
+  ]) {
+    check.mock.mockImplementationOnce(async () => response);
+    const result = await run(view, graphql);
+    assert.equal(result.exitCode, 1);
+    assert.ok(result.stderr.startsWith(graphql));
+    assert.match(result.stderr, /https:\/\/github\.com\/orgs\/vercel\/sso/u);
+    assert.doesNotMatch(result.stderr, /private|old-token|rate limited/u);
+  }
+});
+
+test("cancellation during SSO verification stops before requesting a sign-in", async (t) => {
+  const abort = new AbortController();
+  t.mock.method(globalThis, "fetch", async () => {
+    abort.abort(new Error("cancelled during verification"));
+    return new Response(null, { status: 403, headers: { "X-GitHub-SSO": "required" } });
+  });
+  await assert.rejects(
+    executeGitHubShell(
+      CLONE,
+      { ...CONFIG, principalType: "user" },
+      {
+        sessionId: "sso-abort",
+        abortSignal: abort.signal,
+        getToken: async () => ({ token: "user-token" }),
+        requireAuth() {
+          assert.fail("must not request sign-in after cancellation");
+        },
+        getSandbox: async () =>
+          fakeSandbox([], {
+            exitCode: 1,
+            stdout: "",
+            stderr: "HTTP 403: Resource protected by organization SAML enforcement.",
+          }),
+      },
+    ),
+    /cancelled during verification/u,
+  );
+});
+
 test("user tokens cannot satisfy repository allowlists with a declared target", async () => {
   for (const command of [
     "gh api repos/acme/private",

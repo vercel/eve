@@ -1,5 +1,70 @@
 # eve
 
+## 1.32.0
+
+Released 2026-12-30 · [Compare with 1.31.0](https://github.com/vercel/eve/compare/eve%401.31.0...eve%401.32.0)
+
+### Features
+
+- Support `defineDynamic()` tools with session-scoped `ctx.memo()` in `createAgent()` from `eve/experimental/agent/browser`. ([#8346](https://github.com/vercel/eve/pull/8346))
+- Flush pending session events in a single batch on storage adapters that implement the optional `SessionStorage.casMany()` method. ([#8344](https://github.com/vercel/eve/pull/8344))
+- Reduce storage reads for new turns with caller-supplied delivery IDs in long sessions while preserving the original results for retries. ([#8343](https://github.com/vercel/eve/pull/8343))
+- Reduce storage reads and repeated work when sessions reload long conversation histories. ([#8342](https://github.com/vercel/eve/pull/8342))
+- Lazily construct `Intl.Segmenter` in `text-boundaries` on first helper call instead of at module load time. ([#8341](https://github.com/vercel/eve/pull/8341))
+
+### Bug Fixes
+
+- Bound cumulative JSON Schema regex compilation across a schema so schemas with many repeated-group patterns fail closed with a complexity-budget error instead of exhausting memory. ([#8429](https://github.com/vercel/eve/pull/8429))
+- Allow new channel event subscriptions and resubscriptions on active pre-1.28 sessions after upgrading workspace and custom-prefix deployments onto `eve` 1.28+.
+  When a pre-1.28 session whose persisted bundle source lacks an `agentId` resumes on an upgraded hosted build, the runtime now hydrates the deployment's derived hosted agent ID (and legacy agent names for `ctx.to()` fallback) so newly created subscriptions scope to the same keys incoming channel events emit to. This hydration can be removed alongside `pre-1-28-hosted-agent/` once all pre-1.28 Workflow sessions have ended or expired. ([#8431](https://github.com/vercel/eve/pull/8431))
+- Upgrade Nitro to 3.0.26123000 so Vercel builds serve triggered queue functions privately without emitting public routes for them in `config.json`, and pick up upstream route-rule matching, task runner, and Vite watch fixes. ([#8434](https://github.com/vercel/eve/pull/8434))
+
+## 1.31.0
+
+Released 2026-12-30 · [Compare with 1.30.0](https://github.com/vercel/eve/compare/eve%401.30.0...eve%401.31.0)
+
+### Features
+
+- Support `agent({ models })` inside `defineDynamic()` and unify `agent()`, `agent({ models })`, and `agentRouter()` as resumable delegation tools across static exports, dynamic definitions, embedded `createAgent()` runtimes, and Workflow deployments.
+  Compatibility shims for in-flight Workflow runs started on earlier releases of `agent({ models })` and `agentRouter()` remain active during rolling upgrades and can be removed one release after this change ships. ([#8290](https://github.com/vercel/eve/pull/8290))
+- Add `renderInteractionControls` and `SlackInteractionCard.route` to `eve/channels/slack` so custom `interactionCard` layouts can embed and customize eve's approval, select, and freeform controls without traversing the default card blocks.
+  Thanks @spesnova (#8377). ([#8380](https://github.com/vercel/eve/pull/8380))
+- Mark failed or cancelled multi-turn delegated tasks as ended instead of leaving them stuck in a running state. ([#8290](https://github.com/vercel/eve/pull/8290))
+
+### Bug Fixes
+
+- Return a dedicated error when `eve__search` queries start with a reserved `eve__` built-in tool name, noting that `eve__*` names are not searchable catalog entries and pointing to direct calls or plain-word searches for any remaining terms. ([#8422](https://github.com/vercel/eve/pull/8422))
+- Defer `useEveAgent()` session attachment and resume out of synchronous Vue setup so scope disposal, `newSession()`, and `replaceSession()` cancel pending mount resumes without opening a stream. ([#8297](https://github.com/vercel/eve/pull/8297))
+- Hydrate `contextWindowTokens` and `maxOutputTokens` from compiled model metadata for harness `model` overrides, `call`-stage fallback models, direct compaction model overrides, and `defineModel()` selections. ([#8396](https://github.com/vercel/eve/pull/8396))
+- Exclude all wire provider metadata from prompt token estimates so provider-specific annotations and future opaque payloads cannot inflate estimates or trigger premature compaction. ([#8398](https://github.com/vercel/eve/pull/8398))
+- Keep active pre-1.28 sessions, invocation runs, and channel continuations reachable when upgrading workspace and custom-prefix deployments onto `eve` 1.28+ instead of terminating in-flight chats.
+  New sessions continue to use per-agent scoped identities and hooks, while hosted builds fall back to matching pre-1.28 unstamped sessions and unscoped continuation hooks verified against each session's recorded runtime agent identity so multi-agent deployments remain isolated. Experimental pre-1.28 channel event subscriptions remain scoped per agent. This compatibility shim can be removed once all pre-1.28 Workflow sessions have ended or expired. ([#8425](https://github.com/vercel/eve/pull/8425))
+
+## 1.30.0
+
+Released 2026-12-28 · [Compare with 1.29.0](https://github.com/vercel/eve/compare/eve%401.29.0...eve%401.30.0)
+
+### Features
+
+- Switch experimental harness context snapshots (`getHistory`, `getTasks`, `getModel`, `getTools`, `getNamespaces`, `getToolDirectory`, `getInstructions`, `getPromptMessages`, and `getEstimatedInputTokens`) to lazy async getters, narrow `HarnessTurnContext` and `HarnessRequestContext` to their minimal inputs, and evaluate model selection, tools, instructions, announcements, and turn context concurrently from step start. ([#8332](https://github.com/vercel/eve/pull/8332))
+- Reduce per-step CPU overhead for agents with many dynamic tools and instructions by batching dynamic slot state updates, reusing per-step frame and digest caches, and eliminating quadratic collection copying. ([#8378](https://github.com/vercel/eve/pull/8378))
+- Reduce turn and tool-discovery latency by running catalog search sources, inbound history and message attachment staging, and denied-approval output projection concurrently, and by coalescing background tool detachment into a single session commit. ([#8333](https://github.com/vercel/eve/pull/8333))
+- Eliminate redundant harness tool, instruction, and request preparation passes per model step, overlap model credential resolution with step evaluation, unify intra-stage concurrency with step-level abort propagation, and cache per-message codec conversions. ([#8331](https://github.com/vercel/eve/pull/8331))
+- Reduce cold session restore, hook installation, and post-commit observer latency by running independent definition restores, install hooks, and read-only event observers concurrently. ([#8334](https://github.com/vercel/eve/pull/8334))
+
+## 1.29.0
+
+Released 2026-12-27 · [Compare with 1.28.0](https://github.com/vercel/eve/compare/eve%401.28.0...eve%401.29.0)
+
+### Features
+
+- Include `scheduleOccurrenceId` on instrumentation `turn.settled` events for root turns started by a dynamic schedule firing, so instrumentation providers can match turn completion to the schedule occurrence. ([#8361](https://github.com/vercel/eve/pull/8361))
+
+### Bug Fixes
+
+- Preserve the original `provider/model` ID without a duplicate `gateway/` prefix on compaction model events and telemetry when using resolved AI Gateway models. ([#8340](https://github.com/vercel/eve/pull/8340))
+- Fix `eve__search` rejecting queries written only in non-Latin scripts (Korean, Japanese, Cyrillic, ...); words in those scripts now count for queries and tool descriptions. ([#8330](https://github.com/vercel/eve/pull/8330))
+
 ## 1.28.0
 
 Released 2026-12-25 · [Compare with 1.27.0](https://github.com/vercel/eve/compare/eve%401.27.0...eve%401.28.0)

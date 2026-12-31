@@ -5,7 +5,7 @@ import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
 import { withCompiledStaticTools } from "#compiler/stack/tools.js";
 import { sessionHarness } from "#definitions/agent.js";
-import { harnessContext } from "#definitions/harness/context.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
 import {
   hasStage,
   runRequestStage,
@@ -442,13 +442,13 @@ export async function nativeCatalog(input: {
     const shaped = await runRequestStage(
       harness,
       () => ({
-        ...harnessContext(input.ctx, { history: [], instructions: [], tools: baseTools }),
+        ...harnessObserverContext(input.ctx, { history: [] }),
         announce: () => {},
         attempt: 1,
+        getToolDirectory: async () => catalog.directory,
         model: { id: "catalog-test" },
         purpose: "turn",
         step: 0,
-        toolDirectory: catalog.directory,
       }),
       async () => ({ instructions: [], messages: [], tools: baseTools }),
     );

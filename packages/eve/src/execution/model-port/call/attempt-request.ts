@@ -27,8 +27,8 @@ import { toModelSchema } from "#tools/schema.js";
 
 import {
   materializeAttempt,
-  prepareAndMaterializeShapedAttempt,
   prepareNativeRequest,
+  prepareShapedAttempt,
   runShapedRequest,
   stripWebSearchInclude,
   type ResolvedTurnTarget,
@@ -65,17 +65,11 @@ export async function shapeAttemptRequest(
   projectedMessages: readonly ModelMessage[],
   turnMessages: readonly HarnessModelMessage[],
 ) {
-  const {
-    active,
-    catalog: activeCatalog,
-    instructions: activeInitialInstructions,
-    snapshot: activeSnapshot,
-    tools: activeDraftTools,
-  } = target;
+  const { active, catalog: activeCatalog, snapshot: activeSnapshot } = target;
   const nativeCompaction = runtime.hostPorts.provider.nativeCompaction;
   let catalog = activeCatalog;
   let instructions = prepared.instructions;
-  let messages: ModelMessage[] | undefined;
+  let messages: ModelMessage[] = prepared.messages;
   let tools = prepared.tools;
   let excludedTools: ReadonlySet<string> | undefined;
   let requestHeaders: Readonly<Record<string, string>> | undefined;
@@ -124,8 +118,6 @@ export async function shapeAttemptRequest(
       attempt + 1,
       activeSnapshot,
       request.history,
-      activeInitialInstructions,
-      activeDraftTools,
       activeCatalog.directory,
       baseRequest,
       (a) => pendingAnnouncements.push(a),
@@ -135,7 +127,7 @@ export async function shapeAttemptRequest(
     if (shaped !== baseRequest || shaped.promptCache !== undefined) {
       requestShaped = true;
       [profile, disablePromptCaching, instructions, messages, providerOptions] =
-        await prepareAndMaterializeShapedAttempt(
+        prepareShapedAttempt(
           runtime,
           active,
           shaped.instructions,
@@ -144,7 +136,6 @@ export async function shapeAttemptRequest(
             : toAiSdkMessages(shaped.messages),
           shaped.promptCache,
           shaped.providerOptions,
-          renderAttachment,
         );
       tools = narrowRequestTools(prepared.tools, shaped.tools);
       reasoning = shaped.reasoning;
@@ -155,13 +146,6 @@ export async function shapeAttemptRequest(
       allowEmptyStop = shaped.allowEmptyStop;
     }
   }
-  messages ??= await materializeAttempt(
-    prepared.messages,
-    profile,
-    runtime.ctx,
-    runtime.hostPorts.host.attachments,
-    renderAttachment,
-  );
 
   const removed = new Set(
     [...catalog.advertised.keys()].filter((name) => !Object.hasOwn(tools, name)),
@@ -229,17 +213,28 @@ export async function shapeAttemptRequest(
             if (firstIdx === -1 || idx < firstIdx) firstIdx = idx;
             if (idx > lastIdx) lastIdx = idx;
           }
+          if (
+            out[firstIdx]?.role === "tool" ||
+            (lastIdx !== -1 && out[lastIdx + 1]?.role === "tool")
+          ) {
+            firstIdx = -1;
+            lastIdx = -1;
+          }
           let minAt = 0;
           while (minAt < out.length && out[minAt]!.role === "system") minAt += 1;
           if (after.length) {
             out.splice(lastIdx === -1 ? out.length : lastIdx + 1, 0, ...after);
           }
           if (before.length) {
-            let at = !turnMessages.length
-              ? out.length - after.length
-              : firstIdx === -1
-                ? Math.max(minAt, out.length - turnMessages.length - after.length)
-                : Math.max(minAt, firstIdx);
+            let at = out.length - after.length;
+            if (turnMessages.length) {
+              if (firstIdx !== -1) {
+                at = Math.max(minAt, firstIdx);
+              } else {
+                const floor = Math.max(minAt, at - turnMessages.length);
+                while (at > floor && out[at - 1]!.role === "user") at -= 1;
+              }
+            }
             const persistedInstructions = new Set<string>();
             for (const h of request.history) {
               if (
@@ -276,6 +271,14 @@ export async function shapeAttemptRequest(
       }
     }
   }
+
+  messages = await materializeAttempt(
+    messages,
+    profile,
+    runtime.ctx,
+    runtime.hostPorts.host.attachments,
+    renderAttachment,
+  );
 
   const toolMessages = messages;
   messages = foldCompactionSummaryMessages(messages);

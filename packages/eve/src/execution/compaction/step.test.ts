@@ -422,13 +422,13 @@ describe("compaction summary call", () => {
         if (!ctx.requested) return;
         const { text } = await ctx.call({
           messages: [
-            ...ctx.history.slice(0, -1),
+            ...(await ctx.getHistory()).slice(0, -1),
             { content: "Summarize.", kind: "context.compaction", role: "user" },
           ],
           model: summaryModel as never,
           providerOptions: { gateway: { tags } },
         });
-        return [...checkpointOf(text), ...ctx.history.slice(-1)];
+        return [...checkpointOf(text), ...(await ctx.getHistory()).slice(-1)];
       };
 
       await runKernelStep(
@@ -916,7 +916,7 @@ describe("announcements after a compaction during a turn", () => {
       return answer();
     });
     const dropsAnnouncements: HarnessCompactionStrategy = async (ctx) => {
-      const { history } = ctx;
+      const history = await ctx.getHistory();
       const compacted = history.some((m) => m.role === "user" && m.kind === "context.compaction");
       if (compacted || !history.some((message) => message.role === "assistant")) return undefined;
       const summary = await summarizeWith(ctx, history, { system: SUMMARIZER_SYSTEM });
@@ -1150,10 +1150,10 @@ describe("an authored compaction strategy", () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       seen.push({ overflow: ctx.overflow, requested: ctx.requested });
-      const summary = await summarizeWith(ctx, ctx.history.slice(0, -1), {
+      const summary = await summarizeWith(ctx, (await ctx.getHistory()).slice(0, -1), {
         system: `${SUMMARIZER_SYSTEM} Name the report Alice asked for.`,
       });
-      return [...checkpointOf(summary), ...ctx.history.slice(-1)];
+      return [...checkpointOf(summary), ...(await ctx.getHistory()).slice(-1)];
     };
     const { events, handle, issues } = checkedEvents();
 
@@ -1219,8 +1219,11 @@ describe("an authored compaction strategy", () => {
     });
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
-      const { text } = await ctx.call({ messages: [...ctx.history], model: "other-model" });
-      return [...checkpointOf(text), ...ctx.history.slice(-1)];
+      const { text } = await ctx.call({
+        messages: [...(await ctx.getHistory())],
+        model: "other-model",
+      });
+      return [...checkpointOf(text), ...(await ctx.getHistory()).slice(-1)];
     };
 
     await runKernelStep(
@@ -1250,8 +1253,8 @@ describe("an authored compaction strategy", () => {
     });
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
-      const summary = await summarizeWith(ctx, ctx.history.slice(0, -1));
-      return [...checkpointOf(summary), ...ctx.history.slice(-1)];
+      const summary = await summarizeWith(ctx, (await ctx.getHistory()).slice(0, -1));
+      return [...checkpointOf(summary), ...(await ctx.getHistory()).slice(-1)];
     };
 
     const { result } = await runKernelStep(
@@ -1285,10 +1288,10 @@ describe("an authored compaction strategy", () => {
 
   it("reads a stored session that still carries lastStage as one with no recent rewrite", async () => {
     const recompacting: boolean[] = [];
-    const strategy: HarnessCompactionStrategy = (ctx) => {
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       recompacting.push(ctx.tuning?.recompacting === true);
-      return [...checkpointOf("Summary."), ...ctx.history.slice(-1)];
+      return [...checkpointOf("Summary."), ...(await ctx.getHistory()).slice(-1)];
     };
 
     const result = await compactWith(
@@ -1379,10 +1382,10 @@ describe("an authored compaction strategy", () => {
   it("marks every rewrite as recent and tells the next strategy call it is recompacting", async () => {
     const model = mockModel(async () => summaryStream());
     const recompacting: boolean[] = [];
-    const strategy: HarnessCompactionStrategy = (ctx) => {
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.requested) return undefined;
       recompacting.push(ctx.tuning?.recompacting === true);
-      return [...checkpointOf("Summary."), ...ctx.history.slice(-1)];
+      return [...checkpointOf("Summary."), ...(await ctx.getHistory()).slice(-1)];
     };
 
     const first = await compactWith(model, async () => {}, strategy);
@@ -1427,9 +1430,9 @@ describe("an authored compaction strategy", () => {
     const result = await compactWith(
       mockModel(async () => summaryStream()),
       handle,
-      (ctx) => [
+      async (ctx) => [
         { content: "Alice asked for the report.", kind: "context.compaction", role: "user" },
-        ...ctx.history,
+        ...(await ctx.getHistory()),
       ],
     );
 
@@ -1446,9 +1449,9 @@ describe("an authored compaction strategy", () => {
   });
 
   describe("with the measured estimate ratio", () => {
-    const kept = (ctx: Pick<HarnessCompactContext, "history">) => [
+    const kept = async (ctx: Pick<HarnessCompactContext, "getHistory">) => [
       ...checkpointOf("S ".repeat(3_000)),
-      ...ctx.history.slice(-1),
+      ...(await ctx.getHistory()).slice(-1),
     ];
     const compactAt = (
       estimateRatio: number,
@@ -1478,7 +1481,9 @@ describe("an authored compaction strategy", () => {
     it("holds the result to the window in the provider's units", async () => {
       vi.spyOn(console, "error").mockImplementation(() => {});
       const size = estimateTokens(
-        kept({ history: [COMPACT_HISTORY[2]! as EveModelMessage] }) as HarnessModelMessage[],
+        (await kept({
+          getHistory: async () => [COMPACT_HISTORY[2]! as EveModelMessage],
+        })) as HarnessModelMessage[],
       );
 
       const over = await compactAt(2, Math.ceil(size * 1.5), kept);
@@ -1492,7 +1497,7 @@ describe("an authored compaction strategy", () => {
 
     it("scales the tokens it asks the strategy again with", async () => {
       const asked: number[] = [];
-      const strategy: HarnessCompactionStrategy = (ctx) => {
+      const strategy: HarnessCompactionStrategy = async (ctx) => {
         asked.push(ctx.tokens);
         return ctx.requested ? kept(ctx) : undefined;
       };
@@ -1516,7 +1521,7 @@ describe("an authored compaction strategy", () => {
       model,
       async () => {},
       async (ctx, below) => {
-        (ctx.history as EveModelMessage[]).length = 0;
+        ((await ctx.getHistory()) as EveModelMessage[]).length = 0;
         return await below();
       },
     );
@@ -1538,9 +1543,9 @@ describe("an authored compaction strategy", () => {
       untilTurnEnds(
         createBareStepRunner({
           agent: {
-            compactionStrategy: (ctx) => {
+            compactionStrategy: async (ctx) => {
               asked.push({ overflow: ctx.overflow, requested: ctx.requested });
-              return ctx.tokens <= 2_000 ? undefined : ctx.history.slice(1);
+              return ctx.tokens <= 2_000 ? undefined : (await ctx.getHistory()).slice(1);
             },
             instructions: "You help Alice.",
             model: { contextWindowTokens: 2_500, id: "step-model" },
@@ -1618,11 +1623,14 @@ describe("an authored compaction strategy", () => {
 
   it("leaves the history alone after the turn's answer, whatever the strategy would do", async () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
-      if (ctx.history.some((m) => m.role === "user" && m.kind === "context.compaction")) return;
-      const summary = await summarizeWith(ctx, ctx.history, { prompt: SUMMARY_PROMPT });
+      if (
+        (await ctx.getHistory()).some((m) => m.role === "user" && m.kind === "context.compaction")
+      )
+        return;
+      const summary = await summarizeWith(ctx, await ctx.getHistory(), { prompt: SUMMARY_PROMPT });
       return [
         ...checkpointOf(summary),
-        ...ctx.history.filter((m) => m.role === "user" && m.kind === "user"),
+        ...(await ctx.getHistory()).filter((m) => m.role === "user" && m.kind === "user"),
       ];
     };
 
@@ -1663,8 +1671,8 @@ describe("an authored compaction strategy", () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (compacted) return undefined;
       compacted = true;
-      const summary = await summarizeWith(ctx, ctx.history, { prompt: SUMMARY_PROMPT });
-      return [...checkpointOf(summary), ...ctx.history];
+      const summary = await summarizeWith(ctx, await ctx.getHistory(), { prompt: SUMMARY_PROMPT });
+      return [...checkpointOf(summary), ...(await ctx.getHistory())];
     };
 
     const { requests, session } = await runTurn(strategy, (prompt) =>
@@ -1683,8 +1691,11 @@ describe("an authored compaction strategy", () => {
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (compacted) return undefined;
       compacted = true;
-      const summary = await summarizeWith(ctx, ctx.history, { prompt: SUMMARY_PROMPT, system: "" });
-      return [...checkpointOf(summary), ...ctx.history];
+      const summary = await summarizeWith(ctx, await ctx.getHistory(), {
+        prompt: SUMMARY_PROMPT,
+        system: "",
+      });
+      return [...checkpointOf(summary), ...(await ctx.getHistory())];
     };
 
     const { requests } = await runTurn(strategy, (prompt) =>
@@ -1709,11 +1720,11 @@ describe("an authored compaction strategy", () => {
         if (compacted) return undefined;
         compacted = true;
         seenFixedTokens.push(ctx.fixedTokens);
-        const summary = await summarizeWith(ctx, ctx.history, {
+        const summary = await summarizeWith(ctx, await ctx.getHistory(), {
           prompt: SUMMARY_PROMPT,
           system: "",
         });
-        return [...checkpointOf(summary), ...ctx.history];
+        return [...checkpointOf(summary), ...(await ctx.getHistory())];
       };
 
       const { events, session } = await runTurn(
@@ -1734,11 +1745,13 @@ describe("an authored compaction strategy", () => {
 
   it("keeps a summary a strategy places after the messages it keeps", async () => {
     let compacted = false;
-    const strategy: HarnessCompactionStrategy = (ctx) => {
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (compacted) return undefined;
       compacted = true;
       return [
-        ...ctx.history.filter((message) => message.role === "user" && message.kind === "user"),
+        ...(await ctx.getHistory()).filter(
+          (message) => message.role === "user" && message.kind === "user",
+        ),
         { content: "SUMMARY_LAST", kind: "context.compaction", role: "user" },
       ];
     };
@@ -1827,9 +1840,9 @@ describe("a request over the model's context window", () => {
   it("asks the strategy again with overflow set on the retry after a provider rejection", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const asked: Pick<HarnessCompactContext, "overflow" | "requested">[] = [];
-    const strategy: HarnessCompactionStrategy = (ctx) => {
+    const strategy: HarnessCompactionStrategy = async (ctx) => {
       asked.push({ overflow: ctx.overflow, requested: ctx.requested });
-      return ctx.overflow ? ctx.history.slice(-1) : undefined;
+      return ctx.overflow ? (await ctx.getHistory()).slice(-1) : undefined;
     };
     const turnCall = vi
       .fn<() => Promise<EdgeStreamResult>>()
@@ -1884,7 +1897,9 @@ describe("a request over the model's context window", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.overflow) return undefined;
-      await summarizeWith(ctx, ctx.history.slice(0, -1), { system: SUMMARIZER_SYSTEM });
+      await summarizeWith(ctx, (await ctx.getHistory()).slice(0, -1), {
+        system: SUMMARIZER_SYSTEM,
+      });
       return undefined;
     };
     const rejectOverflow = vi.fn(async (): Promise<EdgeStreamResult> => {
@@ -1909,12 +1924,12 @@ describe("a request over the model's context window", () => {
     const errors: unknown[] = [];
     const strategy: HarnessCompactionStrategy = async (ctx) => {
       if (!ctx.overflow) return undefined;
-      let older = ctx.history.slice(0, -1);
+      let older = (await ctx.getHistory()).slice(0, -1);
       for (;;) {
         try {
           return [
             ...checkpointOf(await summarizeWith(ctx, older, { system: SUMMARIZER_SYSTEM })),
-            ...ctx.history.slice(-1),
+            ...(await ctx.getHistory()).slice(-1),
           ];
         } catch (error) {
           errors.push(error);
@@ -1992,8 +2007,8 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     const strategy: HarnessCompactionStrategy = async (ctx, below) => {
       if (identities.length > 0) return undefined;
       identities.push(ctx.model.id);
-      await ctx.call({ messages: ctx.history });
-      await ctx.call({ messages: ctx.history, model: "explicit-model" });
+      await ctx.call({ messages: await ctx.getHistory() });
+      await ctx.call({ messages: await ctx.getHistory(), model: "explicit-model" });
       return await below();
     };
 
@@ -2043,7 +2058,10 @@ describe("a compaction strategy and the built-in compaction below it", () => {
   it("runs no summary when the strategy never calls below()", async () => {
     const model = mockModel(async () => summaryStream());
     const result = await compactOn(
-      (ctx) => [{ content: "Kept by the strategy.", role: "assistant" }, ...ctx.history.slice(-1)],
+      async (ctx) => [
+        { content: "Kept by the strategy.", role: "assistant" },
+        ...(await ctx.getHistory()).slice(-1),
+      ],
       { model },
     );
 
@@ -2102,7 +2120,7 @@ describe("a compaction strategy and the built-in compaction below it", () => {
     const result = await compactOn(
       async (ctx) => {
         try {
-          return (await ctx.call({ messages: ctx.history })).messages;
+          return (await ctx.call({ messages: await ctx.getHistory() })).messages;
         } catch {
           throw new Error("the summary failed");
         }
@@ -2440,7 +2458,10 @@ describe("compaction start lifecycle events", () => {
           (event) => event.type === "context.started" && event.data.kind === "compaction",
         );
         sawSettledInsideCompact = events.some((event) => event.type === "context.settled");
-        return [...checkpointOf("Custom summary without model call."), ...ctx.history.slice(-1)];
+        return [
+          ...checkpointOf("Custom summary without model call."),
+          ...(await ctx.getHistory()).slice(-1),
+        ];
       },
     );
 
@@ -2525,7 +2546,7 @@ describe("compaction start lifecycle events", () => {
             return undefined;
           }
           startedDuringOverflow = started;
-          return [...checkpointOf("Overflow summary."), ...ctx.history.slice(-1)];
+          return [...checkpointOf("Overflow summary."), ...(await ctx.getHistory()).slice(-1)];
         },
         model: { contextWindowTokens: 200_000, id: "step-model" },
       },
@@ -2550,13 +2571,13 @@ describe("compaction start lifecycle events", () => {
     expect(issues).toEqual([]);
   });
 
-  it("preserves own __proto__ properties in tool-result payloads cloned into compaction ctx.history", async () => {
+  it("preserves own __proto__ properties in tool-result payloads cloned into compaction (await ctx.getHistory())", async () => {
     const payload = JSON.parse('{"__proto__":null,"ok":true}') as Record<string, unknown>;
     let observed: Record<string, unknown> | undefined;
     await createBareStepRunner({
       agent: {
         compactionStrategy: async (ctx) => {
-          const toolMessage = ctx.history.find((entry) => entry.role === "tool");
+          const toolMessage = (await ctx.getHistory()).find((entry) => entry.role === "tool");
           if (toolMessage !== undefined && Array.isArray(toolMessage.content)) {
             const part = toolMessage.content[0];
             if (part?.type === "tool-result") {

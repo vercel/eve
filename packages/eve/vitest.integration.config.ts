@@ -37,6 +37,7 @@ const HEAVY_INTEGRATION_WEIGHTS_MS: Readonly<Record<string, number>> = {
   "src/hosts/local/subagents-evals.integration.test.ts": 5_000,
   "src/hosts/local/workflow-tools-evals.integration.test.ts": 4_000,
   "src/internal/portable/portable.integration.test.ts": 16_000,
+  "src/schedules/multi-app-schedule-collections.integration.test.ts": 10_000,
   "src/testing/session-host/workflow.integration.test.ts": 9_000,
   "test/channels/recall/conformance.integration.test.ts": 13_000,
 };

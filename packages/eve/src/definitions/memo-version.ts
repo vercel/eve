@@ -22,6 +22,10 @@ export function digestOf(value: JsonValue): string {
   return sha256Base64Url(canonicalJson(value)).slice(0, 22);
 }
 
+export function digestCanonicalList(items: readonly string[]): string {
+  return sha256Base64Url(`[${items.join(",")}]`).slice(0, 22);
+}
+
 export function declarationVersionFor(declaration: JsonValue | undefined): string {
   return digestOf(declaration ?? null);
 }

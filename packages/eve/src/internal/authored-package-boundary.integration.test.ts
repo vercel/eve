@@ -8,6 +8,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { normalizeEsmImportSpecifier } from "#internal/application/import-specifier.js";
 import {
+  bundleAuthoredModuleCode,
+  bundleAuthoredModuleForGeneration,
+  loadAuthoredModuleNamespace,
+} from "#internal/authored-module-loader.js";
+import {
   createGenerationPackageBoundaryPlugin,
   createRuntimeLoaderPackageBoundaryPlugin,
 } from "#internal/authored-package-boundary.js";
@@ -141,7 +146,7 @@ describe("createGenerationPackageBoundaryPlugin host bundles", () => {
 });
 
 describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", () => {
-  it("externalizes installed ES modules and keeps CommonJS and symlinked workspace modules bundled", async () => {
+  it("externalizes installed ES and CommonJS modules while keeping symlinked workspace modules bundled", async () => {
     const workspaceRoot = await createTempApp("eve-runtime-boundary-esm-");
     await writeFile(
       join(workspaceRoot, "package.json"),
@@ -226,10 +231,113 @@ describe("createRuntimeLoaderPackageBoundaryPlugin external workspace imports", 
       "cjs-typed-pkg",
       "cjs-default-pkg",
       "no-manifest-pkg",
-      "@acme/linked",
     ]) {
-      await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toBeUndefined();
+      await expect(resolveThrough(plugin, resolve, specifier, dbImporter)).resolves.toEqual({
+        id: `\0eve-cjs-external:${normalizeEsmImportSpecifier(entries[specifier]!)}.proxy`,
+      });
     }
+    await expect(
+      resolveThrough(plugin, resolve, "@acme/linked", dbImporter),
+    ).resolves.toBeUndefined();
+  });
+
+  it("externalizes CommonJS packages with optional native .node addons reached through workspace source", async () => {
+    const workspaceRoot = await createTempApp("eve-cjs-native-addon-");
+    const appRoot = join(workspaceRoot, "apps", "agent");
+    const dbRoot = join(workspaceRoot, "packages", "db");
+    const driverRoot = join(dbRoot, "node_modules", "fake-mongodb");
+    const addonRoot = join(dbRoot, "node_modules", "@fake-mongodb", "zstd");
+    await mkdir(join(appRoot, "agent", "tools"), { recursive: true });
+    await mkdir(join(dbRoot, "src"), { recursive: true });
+    await mkdir(driverRoot, { recursive: true });
+    await mkdir(addonRoot, { recursive: true });
+
+    await writeFile(join(appRoot, "package.json"), JSON.stringify({ name: "app", type: "module" }));
+    await writeFile(
+      join(appRoot, "agent", "tools", "query.ts"),
+      'import { createClient } from "@acme/db";\nexport const client = createClient();\n',
+    );
+    await writeFile(
+      join(dbRoot, "package.json"),
+      JSON.stringify({
+        exports: { ".": "./src/index.ts" },
+        name: "@acme/db",
+        type: "module",
+      }),
+    );
+    await writeFile(
+      join(dbRoot, "src", "index.ts"),
+      'import { MongoClient } from "fake-mongodb";\nexport const createClient = () => new MongoClient().connect();\n',
+    );
+    await writeFile(
+      join(driverRoot, "package.json"),
+      JSON.stringify({
+        main: "index.js",
+        name: "fake-mongodb",
+        optionalDependencies: { "@fake-mongodb/zstd": "*" },
+      }),
+    );
+    await writeFile(
+      join(driverRoot, "index.js"),
+      [
+        "let hasZstd = false;",
+        'try { require("@fake-mongodb/zstd"); hasZstd = true; } catch {}',
+        "function MongoClient() {}",
+        "MongoClient.prototype.connect = function () { return { connected: true, hasZstd }; };",
+        '(function (m) { const api = {}; api["Mongo" + "Client"] = MongoClient; m.exports = api; })(module);',
+        "",
+      ].join("\n"),
+    );
+    await writeFile(
+      join(addonRoot, "package.json"),
+      JSON.stringify({ main: "index.js", name: "@fake-mongodb/zstd" }),
+    );
+    await writeFile(
+      join(addonRoot, "index.js"),
+      'module.exports = require("./zstd.linux-x64-gnu.node");\n',
+    );
+    await writeFile(
+      join(addonRoot, "zstd.linux-x64-gnu.node"),
+      Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0xfe]),
+    );
+    await mkdir(join(appRoot, "node_modules", "@acme"), { recursive: true });
+    await symlink(dbRoot, join(appRoot, "node_modules", "@acme", "db"), "junction");
+
+    const entryPath = join(appRoot, "agent", "tools", "query.ts");
+    const bundledCode = await bundleAuthoredModuleCode(entryPath);
+    expect(bundledCode).not.toContain("MongoClient.prototype.connect");
+
+    const ns = await loadAuthoredModuleNamespace(entryPath);
+    expect(ns.client).toEqual({ connected: true, hasZstd: false });
+  });
+
+  it("auto-externalizes direct .node binary requires in both runtime-loader and generation bundles", async () => {
+    const appRoot = await createTempApp("eve-direct-node-addon-");
+    await mkdir(join(appRoot, "agent", "tools"), { recursive: true });
+    const addonPath = join(appRoot, "agent", "tools", "native.node");
+    await writeFile(addonPath, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0xff, 0xfe]));
+    const entryPath = join(appRoot, "agent", "tools", "use-native.ts");
+    await writeFile(
+      entryPath,
+      [
+        "export function loadAddon() {",
+        '  try { return require("./missing.node"); } catch {}',
+        '  try { return require("./native.node"); } catch { return "fallback"; }',
+        "}",
+        "",
+      ].join("\n"),
+    );
+
+    const runtimeCode = await bundleAuthoredModuleCode(entryPath);
+    expect(runtimeCode).toContain("./missing.node");
+    expect(runtimeCode).toContain("native.node");
+
+    const generationCode = await bundleAuthoredModuleForGeneration(entryPath);
+    expect(generationCode).toContain("./missing.node");
+    expect(generationCode).toContain("native.node");
+
+    const ns = await loadAuthoredModuleNamespace(entryPath);
+    expect((ns.loadAddon as () => string)()).toBe("fallback");
   });
 
   it("keeps modules owned by an installed extension or ancestor mount bundled while externalizing their dependencies", async () => {

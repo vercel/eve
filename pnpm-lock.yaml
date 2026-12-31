@@ -447,7 +447,7 @@ importers:
         version: link:../../packages/eve-self-improvement
       '@github-tools/eve-extension':
         specifier: ^0.15.0
-        version: 0.15.0(d897a450fa535fc5d0cec89edee6c3bd)
+        version: 0.15.0(623d1b5a48a1c7ad53664215ecc0b854)
       '@jetty/eve':
         specifier: ^0.4.0
         version: 0.4.0(eve@packages+eve)
@@ -826,8 +826,8 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/eve
       nitro:
-        specifier: 3.0.26122300
-        version: 3.0.26122300(rolldown@1.6.0)
+        specifier: 3.0.26123000
+        version: 3.0.26123000(rolldown@1.6.0)
       solid-js:
         specifier: 2.0.1
         version: 2.0.1
@@ -885,8 +885,8 @@ importers:
         specifier: workspace:*
         version: link:../../../packages/eve
       nitro:
-        specifier: 3.0.26122300
-        version: 3.0.26122300(rolldown@1.2.19)
+        specifier: 3.0.26123000
+        version: 3.0.26123000(rolldown@1.2.19)
       react:
         specifier: 'catalog:'
         version: 19.3.1
@@ -1253,6 +1253,28 @@ importers:
         version: 7.1.2
 
   e2e/fixtures/agent-pending-approval-projection:
+    dependencies:
+      '@eve-e2e/config':
+        specifier: workspace:*
+        version: link:../e2e-config
+      '@workflow/world-postgres':
+        specifier: 'catalog:'
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+      eve:
+        specifier: workspace:*
+        version: link:../../../packages/eve
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  e2e/fixtures/agent-production-stress:
     dependencies:
       '@eve-e2e/config':
         specifier: workspace:*
@@ -1929,8 +1951,8 @@ importers:
         specifier: ^3.0.0
         version: 3.44.0(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7)
       nitro:
-        specifier: 3.0.26122300
-        version: 3.0.26122300(rolldown@1.6.0)
+        specifier: 3.0.26123000
+        version: 3.0.26123000(rolldown@1.6.0)
       rolldown:
         specifier: 1.6.0
         version: 1.6.0
@@ -2195,8 +2217,8 @@ importers:
   packages/eve-board:
     dependencies:
       '@vercel/board':
-        specifier: ^0.87.1
-        version: 0.87.1(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
+        specifier: ^0.89.0
+        version: 0.89.0(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -9644,8 +9666,8 @@ packages:
     resolution: {integrity: sha512-UbVK+kefM/ViozGFO1KKEDmICC/6o/LNTYdS+yIbf3sM/S39Z54idEmqt7wgd58qXaIhbABha8T5b0y8hsSjyA==}
     engines: {node: '>=22.0.0'}
 
-  '@vercel/board@0.87.1':
-    resolution: {integrity: sha512-wM2jvWco5j85qWLjTgWYBEHWWCSbB84X68UOXf/FTA5pOpG/7ZOIZQIR4FzWEE/RI4M/O0OZAliz8RIzjYgnkg==}
+  '@vercel/board@0.89.0':
+    resolution: {integrity: sha512-zRrL7Sq7n8PzF+OBbPjtwb6rrZYc83OYmq3O+VciObqLFzxVFKkg7BUcSlQNRoV/Npoy3Q/XXPISfcn3IbHdAA==}
     engines: {node: '>=22.18'}
     hasBin: true
     peerDependencies:
@@ -14889,8 +14911,8 @@ packages:
       zephyr-agent:
         optional: true
 
-  nitro@3.0.26122300:
-    resolution: {integrity: sha512-VSoemesx9g+tH+/HjroMywLaBc8XEBoQf3GKKf4r/ihlxM2OfBnIhVXl9Yj3LpTj2qvgufd3DLDB/OOEJ2oavQ==}
+  nitro@3.0.26123000:
+    resolution: {integrity: sha512-1Y83TpkCleMoT+ol9HLqJizjnjcdW6Ppa9ijjEOzle/hN2SRrbM6fT/fOiFKur5RbDbj47N4EqHKBUyyRLP7Wg==}
     engines: {node: '>=22.22.0'}
     hasBin: true
     peerDependencies:
@@ -19663,9 +19685,9 @@ snapshots:
       - react-native
       - supports-color
 
-  '@github-tools/eve-extension@0.15.0(d897a450fa535fc5d0cec89edee6c3bd)':
+  '@github-tools/eve-extension@0.15.0(623d1b5a48a1c7ad53664215ecc0b854)':
     dependencies:
-      '@github-tools/sdk': 1.24.0(e575cf3742cffa8648adba77e8d851d4)
+      '@github-tools/sdk': 1.24.0(3362ee5953a727fda76dc64261d0c8e4)
       eve: link:packages/eve
       zod: 4.6.7
     optionalDependencies:
@@ -19720,10 +19742,10 @@ snapshots:
       - vite
       - workflow
 
-  '@github-tools/sdk@1.24.0(e575cf3742cffa8648adba77e8d851d4)':
+  '@github-tools/sdk@1.24.0(3362ee5953a727fda76dc64261d0c8e4)':
     dependencies:
       ai: 7.1.20(zod@4.6.7)
-      evlog: 2.35.1(294dbdb1f6721483fef1cd6f49ce6507)
+      evlog: 2.35.1(f1152b047754d5ead8766fdc2c0da9e0)
       octokit: 5.0.5
       zod: 4.6.7
     optionalDependencies:
@@ -25782,7 +25804,7 @@ snapshots:
     dependencies:
       '@vercel/oidc': 6.0.8
 
-  '@vercel/board@0.87.1(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
+  '@vercel/board@0.89.0(@chat-adapter/slack@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(debug@4.4.3(supports-color@10.2.2))(supports-color@10.2.2)(zod@4.6.7))(@types/pg@8.23.1)(@vercel/blob@3.0.1)(@vercel/queue@0.12.1(@opentelemetry/api@1.9.1))(chat@4.49.0(@opentelemetry/api@1.9.1)(ai@7.1.20(zod@4.6.7))(supports-color@10.2.2)(zod@4.6.7))(pg@8.23.1(@types/pg@8.23.1))':
     dependencies:
       '@vercel/oidc': 6.0.8
       jose: 6.2.17
@@ -28886,7 +28908,7 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
-  evlog@2.35.1(294dbdb1f6721483fef1cd6f49ce6507):
+  evlog@2.35.1(f1152b047754d5ead8766fdc2c0da9e0):
     optionalDependencies:
       '@nuxt/kit': 4.6.4(@nuxt/schema@4.6.4)(confbox@0.3.2)(dotenv@17.4.2)(giget@3.3.1)(jiti@2.7.0)(magic-string@1.4.5)(mlly@1.8.2)(rolldown@1.2.19)(unplugin@3.7.0(esbuild@0.28.2)(rolldown@1.2.19)(rollup@4.68.2)(vite@8.4.6(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@tanstack/start-client-core': 1.170.39
@@ -28895,7 +28917,7 @@ snapshots:
       eve: link:packages/eve
       h3: 1.15.11
       next: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
-      nitro: 3.0.26122300(rolldown@1.2.19)
+      nitro: 3.0.26123000(rolldown@1.2.19)
       nitropack: 2.13.6(@electric-sql/pglite@0.5.16)(@upstash/redis@1.41.1)(@vercel/blob@3.0.1)(@vercel/functions@3.13.0(@types/ws@8.18.1)(ws@8.23.1))(drizzle-orm@0.45.4(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(pg@8.23.1(@types/pg@8.23.1))(sql.js@1.14.2))(rolldown@1.2.19)(srvx@1.0.11)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       ofetch: 1.5.1
       react: 19.3.1
@@ -31720,7 +31742,7 @@ snapshots:
       - uploadthing
       - wrangler
 
-  nitro@3.0.26122300(rolldown@1.2.19):
+  nitro@3.0.26123000(rolldown@1.2.19):
     dependencies:
       crossws: 0.4.17(srvx@1.0.11)
       env-runner: 0.3.15
@@ -31735,7 +31757,7 @@ snapshots:
       - '@types/ocache'
       - '@types/srvx'
 
-  nitro@3.0.26122300(rolldown@1.6.0):
+  nitro@3.0.26123000(rolldown@1.6.0):
     dependencies:
       crossws: 0.4.17(srvx@1.0.11)
       env-runner: 0.3.15

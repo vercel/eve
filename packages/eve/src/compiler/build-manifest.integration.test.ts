@@ -1,8 +1,10 @@
 // @linux-only: filesystem discovery + static AgentConfig build & load round-trip
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildStaticManifest } from "#compiler/build-manifest.js";
+import { buildStaticManifest, loadAgentConfigFromDirectory } from "#compiler/build-manifest.js";
 import { resolveCompiledRuntimeModelCatalogCachePath } from "#compiler/model-catalog.js";
 import { ContextContainer } from "#context/container.js";
 import { chooseModel } from "#definitions/harness/stack.js";
@@ -482,5 +484,120 @@ describe("buildStaticManifest end-to-end", () => {
         }
       ).execute({}, {}),
     ).resolves.toEqual({ city: "NYC", route: "@/ path alias", source: "alias-lib" });
+  });
+
+  it("loads agent.ts first and forwards build.externalDependencies when compiling other authored modules", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+
+    const app = await createAppRoot("eve-build-manifest-externals-", {
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'export default defineAgent({ build: { externalDependencies: ["@acme/external-ws"] }, model: "openai/gpt-5.4" });',
+        ].join("\n"),
+        "agent/instructions.md": "External dependency test.\n",
+        "agent/channels/webhook.ts": [
+          'import { defineChannel, POST } from "eve/channels";',
+          'import { marker } from "@acme/external-ws";',
+          "export default defineChannel({ routes: [POST(`/hooks/${marker}`, async () => new Response(marker))] });",
+        ].join("\n"),
+        "agent/tools/check.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { marker } from "@acme/external-ws";',
+          "export default defineTool({ description: `marker:${marker}`, execute: async () => ({ marker }) });",
+        ].join("\n"),
+      },
+      packageName: "external-deps-agent",
+    });
+    const workspaceRoot = await mkdtemp(join(tmpdir(), "eve-build-manifest-externals-ws-"));
+
+    try {
+      const externalPkgRoot = join(workspaceRoot, "packages", "external-ws");
+      await mkdir(externalPkgRoot, { recursive: true });
+      await writeFile(
+        join(externalPkgRoot, "package.json"),
+        JSON.stringify({ exports: "./index.mjs", name: "@acme/external-ws", type: "module" }),
+      );
+      await writeFile(join(externalPkgRoot, "marker.txt"), "from-external-ws");
+      await writeFile(
+        join(externalPkgRoot, "index.mjs"),
+        [
+          'import { readFileSync } from "node:fs";',
+          'export const marker = readFileSync(new URL("./marker.txt", import.meta.url), "utf8").trim();',
+          "",
+        ].join("\n"),
+      );
+      await mkdir(join(app.appRoot, "node_modules", "@acme"), { recursive: true });
+      await symlink(
+        externalPkgRoot,
+        join(app.appRoot, "node_modules", "@acme", "external-ws"),
+        "junction",
+      );
+
+      const manifest = await buildStaticManifest({ startPath: app.appRoot });
+      expect(manifest.hostMetadata.externalDependencies).toContain("@acme/external-ws");
+      expect((manifest.agentConfig.tools!.check as { description?: string }).description).toBe(
+        "marker:from-external-ws",
+      );
+      expect(manifest.hostMetadata.nodes.__root__!.channelRoutes.effective).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            method: "POST",
+            name: "webhook",
+            urlPath: "/hooks/from-external-ws",
+          }),
+        ]),
+      );
+    } finally {
+      await rm(workspaceRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("preserves cacheBust reloads and shared module state between root agent.ts and tools", async () => {
+    vi.stubEnv("EVE_TEST_DYNAMIC_MODEL_MARKER", "first-load");
+    const app = await createAppRoot("eve-build-manifest-shared-state-", {
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'import { sharedState } from "./lib/state.js";',
+          "sharedState.enabled = true;",
+          'sharedState.marker = process.env.EVE_TEST_DYNAMIC_MODEL_MARKER ?? "missing";',
+          "export default defineAgent({",
+          "  model: sharedState.marker,",
+          "});",
+        ].join("\n"),
+        "agent/instructions.md": "Shared state agent.\n",
+        "agent/lib/state.ts": 'export const sharedState = { enabled: false, marker: "init" };\n',
+        "agent/tools/check.ts": [
+          'import { defineTool } from "eve/tools";',
+          'import { sharedState } from "../lib/state.js";',
+          "export default defineTool({",
+          "  description: `enabled:${sharedState.enabled}:${sharedState.marker}`,",
+          "  execute: async () => ({ ...sharedState }),",
+          "});",
+        ].join("\n"),
+      },
+      packageName: "shared-state-agent",
+    });
+
+    const agentRoot = join(app.appRoot, "agent");
+    const first = await loadAgentConfigFromDirectory(agentRoot, {
+      appRoot: app.appRoot,
+      cacheBust: "rev-1",
+    });
+    expect(first.config.model).toBe("first-load");
+    expect((first.config.tools!.check as { description?: string }).description).toBe(
+      "enabled:true:first-load",
+    );
+
+    vi.stubEnv("EVE_TEST_DYNAMIC_MODEL_MARKER", "second-load");
+    const second = await loadAgentConfigFromDirectory(agentRoot, {
+      appRoot: app.appRoot,
+      cacheBust: "rev-2",
+    });
+    expect(second.config.model).toBe("second-load");
+    expect((second.config.tools!.check as { description?: string }).description).toBe(
+      "enabled:true:second-load",
+    );
   });
 });

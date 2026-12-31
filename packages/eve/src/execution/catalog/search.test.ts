@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { ConnectionRegistryKey } from "#context/keys.js";
+import { searchConnectionEvents, searchDirectoryCatalog } from "#execution/catalog/search.js";
 import { SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 
 import type { StandardSchemaV1 } from "#shared/standard-schema.js";
@@ -594,6 +596,19 @@ describe("search", () => {
       expect((await ranked("refund"))[0]).toBe("support__refund");
     });
 
+    it("matches words in non-Latin scripts, alone or mixed with Latin words", async () => {
+      const search = await searchFor([
+        inlineTool("refund_order", { deferred: true, description: "주문 환불하기" }),
+        inlineTool("cancel_order", { deferred: true, description: "Отменить заказ" }),
+        inlineTool("list_orders", { deferred: true, description: "List orders." }),
+      ]);
+      const ranked = async (query: string) => names(await search({ query }));
+
+      expect(await ranked("주문 환불")).toEqual(["refund_order"]);
+      expect(await ranked("заказ")).toEqual(["cancel_order"]);
+      expect(await ranked("환불 orders")).toContain("refund_order");
+    });
+
     it("keeps a name without a namespace whole for exact and prefix matches", async () => {
       const search = await searchFor([
         inlineTool("xrefund", { deferred: true, description: "Refund a charge." }),
@@ -747,7 +762,39 @@ describe("search", () => {
         'No entries are named "nope__…". Find names in the catalog listing or your tool list, or call eve__search with plain words.',
       ],
       ["archive__", 'Connection "archive" has no tools.'],
-    ])("fails for %s, a namespace with no entries", async (query, message) => {
+      [
+        "eve__reply structured output",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("structured output") were not searched. Call "eve__reply" directly if it is in your tool list, or call eve__search({ query: "structured output" }).',
+      ],
+      [
+        "eve__reply",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call "eve__reply" directly if it is in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call them directly if they are in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__nested__tool foo",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("foo") were not searched. Call "eve__nested__tool" directly if it is in your tool list, or call eve__search({ query: "foo" }).',
+      ],
+      [
+        '"eve__reply" structured output',
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("structured output") were not searched. Call "eve__reply" directly if it is in your tool list, or call eve__search({ query: "structured output" }).',
+      ],
+      [
+        '"eve__"',
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call them directly if they are in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__reply --",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Call "eve__reply" directly if it is in your tool list, or call eve__search with plain words.',
+      ],
+      [
+        "eve__reply eve__search",
+        '"eve__…" names are built-in framework tools, not searchable catalog entries. Your other terms ("eve__search") were not searched. Call "eve__reply" directly if it is in your tool list, or call eve__search with plain words.',
+      ],
+    ])("fails for %s, a namespace with no entries or a reserved prefix", async (query, message) => {
       const { outside, search } = await namespaced();
 
       await expect(search({ query })).rejects.toThrow(message);
@@ -755,5 +802,39 @@ describe("search", () => {
         for (const getToolMetadata of outside) expect(getToolMetadata).not.toHaveBeenCalled();
       }
     });
+  });
+
+  it("deduplicates completeConnectionSignIn per connection across concurrent searchConnection and extraCollectors", async () => {
+    const linear = fakeConnection({
+      name: "linear",
+      tools: [connectionTool("list_issues")],
+    });
+    const { catalog, ctx } = await catalogContext({ connections: [linear], tools: [] });
+    const registry = ctx.get(ConnectionRegistryKey)!;
+    const getClientSpy = vi.spyOn(registry, "getClient");
+    let collectorSessionCalls = 0;
+
+    await searchDirectoryCatalog({
+      ctx,
+      directory: catalog.directory,
+      extraCollectors: [
+        async ({ completeSignIn, ctx: innerCtx }) => {
+          collectorSessionCalls += 1;
+          const res = await searchConnectionEvents(
+            registry,
+            registry.getConnections()[0]!,
+            innerCtx,
+            completeSignIn,
+          );
+          return "unavailable" in res
+            ? { candidates: [], unavailable: [res.unavailable] }
+            : { candidates: res.candidates };
+        },
+      ],
+      input: { query: "issues" },
+    });
+
+    expect(collectorSessionCalls).toBe(1);
+    expect(getClientSpy).toHaveBeenCalledTimes(2);
   });
 });

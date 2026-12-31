@@ -14,7 +14,9 @@ import {
   sessionEndedFacts,
   turnSettled,
 } from "#harness/facts.js";
-import { closeUnder } from "#harness/session-machine/cascade.js";
+import { cascade, closeUnder } from "#harness/session-machine/cascade.js";
+import { advanceProjection } from "#kernel/projection.js";
+import { linesOf } from "#protocol/session-lines.js";
 import {
   interruptedAttemptNote,
   interruptedCallResult,
@@ -90,7 +92,7 @@ export interface ContinuationTransitionHooks {
     options?: { readonly fullProjection?: true },
   ): ToolContinuation;
 }
-import { activeTurnId, turnPosition, type SessionView } from "./view.js";
+import { activeTurnId, aliveDetachedIds, turnPosition, type SessionView } from "./view.js";
 import {
   addBatch,
   batchApprovalAsks,
@@ -336,7 +338,17 @@ export function settle(
         ? { ...settledBatch, endsTurn: true }
         : settledBatch;
     const recorded = view.projection.view.calls[result.callId];
-    if (recorded !== undefined && recorded.taskId === undefined && recorded.status !== "settled") {
+    const ownsRunningTask =
+      recorded?.taskId !== undefined &&
+      ((view.turn.detached?.some(
+        (entry) =>
+          entry.callId === result.callId ||
+          (entry.task?.taskId ?? entry.callId) === recorded.taskId,
+      ) ??
+        false) ||
+        (view.projection.view.tasks[recorded.taskId]?.status === "running" &&
+          view.projection.view.tasks[recorded.taskId]?.startedBy.callId === result.callId));
+    if (recorded !== undefined && !ownsRunningTask && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
       if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage));
     }
@@ -511,51 +523,95 @@ export function saveContinuations(
   view: SessionView,
   continuations: readonly ToolContinuation[],
 ): Transition {
+  const existingDetachedIds = new Set((view.turn.detached ?? []).map((entry) => entry.callId));
   const foreground = new Map<string, Omit<ToolContinuation, "callId">>();
-  const events: SessionEvent[] = [];
-  const turnId = activeTurnIdOf(view.projection);
-  let detached = view.turn.detached;
+  const detachedUpdates = new Map<string, ToolContinuation>();
   for (const entry of continuations) {
     if (entry.detached) {
-      const taskId = entry.task?.taskId ?? entry.callId;
-      const existed =
-        detached?.some((e) => e.callId === entry.callId) ||
-        view.projection.view.tasks[taskId] !== undefined;
-      detached = [...(detached ?? []).filter((e) => e.callId !== entry.callId), entry];
-      if (!existed) {
-        const name = entry.task?.toolName ?? entry.kind;
-        events.push({
-          data: {
-            kind: entry.task?.taskKind ?? "tool",
-            name,
-            startedBy: { callId: entry.callId },
-            taskId,
-          },
-          ...(turnId !== undefined && { scope: { turnId } }),
-          type: "task.started",
-        });
-      }
-    } else {
+      foreground.delete(entry.callId);
+      detachedUpdates.delete(entry.callId);
+      detachedUpdates.set(entry.callId, entry);
+    } else if (!existingDetachedIds.has(entry.callId)) {
+      detachedUpdates.delete(entry.callId);
       const { callId, ...driver } = entry;
       foreground.set(callId, driver);
     }
   }
-  const batches = foreground.size
-    ? view.turn.batches.map((batch) => {
-        let next = batch;
-        for (const [callId, driver] of foreground) {
-          if (Object.hasOwn(next.work, callId)) {
-            next = setWorkPhase(next, callId, (work) =>
-              reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
-            );
+  const events: SessionEvent[] = [];
+  const turnId = activeTurnIdOf(view.projection);
+  let detached = view.turn.detached;
+  for (const entry of detachedUpdates.values()) {
+    const taskId = entry.task?.taskId ?? entry.callId;
+    const existed =
+      detached?.some((e) => e.callId === entry.callId) ||
+      view.projection.view.tasks[taskId] !== undefined;
+    detached = [...(detached ?? []).filter((e) => e.callId !== entry.callId), entry];
+    if (!existed) {
+      const name = entry.task?.toolName ?? entry.kind;
+      events.push({
+        data: {
+          kind: entry.task?.taskKind ?? "tool",
+          name,
+          startedBy: { callId: entry.callId },
+          taskId,
+        },
+        ...(turnId !== undefined && { scope: { turnId } }),
+        type: "task.started",
+      });
+    }
+  }
+  const batches =
+    foreground.size || detachedUpdates.size
+      ? view.turn.batches.map((batch) => {
+          let next = batch;
+          for (const [callId, driver] of foreground) {
+            if (Object.hasOwn(next.work, callId)) {
+              next = setWorkPhase(next, callId, (work) =>
+                reduceWorkPhase(work.phase, { driver, type: "start_driver" }),
+              );
+            }
           }
-        }
-        return next;
-      })
-    : view.turn.batches;
+          for (const callId of detachedUpdates.keys()) {
+            if (Object.hasOwn(next.work, callId)) {
+              next = setWorkPhase(next, callId, (work) =>
+                reduceWorkPhase(work.phase, { type: "end_driver" }),
+              );
+            }
+          }
+          return next;
+        })
+      : view.turn.batches;
   return transition({
     events,
     turn: { ...view.turn, batches, detached: detached?.length ? detached : undefined },
+  });
+}
+
+export function detachContinuation(
+  view: SessionView,
+  input: {
+    readonly continuation: ToolContinuation;
+    readonly receipt: CallReceipt;
+  },
+  continuations?: readonly ContinuationTransitionHooks[],
+): Transition {
+  const saved = saveContinuations(view, [input.continuation]);
+  let projection = view.projection;
+  if (saved.events.length > 0) {
+    for (const line of linesOf(cascade(projection.view, saved.events), "")) {
+      const position = projection.view.position;
+      const lineEvents = "facts" in line ? line.facts : [line.progress];
+      projection = advanceProjection(projection, line, position, lineEvents);
+    }
+  }
+  const settled = settle(
+    { ...view, projection, turn: saved.turn },
+    { results: [input.receipt] },
+    continuations,
+  );
+  return transition({
+    ...settled,
+    events: [...saved.events, ...settled.events],
   });
 }
 
@@ -563,7 +619,7 @@ export function endContinuation(
   view: SessionView,
   callId: string,
   outcome: "cancelled" | "completed" | "failed" = "completed",
-  detail?: { readonly error?: string; readonly output?: JsonValue },
+  detail?: { readonly error?: string; readonly output?: JsonValue; readonly reason?: string },
 ): Transition {
   const batches = view.turn.batches
     .filter((batch) => batch.owner !== callId)
@@ -593,17 +649,21 @@ export function endContinuation(
           }),
         outcome: outcome === "cancelled" ? "interrupted" : outcome,
         ...(outcome === "completed" && detail?.output !== undefined && { output: detail.output }),
-        ...(outcome === "cancelled" && { reason: "task-cancelled" }),
+        ...(outcome === "cancelled" && { reason: detail?.reason ?? "task-cancelled" }),
       }),
     );
   }
   if (
     existingDetached !== undefined &&
-    existingDetached.task?.keepTaskOpen !== true &&
+    (outcome !== "completed" || existingDetached.task?.keepTaskOpen !== true) &&
     view.projection.view.tasks[detachedTaskId]?.status === "running"
   ) {
     events.push({
-      data: { outcome, taskId: detachedTaskId },
+      data: {
+        outcome,
+        ...(outcome === "cancelled" && detail?.reason !== undefined && { reason: detail.reason }),
+        taskId: detachedTaskId,
+      },
       ...(turnId !== undefined && { scope: { turnId } }),
       type: "task.ended",
     });
@@ -941,30 +1001,33 @@ export function orphanedChildBatches(
   detached?: readonly ToolContinuation[],
 ): readonly Batch[] {
   const removed = new Set(removedParents);
-  const aliveDetached = new Set(
-    (detached ?? [])
-      .filter((entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled")
-      .map((entry) => entry.callId),
-  );
+  const aliveDetached = aliveDetachedIds(detached);
   const droppedOwners = new Set(
     removedParents
       .flatMap((batch) => Object.keys(batch.work))
       .filter((ownerId) => !aliveDetached.has(ownerId)),
   );
+  if (droppedOwners.size === 0) return [];
+
+  const batchesByOwner = new Map<string, Batch[]>();
+  for (const batch of batches) {
+    if (batch.owner === undefined || removed.has(batch)) continue;
+    const list = batchesByOwner.get(batch.owner);
+    if (list === undefined) batchesByOwner.set(batch.owner, [batch]);
+    else list.push(batch);
+  }
+
   const orphaned: Batch[] = [];
-  let grew = droppedOwners.size > 0;
-  while (grew) {
-    grew = false;
-    for (const batch of batches) {
+  const queue = [...droppedOwners];
+  for (let i = 0; i < queue.length; i += 1) {
+    for (const batch of batchesByOwner.get(queue[i]!) ?? []) {
       if (removed.has(batch)) continue;
-      if (batch.owner !== undefined && droppedOwners.has(batch.owner)) {
-        removed.add(batch);
-        orphaned.push(batch);
-        for (const key of Object.keys(batch.work)) {
-          if (!aliveDetached.has(key) && !droppedOwners.has(key)) {
-            droppedOwners.add(key);
-            grew = true;
-          }
+      removed.add(batch);
+      orphaned.push(batch);
+      for (const key of Object.keys(batch.work)) {
+        if (!aliveDetached.has(key) && !droppedOwners.has(key)) {
+          droppedOwners.add(key);
+          queue.push(key);
         }
       }
     }

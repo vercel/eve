@@ -23,10 +23,15 @@ const CONNECT: ConnectUserClient = { getTokenResponse, startAuthorization, delet
 
 type Phase = "getToken" | "startAuthorization" | "completeAuthorization";
 
+interface GitHubUserAuthorization extends InteractiveAuthorizationDefinition {
+  instructions?: string;
+  justAuthorized?: boolean;
+}
+
 export function connectUserAuthorization(
   connector: string,
   client: ConnectUserClient = CONNECT,
-): InteractiveAuthorizationDefinition {
+): GitHubUserAuthorization {
   const params = (principal: ConnectionPrincipal) => {
     if (principal.type !== "user") {
       throw new ConnectionAuthorizationFailedError("connect", {
@@ -39,13 +44,17 @@ export function connectUserAuthorization(
   };
   const token = async (principal: ConnectionPrincipal, phase: Phase) => {
     try {
-      const response = await client.getTokenResponse(connector, params(principal));
+      const response = await client.getTokenResponse(
+        connector,
+        params(principal),
+        phase === "completeAuthorization" ? { forceRefresh: true } : undefined,
+      );
       return { token: response.token, expiresAt: response.expiresAt };
     } catch (error) {
       throw translate(error, phase);
     }
   };
-  return {
+  const auth: GitHubUserAuthorization = {
     principalType: "user",
     vercelConnect: { connector },
     getToken: ({ principal }) => token(principal, "getToken"),
@@ -66,6 +75,7 @@ export function connectUserAuthorization(
         return {
           challenge: {
             url: response.url,
+            ...(auth.instructions && { instructions: auth.instructions }),
             ...(response.deviceCode ? { userCode: response.deviceCode } : null),
             ...(response.expiresAt
               ? { expiresAt: new Date(response.expiresAt).toISOString() }
@@ -77,13 +87,18 @@ export function connectUserAuthorization(
         throw translate(error, "startAuthorization");
       }
     },
-    completeAuthorization: ({ principal }) => token(principal, "completeAuthorization"),
+    async completeAuthorization({ principal }) {
+      const result = await token(principal, "completeAuthorization");
+      auth.justAuthorized = true;
+      return result;
+    },
     evict({ principal }) {
       try {
         client.deleteTokenCacheEntry(connector, params(principal));
       } catch {}
     },
   };
+  return auth;
 }
 
 function translate(error: unknown, phase: Phase): Error {

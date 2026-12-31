@@ -1464,11 +1464,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": ["tools/apply-run-messages.js"],
     "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
-    "hosts/runtime/provided-workflow-tools.ts": [
-      "dynamic-workflow/tool.js",
-      "subagents/workflow.js",
-      "tools/agent-router-workflow.js",
-    ],
+    "hosts/runtime/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
     "hosts/runtime/workflow-host.ts": [
       "invocation/owned-run.js",
       "invocation/workflow-execution.js",
@@ -1638,14 +1634,24 @@ export function checkRule90(file, state) {
   }
   if (from.startsWith("cli/dev/tui/")) {
     let tuiOutbound = 0;
+    let tuiSetupCliOutbound = 0;
     for (const imp of imports) {
       const target = aliasOfSpecifier(file.posix, imp.specifier);
       if (target.startsWith("#setup/flows/") || target.startsWith("#internal/")) {
         tuiOutbound++;
+      } else if (
+        target.startsWith("#setup/") ||
+        target.startsWith("#cli/commands/") ||
+        (target.startsWith("#cli/dev/") && !target.startsWith("#cli/dev/tui/"))
+      ) {
+        tuiSetupCliOutbound++;
       }
     }
     if (tuiOutbound > 0) {
       state.tuiOutboundByFile.set(file.posix, tuiOutbound);
+    }
+    if (tuiSetupCliOutbound > 0) {
+      state.tuiSetupCliOutboundByFile.set(file.posix, tuiSetupCliOutbound);
     }
   }
 }
@@ -1895,6 +1901,7 @@ export function runSyntaxRules(file, state, inlineFactTypes) {
   checkRule95(file, v);
   checkRule96WorkflowQuarantine(file, v);
   checkRule97NoFunctionToStringCacheKey(file, v);
+  checkRule98NoHarnessLayerPrepareHooks(file, v);
 }
 
 export function checkRule97NoFunctionToStringCacheKey(file, violations) {
@@ -1925,6 +1932,44 @@ export function checkRule97NoFunctionToStringCacheKey(file, violations) {
         node,
         "Never call prepare.toString() for template or cache keys — closure-captured state is invisible to source text (use an explicit revision or randomUUID()).",
       );
+    }
+  });
+}
+
+export function checkRule98NoHarnessLayerPrepareHooks(file, violations) {
+  if (isTestFile(file.posix)) return;
+  if (!file.posix.startsWith("packages/eve/src/definitions/harness/")) return;
+  const ast = file.getAst();
+  const checkMembers = (members) => {
+    for (const member of members) {
+      if (
+        (member.kind !== ts.SyntaxKind.PropertySignature &&
+          member.kind !== ts.SyntaxKind.MethodSignature) ||
+        member.name === undefined
+      ) {
+        continue;
+      }
+      const name =
+        ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)
+          ? member.name.text
+          : undefined;
+      if (name !== undefined && /^prepare[A-Z]/.test(name)) {
+        push(
+          violations,
+          98,
+          file,
+          ast,
+          member,
+          `HarnessLayer must not declare private pre-start hook "${name}". Use composable defineHarness() stages and async context getters instead.`,
+        );
+      }
+    }
+  };
+  walkAst(ast, (node) => {
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === "HarnessLayer") {
+      if (ts.isTypeLiteralNode(node.type)) checkMembers(node.type.members);
+    } else if (ts.isInterfaceDeclaration(node) && node.name.text === "HarnessLayer") {
+      checkMembers(node.members);
     }
   });
 }

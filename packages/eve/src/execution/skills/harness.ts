@@ -50,6 +50,7 @@ const EMPTY_SKILLS_SNAPSHOT: AuthoredSkillsSnapshot = Object.freeze({ entries: n
 export interface SkillsHarnessOptions {
   readonly formatChanged?: typeof changedSkillAnnouncements;
   readonly formatSection?: typeof formatAvailableSkillsSection;
+  readonly hasDynamicSkills?: boolean;
   readonly readSkills?: () => AuthoredSkillsSnapshot;
   readonly skillRoot?: string;
   readonly skills?: ReadonlyMap<string, CatalogSkill> | readonly CatalogSkill[];
@@ -206,8 +207,11 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
           offered.update((cur) => ({ offered: true, searchable: cur.searchable || searchable }));
         }
       }),
-    async instructions(_ctx, below) {
-      const blocks = await below();
+    async instructions(ctx, below) {
+      const blocks =
+        options.hasDynamicSkills === true
+          ? (await Promise.all([below(), ctx.getTools()]))[0]
+          : await below();
       const { entries, skillRoot } = resolveSkills();
       const listed = formatSection(
         [...entries.values()]
@@ -219,25 +223,34 @@ export function createSkillsHarness(options: SkillsHarnessOptions = {}): Harness
     },
     tools: { [SKILL_TOOL_NAME]: createSkillTool(resolveSkills) },
     async request(ctx, below) {
-      if (ctx.purpose === "turn" && ctx.toolDirectory.has(SKILL_TOOL_NAME)) {
-        const { entries, skillRoot } = resolveSkills();
-        const dynamic = [...entries.values()].filter((s) => s.source !== undefined);
-        const announcements = {
-          ...dynamicSkillAnnouncements(dynamic, { ...(skillRoot !== undefined && { skillRoot }) }),
-          ...(entries.size > 0 &&
-            formatChanged(entries, toAiSdkMessages(ctx.history) as readonly HarnessModelMessage[])),
-        };
-        for (const [key, entry] of Object.entries(announcements)) {
-          ctx.announce(toHarnessAnnouncement(key, entry));
+      if (ctx.purpose === "turn") {
+        const toolDirectory = await ctx.getToolDirectory();
+        if (toolDirectory.has(SKILL_TOOL_NAME)) {
+          const { entries, skillRoot } = resolveSkills();
+          const dynamic = [...entries.values()].filter((s) => s.source !== undefined);
+          const announcements = {
+            ...dynamicSkillAnnouncements(dynamic, {
+              ...(skillRoot !== undefined && { skillRoot }),
+            }),
+            ...(entries.size > 0 &&
+              formatChanged(
+                entries,
+                toAiSdkMessages(await ctx.getHistory()) as readonly HarnessModelMessage[],
+              )),
+          };
+          for (const [key, entry] of Object.entries(announcements)) {
+            ctx.announce(toHarnessAnnouncement(key, entry));
+          }
         }
       }
       return await below();
     },
     async selectTools(ctx, below) {
-      const lower = { ...(await below()) };
+      const [base, namespaces] = await Promise.all([below(), ctx.getNamespaces()]);
+      const lower = { ...base };
       const { entries } = resolveSkills();
       const prev = offered.read();
-      const remote = skillConnections(ctx.namespaces, lower).length > 0;
+      const remote = skillConnections(namespaces, lower).length > 0;
       if (entries.size === 0 && !remote && !prev.offered) {
         delete lower[SKILL_TOOL_NAME];
         return lower;

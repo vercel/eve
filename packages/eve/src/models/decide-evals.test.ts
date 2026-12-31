@@ -69,7 +69,7 @@ function autoHarness(selector: ReturnType<typeof autoModel>) {
           }
           return (await entry) as T;
         },
-        messages: async () => ctx.history as never,
+        messages: async () => (await ctx.getHistory()) as never,
       });
     },
   });

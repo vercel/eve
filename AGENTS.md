@@ -59,6 +59,7 @@ pnpm test:public-types  # type checks of published declarations
 pnpm test:webchat       # web chat template in headless Chromium
 pnpm test:e2e           # fixture-owned eve eval suites (CI only)
 pnpm test:tui           # TUI smoke scripts (not e2e)
+pnpm perf:observe       # V8 CPU/heap profiler across 4 production workloads (--base origin/main)
 ```
 
 Run `pnpm fmt`, `pnpm lint`, and `pnpm typecheck` frequently, plus unit tests

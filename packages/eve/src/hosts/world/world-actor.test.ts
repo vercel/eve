@@ -6,6 +6,7 @@ import { z } from "zod";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { positiveUsageOf } from "#hosts/fenced/child-sessions.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
+import type { ActorAccepted } from "#hosts/fenced/fenced-actor.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
@@ -1579,6 +1580,69 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const settled = await delivering;
     expect(settled.settledTurn?.output).toBe("Channel reply.");
     expect(recoverCalls).toBe(0);
+  });
+
+  it("does not report a posted retry as new when the local drive finishes during the post", async () => {
+    const { world }: { world: WorldPort } = createSimulatedWorld({ now: () => Date.now() });
+    const turnStarted = Promise.withResolvers<void>();
+    const releaseTurn = Promise.withResolvers<void>();
+    const retryPosted = Promise.withResolvers<void>();
+    const releasePost = Promise.withResolvers<void>();
+    const originalId = "original";
+    const sessionId = "sess-posted-retry";
+    let modelCalls = 0;
+    const rt = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(async () => {
+          modelCalls += 1;
+          if (modelCalls === 2) {
+            turnStarted.resolve();
+            await releaseTurn.promise;
+          }
+          return `Reply ${modelCalls}`;
+        }).model,
+        modelContextWindowTokens: 128_000,
+        name: "posted-retry",
+      },
+      {
+        world: {
+          ...world,
+          events: {
+            ...world.events,
+            async create(runId, data, params) {
+              const result = await world.events.create(runId, data, params);
+              if (data.eventType === "hook_received" && params?.resumeId === originalId) {
+                retryPosted.resolve();
+                await releasePost.promise;
+              }
+              return result;
+            },
+          },
+        },
+      },
+    );
+    const original = { message: "first", deliveryId: originalId };
+    expect((await rt.deliver(sessionId, original)).settledTurn?.output).toBe("Reply 1");
+
+    const active = rt.deliver(sessionId, { message: "second" });
+    await turnStarted.promise;
+    let accepted: ActorAccepted | undefined;
+    const retry = rt.deliver(sessionId, original, {
+      onAccepted(info) {
+        accepted = info;
+      },
+    });
+    try {
+      await retryPosted.promise;
+      releaseTurn.resolve();
+      await active;
+    } finally {
+      releaseTurn.resolve();
+      releasePost.resolve();
+    }
+    await retry;
+    expect(accepted).toEqual({ nextLineSeq: expect.any(Number) });
+    expect(modelCalls).toBe(2);
   });
 
   it("reports running status when a detached delivery joins an active local drive", async () => {

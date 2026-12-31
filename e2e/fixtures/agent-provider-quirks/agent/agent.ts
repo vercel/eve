@@ -17,11 +17,10 @@ import {
   RELAY_TURN_3_MARKER,
   crossProviderSequence,
 } from "./lib/cases";
-import { getSessionMode, recordCall, setSessionMode, type QuirkCase } from "./lib/telemetry";
 
-const base = e2eAgentConfig();
-const startModelId = typeof base.model === "string" ? base.model : "openai/gpt-6.1-sol";
-const relayModels = crossProviderSequence(startModelId);
+type QuirkCase = "cross-provider" | "length-continuation" | "error-cancel" | "media-compaction";
+
+const sessionModes = new Map<string, QuirkCase>();
 
 function detectModeFromText(text: string): QuirkCase | undefined {
   if (text.includes(CROSS_PROVIDER_CASE)) return "cross-provider";
@@ -51,12 +50,18 @@ function resolveMode(
   input?: string,
   messages?: readonly EveModelMessage[],
 ): QuirkCase | undefined {
-  const existing = getSessionMode(sessionId);
+  const existing = sessionModes.get(sessionId);
   if (existing !== undefined) return existing;
   const detected =
     (input !== undefined ? detectModeFromText(input) : undefined) ??
     (messages !== undefined ? detectModeFromMessages(messages) : undefined);
-  if (detected !== undefined) setSessionMode(sessionId, detected);
+  if (detected !== undefined) {
+    if (sessionModes.size >= 100) {
+      const oldest = sessionModes.keys().next().value;
+      if (oldest !== undefined) sessionModes.delete(oldest);
+    }
+    sessionModes.set(sessionId, detected);
+  }
   return detected;
 }
 
@@ -65,9 +70,15 @@ const mediaCompaction = createCompactionHarness({
   keepRecentTokens: MEDIA_COMPACTION_KEEP_RECENT_TOKENS,
 }).layers[0]!.compact!;
 
+const startModelId =
+  process.env.EVE_E2E_MODEL !== undefined && process.env.EVE_E2E_MODEL !== "mock"
+    ? process.env.EVE_E2E_MODEL
+    : "openai/gpt-6.1-sol";
+const relayModels = crossProviderSequence(startModelId);
+
 const providerQuirksHarness = defineHarness({
   model: async (ctx, below) => {
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (ctx.purpose === "turn" && mode === "cross-provider") {
       if (ctx.input.includes(RELAY_TURN_2_MARKER)) {
         return { model: relayModels[1], reasoning: "medium" };
@@ -80,30 +91,18 @@ const providerQuirksHarness = defineHarness({
   },
   request: async (ctx, below) => {
     const req = await below();
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (ctx.purpose === "turn" && mode === "length-continuation") {
       return {
         ...req,
         reasoning: "none",
-        maxOutputTokens: ctx.step === 0 ? 80 : 4_096,
+        maxOutputTokens: ctx.step === 0 ? 220 : 4_096,
       };
     }
     return req;
   },
-  call: async (ctx, below) => {
-    resolveMode(ctx.sessionId, undefined, ctx.request.messages);
-    recordCall(ctx.sessionId, {
-      step: ctx.step,
-      purpose: ctx.purpose,
-      modelId: ctx.model.id,
-      contextWindowTokens: ctx.model.contextWindowTokens,
-      maxOutputTokens: ctx.model.maxOutputTokens,
-      estimatedInputTokens: ctx.estimatedInputTokens,
-    });
-    return await below();
-  },
   compact: async (ctx, below) => {
-    const mode = resolveMode(ctx.session.id, ctx.input, ctx.history);
+    const mode = resolveMode(ctx.session.id, ctx.input, await ctx.getHistory());
     if (mode === "media-compaction") {
       return await mediaCompaction(ctx, below);
     }
@@ -112,11 +111,7 @@ const providerQuirksHarness = defineHarness({
 });
 
 export default defineAgent({
-  ...base,
+  ...e2eAgentConfig({ harness: providerQuirksHarness }),
   defaultTools: false,
   reasoning: "medium",
-  experimental: {
-    ...base.experimental,
-    harness: providerQuirksHarness,
-  },
 });
