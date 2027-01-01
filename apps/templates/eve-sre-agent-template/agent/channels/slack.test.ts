@@ -28,7 +28,7 @@ mock.module("#lib/evidence.ts", {
 // Keep Slack's real renderer chain and delivery wrapper; bypass only eve's
 // ambient callback-context binding so the boundary can run in memory.
 const channelDefinitionUrl = new URL(
-  "../../definitions/channel.js",
+  "../../../definitions/authoring/channel.js",
   import.meta.resolve("eve/channels/slack")
 );
 const channelDefinition = await import(channelDefinitionUrl.href);
@@ -38,6 +38,7 @@ mock.module(channelDefinitionUrl, {
     defineChannel: (definition: object) => ({
       ...definition,
       __kind: "eve:channel",
+      adapter: {},
     }),
   },
 });
