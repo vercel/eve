@@ -62,6 +62,7 @@ export type {
 } from "#evals/types.js";
 
 export type {
+  MockModelDelay,
   MockModelMessage,
   MockModelOptions,
   MockModelRequest,

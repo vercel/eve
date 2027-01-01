@@ -133,7 +133,7 @@ export default defineAgent({
 });
 ```
 
-The callback can return `{ text, toolCalls, usage }` for deterministic tool loops or explicit token counts. Use the options form when a fixture also needs a custom model identity:
+The callback can return `{ text, toolCalls, usage, delay }` for deterministic tool loops, explicit token counts, or simulated provider timing. Use the options form when a fixture also needs a custom model identity:
 
 ```ts title="agent/agent.ts"
 model: mockModel({
@@ -144,6 +144,18 @@ model: mockModel({
       ? { toolCalls: [{ name: "get_weather", input: { city: "Brooklyn" } }] }
       : `Weather: ${JSON.stringify(toolResults[0]?.output)}`,
 });
+```
+
+A response streams all at once unless it sets `delay`: `firstChunkMs` waits before the first chunk, like a model's time to first token, and `betweenPartsMs` spaces its text and each tool call, which then streams its input before the call, as providers do. Use it to measure what eve adds to a turn with realistic model timing, or to test code that reacts while a reply streams:
+
+```ts title="agent/agent.ts"
+model: mockModel(() => ({
+  delay: { firstChunkMs: 300, betweenPartsMs: 150 },
+  toolCalls: [
+    { name: "lookup_account", input: { accountId: "acct-1" } },
+    { name: "search_docs", input: { query: "invites" } },
+  ],
+})),
 ```
 
 Omit the response to reply `"Mock response"`. `mockModel` supports streamed and non-streamed replies and estimates token usage. Its context window is 1,000,000 tokens, so eve never compacts the conversation. To test compaction, set `modelContextWindowTokens` on the agent.

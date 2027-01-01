@@ -255,6 +255,88 @@ describe("mockModel", () => {
     ]);
   });
 
+  it("streams a delayed response part by part, with tool inputs ahead of their calls", async () => {
+    vi.useFakeTimers();
+    try {
+      const model = mockModel({
+        respond: () => ({
+          delay: { betweenPartsMs: 100, firstChunkMs: 300 },
+          text: "Looking that up.",
+          toolCalls: [
+            { id: "a", input: { q: "alpha" }, name: "lookup" },
+            { id: "b", input: { q: "beta" }, name: "lookup" },
+          ],
+        }),
+      });
+      const parts: { type: string; at: number }[] = [];
+      const start = Date.now();
+      const done = (async () => {
+        const { stream } = await model.doStream({
+          prompt: [{ content: [{ text: "Hi", type: "text" }], role: "user" }],
+        });
+        const reader = stream.getReader();
+        for (;;) {
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          parts.push({ at: Date.now() - start, type: value.type });
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await done;
+
+      const at = (type: string) =>
+        parts.filter((part) => part.type === type).map((part) => part.at);
+      expect(at("text-start")).toEqual([300]);
+      expect(at("tool-input-start")).toEqual([400, 500]);
+      expect(at("tool-call")).toEqual([400, 500]);
+      expect(parts.map((part) => part.type).slice(-5)).toEqual([
+        "tool-input-start",
+        "tool-input-delta",
+        "tool-input-end",
+        "tool-call",
+        "finish",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("streams an undelayed response at once, without tool-input parts", async () => {
+    const model = mockModel({ respond: () => ({ toolCalls: [{ id: "a", name: "lookup" }] }) });
+    const { stream } = await model.doStream({
+      prompt: [{ content: [{ text: "Hi", type: "text" }], role: "user" }],
+    });
+    const types: string[] = [];
+    for await (const part of stream) types.push(part.type);
+    expect(types).not.toContain("tool-input-start");
+    expect(types).toContain("tool-call");
+  });
+
+  it("waits out a delay in generateText too, and stops when aborted", async () => {
+    vi.useFakeTimers();
+    try {
+      const model = mockModel({ respond: () => ({ delay: { firstChunkMs: 200 }, text: "Done." }) });
+      let settled = false;
+      const result = generateText({ model, prompt: "Hi" }).then((r) => ((settled = true), r));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await result).text).toBe("Done.");
+
+      const controller = new AbortController();
+      const aborted = generateText({
+        abortSignal: controller.signal,
+        maxRetries: 0,
+        model,
+        prompt: "Hi",
+      });
+      controller.abort(new Error("stop"));
+      await expect(aborted).rejects.toThrow("stop");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("rejects empty advanced responses", async () => {
     await expect(
       generateText({
