@@ -18,15 +18,14 @@ import { extractTransferStateFromWorkflowRun } from "#hosts/world/workflow-migra
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#shared/session-inbox-address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
-function buildTransferState(overrides: {
-  readonly continuationToken?: string;
-  readonly sessionId?: string;
-} = {}): SessionTransferState {
+function buildTransferState(
+  overrides: {
+    readonly continuationToken?: string;
+    readonly sessionId?: string;
+  } = {},
+): SessionTransferState {
   const sessionId = overrides.sessionId ?? "wrun_01LEGACYWORKFLOWSESSION";
   const continuationToken = overrides.continuationToken ?? "slack:C123:1700.0001";
   const sessionState = createDurableSessionState({
@@ -232,14 +231,12 @@ describe("Workflow → WorldActor cross-host handoff", () => {
   it("exports and retires the old Workflow session cleanly on { kind: 'handoff-to-world' }", async () => {
     const { runPreparedSession } = await import("#hosts/workflow/session/program.js");
     const handoffSteps = await import("#hosts/workflow/session/handoff-steps.js");
-    const exportSpy = vi
-      .spyOn(handoffSteps, "exportSessionToWorldStep")
-      .mockResolvedValueOnce({
-        kind: "exported",
-        runId: "wrun_01NEWWORLD",
-        sessionId: "wrun_01OLDWORKFLOW",
-        status: "seeded",
-      });
+    const exportSpy = vi.spyOn(handoffSteps, "exportSessionToWorldStep").mockResolvedValueOnce({
+      kind: "exported",
+      runId: "wrun_01NEWWORLD",
+      sessionId: "wrun_01OLDWORKFLOW",
+      status: "seeded",
+    });
 
     const transferState = buildTransferState({
       continuationToken: "slack:C999:1700.0002",
@@ -558,13 +555,10 @@ describe("Workflow → WorldActor cross-host handoff", () => {
       await import("@workflow/core/serialization");
     const rawKeyLegacy = new Uint8Array(32).fill(0x55);
     const rawKeyWorld = new Uint8Array(32).fill(0x66);
-    const aesKeyLegacy = await crypto.subtle.importKey(
-      "raw",
-      rawKeyLegacy,
-      "AES-GCM",
-      false,
-      ["encrypt", "decrypt"],
-    );
+    const aesKeyLegacy = await crypto.subtle.importKey("raw", rawKeyLegacy, "AES-GCM", false, [
+      "encrypt",
+      "decrypt",
+    ]);
 
     const legacyRunId = "wrun_01PRE8481LEGACY";
     const physicalToken = sessionInboxHookToken(sessionCommandHookToken(legacyRunId));
@@ -583,7 +577,10 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     ];
     const updatedHistory = [
       ...initialHistory,
-      { content: [{ text: "Stored ORCHID-42.", type: "text" as const }], role: "assistant" as const },
+      {
+        content: [{ text: "Stored ORCHID-42.", type: "text" as const }],
+        role: "assistant" as const,
+      },
     ];
 
     const encStepInput = await dehydrateStepArguments(
@@ -641,7 +638,11 @@ describe("Workflow → WorldActor cross-host handoff", () => {
         create: async (runId, data, params) => {
           if (data.eventType === "run_cancelled") {
             cancelledRuns.push(runId);
-            return { event: { eventId: "evnt_99", eventType: "run_cancelled" }, events: [], hasMore: false };
+            return {
+              event: { eventId: "evnt_99", eventType: "run_cancelled" },
+              events: [],
+              hasMore: false,
+            };
           }
           return baseWorld.events.create(runId, data, params);
         },
@@ -723,5 +724,187 @@ describe("Workflow → WorldActor cross-host handoff", () => {
       resumeSpy.mockRestore();
       await eveB.close();
     }
+  });
+
+  it("extracts state from real @workflow/core { args, closureVars, thisVal } step_created and spec8/9 inline step_started payloads without needing a handoff run_created", async () => {
+    const { dehydrateStepArguments, dehydrateStepReturnValue, deriveRunPayloadKeys } =
+      await import("@workflow/core/serialization");
+    const rawKeyLegacy = new Uint8Array(32).fill(0x77);
+    const payloadKeyLegacy = await deriveRunPayloadKeys(rawKeyLegacy);
+
+    const legacyRunId = "wrun_01REALSTEPINVOCATION";
+    const baseState = createDurableSessionState({
+      session: {
+        compaction: {},
+        continuationToken: "board:thr_tui_polish",
+        rootSessionId: legacyRunId,
+        sandboxState: {
+          drive: { id: "drv_01TUI" },
+          running: { id: "sbx_1", idleTimeoutMs: 60_000 },
+        } as never,
+        sessionId: legacyRunId,
+        state: {},
+      },
+    });
+    const idleStoppedState = createDurableSessionState({
+      session: {
+        compaction: {},
+        continuationToken: "board:thr_tui_polish",
+        rootSessionId: legacyRunId,
+        sandboxState: { drive: { id: "drv_01TUI" } } as never,
+        sessionId: legacyRunId,
+        state: {},
+      },
+    });
+    const initialHistory = [
+      { content: "Remember codeword: COBALT-77", kind: "user" as const, role: "user" as const },
+    ];
+    const updatedHistory = [
+      ...initialHistory,
+      {
+        content: [{ text: "Stored COBALT-77.", type: "text" as const }],
+        role: "assistant" as const,
+      },
+    ];
+
+    const encTurnStepInput = await dehydrateStepArguments(
+      {
+        args: [
+          {
+            history: initialHistory,
+            serializedContext: {
+              "eve.auth": {
+                attributes: {},
+                authenticator: "bearer",
+                principalId: "user-owen",
+                principalType: "user",
+              },
+            },
+            sessionState: baseState,
+          },
+        ],
+        closureVars: [],
+        thisVal: null,
+      },
+      legacyRunId,
+      payloadKeyLegacy,
+    );
+    const encTurnStepResult = await dehydrateStepReturnValue(
+      {
+        stateDelta: {
+          history: { kind: "value", value: updatedHistory },
+        },
+      },
+      legacyRunId,
+      payloadKeyLegacy,
+    );
+    const encIdleStepInput = await dehydrateStepArguments(
+      {
+        args: [
+          {
+            serializedContext: {},
+            sessionState: baseState,
+          },
+        ],
+        closureVars: [],
+        thisVal: null,
+      },
+      legacyRunId,
+      payloadKeyLegacy,
+    );
+    const encIdleStepResult = await dehydrateStepReturnValue(
+      {
+        stateDelta: {
+          sessionState: { kind: "value", value: idleStoppedState },
+        },
+      },
+      legacyRunId,
+      payloadKeyLegacy,
+    );
+
+    const sim = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const baseWorld = sim.world as unknown as WorldPort;
+
+    const makeWorldWithEvents = (events: readonly Record<string, unknown>[]): WorldPort => ({
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          if (params.runId === legacyRunId) {
+            return { cursor: null, data: events as never, hasMore: false };
+          }
+          return baseWorld.events.list(params);
+        },
+      },
+      getEncryptionKeyForRun: async (_run, context) =>
+        context?.deploymentId === "dpl_9ymd2vDb" ? rawKeyLegacy : undefined,
+      runs: {
+        ...baseWorld.runs,
+        get: async (runId, params) => {
+          if (runId === legacyRunId) {
+            return { deploymentId: "dpl_9ymd2vDb", runId: legacyRunId, status: "running" };
+          }
+          return baseWorld.runs.get(runId, params);
+        },
+      },
+    });
+
+    const stepStartedWorld = makeWorldWithEvents([
+      {
+        correlationId: "step_idle_1",
+        eventData: { result: encIdleStepResult },
+        eventId: "evnt_5",
+        eventType: "step_completed",
+      },
+      {
+        correlationId: "step_idle_1",
+        eventData: {
+          inline: true,
+          input: encIdleStepInput,
+          stepName: "stopIdleSessionSandboxStep",
+        },
+        eventId: "evnt_4",
+        eventType: "step_started",
+      },
+      {
+        correlationId: "step_turn_1",
+        eventData: { result: encTurnStepResult },
+        eventId: "evnt_3",
+        eventType: "step_completed",
+      },
+      {
+        correlationId: "step_turn_1",
+        eventData: { inline: true, input: encTurnStepInput, stepName: "turnStep" },
+        eventId: "evnt_2",
+        eventType: "step_started",
+      },
+    ]);
+
+    const extractedInline = await extractTransferStateFromWorkflowRun(
+      stepStartedWorld,
+      legacyRunId,
+    );
+    expect(extractedInline).toBeDefined();
+    expect(extractedInline?.history).toEqual(updatedHistory);
+    expect(extractedInline?.sessionState.snapshot.session.sandboxState).toEqual({
+      drive: { id: "drv_01TUI" },
+    });
+
+    const uncompletedStepWorld = makeWorldWithEvents([
+      {
+        correlationId: "step_turn_2",
+        eventData: { input: encTurnStepInput, stepName: "turnStep" },
+        eventId: "evnt_10",
+        eventType: "step_created",
+      },
+    ]);
+
+    const extractedFallback = await extractTransferStateFromWorkflowRun(
+      uncompletedStepWorld,
+      legacyRunId,
+    );
+    expect(extractedFallback).toBeDefined();
+    expect(extractedFallback?.history).toEqual(initialHistory);
+    expect(extractedFallback?.sessionState.sessionId).toBe(legacyRunId);
   });
 });

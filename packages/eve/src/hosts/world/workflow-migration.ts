@@ -1,3 +1,4 @@
+import { createLogger } from "#context/logging.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import type { SessionTransferState } from "#execution/session/checkpoint.js";
 import {
@@ -13,8 +14,21 @@ import {
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { isObject } from "#shared/guards.js";
 
-const MAX_SCAN_PAGES = 20;
+const log = createLogger("execution.world-migration");
+
+const MAX_SCAN_PAGES = 30;
 const SCAN_PAGE_SIZE = 100;
+
+const PASSIVE_REVIVERS: Record<string, (value: unknown) => unknown> = {
+  AbortController: () => undefined,
+  AbortSignal: () => undefined,
+  ReadableStream: () => undefined,
+  WritableStream: () => undefined,
+};
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 function isDurableSessionState(value: unknown): value is DurableSessionState {
   return (
@@ -31,29 +45,69 @@ function readStateDelta(value: unknown): SessionStateDelta | undefined {
   return value.stateDelta as SessionStateDelta;
 }
 
-async function importAesKey(rawKey: Uint8Array | undefined): Promise<CryptoKey | undefined> {
-  if (rawKey === undefined) return undefined;
-  return await crypto.subtle.importKey("raw", new Uint8Array(rawKey), "AES-GCM", false, [
-    "encrypt",
-    "decrypt",
-  ]);
+function extractFirstStepArg(hydrated: unknown): unknown {
+  if (Array.isArray(hydrated)) return hydrated[0];
+  if (isObject(hydrated) && Array.isArray(hydrated.args)) return hydrated.args[0];
+  return undefined;
+}
+
+function extractStepStateValues(first: unknown): SessionStateValues | undefined {
+  if (
+    !isObject(first) ||
+    !Array.isArray(first.history) ||
+    !isDurableSessionState(first.sessionState) ||
+    !isObject(first.serializedContext)
+  ) {
+    return undefined;
+  }
+  return {
+    history: first.history as HarnessModelMessage[],
+    serializedContext: first.serializedContext,
+    sessionState: first.sessionState,
+  };
 }
 
 export async function extractTransferStateFromWorkflowRun(
   world: WorldPort,
   legacyRunId: string,
 ): Promise<SessionTransferState | undefined> {
-  const run = await world.runs.get(legacyRunId, { resolveData: "none" }).catch(() => undefined);
-  if (run === undefined) return undefined;
+  let runError: string | undefined;
+  const run = await world.runs.get(legacyRunId, { resolveData: "none" }).catch((error: unknown) => {
+    runError = errorMessage(error);
+    return undefined;
+  });
+  if (run === undefined) {
+    log.warn("legacy workflow migration bailed: run lookup failed", {
+      ...(runError !== undefined && { err: runError }),
+      legacyRunId,
+    });
+    return undefined;
+  }
 
+  let keyError: string | undefined;
   const rawKey = await world
     .getEncryptionKeyForRun?.(legacyRunId, {
       ...(run.deploymentId !== undefined && { deploymentId: run.deploymentId }),
     })
-    .catch(() => undefined);
-  const key = await importAesKey(rawKey);
-  const { hydrateStepArguments, hydrateStepReturnValue, hydrateWorkflowArguments } =
-    await import("@workflow/core/serialization");
+    .catch((error: unknown) => {
+      keyError = errorMessage(error);
+      return undefined;
+    });
+  if (keyError !== undefined) {
+    log.warn("legacy workflow migration: encryption key lookup failed", {
+      deploymentId: run.deploymentId,
+      err: keyError,
+      legacyRunId,
+    });
+  }
+
+  const {
+    deriveRunPayloadKeys,
+    hydrateStepArguments,
+    hydrateStepReturnValue,
+    hydrateWorkflowArguments,
+  } = await import("@workflow/core/serialization");
+  const key = rawKey !== undefined ? await deriveRunPayloadKeys(rawKey) : undefined;
 
   const completedByStepId = new Map<string, { readonly order: number; readonly result: unknown }>();
   const completedOrdered: Array<{
@@ -61,23 +115,41 @@ export async function extractTransferStateFromWorkflowRun(
     readonly result: unknown;
     readonly stepId: string;
   }> = [];
+  const eventTypesSeen = new Set<string>();
+  let eventsScanned = 0;
+  let pagesScanned = 0;
+  let stepInputEventsSeen = 0;
+  let hydrationErrorCount = 0;
+  let lastHydrationError: string | undefined;
+  let hitPageLimit = false;
+  let fallbackSnapshot: { readonly order: number; readonly values: SessionStateValues } | undefined;
   let orderCounter = 0;
   let cursor: string | undefined;
+
+  const recordHydrationError = (error: unknown): void => {
+    hydrationErrorCount += 1;
+    lastHydrationError ??= errorMessage(error);
+  };
 
   const applyLaterDeltas = async (
     base: SessionStateValues,
     afterOrder: number,
   ): Promise<SessionStateValues> => {
-    // completedOrdered is newest-first (smaller order = newer).
-    // Apply strictly newer deltas in chronological order (largest order -> smallest order).
     const newer = completedOrdered
       .filter((entry) => entry.order < afterOrder)
       .sort((a, b) => b.order - a.order);
     let current = base;
     for (const entry of newer) {
-      const hydrated = await hydrateStepReturnValue(entry.result, legacyRunId, key).catch(
-        () => undefined,
-      );
+      const hydrated = await hydrateStepReturnValue(
+        entry.result,
+        legacyRunId,
+        key,
+        globalThis,
+        PASSIVE_REVIVERS,
+      ).catch((error: unknown) => {
+        recordHydrationError(error);
+        return undefined;
+      });
       const delta = readStateDelta(hydrated);
       if (delta !== undefined) {
         current = applySessionStateDelta(current, delta);
@@ -87,13 +159,30 @@ export async function extractTransferStateFromWorkflowRun(
   };
 
   for (let pageIndex = 0; pageIndex < MAX_SCAN_PAGES; pageIndex += 1) {
-    const page = await world.events.list({
-      pagination: { cursor, limit: SCAN_PAGE_SIZE, sortOrder: "desc" },
-      resolveData: "all",
-      runId: legacyRunId,
-    });
+    let page: Awaited<ReturnType<WorldPort["events"]["list"]>>;
+    try {
+      page = await world.events.list({
+        pagination: { cursor, limit: SCAN_PAGE_SIZE, sortOrder: "desc" },
+        resolveData: "all",
+        runId: legacyRunId,
+      });
+    } catch (error) {
+      log.warn("legacy workflow migration bailed: events.list failed", {
+        deploymentId: run.deploymentId,
+        err: errorMessage(error),
+        eventsScanned,
+        eventTypesSeen: [...eventTypesSeen],
+        hasKey: key !== undefined,
+        legacyRunId,
+        pagesScanned,
+      });
+      return undefined;
+    }
+    pagesScanned += 1;
 
     for (const event of page.data) {
+      eventsScanned += 1;
+      eventTypesSeen.add(event.eventType);
       const order = orderCounter++;
       if (event.eventType === "step_completed" && event.correlationId !== undefined) {
         const result = event.eventData?.result;
@@ -104,46 +193,67 @@ export async function extractTransferStateFromWorkflowRun(
         continue;
       }
 
-      if (event.eventType === "step_created" && event.correlationId !== undefined) {
+      if (
+        (event.eventType === "step_created" || event.eventType === "step_started") &&
+        event.correlationId !== undefined &&
+        event.eventData?.input !== undefined
+      ) {
+        stepInputEventsSeen += 1;
+        const hydrated = await hydrateStepArguments(
+          event.eventData.input,
+          legacyRunId,
+          key,
+          [],
+          globalThis,
+          PASSIVE_REVIVERS,
+        ).catch((error: unknown) => {
+          recordHydrationError(error);
+          return undefined;
+        });
+        const stepValues = extractStepStateValues(extractFirstStepArg(hydrated));
+        if (stepValues === undefined) continue;
+
         const completed = completedByStepId.get(event.correlationId);
-        if (completed === undefined || event.eventData?.input === undefined) continue;
-        const args = await hydrateStepArguments(event.eventData.input, legacyRunId, key).catch(
-          () => undefined,
-        );
-        const first = Array.isArray(args) ? args[0] : undefined;
-        if (
-          isObject(first) &&
-          Array.isArray(first.history) &&
-          isDurableSessionState(first.sessionState) &&
-          isObject(first.serializedContext)
-        ) {
-          let values: SessionStateValues = {
-            history: first.history as HarnessModelMessage[],
-            serializedContext: first.serializedContext,
-            sessionState: first.sessionState,
-          };
-          const stepResult = await hydrateStepReturnValue(completed.result, legacyRunId, key).catch(
-            () => undefined,
-          );
-          const stepDelta = readStateDelta(stepResult);
-          if (stepDelta !== undefined) {
-            values = applySessionStateDelta(values, stepDelta);
-          }
-          values = await applyLaterDeltas(values, completed.order);
-          return {
-            admittedDeliveryKeys: [],
-            history: values.history,
-            serializedContext: values.serializedContext,
-            sessionState: values.sessionState,
-          };
+        if (completed === undefined) {
+          fallbackSnapshot ??= { order, values: stepValues };
+          continue;
         }
-        continue;
+
+        let values = stepValues;
+        const stepResult = await hydrateStepReturnValue(
+          completed.result,
+          legacyRunId,
+          key,
+          globalThis,
+          PASSIVE_REVIVERS,
+        ).catch((error: unknown) => {
+          recordHydrationError(error);
+          return undefined;
+        });
+        const stepDelta = readStateDelta(stepResult);
+        if (stepDelta !== undefined) {
+          values = applySessionStateDelta(values, stepDelta);
+        }
+        values = await applyLaterDeltas(values, completed.order);
+        return {
+          admittedDeliveryKeys: [],
+          history: values.history,
+          serializedContext: values.serializedContext,
+          sessionState: values.sessionState,
+        };
       }
 
       if (event.eventType === "run_created" && event.eventData?.input !== undefined) {
-        const args = await hydrateWorkflowArguments(event.eventData.input, legacyRunId, key).catch(
-          () => undefined,
-        );
+        const args = await hydrateWorkflowArguments(
+          event.eventData.input,
+          legacyRunId,
+          key,
+          globalThis,
+          PASSIVE_REVIVERS,
+        ).catch((error: unknown) => {
+          recordHydrationError(error);
+          return undefined;
+        });
         const first = Array.isArray(args) ? args[0] : undefined;
         if (!isObject(first)) continue;
 
@@ -182,9 +292,7 @@ export async function extractTransferStateFromWorkflowRun(
         ) {
           const values = await applyLaterDeltas(
             {
-              history: Array.isArray(first.history)
-                ? (first.history as HarnessModelMessage[])
-                : [],
+              history: Array.isArray(first.history) ? (first.history as HarnessModelMessage[]) : [],
               serializedContext: first.serializedContext,
               sessionState: first.sessionState,
             },
@@ -201,9 +309,35 @@ export async function extractTransferStateFromWorkflowRun(
     }
 
     if (!page.hasMore || page.cursor === null) break;
+    if (pageIndex === MAX_SCAN_PAGES - 1) {
+      hitPageLimit = true;
+      break;
+    }
     cursor = page.cursor;
   }
 
+  if (fallbackSnapshot !== undefined) {
+    const values = await applyLaterDeltas(fallbackSnapshot.values, fallbackSnapshot.order);
+    return {
+      admittedDeliveryKeys: [],
+      history: values.history,
+      serializedContext: values.serializedContext,
+      sessionState: values.sessionState,
+    };
+  }
+
+  log.warn("legacy workflow migration bailed: no transferable state found in event log", {
+    deploymentId: run.deploymentId,
+    ...(lastHydrationError !== undefined && { err: lastHydrationError }),
+    eventsScanned,
+    eventTypesSeen: [...eventTypesSeen],
+    hasKey: key !== undefined,
+    hitPageLimit,
+    hydrationErrorCount,
+    legacyRunId,
+    pagesScanned,
+    stepInputEventsSeen,
+  });
   return undefined;
 }
 
@@ -218,16 +352,27 @@ export async function migrateLegacyWorkflowRunToWorld(
   const transferState = await extractTransferStateFromWorkflowRun(world, input.legacyRunId);
   if (transferState === undefined) return undefined;
 
-  const seeded = await seedWorldActorFromTransferState(
-    world,
-    input.targetSessionId,
-    transferState,
-    {
+  let seeded: WorldTransferSeedResult;
+  try {
+    seeded = await seedWorldActorFromTransferState(world, input.targetSessionId, transferState, {
       ...(input.queueNamespace !== undefined && { queueNamespace: input.queueNamespace }),
-    },
-  );
+    });
+  } catch (error) {
+    log.warn("legacy workflow migration bailed: seedWorldActorFromTransferState failed", {
+      err: errorMessage(error),
+      legacyRunId: input.legacyRunId,
+      targetSessionId: input.targetSessionId,
+    });
+    throw error;
+  }
 
-  // Best-effort cancel/retire the old Workflow run so it stops holding hooks.
+  log.info("migrated legacy workflow run directly to WorldActor", {
+    legacyRunId: input.legacyRunId,
+    status: seeded.status,
+    targetSessionId: input.targetSessionId,
+    worldRunId: seeded.runId,
+  });
+
   await world.events
     .create(
       input.legacyRunId,

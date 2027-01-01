@@ -1,3 +1,4 @@
+import { createLogger } from "#context/logging.js";
 import { EVE_SESSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { STUB_CONTEXT_KEY } from "#context/key-names.js";
 import { withPendingHistory } from "#execution/session/pending-history.js";
@@ -6,10 +7,7 @@ import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
-import {
-  sessionCommandHookToken,
-  sessionInboxHookToken,
-} from "#shared/session-inbox-address.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import {
   isWakeInput,
   scanWorldAlarmEntries,
@@ -175,6 +173,8 @@ function vercelTriggerConsumerGroup(functionPattern: string): string {
     ch === "_" ? "__" : ch === "/" ? "_S" : ch === "." ? "_D" : `_${ch.charCodeAt(0).toString(16)}`,
   );
 }
+
+const log = createLogger("hosts.world-strategy");
 
 function validateQueueRoute(queueRoute: string | undefined): string | undefined {
   if (queueRoute === undefined) return undefined;
@@ -473,19 +473,32 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         if (existingHandle !== undefined && (await io.load(existingHandle)).record !== undefined) {
           return targetSessionId;
         }
-        // First try direct 1-deploy migration by reading the legacy Workflow run's
-        // latest step state directly from @workflow/world (works for all pre-#8481
-        // Workflow runs without requiring { kind: "handoff-to-world" } on the old deployment).
         const migrated = await migrateLegacyWorkflowRunToWorld(resolvedWorld, {
           legacyRunId: holder.runId,
           ...(options.queueNamespace !== undefined && {
             queueNamespace: options.queueNamespace,
           }),
           targetSessionId,
-        }).catch(() => undefined);
+        }).catch((error: unknown) => {
+          log.warn("direct legacy workflow migration threw; falling back to handoff hook", {
+            deploymentId: run?.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
+          return undefined;
+        });
         if (migrated !== undefined) {
           return migrated.sessionId;
         }
+        log.warn(
+          "direct legacy workflow migration returned no state; falling back to handoff-to-world hook",
+          {
+            deploymentId: run?.deploymentId,
+            legacyRunId: holder.runId,
+            targetSessionId,
+          },
+        );
         try {
           const { resumeHook, setWorld } = await import("#hosts/workflow/runtime/runtime.js");
           setWorld(resolvedWorld as never);
@@ -496,7 +509,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             }),
             targetSessionId,
           });
-        } catch {
+        } catch (error) {
+          log.warn("legacy workflow handoff-to-world hook fallback failed", {
+            deploymentId: run?.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
           return undefined;
         }
         const seeded = await waitForSeededSession(
@@ -504,6 +523,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           targetSessionId,
           options.lazyWorkflowHandoffTimeoutMs ?? 15_000,
         );
+        if (!seeded) {
+          log.warn("legacy workflow handoff-to-world hook fallback timed out waiting for seed", {
+            deploymentId: run?.deploymentId,
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
+        }
         return seeded ? targetSessionId : undefined;
       };
 
