@@ -1,5 +1,14 @@
 # eve
 
+## 1.34.1
+
+Released 2027-01-01 · [Compare with 1.34.0](https://github.com/vercel/eve/compare/eve%401.34.0...eve%401.34.1)
+
+### Bug Fixes
+
+- Continue scanning `git` subcommand flags past `--` in authenticated GitHub shell validation. ([#8485](https://github.com/vercel/eve/pull/8485))
+- Require an absolute local `ComSpec` or `%SystemRoot%\System32\cmd.exe` path when refreshing Vercel CLI credentials on Windows. ([#8484](https://github.com/vercel/eve/pull/8484))
+
 ## 1.34.0
 
 Released 2027-01-01 · [Compare with 1.33.0](https://github.com/vercel/eve/compare/eve%401.33.0...eve%401.34.0)
