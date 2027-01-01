@@ -1,5 +1,17 @@
 # @eve/board
 
+## 0.8.1
+
+Released 2027-01-01 · [Compare with 0.8.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.8.0...%40eve%2Fboard%400.8.1)
+
+### Bug Fixes
+
+- Add an optional `wakeAuth` setting on board channel definitions for configuring wake route authentication. ([#8482](https://github.com/vercel/eve/pull/8482))
+
+### Dependencies
+
+- Updated eve to 1.34.0.
+
 ## 0.8.0
 
 Released 2027-01-01 · [Compare with 0.7.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.7.0...%40eve%2Fboard%400.8.0)
