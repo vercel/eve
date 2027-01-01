@@ -219,4 +219,12 @@ describe("prefix path helpers", () => {
     expect(hasUnsafePublicEveRoutePath("/eve/support/v1/sessions/a..b")).toBe(false);
     expect(hasUnsafePublicEveRoutePath("/api/other/..")).toBe(false);
   });
+
+  it("checks root and named-agent public route prefixes independently", () => {
+    expect(hasUnsafePublicEveRoutePath("/eve/v1/v1foo/../../secret")).toBe(true);
+    expect(hasUnsafePublicEveRoutePath("/eve/v1/v1foo/health")).toBe(false);
+    expect(hasUnsafePublicEveRoutePath("/eve/v1-docs/..")).toBe(false);
+    expect(hasUnsafePublicEveRoutePath("/eve/v1-docs/v1/../../secret")).toBe(true);
+    expect(hasUnsafePublicEveRoutePath("/eve/support/v1/v1foo/../../secret")).toBe(true);
+  });
 });

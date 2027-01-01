@@ -2,7 +2,7 @@ import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 
 const EVE_NAMED_AGENT_MOUNT_PATTERN = /^\/eve\/[a-z0-9][a-z0-9_-]*$/;
 const EVE_NAMED_AGENT_PROTOCOL_PATTERN = /^\/eve\/[a-z0-9][a-z0-9_-]*\/v1$/;
-const EVE_PUBLIC_PREFIX_HEAD_PATTERN = /^\/eve\/(?:[a-z0-9][a-z0-9_-]*\/)?v1/;
+const EVE_NAMED_AGENT_PREFIX_HEAD_PATTERN = /^\/eve\/[a-z0-9][a-z0-9_-]*\/v1/;
 const UNSAFE_EVE_ROUTE_PATH_PATTERN =
   /(?:\\|%5[cC]|%(?:[01][0-9a-fA-F]|7[fF])|(?:^|\/|%2[fF])(?:\.|%2[eE]){1,2}(?:$|\/|%2[fF]))/;
 const EVE_PREFIX_BOUNDARY_PATTERN = /^(?:[/\\]|%5[cC]|%2[fF]|%(?:[01][0-9a-fA-F]|7[fF]))/;
@@ -84,7 +84,10 @@ export function hasUnsafeEveRoutePrefixPath(urlOrPath: string, prefix: string): 
 
 export function hasUnsafePublicEveRoutePath(urlOrPath: string): boolean {
   const raw = extractRawRequestPathname(urlOrPath);
-  const match = EVE_PUBLIC_PREFIX_HEAD_PATTERN.exec(raw);
+  if (hasUnsafeEveRoutePrefixPath(raw, EVE_ROUTE_PREFIX)) {
+    return true;
+  }
+  const match = EVE_NAMED_AGENT_PREFIX_HEAD_PATTERN.exec(raw);
   if (match === null) return false;
   return hasUnsafeEveRoutePrefixPath(raw, match[0]);
 }
