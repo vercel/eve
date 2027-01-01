@@ -16,6 +16,7 @@ export {
   type GitHubChannelCredentials,
   type GitHubInstallationToken,
   type GitHubPrivateKey,
+  type GitHubTokenRepository,
   type GitHubWebhookSecret,
 } from "#channels/github/auth.js";
 export { defaultGitHubAuth } from "#channels/github/defaults.js";
@@ -43,6 +44,7 @@ export {
   type GitHubChannelConfig,
   type GitHubChannelContext,
   type GitHubChannelEvents,
+  type GitHubCheckoutConfig,
   type GitHubEventContext,
   type GitHubInboundContext,
   type GitHubInboundResult,

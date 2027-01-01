@@ -24,12 +24,47 @@ export function isValidGitRef(value: string): boolean {
   );
 }
 
-export function gitHubRemoteUrl(input: { readonly owner: string; readonly repo: string }): string {
-  return `https://github.com/${input.owner}/${input.repo}.git`;
+const DEFAULT_GITHUB_WEB_BASE_URL = "https://github.com";
+
+export function normalizeGitHubWebBaseUrl(webBaseUrl?: string): string {
+  const raw = webBaseUrl?.trim();
+  if (!raw) return DEFAULT_GITHUB_WEB_BASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid GitHub webBaseUrl: ${JSON.stringify(webBaseUrl)}.`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`GitHub webBaseUrl must use https: ${JSON.stringify(webBaseUrl)}.`);
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error(
+      `GitHub webBaseUrl must not contain credentials, query parameters, or fragments: ${JSON.stringify(webBaseUrl)}.`,
+    );
+  }
+  const pathname = parsed.pathname.replace(/\/+$/u, "");
+  return `${parsed.origin}${pathname}`;
 }
 
-export function gitHubGitBrokerNetworkPolicy(token: string): SandboxNetworkPolicy {
+export function gitHubRemoteUrl(input: {
+  readonly owner: string;
+  readonly repo: string;
+  readonly webBaseUrl?: string;
+}): string {
+  return `${normalizeGitHubWebBaseUrl(input.webBaseUrl)}/${input.owner}/${input.repo}.git`;
+}
+
+export function gitHubGitBrokerNetworkPolicy(
+  token: string,
+  webBaseUrl?: string,
+): SandboxNetworkPolicy {
   const authorization = `Basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
   const rule = [{ transform: [{ headers: { Authorization: authorization } }] }];
-  return { allow: { "*": [], "github.com": rule, "codeload.github.com": rule } };
+  const host = new URL(normalizeGitHubWebBaseUrl(webBaseUrl)).host.toLowerCase();
+  const hosts =
+    host === "github.com" || host.endsWith(".ghe.com") ? [host, `codeload.${host}`] : [host];
+  const allow: Record<string, typeof rule | []> = { "*": [] };
+  for (const entry of hosts) allow[entry] = rule;
+  return { allow };
 }
