@@ -338,17 +338,7 @@ function slackSignInSurface(
     async postStatus(event, delivered, alreadyPosted = false) {
       if (delivered) return undefined;
       const recipientUserId = slackUserIdForPrincipal(channel.state, event.principalId) ?? null;
-      let publicTs: string | undefined;
-      if (event.responseId === undefined && !alreadyPosted) {
-        try {
-          const sent = await channel.thread.post(
-            buildAuthRequiredPublicText({ displayName: event.displayName, recipientUserId }),
-          );
-          if (sent.id) publicTs = sent.id;
-        } catch (error) {
-          log.error("Slack auth public message delivery failed", { name: event.name, error });
-        }
-      }
+      let ephemeralDelivered = false;
       if (recipientUserId && (event.url || event.instructions)) {
         const baseTarget = slackSessionTargetOf(channel.slack);
         const activeToken = channel.continuation?.token;
@@ -376,11 +366,23 @@ function slackSignInSurface(
             blocks: buildAuthEphemeralBlocks(prompt),
             text: buildAuthEphemeralText(prompt),
           });
+          ephemeralDelivered = true;
         } catch (error) {
           log.error("Slack auth ephemeral delivery failed", { name: event.name, error });
         }
       }
-      return publicTs;
+      if (ephemeralDelivered || event.responseId !== undefined || alreadyPosted) {
+        return undefined;
+      }
+      try {
+        const sent = await channel.thread.post(
+          buildAuthRequiredPublicText({ displayName: event.displayName, recipientUserId: null }),
+        );
+        return sent.id || undefined;
+      } catch (error) {
+        log.error("Slack auth public message delivery failed", { name: event.name, error });
+        return undefined;
+      }
     },
     async edit(ts, text) {
       try {

@@ -73,11 +73,7 @@ export function buildAuthEphemeralBlocks(
       url: input.url,
       style: "primary",
     };
-    if (
-      input.removeOnConnect === true &&
-      !hasText(input.userCode) &&
-      !hasText(input.instructions)
-    ) {
+    if (input.removeOnConnect === true) {
       connect.action_id = SIGN_IN_CONNECT_ACTION_ID;
     }
     buttons.push(connect);
