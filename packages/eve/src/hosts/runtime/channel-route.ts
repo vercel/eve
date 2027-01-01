@@ -757,11 +757,19 @@ export function createEmbeddedRuntime(
                 rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
               }
             : undefined;
+        const initialAuth =
+          input.auth !== undefined || input.initiatorAuth !== undefined
+            ? {
+                current: input.auth ?? null,
+                initiator: input.initiatorAuth ?? input.auth ?? null,
+              }
+            : undefined;
         const claimed = await backend.seedHistory(
           sessionId,
           sanitized,
           initialChannel,
           initialToolStubs,
+          initialAuth,
         );
         if (claimed) await backend.prewarm(sessionId);
         return {

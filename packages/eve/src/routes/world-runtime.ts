@@ -1,11 +1,12 @@
 import type { Runtime } from "#channel/types.js";
+import { registerSessionMembersReader } from "#execution/hosts.js";
 import {
   resolveSessionAgentFromSource,
   type RuntimeCompiledArtifactsSource,
 } from "#execution/session/runtime-artifacts-source.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
-import { registerLoadedAgent } from "#hosts/runtime/internal.js";
+import { getRuntimeBackend, registerLoadedAgent } from "#hosts/runtime/internal.js";
 import { createQueueHandler } from "#hosts/runtime/queue-handler.js";
 import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import type { EveRuntime } from "#hosts/runtime/types.js";
@@ -23,6 +24,7 @@ export interface ProductionWorldHostEntry {
   readonly eve: EveRuntime;
   readonly queueHandler: (request: Request) => Promise<Response>;
   readonly runtime: Runtime;
+  readonly unregisterMembersReader: () => void;
 }
 
 function forwardVercelWaitUntil(promise: Promise<unknown>): void {
@@ -98,12 +100,30 @@ export async function resolveProductionWorldRuntime(
         },
         { channelAliases },
       );
+      const backend = getRuntimeBackend(eve);
+      const unregisterMembersReader = registerSessionMembersReader(async (sessionId) => {
+        const record = await backend.readRecord(sessionId);
+        if (record === undefined) return undefined;
+        const continuationToken = record.channel?.continuationToken;
+        return {
+          ...(continuationToken !== undefined && { address: continuationToken }),
+          ...(compiledArtifactsSource.agentId !== undefined && {
+            agent: compiledArtifactsSource.agentId,
+          }),
+          auths: [
+            record.auth?.current,
+            record.auth?.initiator,
+            ...(record.auth?.steeredBy ?? []),
+            record.channel?.auth,
+          ],
+        };
+      });
       const runtime = createEmbeddedRuntime(eve, {
         continuationGenerations,
         waitUntil: forwardVercelWaitUntil,
       });
       const queueHandler = createQueueHandler(eve);
-      return { agent, eve, queueHandler, runtime };
+      return { agent, eve, queueHandler, runtime, unregisterMembersReader };
     })();
     pending.catch(() => {
       if (cache.get(key) === pending) cache.delete(key);
@@ -129,6 +149,7 @@ export async function closeProductionWorldHosts(): Promise<void> {
   await Promise.allSettled(
     entries.map(async (pending) => {
       const entry = await pending.catch(() => undefined);
+      entry?.unregisterMembersReader();
       await entry?.eve.close();
     }),
   );

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createDurableSessionState } from "#execution/durable-session-store.js";
+import { registerSessionMembersReader } from "#execution/hosts.js";
 import type { SessionTransferState } from "#execution/session/checkpoint.js";
+import { readSessionMembers } from "#execution/session-members.js";
 import { loadHistoryChunks } from "#hosts/fenced/session-record.js";
 import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { getRuntimeBackend } from "#hosts/runtime/internal.js";
 import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
 import {
@@ -149,6 +152,75 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     expect(resolved).toEqual({ sessionId: "wrun_01BOARDTHREAD" });
 
     await eve.close();
+  });
+
+  it("admits the creator via readSessionMembers for empty WorldActor sessions (POST /eve/v1/session {} -> GET /stream)", async () => {
+    const sim = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const eve = createServerAgent(
+      {
+        instructions: "Test agent",
+        model: "anthropic/claude-sonnet-4-5",
+        name: "smoke",
+      },
+      {
+        storage: vercel({
+          queueNamespace: "eveactor736d6f6b65",
+          world: sim.world,
+        }),
+      },
+    );
+    const backend = getRuntimeBackend(eve);
+    const unregister = registerSessionMembersReader(async (sessionId) => {
+      const record = await backend.readRecord(sessionId);
+      if (record === undefined) return undefined;
+      return {
+        ...(record.channel?.continuationToken !== undefined && {
+          address: record.channel.continuationToken,
+        }),
+        auths: [
+          record.auth?.current,
+          record.auth?.initiator,
+          ...(record.auth?.steeredBy ?? []),
+          record.channel?.auth,
+        ],
+      };
+    });
+    try {
+      const channelRuntime = createEmbeddedRuntime(eve);
+      const owner = {
+        attributes: {},
+        authenticator: "bearer",
+        principalId: "user-owen",
+        principalType: "user" as const,
+      };
+      const stranger = {
+        attributes: {},
+        authenticator: "bearer",
+        principalId: "user-other",
+        principalType: "user" as const,
+      };
+
+      const created = await channelRuntime.createSession({
+        adapter: { kind: "channel:eve", state: {} } as never,
+        auth: owner,
+        channelName: "eve",
+        continuationToken: "session:world-smoke-probe",
+        input: {},
+      });
+
+      const members = await readSessionMembers(created.sessionId);
+      expect(members.kind).toBe("members");
+      if (members.kind === "members") {
+        expect(members.includes(owner)).toBe(true);
+        expect(members.includes(stranger)).toBe(false);
+      }
+
+      const stream = await channelRuntime.getEventStream(created.sessionId, { follow: false });
+      expect(stream).toBeInstanceOf(ReadableStream);
+    } finally {
+      unregister();
+      await eve.close();
+    }
   });
 
   it("exports and retires the old Workflow session cleanly on { kind: 'handoff-to-world' }", async () => {

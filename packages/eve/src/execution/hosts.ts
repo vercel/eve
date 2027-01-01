@@ -1,4 +1,4 @@
-import type { DeliverHookPayload, Runtime } from "#channel/types.js";
+import type { DeliverHookPayload, Runtime, SessionAuthContext } from "#channel/types.js";
 import {
   logicalSessionToken,
   sessionInboxHookToken,
@@ -50,10 +50,21 @@ export interface InProcessRunRecord {
   readonly status: "completed" | "running";
 }
 
+export interface RegisteredSessionMembers {
+  readonly address?: string;
+  readonly agent?: string;
+  readonly auths: readonly (SessionAuthContext | null | undefined)[];
+}
+
+export type SessionMembersReader = (
+  sessionId: string,
+) => Promise<RegisteredSessionMembers | undefined>;
+
 interface Hosts {
   readonly routes: Set<HostedRoute>;
   readonly remoteBindings: Map<string, unknown>;
   readonly runs: Map<string, () => InProcessRunRecord>;
+  readonly sessionMembersReaders: Set<SessionMembersReader>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
   inProcessRuntime?: Runtime;
@@ -65,8 +76,26 @@ function hosts(): Hosts {
     remoteBindings: new Map(),
     routes: new Set(),
     runs: new Map(),
+    sessionMembersReaders: new Set(),
     streams: new Map(),
   }));
+}
+
+export function registerSessionMembersReader(reader: SessionMembersReader): () => void {
+  hosts().sessionMembersReaders.add(reader);
+  return () => {
+    hosts().sessionMembersReaders.delete(reader);
+  };
+}
+
+export async function readRegisteredSessionMembers(
+  sessionId: string,
+): Promise<RegisteredSessionMembers | undefined> {
+  for (const reader of hosts().sessionMembersReaders) {
+    const resolved = await reader(sessionId);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
 }
 
 export function registerInProcessRemoteBinding(

@@ -6,6 +6,7 @@ import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
   ChannelBindingRecord,
   ChannelDeliveryMeta,
+  SessionAuthRecord,
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
@@ -165,6 +166,7 @@ export interface RuntimeBackend {
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
     toolStubs?: import("#tool-stubs/types.js").StubScope,
+    auth?: SessionAuthRecord,
   ): Promise<boolean>;
   patchChannelState?(
     sessionId: string,

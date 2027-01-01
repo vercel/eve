@@ -579,7 +579,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             };
           });
         },
-        async seedHistory(sessionId, history, channel, toolStubs) {
+        async seedHistory(sessionId, history, channel, toolStubs, auth) {
           const pendingState = withPendingHistory(undefined, history);
           const { io } = await ensureWorld();
           const handle = (await io.open(sessionId, true))!;
@@ -590,6 +590,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(auth !== undefined && { auth }),
                     ...(channel !== undefined && { channel }),
                     ...(toolStubs !== undefined && {
                       harnessState: { [STUB_CONTEXT_KEY]: toolStubs },
