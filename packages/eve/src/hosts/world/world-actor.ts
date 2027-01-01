@@ -1006,6 +1006,8 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         liveProgress || config.channelHost?.dispatchProgress !== undefined
           ? {
               kind: liveProgress ? "stored" : "ephemeral",
+              hasLiveListeners: () =>
+                liveProgress || config.channelHost?.dispatchProgress !== undefined,
               emit(progress) {
                 if (liveProgress) {
                   const fitted = fitLineBytes({ progress });
@@ -1925,9 +1927,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
 
     async handleQueueMessage(message, meta, options) {
       const rawInput = (message as { readonly input?: unknown } | null)?.input;
-      const input = isWakeInput(rawInput)
-        ? rawInput
-        : await resolveBareWakeFromRun(world, message);
+      const input = isWakeInput(rawInput) ? rawInput : await resolveBareWakeFromRun(world, message);
       if (input === undefined) return undefined;
       if ((input.route ?? []).length > route.length) {
         log.warn(

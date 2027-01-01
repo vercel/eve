@@ -907,4 +907,43 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     expect(extractedFallback?.history).toEqual(initialHistory);
     expect(extractedFallback?.sessionState.sessionId).toBe(legacyRunId);
   });
+
+  it("matches bundled sandboxPreparedArtifacts root/subagent nodeIds for inline server agents", async () => {
+    const { ROOT_RUNTIME_AGENT_NODE_ID } = await import("#context/key-names.js");
+    const { withBundledCompiledArtifacts } =
+      await import("#execution/session/runtime-artifacts-source.js");
+    const { findBundledSandboxPreparedEntry } = await import("#sandbox/inline-sandbox.js");
+    const { createSandboxPreparedArtifactsManifest } =
+      await import("#shared/sandbox-prepared-artifacts.js");
+
+    const manifest = createSandboxPreparedArtifactsManifest([
+      {
+        artifact: { snapshotId: "snap_root" },
+        nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
+        providerName: "vercel",
+      },
+      {
+        artifact: { snapshotId: "snap_child" },
+        nodeId: `${ROOT_RUNTIME_AGENT_NODE_ID}/subagent:worker`,
+        providerName: "vercel",
+      },
+    ]);
+
+    await withBundledCompiledArtifacts({ sandboxPreparedArtifacts: manifest }, () => {
+      expect(findBundledSandboxPreparedEntry("inline:owen-harness", "vercel")?.artifact).toEqual({
+        snapshotId: "snap_root",
+      });
+      expect(
+        findBundledSandboxPreparedEntry("inline:owen-harness/subagent:worker", "vercel")?.artifact,
+      ).toEqual({
+        snapshotId: "snap_child",
+      });
+      expect(
+        findBundledSandboxPreparedEntry(ROOT_RUNTIME_AGENT_NODE_ID, "vercel")?.artifact,
+      ).toEqual({
+        snapshotId: "snap_root",
+      });
+      expect(findBundledSandboxPreparedEntry("inline:owen-harness", "docker")).toBeUndefined();
+    });
+  });
 });

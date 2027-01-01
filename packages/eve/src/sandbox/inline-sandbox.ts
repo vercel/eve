@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile as readFsFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, posix as pathPosix, resolve } from "node:path";
 
+import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
 import { readBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
@@ -109,6 +110,23 @@ async function collectWorkspaceSeedFiles(
   return files;
 }
 
+export function findBundledSandboxPreparedEntry(
+  nodeId: string,
+  providerName: string | undefined,
+): SandboxPreparedArtifactsManifest["entries"][number] | undefined {
+  if (providerName === undefined) return undefined;
+  const bundledManifest = readBundledCompiledArtifacts()?.sandboxPreparedArtifacts;
+  if (bundledManifest === undefined) return undefined;
+  const canonicalNodeId = nodeId.startsWith("inline:")
+    ? nodeId.replace(/^inline:[^/]+/, ROOT_RUNTIME_AGENT_NODE_ID)
+    : nodeId;
+  return bundledManifest.entries.find(
+    (entry) =>
+      (entry.nodeId === nodeId || entry.nodeId === canonicalNodeId) &&
+      entry.providerName === providerName,
+  );
+}
+
 export function normalizeInlineSandbox(
   sandbox: InlineSandboxDefinition,
   agentName: string,
@@ -204,10 +222,7 @@ export function normalizeInlineSandbox(
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {
     preparedPromise ??= (async () => {
-      const bundledManifest = readBundledCompiledArtifacts()?.sandboxPreparedArtifacts;
-      const bundledEntry = bundledManifest?.entries.find(
-        (entry) => entry.nodeId === nodeId && entry.providerName === provider.providerName,
-      );
+      const bundledEntry = findBundledSandboxPreparedEntry(nodeId, provider.providerName);
       if (bundledEntry !== undefined) {
         return createSandboxPreparedArtifactsManifest([bundledEntry]);
       }

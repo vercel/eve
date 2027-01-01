@@ -234,8 +234,9 @@ export function renderWorkflowStressMarkdown(report) {
     ["Concurrent, first turn", concurrent.firstTurns],
     ["Concurrent, second turn", concurrent.secondTurns],
   ];
+  const hostLabel = report.metadata?.host === "world" ? "WorldActor" : "Workflow";
   const lines = [
-    "## Workflow stress performance",
+    `## ${hostLabel} stress performance`,
     "",
     "> Informational hosted measurement. Compare paired base/head runs before attributing a change; this report is not a performance gate.",
     "",
@@ -534,11 +535,11 @@ function parseArguments(argv) {
     const value = argv[index + 1];
 
     if (
-      !["--artifacts", "--fixture", "--json", "--markdown"].includes(name) ||
+      !["--artifacts", "--fixture", "--host", "--json", "--markdown"].includes(name) ||
       value === undefined
     ) {
       throw new Error(
-        "Usage: workflow-stress-report.mjs --artifacts <dir> [--fixture <name>] [--json <path>] [--markdown <path>]",
+        "Usage: workflow-stress-report.mjs --artifacts <dir> [--fixture <name>] [--host <workflow|world>] [--json <path>] [--markdown <path>]",
       );
     }
 
@@ -563,8 +564,10 @@ async function main() {
   const metrics = await collectWorkflowStressMetrics(options.artifacts, {
     ...(options.fixture !== undefined && { fixture: options.fixture }),
   });
+  const host = options.host ?? (process.env.EVE_HOST || "workflow");
   const report = createWorkflowStressReport(metrics, {
     attempt: process.env.GITHUB_RUN_ATTEMPT,
+    host,
     model: process.env.EVE_E2E_MODEL,
     runId: process.env.GITHUB_RUN_ID,
     sha: process.env.GITHUB_SHA,

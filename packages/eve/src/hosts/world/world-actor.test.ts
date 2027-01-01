@@ -1816,4 +1816,57 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const rec = await runtime.getRecord("world-self-copy-session");
     expect(positiveUsageOf(rec)?.inputTokens).toBe(60);
   });
+
+  it("flushes turn.started and model.started to the World stream while the model call is still in flight", async () => {
+    const { world } = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const releaseModel = Promise.withResolvers<void>();
+    const modelEntered = Promise.withResolvers<void>();
+    const model = createScriptedModel(async () => {
+      modelEntered.resolve();
+      await releaseModel.promise;
+      return "OK_LIVE";
+    }).model;
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model,
+        modelContextWindowTokens: 128_000,
+        name: "live-model-start-agent",
+      },
+      { liveProgress: true, world },
+    );
+
+    const modelStartedObserved = Promise.withResolvers<void>();
+    const streamAbort = new AbortController();
+    const seenTypes: string[] = [];
+
+    const delivering = runtime.deliver("sess-live-model-start", { message: "Ping" });
+    await modelEntered.promise;
+
+    const reader = (async () => {
+      for await (const event of runtime.stream("sess-live-model-start", {
+        follow: true,
+        signal: streamAbort.signal,
+      })) {
+        seenTypes.push(event.type);
+        if (event.type === "model.started") {
+          modelStartedObserved.resolve();
+        }
+        if (event.type === "turn.settled") {
+          streamAbort.abort();
+        }
+      }
+    })();
+
+    await modelStartedObserved.promise;
+    expect(seenTypes).toContain("model.started");
+    expect(seenTypes).not.toContain("model.settled");
+    expect(seenTypes).not.toContain("turn.settled");
+
+    releaseModel.resolve();
+    const result = await delivering;
+    await reader;
+    expect(result.settledTurn?.output).toBe("OK_LIVE");
+    expect(seenTypes).toContain("turn.settled");
+  });
 });
