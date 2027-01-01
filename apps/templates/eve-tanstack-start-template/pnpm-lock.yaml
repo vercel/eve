@@ -255,8 +255,8 @@ importers:
         specifier: ^1.1.1
         version: 1.1.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.6.7))(just-bash@3.6.0)(react@19.3.0)(vite@8.4.0(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.6.7))(just-bash@3.6.0)(react@19.3.0)(vite@8.4.0(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1))
       lucide-react:
         specifier: ^1.16.0
         version: 1.55.0(@types/react@19.3.0)(react@19.3.0)
@@ -3576,8 +3576,8 @@ packages:
     resolution: {integrity: sha512-kVscqXk4OCp68SZ0dkgEKVi6/8ij300KBWTJq32P/dYeWTSwK41WyTxalN1eRmA5Z9UU/LX9D7FWSmV9SAYx6g==}
     engines: {node: '>=0.10.0'}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -8470,7 +8470,7 @@ snapshots:
 
   esutils@2.0.3: {}
 
-  eve@1.32.0(ai@7.1.23(zod@4.6.7))(just-bash@3.6.0)(react@19.3.0)(vite@8.4.0(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)):
+  eve@1.34.0(ai@7.1.23(zod@4.6.7))(just-bash@3.6.0)(react@19.3.0)(vite@8.4.0(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.6.7)

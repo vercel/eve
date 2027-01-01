@@ -187,13 +187,13 @@ importers:
     dependencies:
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.32.0(ai@7.1.23(zod@4.5.4)))
+        version: 2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.34.0(ai@7.1.23(zod@4.5.4)))
       ai:
         specifier: ^7.1.4
         version: 7.1.23(zod@4.5.4)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.5.4))
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.5.4))
       mem0ai:
         specifier: ^3.1.6
         version: 3.3.1(@cloudflare/workers-types@4.20260702.1)(better-sqlite3@12.11.1)(compromise@14.20.0)(debug@4.4.3)
@@ -653,8 +653,8 @@ packages:
     resolution: {integrity: sha512-j6vWzfrGVfyXxge+O0x5sh6cvxAog0a/4Rdd2K36zCMV5eJ+/+tOAngRO8cODMNWbVRdVlmGZQL2YS3yR8bIUA==}
     engines: {node: '>= 0.4'}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1356,12 +1356,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.32.0(ai@7.1.23(zod@4.5.4)))':
+  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.34.0(ai@7.1.23(zod@4.5.4)))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.23(zod@4.5.4)
-      eve: 1.32.0(ai@7.1.23(zod@4.5.4))
+      eve: 1.34.0(ai@7.1.23(zod@4.5.4))
 
   '@vercel/oidc@4.0.9':
     dependencies:
@@ -1503,7 +1503,7 @@ snapshots:
       has-tostringtag: 1.0.2
       hasown: 2.0.4
 
-  eve@1.32.0(ai@7.1.23(zod@4.5.4)):
+  eve@1.34.0(ai@7.1.23(zod@4.5.4)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.5.4)
