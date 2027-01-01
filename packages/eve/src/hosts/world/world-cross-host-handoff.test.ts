@@ -16,6 +16,10 @@ import {
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
+import {
+  sessionCommandHookToken,
+  sessionInboxHookToken,
+} from "#shared/session-inbox-address.js";
 
 function buildTransferState(overrides: {
   readonly continuationToken?: string;
@@ -323,5 +327,72 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     expect(result).toEqual({ output: "" });
 
     exportSpy.mockRestore();
+  });
+
+  it("looks up sessionInboxHookToken(sessionCommandHookToken(sessionId)) during lazyWorkflowHandoff in readRecord", async () => {
+    const sim = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const world = sim.world as unknown as WorldPort;
+    const legacySessionId = "wrun_41MB8TMBDK0GV4WF5N2TZJWX63";
+    const physicalToken = sessionInboxHookToken(sessionCommandHookToken(legacySessionId));
+
+    // Register a legacy Workflow run holding the physical inbox command hook token
+    await world.events.create(legacySessionId, {
+      eventData: {
+        deploymentId: "dpl_legacy",
+        executionContext: {},
+        input: new Uint8Array(),
+        startHook: { token: physicalToken },
+        workflowName: "eve/workflow-legacy",
+      },
+      eventType: "run_created",
+      specVersion: 11,
+    });
+
+    const workflowRuntimeMod = await import("#hosts/workflow/runtime/runtime.js");
+    const transferState = buildTransferState({
+      continuationToken: "eve:legacy-test",
+      sessionId: legacySessionId,
+    });
+    const resumeSpy = vi
+      .spyOn(workflowRuntimeMod, "resumeHook")
+      .mockImplementationOnce(async (token, payload) => {
+        expect(token).toBe(physicalToken);
+        expect(payload).toEqual({
+          kind: "handoff-to-world",
+          queueNamespace: "eveactor736d6f6b65",
+          targetSessionId: legacySessionId,
+        });
+        await seedWorldActorFromTransferState(world, legacySessionId, transferState, {
+          queueNamespace: "eveactor736d6f6b65",
+        });
+        return {} as never;
+      });
+
+    const eve = createServerAgent(
+      {
+        instructions: "Test agent",
+        model: "anthropic/claude-sonnet-4-5",
+        name: "smoke",
+      },
+      {
+        storage: vercel({
+          lazyWorkflowHandoff: true,
+          lazyWorkflowHandoffTimeoutMs: 2_000,
+          queueNamespace: "eveactor736d6f6b65",
+          world: sim.world,
+        }),
+      },
+    );
+    try {
+      const backend = getRuntimeBackend(eve);
+      const record = await backend.readRecord(legacySessionId);
+      expect(resumeSpy).toHaveBeenCalledTimes(1);
+      expect(record).toBeDefined();
+      expect(record?.sessionId).toBe(legacySessionId);
+      expect(record?.deliveredIds).toEqual(["deliv-1", "deliv-2"]);
+    } finally {
+      resumeSpy.mockRestore();
+      await eve.close();
+    }
   });
 });

@@ -466,7 +466,8 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           return targetSessionId;
         }
         try {
-          const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
+          const { resumeHook, setWorld } = await import("#hosts/workflow/runtime/runtime.js");
+          setWorld(resolvedWorld as never);
           await resumeHook(hookToken, {
             kind: "handoff-to-world",
             ...(options.queueNamespace !== undefined && {
@@ -480,7 +481,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         const seeded = await waitForSeededSession(
           io,
           targetSessionId,
-          options.lazyWorkflowHandoffTimeoutMs ?? 5_000,
+          options.lazyWorkflowHandoffTimeoutMs ?? 15_000,
         );
         return seeded ? targetSessionId : undefined;
       };
@@ -489,7 +490,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         const { io } = await ensureWorld();
         let handle = await io.open(sid, false);
         if (handle === undefined && options.lazyWorkflowHandoff === true) {
-          const migrated = await triggerLegacyWorkflowHandoff(sessionCommandHookToken(sid), sid);
+          const migrated = await triggerLegacyWorkflowHandoff(
+            sessionInboxHookToken(sessionCommandHookToken(sid)),
+            sid,
+          );
           if (migrated !== undefined) handle = await io.open(migrated, false);
         }
         if (handle === undefined) return undefined;
