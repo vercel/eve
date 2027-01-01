@@ -209,7 +209,8 @@ async function collectAuthorizationCallbacks(input: {
         hookUrl: identified.hookUrl,
         principal: identified.principal,
         resume: identified.resume,
-        callback: response,
+        callback: response.callback,
+        ...(response.source !== undefined && { source: response.source }),
       });
     } catch (error) {
       if (!ctx.abortSignal.aborted) {
@@ -271,11 +272,16 @@ async function reportAuthorization(
   }
 }
 
+interface ReadStepCallback {
+  readonly callback: AuthorizationCallback;
+  readonly source?: "external" | "internal";
+}
+
 async function waitForCallback(
   hook: AsyncIterable<unknown>,
   challenge: IdentifiedAuthorizationChallenge,
   signal: AbortSignal,
-): Promise<AuthorizationCallback> {
+): Promise<ReadStepCallback> {
   const iterator = hook[Symbol.asyncIterator]();
   for (;;) {
     const next = await withAbort(iterator.next(), signal);
@@ -308,7 +314,7 @@ async function withAbort<T>(pending: PromiseLike<T>, signal: AbortSignal): Promi
 function readCallback(
   value: unknown,
   challenge: IdentifiedAuthorizationChallenge,
-): AuthorizationCallback | undefined {
+): ReadStepCallback | undefined {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -341,7 +347,11 @@ function readCallback(
     if (callback.body !== undefined && typeof callback.body !== "string") {
       continue;
     }
-    return callback;
+    const source =
+      received.source === "external" || received.source === "internal"
+        ? (received.source as "external" | "internal")
+        : undefined;
+    return source === undefined ? { callback } : { callback, source };
   }
   return undefined;
 }

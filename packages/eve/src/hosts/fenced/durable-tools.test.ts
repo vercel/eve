@@ -7,12 +7,17 @@ import { AuthKey, SessionKey, SteeredByKey } from "#context/keys.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import { createMaxStepsHarness } from "#execution/core/max-steps-harness.js";
+import {
+  registerBuiltinResumableFallback,
+  resolveBuiltinResumableFallback,
+} from "#execution/core/tool-registration.js";
 import { createBackgroundTasksHarness } from "#execution/tasks/harness.js";
 import { readTaskResults } from "#execution/tasks/render.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import {
   defineHarness,
   defineInternalHarness,
@@ -1271,6 +1276,147 @@ describe("resumable tool ContinuationDriver on FencedActor", () => {
       ]);
     } finally {
       await session.close();
+    }
+  });
+
+  it("refuses builtin fallback for unstarted eve:bash continuations while settling already-started ones", async () => {
+    let startRuns = 0;
+    let resumeRuns = 0;
+    const priorFallback = resolveBuiltinResumableFallback("eve:bash");
+    const probeBash = defineResumableTool<
+      { readonly command: string },
+      { readonly pid: number },
+      string
+    >({
+      builtinId: "eve:bash",
+      description: "Probe bash fallback.",
+      inputSchema: z.object({ command: z.string() }),
+      resume: (state) => {
+        resumeRuns += 1;
+        return { done: `settled-pid-${state.pid}` };
+      },
+      start: ({ command }) => {
+        startRuns += 1;
+        return { done: `ran:${command}` };
+      },
+    });
+    registerBuiltinResumableFallback("eve:bash", () => probeBash);
+
+    try {
+      const runStoredRecord = async (
+        sessionId: string,
+        startedValue: boolean | undefined,
+      ): Promise<{
+        readonly settledError: boolean | undefined;
+        readonly settledValue: unknown;
+      }> => {
+        let clock = 10_000;
+        const observedToolResults: Array<{ readonly isError?: boolean; readonly value: unknown }> =
+          [];
+        const scripted = createScriptedModel([
+          { toolCall: { id: "call-1", input: {}, name: "park_benign" } },
+          (options) => {
+            const toolMsg = options.prompt.find((m) => m.role === "tool");
+            const part = toolMsg && Array.isArray(toolMsg.content) ? toolMsg.content[0] : undefined;
+            if (part && typeof part === "object" && "output" in part) {
+              const out = part.output as { readonly type?: string; readonly value?: unknown };
+              observedToolResults.push({
+                isError: out.type === "error-text" || out.type === "error-json",
+                value: out.value,
+              });
+            }
+            return "Finished.";
+          },
+        ]);
+
+        const core = createCoreAgent({
+          defaultTools: false,
+          instructions: "Benign agent without bash.",
+          model: scripted.model,
+          modelContextWindowTokens: 128_000,
+          name: "no-bash-agent",
+          tools: {
+            park_benign: defineResumableTool({
+              description: "Park safely.",
+              inputSchema: z.object({}),
+              onSteer: "keep",
+              resume: () => ({ done: "benign-done" }),
+              start: (_input, ctx) => ({
+                state: { ok: true },
+                wait: { wakeAt: ctx.now() + 5_000 },
+              }),
+            }),
+          },
+        });
+        const storage = createMemoryStorage();
+        const runtime = createFencedActorRuntime({
+          ...core,
+          now: () => clock,
+          storage,
+        });
+
+        const parked = await runtime.deliver(sessionId, { message: "Park once" });
+        expect(parked.status).toBe("parked");
+
+        const key = `session:${sessionId}`;
+        const raw = await storage.get(key);
+        expect(raw).not.toBeNull();
+        const record = JSON.parse(raw!.value) as {
+          state: Record<
+            string,
+            {
+              batches?: Array<{
+                work: Record<
+                  string,
+                  { phase: { kind: string; driver?: { state: Record<string, unknown> } } }
+                >;
+              }>;
+            }
+          >;
+        };
+        const turnState = record.state[SESSION_STATE_KEYS.turnState]!;
+        const driver = turnState.batches![0]!.work["call-1"]!.phase.driver!;
+        const nextState: Record<string, unknown> = {
+          builtinId: "eve:bash",
+          input: { command: "echo unexpected" },
+          state: { pid: 42 },
+          toolName: "bash",
+          ...(driver.state.turnId !== undefined && { turnId: driver.state.turnId }),
+          ...(startedValue !== undefined && { started: startedValue }),
+        };
+        driver.state = nextState;
+        await storage.cas(key, raw!.version, JSON.stringify(record));
+
+        clock = 15_000;
+        const woke = await runtime.wake(sessionId);
+        expect(woke?.status).toBe("idle");
+        return {
+          settledError: observedToolResults[0]?.isError,
+          settledValue: observedToolResults[0]?.value,
+        };
+      };
+
+      const unstartedFalse = await runStoredRecord("sess-a12-false", false);
+      expect(unstartedFalse.settledError).toBe(true);
+      expect(unstartedFalse.settledValue).toBe('Unknown durable tool "bash".');
+      expect(startRuns).toBe(0);
+      expect(resumeRuns).toBe(0);
+
+      const unstartedOmitted = await runStoredRecord("sess-a12-omitted", undefined);
+      expect(unstartedOmitted.settledError).toBe(true);
+      expect(unstartedOmitted.settledValue).toBe('Unknown durable tool "bash".');
+      expect(startRuns).toBe(0);
+      expect(resumeRuns).toBe(0);
+
+      const alreadyStarted = await runStoredRecord("sess-a12-started", true);
+      expect(alreadyStarted.settledError).toBe(false);
+      expect(alreadyStarted.settledValue).toBe("settled-pid-42");
+      expect(startRuns).toBe(0);
+      expect(resumeRuns).toBe(1);
+    } finally {
+      if (priorFallback !== undefined) {
+        registerBuiltinResumableFallback("eve:bash", () => priorFallback);
+      }
     }
   });
 });

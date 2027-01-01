@@ -1,9 +1,10 @@
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildApplication } from "#internal/nitro/host.js";
+import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
@@ -16,6 +17,10 @@ interface HostedServer {
 }
 
 describe("channel routes", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it("builds and serves file-extension paths, head: false 405s, explicit HEAD, and ws: true routes", async () => {
     const paths = ["/.well-known/agent-card.json", "/robots.txt", "/legacy.cjs", "/theme.css"];
     const { appRoot } = await createAppRoot("eve-channel-route-extension-", {
@@ -107,6 +112,29 @@ describe("channel routes", () => {
       expect(voiceHead.status).toBe(404);
       const voiceUpgrade = await send("/voice", { headers: { upgrade: "websocket" } });
       expect(voiceUpgrade.status).toBe(426);
+
+      const queueHeaders = {
+        "ce-type": "com.vercel.queue.v2beta",
+        "ce-vqsconsumergroup": "default",
+        "ce-vqsmessageid": "msg_unverified",
+        "ce-vqsqueuename": "__eve_wkf_workflow_probe",
+        "ce-vqsreceipthandle": "unverified",
+        "content-type": "application/json",
+      };
+      for (const path of [
+        EVE_WORKFLOW_FLOW_ROUTE_PATH,
+        `/eve/v1/../..${EVE_WORKFLOW_FLOW_ROUTE_PATH}`,
+        "/.well-known/workflow/v1/fl%6fw",
+        "/%2ewell-known/workflow/v1/flow",
+        "/.well-known/workflow/v1/flow/",
+      ]) {
+        const response = await send(path, {
+          body: "{}",
+          headers: queueHeaders,
+          method: "POST",
+        });
+        expect(response.status, path).toBe(404);
+      }
     } finally {
       delete globals.__eveStreamGetRuns;
       delete globals.__eveRoomWsParam;

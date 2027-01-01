@@ -58,7 +58,12 @@ export class ContextContainer implements AlsContext {
       typeof valueOrUpdater === "function"
         ? (valueOrUpdater as (current: T | undefined) => T)(this.get(key))
         : valueOrUpdater;
-    this._durableValues.set(key.name, value);
+    if (key.persistence === "virtual") {
+      this._durableValues.delete(key.name);
+      this._virtualValues.set(key.name, value);
+    } else {
+      this._durableValues.set(key.name, value);
+    }
     return value;
   }
 

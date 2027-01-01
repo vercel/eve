@@ -1,5 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { readdir, readFile, stat, unlink } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -30,24 +39,21 @@ export function writeAuthoredModuleCacheFile(
 ): string {
   registerLease(directoryPath);
   const filePath = join(directoryPath, fileName);
-  try {
-    const now = new Date();
-    utimesSync(filePath, now, now);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      try {
-        writeFileAtomically(filePath, code);
-      } catch {}
-      return filePath;
-    }
+  const expectedBytes = Buffer.byteLength(code, "utf8");
+  if (hasMatchingCacheFile(filePath, code, expectedBytes)) {
     try {
-      writeFileAtomically(filePath, code);
-    } catch (writeError) {
-      if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
-      leases.delete(directoryPath);
-      registerLease(directoryPath);
-      writeFileAtomically(filePath, code);
-    }
+      const now = new Date();
+      utimesSync(filePath, now, now);
+      return filePath;
+    } catch {}
+  }
+  try {
+    writeFileAtomically(filePath, code, expectedBytes);
+  } catch (writeError) {
+    if ((writeError as NodeJS.ErrnoException).code !== "ENOENT") throw writeError;
+    leases.delete(directoryPath);
+    registerLease(directoryPath);
+    writeFileAtomically(filePath, code, expectedBytes);
   }
   return filePath;
 }
@@ -99,9 +105,8 @@ function releaseLeases(): void {
   }
 }
 
-function writeFileAtomically(filePath: string, code: string): void {
+function writeFileAtomically(filePath: string, code: string, expectedBytes: number): void {
   const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-  const expectedBytes = Buffer.byteLength(code);
   let renamed = false;
   try {
     writeFileSync(temporaryPath, code);
@@ -112,11 +117,11 @@ function writeFileAtomically(filePath: string, code: string): void {
         return;
       } catch (error) {
         if (!RENAME_COLLISION_CODES.has((error as NodeJS.ErrnoException).code)) throw error;
-        if (hasCompleteFile(filePath, expectedBytes)) return;
+        if (hasMatchingCacheFile(filePath, code, expectedBytes)) return;
         const delayMs = RENAME_COLLISION_RETRY_DELAYS_MS[attempt];
         if (delayMs === undefined) throw error;
         Atomics.wait(SYNC_WAIT_BUFFER, 0, 0, delayMs);
-        if (hasCompleteFile(filePath, expectedBytes)) return;
+        if (hasMatchingCacheFile(filePath, code, expectedBytes)) return;
       }
     }
   } finally {
@@ -128,10 +133,15 @@ function writeFileAtomically(filePath: string, code: string): void {
   }
 }
 
-function hasCompleteFile(filePath: string, expectedBytes: number): boolean {
+function hasMatchingCacheFile(filePath: string, code: string, expectedBytes: number): boolean {
   try {
-    const stats = statSync(filePath);
-    return stats.isFile() && stats.size === expectedBytes;
+    const stats = lstatSync(filePath);
+    return (
+      stats.isFile() &&
+      !stats.isSymbolicLink() &&
+      stats.size === expectedBytes &&
+      readFileSync(filePath, "utf8") === code
+    );
   } catch {
     return false;
   }

@@ -232,6 +232,13 @@ function hasOnlyKeys(value: Readonly<Record<string, unknown>>, keys: readonly st
   return Object.keys(value).every((key) => keys.includes(key));
 }
 
+export class UnsupportedSandboxNetworkPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsupportedSandboxNetworkPolicyError";
+  }
+}
+
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

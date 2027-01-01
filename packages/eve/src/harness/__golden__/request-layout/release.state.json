@@ -144,7 +144,6 @@
         "kind": "bundled"
       }
     },
-    "eve.callbackBaseUrl": "http://localhost:3000",
     "eve.capabilities": {
       "requestInput": true
     },

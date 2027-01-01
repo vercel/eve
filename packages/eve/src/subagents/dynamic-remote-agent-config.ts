@@ -7,11 +7,15 @@ import {
   expectString,
   getOptionalStringRecordProperty,
 } from "#internal/authored-module.js";
+import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
 import type { HeadersValue } from "#client/types.js";
 import type { OutboundAuthFn } from "#shared/outbound-auth.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import type { AgentToolExposure } from "#shared/agent-definition.js";
 import type { DynamicRemoteAgentConfig } from "#shared/dynamic-agent-config.js";
+import { isBlockedDestinationHost } from "#shared/network-address.js";
+import { NonRetryableError } from "#shared/run-errors.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 export type { DynamicRemoteAgentConfig } from "#shared/dynamic-agent-config.js";
 
@@ -39,7 +43,7 @@ export async function normalizeDynamicRemoteAgent(input: {
     throw new Error(message);
   }
 
-  const url = await resolveUrl(record.url, message);
+  const url = await resolveUrl(record.url, input.name, message);
   const credentials: { auth?: OutboundAuthFn; headers?: HeadersValue } = {};
   if (record.auth !== undefined) {
     credentials.auth = expectFunction<OutboundAuthFn>(
@@ -82,7 +86,55 @@ export async function normalizeDynamicRemoteAgent(input: {
   return hasCredentials ? { config, credentials } : { config };
 }
 
-async function resolveUrl(value: unknown, message: string): Promise<string> {
+export interface AssertRemoteAgentUrlOptions {
+  readonly allowPrivateNetworks?: boolean;
+}
+
+export function remoteAgentAllowsLoopback(): boolean {
+  return (
+    isLocalDevelopmentServer() || (!isVercelEnvironment() && process.env.NODE_ENV !== "production")
+  );
+}
+
+const PRIVATE_AUTHORED_REMOTE_STREAM_HEADERS = new WeakSet<Record<string, string>>();
+
+export function markPrivateAuthoredRemoteStreamHeaders(headers: Record<string, string>): void {
+  PRIVATE_AUTHORED_REMOTE_STREAM_HEADERS.add(headers);
+}
+
+export function isPrivateAuthoredRemoteStreamHeaders(headers: Record<string, string>): boolean {
+  return PRIVATE_AUTHORED_REMOTE_STREAM_HEADERS.has(headers);
+}
+
+export function assertRemoteAgentUrl(
+  urlText: string,
+  agentName?: string,
+  options?: AssertRemoteAgentUrlOptions,
+): URL {
+  const prefix = agentName === undefined ? "Remote agent" : `Remote agent "${agentName}"`;
+  const parsed = URL.parse(urlText);
+  if (parsed === null) {
+    throw new NonRetryableError(`${prefix} has an invalid URL.`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new NonRetryableError(`${prefix} URL must use http or https.`);
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new NonRetryableError(`${prefix} URL must not include credentials.`);
+  }
+  const allowLoopback = remoteAgentAllowsLoopback();
+  if (
+    isBlockedDestinationHost(parsed.hostname, {
+      allowLoopback,
+      allowPrivateNetworks: options?.allowPrivateNetworks,
+    })
+  ) {
+    throw new NonRetryableError(`${prefix} URL points to a blocked host ("${parsed.hostname}").`);
+  }
+  return parsed;
+}
+
+async function resolveUrl(value: unknown, agentName: string, message: string): Promise<string> {
   const url =
     typeof value === "function"
       ? await expectFunction<() => string | Promise<string>>(value, message)()
@@ -90,5 +142,6 @@ async function resolveUrl(value: unknown, message: string): Promise<string> {
   if (url.length === 0) {
     throw new Error(`${message} The "url" field must resolve to a non-empty string.`);
   }
+  assertRemoteAgentUrl(url, agentName);
   return url;
 }

@@ -89,7 +89,9 @@ interface ActiveWebhookContext {
   readonly from: ChannelFrom<ChatSdkChannelState>;
 }
 
-const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-webhook");
+const ActiveWebhookKey = new ContextKey<ActiveWebhookContext>("chat-sdk.active-webhook", {
+  persistence: "virtual",
+});
 
 /** Durable Chat SDK thread state. */
 export interface ChatSdkChannelState

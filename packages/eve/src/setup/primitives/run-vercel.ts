@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { accessSync, constants, existsSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { dirname, posix, resolve, win32 } from "node:path";
 
 import { withoutCodingAgentMarkers } from "./coding-agent-env.js";
 import { createProcessOutputBuffer, type ProcessOutputHandler } from "./process-output.js";
@@ -11,9 +11,140 @@ const CONNECT_FEATURE_FLAG_ENV: Readonly<Record<string, string>> = {
 };
 
 const VERCEL_NOT_FOUND_MESSAGE = "Vercel CLI not found. Install with: npm i -g vercel@latest";
+const VERCEL_LOCAL_SKIPPED_MESSAGE =
+  "Vercel CLI not found globally. Found a project-local Vercel CLI in node_modules/.bin, which eve skips. Install globally with: npm i -g vercel@latest";
+const DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+const POSIX_GROUP_WRITABLE_MASK = 0o020;
+const POSIX_WORLD_WRITABLE_MASK = 0o002;
+const DARWIN_ADMIN_GID = 80;
+const WINDOWS_DRIVE_ROOTED_PATH_PATTERN = /^[a-zA-Z]:[\\/]/u;
 
-function buildSpawnEnv(extraEnv: Readonly<Record<string, string>>): NodeJS.ProcessEnv {
-  return { ...withoutCodingAgentMarkers(process.env), ...CONNECT_FEATURE_FLAG_ENV, ...extraEnv };
+export interface PosixEntryStat {
+  readonly mode: number;
+  readonly uid: number;
+  readonly gid: number;
+}
+
+function readEnvValue(
+  env: Readonly<Record<string, string | undefined>>,
+  name: string,
+  platform: Platform = process.platform,
+): string | undefined {
+  if (platform !== "win32") return env[name];
+  const target = name.toLowerCase();
+  let matched: string | undefined;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && value !== undefined) {
+      matched = value;
+    }
+  }
+  return matched;
+}
+
+function mergeEnvCaseAware(
+  base: NodeJS.ProcessEnv,
+  overrides: Readonly<Record<string, string | undefined>>,
+  platform: Platform,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...base };
+  if (platform !== "win32") {
+    return Object.assign(merged, overrides);
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    const lower = key.toLowerCase();
+    for (const existingKey of Object.keys(merged)) {
+      if (existingKey.toLowerCase() === lower && existingKey !== key) {
+        delete merged[existingKey];
+      }
+    }
+    merged[key] = value;
+  }
+  return merged;
+}
+
+function deletePathKeys(env: NodeJS.ProcessEnv, platform: Platform): void {
+  if (platform !== "win32") {
+    delete env.PATH;
+    return;
+  }
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "path") {
+      delete env[key];
+    }
+  }
+}
+
+function normalizePathKey(value: string, platform: Platform): string {
+  const pathOps = platform === "win32" ? win32 : posix;
+  const normalized = pathOps.resolve(value);
+  return platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+function addAncestorNodeModulesBins(
+  startDir: string,
+  platform: Platform,
+  target: Set<string>,
+): void {
+  const pathOps = platform === "win32" ? win32 : posix;
+  let current = pathOps.resolve(startDir);
+  while (true) {
+    target.add(normalizePathKey(pathOps.join(current, "node_modules", ".bin"), platform));
+    const parent = pathOps.dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function ancestorNodeModulesBins(cwd: string | undefined, platform: Platform): Set<string> {
+  const bins = new Set<string>();
+  if (cwd === undefined || cwd.length === 0) return bins;
+  addAncestorNodeModulesBins(cwd, platform, bins);
+  try {
+    addAncestorNodeModulesBins(realpathSync(cwd), platform, bins);
+  } catch {
+    try {
+      addAncestorNodeModulesBins(realpathSync(existingDir(cwd)), platform, bins);
+    } catch {}
+  }
+  return bins;
+}
+
+function isBlockedAncestorNodeModulesBin(
+  entry: string,
+  blockedBins: ReadonlySet<string>,
+  platform: Platform,
+): boolean {
+  if (blockedBins.size === 0) return false;
+  if (blockedBins.has(normalizePathKey(entry, platform))) return true;
+  try {
+    return blockedBins.has(normalizePathKey(realpathSync(entry), platform));
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeSpawnPath(
+  env: NodeJS.ProcessEnv,
+  cwd: string,
+  platform: Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const pathOps = platform === "win32" ? win32 : posix;
+  const nextEnv: NodeJS.ProcessEnv = { ...env };
+  if (platform === "win32") {
+    nextEnv.NoDefaultCurrentDirectoryInExePath = "1";
+  }
+  const blockedBins = ancestorNodeModulesBins(cwd, platform);
+  const entries = readAbsolutePathEntries(platform, env).filter(
+    (entry) =>
+      !isBlockedAncestorNodeModulesBin(entry, blockedBins, platform) &&
+      isTrustedPathDirectory(entry, platform),
+  );
+  deletePathKeys(nextEnv, platform);
+  if (entries.length === 0) {
+    return nextEnv;
+  }
+  nextEnv.PATH = entries.join(pathOps.delimiter);
+  return nextEnv;
 }
 
 function commandArgs(args: string[], nonInteractive: boolean | undefined): string[] {
@@ -118,53 +249,197 @@ export function formatWindowsCmdCommand(
   return `"${inner}"`;
 }
 
-function ancestorDirectories(dir: string): string[] {
-  const directories: string[] = [];
-  let current = resolve(dir);
-  while (true) {
-    directories.push(current);
-    const parent = dirname(current);
-    if (parent === current) return directories;
-    current = parent;
+export function isTrustedPosixEntry(
+  entryStat: PosixEntryStat,
+  platform: Platform = process.platform,
+): boolean {
+  if ((entryStat.mode & POSIX_WORLD_WRITABLE_MASK) !== 0) return false;
+  if (typeof process.getuid !== "function") {
+    return (entryStat.mode & POSIX_GROUP_WRITABLE_MASK) === 0;
+  }
+  const currentUid = process.getuid();
+  if (entryStat.uid !== currentUid && entryStat.uid !== 0) return false;
+  if ((entryStat.mode & POSIX_GROUP_WRITABLE_MASK) !== 0) {
+    const currentGid = typeof process.getgid === "function" ? process.getgid() : undefined;
+    const isTrustedGroup =
+      (currentGid !== undefined && entryStat.gid === currentGid) ||
+      entryStat.gid === 0 ||
+      (platform === "darwin" && entryStat.gid === DARWIN_ADMIN_GID);
+    if (entryStat.uid !== currentUid || !isTrustedGroup) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function windowsPathExtensions(env: Readonly<Record<string, string | undefined>>): string[] {
+  const raw = readEnvValue(env, "PATHEXT", "win32") ?? DEFAULT_WINDOWS_PATHEXT;
+  const parsed = raw
+    .split(";")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith(".") ? entry : `.${entry}`));
+  return parsed.length > 0 ? parsed : DEFAULT_WINDOWS_PATHEXT.split(";");
+}
+
+function vercelExecutableNames(
+  platform: Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (platform !== "win32") return ["vercel"];
+  return windowsPathExtensions(env).map((extension) => `vercel${extension}`);
+}
+
+function isTrustedAbsolutePath(entry: string, platform: Platform): boolean {
+  if (entry.length === 0) return false;
+  if (platform === "win32") return WINDOWS_DRIVE_ROOTED_PATH_PATTERN.test(entry);
+  return posix.isAbsolute(entry);
+}
+
+export function readAbsolutePathEntries(
+  platform: Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  const pathOps = platform === "win32" ? win32 : posix;
+  const rawPath = readEnvValue(env, "PATH", platform) ?? "";
+  return rawPath
+    .split(pathOps.delimiter)
+    .map((entry) => (platform === "win32" ? entry.trim().replace(/^"(.*)"$/u, "$1") : entry))
+    .filter((entry) => isTrustedAbsolutePath(entry, platform));
+}
+
+function isTrustedPathDirectory(dirPath: string, platform: Platform): boolean {
+  try {
+    const dirStat = statSync(dirPath);
+    if (!dirStat.isDirectory()) return false;
+    return platform === "win32" || isTrustedPosixEntry(dirStat, platform);
+  } catch {
+    return false;
   }
 }
 
-function findExecutable(filePath: string): string | undefined {
+function isTrustedExecutable(filePath: string, platform: Platform): boolean {
   try {
     accessSync(filePath, constants.F_OK | constants.X_OK);
-    if (statSync(filePath).isFile()) return filePath;
+    const fileStat = statSync(filePath);
+    if (!fileStat.isFile()) return false;
+    return platform === "win32" || isTrustedPosixEntry(fileStat, platform);
+  } catch {
+    return false;
+  }
+}
+
+function findTrustedExecutable(filePath: string, platform: Platform): string | undefined {
+  try {
+    accessSync(filePath, constants.F_OK | constants.X_OK);
+    const resolvedFilePath = realpathSync(filePath);
+    const pathOps = platform === "win32" ? win32 : posix;
+    if (!isTrustedPathDirectory(pathOps.dirname(resolvedFilePath), platform)) return undefined;
+    if (!isTrustedExecutable(resolvedFilePath, platform)) return undefined;
+    return filePath;
   } catch {
     return undefined;
   }
-  return undefined;
 }
 
-function vercelExecutableNames(platform: Platform): string[] {
-  return platform === "win32" ? ["vercel.cmd", "vercel.exe"] : ["vercel"];
-}
-
-function findLocalVercel(cwd: string, platform: Platform): string | undefined {
-  for (const dir of ancestorDirectories(cwd)) {
-    for (const executable of vercelExecutableNames(platform)) {
-      const binary = findExecutable(join(dir, "node_modules", ".bin", executable));
+function findTrustedVercelOnPath(
+  platform: Platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  cwd?: string,
+): string | undefined {
+  const pathOps = platform === "win32" ? win32 : posix;
+  const names = vercelExecutableNames(platform, env);
+  const blockedBins = ancestorNodeModulesBins(cwd, platform);
+  for (const dir of readAbsolutePathEntries(platform, env)) {
+    if (isBlockedAncestorNodeModulesBin(dir, blockedBins, platform)) continue;
+    if (!isTrustedPathDirectory(dir, platform)) continue;
+    for (const name of names) {
+      const binary = findTrustedExecutable(pathOps.join(dir, name), platform);
       if (binary !== undefined) return binary;
     }
   }
   return undefined;
 }
 
+function addRawAncestorNodeModulesBins(
+  startDir: string,
+  platform: Platform,
+  target: Set<string>,
+): void {
+  const pathOps = platform === "win32" ? win32 : posix;
+  let current = pathOps.resolve(startDir);
+  while (true) {
+    target.add(pathOps.join(current, "node_modules", ".bin"));
+    const parent = pathOps.dirname(current);
+    if (parent === current) return;
+    current = parent;
+  }
+}
+
+function hasExecutableFile(filePath: string): boolean {
+  try {
+    accessSync(filePath, constants.F_OK | constants.X_OK);
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function hasSkippedLocalVercel(
+  cwd: string | undefined,
+  platform: Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const pathOps = platform === "win32" ? win32 : posix;
+  const names = vercelExecutableNames(platform, env);
+  const blockedBins = ancestorNodeModulesBins(cwd, platform);
+  const candidateDirs = new Set<string>();
+  for (const dir of readAbsolutePathEntries(platform, env)) {
+    if (isBlockedAncestorNodeModulesBin(dir, blockedBins, platform)) {
+      candidateDirs.add(dir);
+    }
+  }
+  if (cwd !== undefined && cwd.length > 0) {
+    addRawAncestorNodeModulesBins(cwd, platform, candidateDirs);
+    try {
+      addRawAncestorNodeModulesBins(realpathSync(cwd), platform, candidateDirs);
+    } catch {
+      try {
+        addRawAncestorNodeModulesBins(realpathSync(existingDir(cwd)), platform, candidateDirs);
+      } catch {}
+    }
+  }
+  for (const dir of candidateDirs) {
+    for (const name of names) {
+      if (hasExecutableFile(pathOps.join(dir, name))) return true;
+    }
+  }
+  return false;
+}
+
+function vercelNotFoundMessage(
+  cwd: string | undefined,
+  platform: Platform,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return hasSkippedLocalVercel(cwd, platform, env)
+    ? VERCEL_LOCAL_SKIPPED_MESSAGE
+    : VERCEL_NOT_FOUND_MESSAGE;
+}
+
 export function resolveVercelInvocation(
   cwd: string,
   args: string[] = [],
   platform: Platform = process.platform,
+  env: Readonly<Record<string, string | undefined>> = process.env,
 ): VercelCliInvocation {
-  const localBinary = findLocalVercel(cwd, platform);
-  const executable = localBinary ?? "vercel";
+  const pathBinary = findTrustedVercelOnPath(platform, env, cwd);
+  const executable = pathBinary ?? "vercel";
   if (platform === "win32") {
-    if (localBinary !== undefined && /\.exe$/iu.test(localBinary)) {
-      return { command: localBinary, commandArgs: args, executable };
+    if (pathBinary !== undefined && /\.(?:exe|com)$/iu.test(pathBinary)) {
+      return { command: pathBinary, commandArgs: args, executable };
     }
-    const comSpec = process.env.ComSpec?.trim() || "cmd.exe";
+    const comSpec = readEnvValue(env, "ComSpec", "win32")?.trim() || "cmd.exe";
     return {
       command: comSpec,
       commandArgs: ["/d", "/s", "/c", formatWindowsCmdCommand(executable, args)],
@@ -238,9 +513,19 @@ function runVercelProcess<T>(
   }
   return new Promise<T>((resolvePromise) => {
     const cwd = existingDir(options.cwd);
+    const mergedEnv = mergeEnvCaseAware(
+      { ...withoutCodingAgentMarkers(process.env), ...CONNECT_FEATURE_FLAG_ENV },
+      options.extraEnv ?? {},
+      process.platform,
+    );
     let invocation: VercelCliInvocation;
     try {
-      invocation = resolveVercelInvocation(cwd, commandArgs(args, options.nonInteractive));
+      invocation = resolveVercelInvocation(
+        options.cwd,
+        commandArgs(args, options.nonInteractive),
+        process.platform,
+        mergedEnv,
+      );
     } catch (error) {
       resolvePromise(
         spec.result({
@@ -252,11 +537,27 @@ function runVercelProcess<T>(
       );
       return;
     }
+    if (invocation.executable === "vercel") {
+      const outcome: VercelRunOutcome = {
+        ok: false,
+        stdout: "",
+        stderr: "",
+        errno: "ENOENT",
+        message: vercelNotFoundMessage(options.cwd, process.platform, mergedEnv),
+      };
+      if (options.onOutput !== undefined) {
+        options.onOutput({ stream: "stderr", text: outcome.message });
+      } else if (spec.reportWithoutRenderer) {
+        process.stderr.write(`\n${outcome.message}\n`);
+      }
+      resolvePromise(spec.result(outcome));
+      return;
+    }
     const outputBuffer = options.onOutput && createProcessOutputBuffer(options.onOutput);
     const child = spawn(invocation.command, invocation.commandArgs, {
       cwd,
       stdio: spec.stdio,
-      env: buildSpawnEnv(options.extraEnv ?? {}),
+      env: sanitizeSpawnPath(mergedEnv, options.cwd, process.platform),
       windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       signal: options.signal,
     });

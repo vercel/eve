@@ -2,8 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
+import { deserializeValidatedCoreEntries, serializeCoreEntries } from "#context/serialize.js";
 import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
-import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import {
+  PendingAuthorizationResultKey,
+  type NamedAuthorizationResult,
+} from "#harness/authorization.js";
 import {
   CallbackBaseUrlKey,
   consumeAuthorizationResult,
@@ -23,18 +27,21 @@ afterEach(() => {
 });
 
 describe("authorization callback URLs", () => {
-  it("keeps the automation bypass secret out of sign-in callback URLs", () => {
+  it("omits the automation protection secret from sign-in callback URLs and mints a high-entropy token", () => {
     vi.stubEnv("VERCEL_AUTOMATION_BYPASS_SECRET", "secret value");
     const ctx = new ContextContainer();
     ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
     ctx.set(SessionIdKey, "session-1");
 
-    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
-      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
+    const first = getHookUrl("linear", "attempt-1", ctx);
+    const second = getHookUrl("linear", "attempt-1", ctx);
+    expect(first).toMatch(
+      /^https:\/\/agent\.example\.com\/eve\/v1\/connections\/linear\/callback\/attempt-1\/eve%3Asign-in%3Av1%3Asession%3Asession-1%3A[0-9a-f]{48}$/u,
     );
+    expect(second).not.toBe(first);
   });
 
-  it("keeps the automation bypass secret out of production sign-in callback URLs", () => {
+  it("omits the automation protection secret from production sign-in callback URLs", () => {
     vi.stubEnv("VERCEL_AUTOMATION_BYPASS_SECRET", "secret value");
     vi.stubEnv("VERCEL_ENV", "production");
     vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "agent.example.com");
@@ -42,8 +49,8 @@ describe("authorization callback URLs", () => {
     ctx.set(CallbackBaseUrlKey, resolveWorkflowCallbackBaseUrl("https://agent-abc123.vercel.app"));
     ctx.set(SessionIdKey, "session-1");
 
-    expect(getHookUrl("linear", "attempt-1", ctx)).toBe(
-      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Ainbox%3Av1%3Aeve%3Asession%3Asession-1%3Ainbox",
+    expect(getHookUrl("linear", "attempt-1", ctx, "fixedsecret123")).toBe(
+      "https://agent.example.com/eve/v1/connections/linear/callback/attempt-1/eve%3Asign-in%3Av1%3Asession%3Asession-1%3Afixedsecret123",
     );
   });
 });
@@ -107,6 +114,75 @@ describe("authorization callback results", () => {
     expect(consumeAuthorizationResult("linear", "connection:linear-account", ctx)).toMatchObject({
       callback: { params: { code: "connection-code" } },
     });
+  });
+
+  it("preserves external, internal, and omitted source across durable serialization", async () => {
+    const results: readonly NamedAuthorizationResult[] = [
+      {
+        attemptId: "attempt-ext",
+        callback: { method: "GET", params: { code: "ext-code" } },
+        hookUrl: "https://agent.example.com/ext",
+        name: "linear",
+        principal: { type: "app" },
+        resume: { phase: "design", prototype: "v1" },
+        source: "external",
+      },
+      {
+        attemptId: "attempt-int",
+        callback: { method: "GET", params: { code: "int-code" } },
+        hookUrl: "https://agent.example.com/int",
+        name: "github",
+        principal: { type: "app" },
+        source: "internal",
+      },
+      {
+        attemptId: "attempt-none",
+        callback: { method: "GET", params: { code: "plain-code" } },
+        hookUrl: "https://agent.example.com/plain",
+        name: "notion",
+        principal: { type: "app" },
+      },
+    ];
+
+    const ctx = new ContextContainer();
+    ctx.set(PendingAuthorizationResultKey, results);
+
+    const serialized = serializeCoreEntries(ctx);
+    const restored = await deserializeValidatedCoreEntries(serialized);
+
+    expect(restored.get(PendingAuthorizationResultKey)).toEqual(results);
+  });
+
+  it("drops serialized pending authorization results with invalid source", async () => {
+    const base = {
+      callback: { method: "GET", params: { code: "code" } },
+      hookUrl: "https://agent.example.com/cb",
+      name: "linear",
+      principal: { type: "app" },
+    };
+
+    const restored = await deserializeValidatedCoreEntries({
+      [PendingAuthorizationResultKey.name]: [
+        { ...base, attemptId: "bad-source-str", source: "invalid" },
+        { ...base, attemptId: "bad-source-null", source: null },
+        { ...base, attemptId: "bad-source-num", source: 42 },
+        {
+          ...base,
+          attemptId: "valid-ext",
+          resume: { phase: "design", prototype: "v1" },
+          source: "external",
+        },
+      ],
+    });
+
+    expect(restored.get(PendingAuthorizationResultKey)).toEqual([
+      {
+        ...base,
+        attemptId: "valid-ext",
+        resume: { phase: "design", prototype: "v1" },
+        source: "external",
+      },
+    ]);
   });
 });
 

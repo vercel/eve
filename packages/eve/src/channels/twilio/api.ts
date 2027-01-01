@@ -141,7 +141,15 @@ export function createTwilioFetchFile(
 ): (url: string) => Promise<FetchFileResult | null> {
   const origin = new URL(input.apiBaseUrl ?? DEFAULT_TWILIO_API_BASE_URL).origin;
   return async (url) => {
-    if (URL.parse(url)?.origin !== origin) return null;
+    const parsed = URL.parse(url);
+    if (
+      parsed === null ||
+      parsed.origin !== origin ||
+      parsed.username !== "" ||
+      parsed.password !== ""
+    ) {
+      return null;
+    }
     try {
       const bytes = await fetchTwilioMedia({
         apiBaseUrl: input.apiBaseUrl,

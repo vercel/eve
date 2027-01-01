@@ -75,10 +75,13 @@ describe("webhook-verify bounded reads", () => {
 
   it.each([
     ["exact match", "sha256=abcdef0123456789", "sha256=abcdef0123456789", true],
+    ["empty strings", "", "", true],
     ["single bit difference", "sha256=abcdef0123456789", "sha256=abcdef0123456788", false],
     ["different length", "sha256=abc", "sha256=abcd", false],
+    ["variable-length secret prefix", "telegram-secret-token", "telegram-secret", false],
     ["empty vs non-empty", "", "a", false],
     ["unicode multi-byte same length", "é", "a", false],
+    ["unicode multi-byte exact match", "tökén-✓", "tökén-✓", true],
   ])("constantTimeCompare handles %s", (_label, a, b, expected) => {
     expect(constantTimeCompare(a, b)).toBe(expected);
   });

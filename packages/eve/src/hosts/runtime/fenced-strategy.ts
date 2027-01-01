@@ -280,13 +280,14 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
-        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+        hasPendingSignIn: (sessionId, connectionName, attemptId, token) =>
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
             readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
+            ...(token !== undefined && { token }),
           }),
         async info() {
           return agentIdentity(init.agent);

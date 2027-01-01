@@ -1,18 +1,24 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { Runtime } from "#channel/types.js";
+import {
+  resolveVercelOidcCurrentProject,
+  withVercelOidcProjectResolver,
+} from "#channel/auth/vercel-oidc-project.js";
 import { buildChannelContext } from "#channel/session.js";
 import type { ContextAccessor } from "#context/key.js";
 import { ContinuationHookTokensKey, ContinuationTokenKey } from "#context/keys.js";
 import {
   bindRequestToAgent,
   deriveHostedAgentId,
+  isRequestBoundToAgent,
   requestMayReachSessionAgent,
   scopeRuntimeContinuations,
   scopeContinuationToken,
   servedAgentId,
   unscopeContinuationToken,
 } from "#execution/request-agent.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 function request(): Request {
   return new Request("https://eve.test/");
@@ -104,6 +110,34 @@ describe("requestMayReachSessionAgent", () => {
 
     expect(requestMayReachSessionAgent(bound, undefined)).toBe(true);
     expect(requestMayReachSessionAgent(bound, "ref:served")).toBe(false);
+  });
+
+  it("shares request agent and OIDC project bindings through eveGlobalRegistry across module boundaries", async () => {
+    const bound = request();
+    bindRequestToAgent(bound, "alpha");
+
+    const sharedAgents = eveGlobalRegistry().get("eve.request-agents") as
+      | WeakMap<Request, { readonly agent: string | undefined }>
+      | undefined;
+    expect(sharedAgents).toBeInstanceOf(WeakMap);
+    expect(sharedAgents?.get(bound)).toEqual({ agent: "alpha" });
+    expect(isRequestBoundToAgent(bound)).toBe(true);
+    expect(requestMayReachSessionAgent(bound, undefined)).toBe(false);
+    expect(requestMayReachSessionAgent(bound, "alpha")).toBe(true);
+
+    const project = { projectId: "prj_shared", teamId: "team_shared" };
+    await withVercelOidcProjectResolver(
+      { request: bound, resolveCurrentProject: () => project },
+      async () => {
+        const sharedResolvers = eveGlobalRegistry().get("eve.vercel-oidc-project-resolvers") as
+          | WeakMap<Request, unknown>
+          | undefined;
+        expect(sharedResolvers).toBeInstanceOf(WeakMap);
+        expect(sharedResolvers?.has(bound)).toBe(true);
+        expect(await resolveVercelOidcCurrentProject(bound)).toEqual(project);
+      },
+    );
+    expect(await resolveVercelOidcCurrentProject(bound)).toBeUndefined();
   });
 });
 

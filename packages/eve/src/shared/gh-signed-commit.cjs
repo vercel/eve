@@ -4,20 +4,34 @@ const fs = require("node:fs");
 
 const args = process.argv.slice(2);
 const options = { base: undefined, body: undefined, merge: undefined };
+let hasBase = false;
+let hasMerge = false;
 for (let i = 0; i < args.length; i += 1) {
   const value = args[i];
   if (value === "--repo") options.repo = args[++i];
   else if (value === "--branch") options.branch = args[++i];
-  else if (value === "--base") options.base = args[++i];
-  else if (value === "--merge") options.merge = args[++i];
-  else if (value === "-m") options.message = args[++i];
+  else if (value === "--base") {
+    hasBase = true;
+    options.base = args[++i];
+  } else if (value === "--merge") {
+    hasMerge = true;
+    options.merge = args[++i];
+  } else if (value === "-m") options.message = args[++i];
   else if (value === "-b") options.body = args[++i];
   else fail("unknown argument: " + value);
 }
 if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(options.repo || ""))
   fail("--repo owner/name is required");
 if (!options.branch) fail("--branch is required");
-if (options.merge !== undefined && !options.merge) fail("--merge ref is required");
+assertSafeBranch("--branch", options.branch);
+if (hasBase) {
+  if (!options.base) fail("--base ref is required");
+  assertSafeRef("--base", options.base);
+}
+if (hasMerge) {
+  if (!options.merge) fail("--merge ref is required");
+  assertSafeRef("--merge", options.merge);
+}
 if (!process.env.GH_TOKEN)
   fail(
     'GH_TOKEN is not set; invoke the configured authenticated gh tool with command "gh-signed-commit --repo owner/name --branch branch -m headline", repository "owner/name", a description of the intended commit, and workingDirectory set to the repository. Use the same repository for --repo and repository; the tool supplies the credential lease.',
@@ -121,7 +135,14 @@ async function publishServerMerge(inRepo) {
   if (inRepo && localHead === head) {
     try {
       const shallow = isShallowRepository();
-      git("fetch", "--no-tags", ...(shallow ? ["--depth", "2"] : []), "origin", options.branch);
+      git(
+        "fetch",
+        "--no-tags",
+        ...(shallow ? ["--depth", "2"] : []),
+        "origin",
+        "--",
+        "refs/heads/" + options.branch,
+      );
       if (git("rev-parse", "FETCH_HEAD").toString().trim() === oid) {
         git("read-tree", "-m", "-u", "HEAD", "FETCH_HEAD");
         git("reset", "--soft", "FETCH_HEAD");
@@ -286,7 +307,7 @@ async function publishLocalMerge(mergeHead) {
 }
 
 function expectFetched(branch, oid, parent, tree, second) {
-  git("fetch", "--no-tags", "--refmap=", "origin", branch);
+  git("fetch", "--no-tags", "--refmap=", "origin", "--", "refs/heads/" + branch);
   const [tip, first, fetchedTree] = git(
     "rev-parse",
     "FETCH_HEAD",
@@ -372,7 +393,7 @@ function commitMessage(headline, body) {
 }
 
 function syncStagedCheckout(oid, expectedTree) {
-  git("fetch", "--no-tags", "origin", options.branch);
+  git("fetch", "--no-tags", "origin", "--", "refs/heads/" + options.branch);
   if (git("rev-parse", "FETCH_HEAD^{tree}").toString().trim() !== expectedTree) {
     throw new Error(
       "GitHub created commit " +
@@ -646,6 +667,46 @@ async function request(method, path, body) {
 
 function git(...values) {
   return execFileSync("git", values, { stdio: ["ignore", "pipe", "inherit"], maxBuffer: Infinity });
+}
+
+function hasUnsafeRefChar(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return /\s/.test(value);
+}
+
+function assertSafeRef(flag, value) {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.startsWith("-") ||
+    value.startsWith("+") ||
+    value.includes(":") ||
+    hasUnsafeRefChar(value) ||
+    value.includes("..") ||
+    value.includes("@{") ||
+    value.includes("\\")
+  ) {
+    fail("invalid " + flag + " ref: " + JSON.stringify(value));
+  }
+}
+
+function assertSafeBranch(flag, value) {
+  assertSafeRef(flag, value);
+  if (
+    value === "@" ||
+    /[~^:?*[]/.test(value) ||
+    value.includes("//") ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.startsWith(".") ||
+    value.endsWith(".") ||
+    value.split("/").some((segment) => segment.startsWith(".") || segment.endsWith(".lock"))
+  ) {
+    fail("invalid " + flag + " ref: " + JSON.stringify(value));
+  }
 }
 
 function fail(message) {

@@ -17,7 +17,12 @@ import {
 
 import { describe, expect, it } from "vitest";
 
-import { requestPublicDestination, ResponseTooLargeError } from "#execution/public-destination.js";
+import {
+  requestPublicDestination,
+  ResponseTooLargeError,
+  streamPublicDestination,
+  UnsafeDestinationError,
+} from "#execution/public-destination.js";
 
 const LOCALHOST = {
   cert: `-----BEGIN CERTIFICATE-----
@@ -321,6 +326,41 @@ describe("public destination HTTP/HTTPS transport", () => {
       server.close();
       process.setUncaughtExceptionCaptureCallback(null);
       setDefaultCACertificates(defaultCertificates);
+    }
+  });
+
+  it("streams incremental chunks via streamPublicDestination, tears down on cancel, and blocks loopback when disallowed", async () => {
+    const serverClosed = Promise.withResolvers<void>();
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write("data: first\n\n");
+      response.on("close", () => serverClosed.resolve());
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an ephemeral HTTP listener.");
+    }
+    const url = `http://127.0.0.1:${address.port}/stream`;
+
+    try {
+      await expect(streamPublicDestination(url, { allowLoopback: false })).rejects.toBeInstanceOf(
+        UnsafeDestinationError,
+      );
+
+      const response = await streamPublicDestination(url, { allowLoopback: true });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(first.done).toBe(false);
+      expect(new TextDecoder().decode(first.value)).toBe("data: first\n\n");
+      await reader.cancel();
+      await serverClosed.promise;
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
     }
   });
 });

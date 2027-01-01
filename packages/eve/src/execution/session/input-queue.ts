@@ -57,6 +57,8 @@ export type SessionInputSelection =
   | TurnSelection
   | { readonly control: SessionControl; readonly kind: "control"; readonly origin?: ControlOrigin };
 
+export const MAX_PENDING_AUTHORIZATIONS = 64;
+
 export class SessionInputQueue {
   private readonly entries: QueuedSessionInput[] = [];
   private readonly admittedKeys: Set<string>;
@@ -117,7 +119,12 @@ export class SessionInputQueue {
   }
 
   enqueueAuthorization(payloads: readonly DeliverPayload[]): void {
+    let authorizationCount = 0;
+    for (const entry of this.entries) {
+      if (entry.kind === "authorization") authorizationCount += 1;
+    }
     for (const payload of payloads) {
+      if (authorizationCount >= MAX_PENDING_AUTHORIZATIONS) break;
       const attemptId = authorizationAttemptId(payload);
       if (attemptId === undefined) continue;
       if (
@@ -132,6 +139,7 @@ export class SessionInputQueue {
         payload,
         sequence: this.nextSequence++,
       });
+      authorizationCount += 1;
     }
   }
 
@@ -287,5 +295,7 @@ function combine(entries: readonly DeliveryAdmission[]): DeliverHookPayload {
 
 function authorizationAttemptId(payload: DeliverPayload): string | undefined {
   const callback = payload["authorizationCallback"] as { readonly attemptId?: unknown } | undefined;
-  return typeof callback?.attemptId === "string" ? callback.attemptId : undefined;
+  return typeof callback?.attemptId === "string" && callback.attemptId.length > 0
+    ? callback.attemptId
+    : undefined;
 }

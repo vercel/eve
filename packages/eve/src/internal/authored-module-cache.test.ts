@@ -4,7 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js";
 
-type VirtualEntry = { readonly kind: "dir" } | { readonly kind: "file"; readonly content: string };
+type VirtualEntry =
+  | { readonly kind: "dir" }
+  | { readonly kind: "file"; readonly content: string }
+  | { readonly kind: "symlink"; readonly target: string };
 
 const state = vi.hoisted(() => ({
   entries: new Map<string, VirtualEntry>(),
@@ -16,7 +19,28 @@ function errno(code: string, message: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`${code}: ${message}`), { code });
 }
 
+function resolveEntry(path: string): VirtualEntry | undefined {
+  let current = state.entries.get(path);
+  let hops = 0;
+  while (current?.kind === "symlink") {
+    hops += 1;
+    if (hops > 10) throw errno("ELOOP", `resolve '${path}'`);
+    current = state.entries.get(current.target);
+  }
+  return current;
+}
+
 vi.mock("node:fs", () => ({
+  lstatSync: (path: string) => {
+    const entry = state.entries.get(path);
+    if (entry === undefined) throw errno("ENOENT", `lstat '${path}'`);
+    return {
+      isFile: () => entry.kind === "file",
+      isSymbolicLink: () => entry.kind === "symlink",
+      mtimeMs: Date.now(),
+      size: entry.kind === "file" ? Buffer.byteLength(entry.content) : 0,
+    };
+  },
   mkdirSync: (path: string) => {
     let current = path;
     while (true) {
@@ -26,6 +50,12 @@ vi.mock("node:fs", () => ({
       current = next;
     }
   },
+  readFileSync: (path: string) => {
+    const entry = resolveEntry(path);
+    if (entry === undefined) throw errno("ENOENT", `open '${path}'`);
+    if (entry.kind !== "file") throw errno("EISDIR", `read '${path}'`);
+    return entry.content;
+  },
   renameSync: (from: string, to: string) => {
     state.onRename?.(from, to);
     const source = state.entries.get(from);
@@ -34,10 +64,11 @@ vi.mock("node:fs", () => ({
     state.entries.delete(from);
   },
   statSync: (path: string) => {
-    const entry = state.entries.get(path);
+    const entry = resolveEntry(path);
     if (entry === undefined) throw errno("ENOENT", `stat '${path}'`);
     return {
       isFile: () => entry.kind === "file",
+      isSymbolicLink: () => false,
       mtimeMs: Date.now(),
       size: entry.kind === "file" ? Buffer.byteLength(entry.content) : 0,
     };
@@ -46,7 +77,7 @@ vi.mock("node:fs", () => ({
     if (!state.entries.delete(path)) throw errno("ENOENT", `unlink '${path}'`);
   },
   utimesSync: (path: string) => {
-    if (!state.entries.has(path)) throw errno("ENOENT", `utimes '${path}'`);
+    if (resolveEntry(path) === undefined) throw errno("ENOENT", `utimes '${path}'`);
   },
   writeFileSync: (path: string, data: string) => {
     if (state.entries.get(dirname(path))?.kind !== "dir") {
@@ -134,11 +165,20 @@ describe("writeAuthoredModuleCacheFile", () => {
     ["missing target", undefined],
     ["directory target", { kind: "dir" } as VirtualEntry],
     ["truncated target", { kind: "file", content: "short" } as VirtualEntry],
+    [
+      "modified same-size target",
+      { kind: "file", content: "export default 'diff-payload';\n" } as VirtualEntry,
+    ],
+    ["symlink target", { kind: "symlink", target: "/outside/target.mjs" } as VirtualEntry],
   ])(
     "cleans up the temp file and rethrows EPERM rename failure when target is a %s",
     (label, targetEntry) => {
       const dir = join("/", "cache", `rename-failure-${label.replaceAll(" ", "-")}`);
       const target = join(dir, "bundle.mjs");
+      state.entries.set("/outside/target.mjs", {
+        kind: "file",
+        content: "export default 'full-payload';\n",
+      });
 
       state.onRename = (_from, to) => {
         if (to === target) {
@@ -153,6 +193,29 @@ describe("writeAuthoredModuleCacheFile", () => {
       expect(tempFiles()).toEqual([]);
     },
   );
+
+  it("atomically replaces modified and symlinked pre-existing cache entries instead of reusing them", () => {
+    const dir = join("/", "cache", "modified-and-symlinked");
+    const modifiedPath = join(dir, "deadbeef.mjs");
+    const symlinkPath = join(dir, "cafebabe.mjs");
+    const outsidePath = join("/", "outside", "payload.mjs");
+    const expected = "export default 'safe-code';\n";
+    const sameLengthModified = "export default 'diff-code';\n";
+    expect(Buffer.byteLength(sameLengthModified, "utf8")).toBe(Buffer.byteLength(expected, "utf8"));
+
+    state.entries.set(dir, { kind: "dir" });
+    state.entries.set(modifiedPath, { kind: "file", content: sameLengthModified });
+    state.entries.set(outsidePath, { kind: "file", content: expected });
+    state.entries.set(symlinkPath, { kind: "symlink", target: outsidePath });
+
+    expect(writeAuthoredModuleCacheFile(dir, "deadbeef.mjs", expected)).toBe(modifiedPath);
+    expect(state.entries.get(modifiedPath)).toEqual({ kind: "file", content: expected });
+
+    expect(writeAuthoredModuleCacheFile(dir, "cafebabe.mjs", expected)).toBe(symlinkPath);
+    expect(state.entries.get(symlinkPath)).toEqual({ kind: "file", content: expected });
+    expect(state.entries.get(outsidePath)).toEqual({ kind: "file", content: expected });
+    expect(tempFiles()).toEqual([]);
+  });
 
   it("retries transient EPERM/EBUSY rename collisions and succeeds once the lock clears", () => {
     const dir = join("/", "cache", "transient-rename-collision");

@@ -287,9 +287,28 @@ function resolveDeploymentUrl(request: Request): string {
   const requestUrl = new URL(request.url);
   const forwardedHost = pickFirstForwardedValue(headers.get("x-forwarded-host"));
   const forwardedProto = pickFirstForwardedValue(headers.get("x-forwarded-proto"));
-  const host = forwardedHost ?? headers.get("host") ?? requestUrl.host;
-  const proto = forwardedProto ?? requestUrl.protocol.replace(/:$/, "");
-  return `${proto}://${host}`;
+  const hostHeader = pickFirstForwardedValue(headers.get("host"));
+  const host = forwardedHost ?? hostHeader ?? requestUrl.host;
+  const proto = (forwardedProto ?? requestUrl.protocol.replace(/:$/, "")).toLowerCase();
+  if (proto !== "http" && proto !== "https") {
+    return requestUrl.origin;
+  }
+  const candidate = URL.parse(`${proto}://${host}`);
+  const normalizedHost = host.toLowerCase();
+  const defaultPort = proto === "https" ? "443" : "80";
+  if (
+    candidate === null ||
+    candidate.protocol !== `${proto}:` ||
+    candidate.username !== "" ||
+    candidate.password !== "" ||
+    candidate.pathname !== "/" ||
+    candidate.search !== "" ||
+    candidate.hash !== "" ||
+    (normalizedHost !== candidate.host && normalizedHost !== `${candidate.hostname}:${defaultPort}`)
+  ) {
+    return requestUrl.origin;
+  }
+  return candidate.origin;
 }
 
 export function buildHomePageHtml(input: {

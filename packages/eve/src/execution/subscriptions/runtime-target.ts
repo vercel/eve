@@ -15,6 +15,7 @@ export interface SubscriptionRuntimeTarget {
 
 export const SubscriptionRuntimeTargetKey = new ContextKey<SubscriptionRuntimeTarget>(
   "eve.subscriptions.runtimeTarget",
+  { persistence: "virtual" },
 );
 
 export function subscriptionTargetFromAgent(

@@ -27,4 +27,5 @@ export const ChannelKey = new ContextKey<ChannelAdapter>(CHANNEL_CONTEXT_KEY_NAM
       return deserializeRuntimeAdapter(agent.adapters, data);
     },
   },
+  persistence: "durable",
 });

@@ -23,12 +23,27 @@ import { convertLegacyEvents } from "#backcompat/v26/history.js";
 import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { RemoteChildBinding } from "#channel/types.js";
+import { streamPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
+import { markPrivateAuthoredRemoteStreamHeaders } from "#subagents/dynamic-remote-agent-config.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 
 const ALICE_MEMBER = sessionMembersAttribute({
   auth: { authenticator: "test", principalId: "alice", principalType: "user", attributes: {} },
 });
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  streamPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(url, {
+      cache: "no-store",
+      headers: init?.headers,
+      method: init?.method,
+      redirect: init?.redirect,
+      signal: init?.signal,
+    }),
+  ),
+}));
 
 vi.mock("#hosts/workflow/runtime/runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#hosts/workflow/runtime/runtime.js")>()),
@@ -152,7 +167,7 @@ function deployment(origin: string, token: string) {
     attachRemoteAgentStreamHeadersResolver(args, authorization);
     return (await route.handler(request, args)) as Response;
   };
-  const link = (parent: string, child: string, remote?: string) => {
+  const link = (parent: string, child: string, remote?: string, resolverId?: string) => {
     const event = opened(parent, child, remote !== undefined);
     histories.set(parent, [
       ...(histories.get(parent) ?? []),
@@ -163,6 +178,7 @@ function deployment(origin: string, token: string) {
         callId: `open_${child}`,
         childSessionId: child,
         name: child,
+        ...(resolverId !== undefined && { resolverId }),
         streamPath: event.data.stream,
         url: remote,
       });
@@ -611,5 +627,118 @@ describe("authorized descendant readers", () => {
       JSON.stringify(["local", "child"]),
     );
     await response.text();
+  });
+
+  it("blocks reserved remote stream destinations before fetching on both descendant and direct subagent routes", async () => {
+    const home = deployment("https://home.test", "browser");
+    const blocked = home.link("root", "metadata", "https://169.254.169.254");
+    home.tokens.set("https://169.254.169.254", "unused-token");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const descendantResponse = await home.serve(
+      new Request(
+        `https://home.test/eve/v1/session/root/descendants/stream?children=${encodeURIComponent(JSON.stringify([{ sessionId: "metadata", position: 0 }]))}&follow=false`,
+        { headers: { authorization: "Bearer browser" } },
+      ),
+    );
+    expect(descendantResponse.status).toBe(404);
+
+    const directResponse = await home.serve(
+      new Request(new URL(blocked.data.stream, home.origin), {
+        headers: { authorization: "Bearer browser" },
+      }),
+    );
+    expect(directResponse.status).toBe(404);
+    expect(home.authorization).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("returns 404 on both stream proxy routes when DNS-pinned streaming rejects a rebinding destination", async () => {
+    const home = deployment("https://home.test", "browser");
+    const rebinding = home.link("root", "rebind", "https://rebind.example.com");
+    home.tokens.set("https://rebind.example.com", "remote-reader");
+    const streamMock = vi.mocked(streamPublicDestination);
+    streamMock
+      .mockRejectedValueOnce(new UnsafeDestinationError())
+      .mockRejectedValueOnce(new UnsafeDestinationError());
+
+    const descendantResponse = await home.serve(
+      new Request(
+        `https://home.test/eve/v1/session/root/descendants/stream?children=${encodeURIComponent(JSON.stringify([{ sessionId: "rebind", position: 0 }]))}&follow=false`,
+        { headers: { authorization: "Bearer browser" } },
+      ),
+    );
+    expect(descendantResponse.status).toBe(404);
+
+    const directResponse = await home.serve(
+      new Request(new URL(rebinding.data.stream, home.origin), {
+        headers: { authorization: "Bearer browser" },
+      }),
+    );
+    expect(directResponse.status).toBe(404);
+  });
+
+  it("streams authored private peers through streamPublicDestination with allowPrivateNetworks true while still blocking metadata even with resolverId", async () => {
+    const home = deployment("https://home.test", "browser");
+    const peer = deployment("https://10.0.0.5", "peer-reader");
+    peer.histories.set("private-child", [{ type: "session.started", data: {} }]);
+    const privateOpen = home.link("root", "private-child", peer.origin, "subagents/private.ts");
+    const metadataOpen = home.link(
+      "root",
+      "meta-child",
+      "https://169.254.169.254",
+      "subagents/private.ts",
+    );
+    home.tokens.set(peer.origin, "peer-reader");
+    home.tokens.set("https://169.254.169.254", "unused-token");
+
+    home.authorization.mockImplementation(async (binding: RemoteAgentBinding) => {
+      const headers = { authorization: `Bearer ${home.tokens.get(binding.url)}` };
+      markPrivateAuthoredRemoteStreamHeaders(headers);
+      return headers;
+    });
+    network(home, peer);
+    const streamMock = vi.mocked(streamPublicDestination);
+    streamMock.mockClear();
+
+    const descendantResponse = await home.serve(
+      new Request(
+        `https://home.test/eve/v1/session/root/descendants/stream?children=${encodeURIComponent(JSON.stringify([{ sessionId: "private-child", position: 0 }]))}&follow=false`,
+        { headers: { authorization: "Bearer browser" } },
+      ),
+    );
+    expect(descendantResponse.status).toBe(200);
+    await descendantResponse.text();
+
+    const directResponse = await home.serve(
+      new Request(new URL(privateOpen.data.stream, home.origin), {
+        headers: { authorization: "Bearer browser" },
+      }),
+    );
+    expect(directResponse.status).toBe(200);
+    await directResponse.text();
+
+    expect(streamMock).toHaveBeenCalledTimes(2);
+    for (const call of streamMock.mock.calls) {
+      expect(call[1]).toMatchObject({ allowPrivateNetworks: true });
+    }
+
+    home.authorization.mockClear();
+    streamMock.mockClear();
+    const metaDescendant = await home.serve(
+      new Request(
+        `https://home.test/eve/v1/session/root/descendants/stream?children=${encodeURIComponent(JSON.stringify([{ sessionId: "meta-child", position: 1 }]))}&follow=false`,
+        { headers: { authorization: "Bearer browser" } },
+      ),
+    );
+    expect(metaDescendant.status).toBe(404);
+    const metaDirect = await home.serve(
+      new Request(new URL(metadataOpen.data.stream, home.origin), {
+        headers: { authorization: "Bearer browser" },
+      }),
+    );
+    expect(metaDirect.status).toBe(404);
+    expect(home.authorization).not.toHaveBeenCalled();
+    expect(streamMock).not.toHaveBeenCalled();
   });
 });

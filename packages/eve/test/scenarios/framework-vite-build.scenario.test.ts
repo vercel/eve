@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createViteEveServiceDescriptor } from "#testing/scenario-apps/vite-eve-service.js";
 import { useScenarioApp } from "#testing/scenario-app.js";
 import { runPnpmCommand } from "#testing/process-cli/run-pnpm-command.js";
+import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE } from "#shared/eve-route-path.js";
 
 const scenarioApp = useScenarioApp();
 
@@ -63,6 +64,7 @@ describe("framework-vite build", () => {
     );
     expect(config.version).toBe(3);
     expect(config.routes).toEqual([
+      EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
       { destination: { service: "eve", type: "service" }, src: "^/eve/v1/(.*)$" },
       { handle: "filesystem" },
       { dest: "/index.html", src: "^\\/(.*)$" },

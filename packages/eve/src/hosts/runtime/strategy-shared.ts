@@ -2,6 +2,7 @@ import { pickTurnDeliveryFields } from "#shared/delivery.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { AuthorizationCallbackInput } from "#harness/types.js";
 import type { ActorAccepted, FencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
+import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { Delivery } from "#shared/delivery.js";
 import { attachInputText } from "#shared/input-text.js";
@@ -553,14 +554,22 @@ export async function deliverRuntimeAuthorizationCallback<
   await Promise.race([accepted, drivePromise]);
 }
 
+async function matchesChallengeToken(hookUrl: string, token: string): Promise<boolean> {
+  if (!URL.canParse(hookUrl)) return false;
+  const parsed = parseEveConnectionCallbackRoutePath(new URL(hookUrl).pathname);
+  if (parsed === undefined) return false;
+  return await constantTimeEqual(parsed.token, token);
+}
+
 export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntime>(deps: {
   readonly attemptId: string;
   readonly connectionName: string;
   readonly readRecord?: (sessionId: string) => Promise<{ readonly state?: unknown } | undefined>;
   readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
   readonly sessionId: string;
+  readonly token?: string;
 }): Promise<boolean> {
-  const { attemptId, connectionName, readRecord, runtimeFor, sessionId } = deps;
+  const { attemptId, connectionName, readRecord, runtimeFor, sessionId, token } = deps;
   const record =
     readRecord !== undefined
       ? await readRecord(sessionId)
@@ -571,7 +580,8 @@ export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntim
     if (
       challenge.name === connectionName &&
       challenge.attemptId !== undefined &&
-      (await constantTimeEqual(challenge.attemptId, attemptId))
+      (await constantTimeEqual(challenge.attemptId, attemptId)) &&
+      (token === undefined || (await matchesChallengeToken(challenge.hookUrl, token)))
     ) {
       return true;
     }

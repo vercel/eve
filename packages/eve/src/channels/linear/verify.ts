@@ -52,6 +52,9 @@ export async function verifyLinearRequest(
 
 /** Computes the HMAC-SHA256 hex signature for a Linear webhook payload body. */
 export function signLinearWebhookBody(body: string, secret: string): string {
+  if (!secret || secret.trim().length === 0) {
+    throw new Error("linearChannel: missing webhook secret.");
+  }
   return createHmac("sha256", secret).update(body).digest("hex");
 }
 

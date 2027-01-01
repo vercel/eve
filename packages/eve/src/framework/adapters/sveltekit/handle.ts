@@ -1,6 +1,13 @@
 import { resolveHostProductionOrigin } from "#framework/production-origin.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
+import {
+  extractRawRequestPathname,
+  hasUnsafeEveRoutePath,
+  hasUnsafeEveRoutePrefixPath,
+  hasUnsafePublicEveRoutePath,
+  joinEveRoutePath,
+  normalizePublicEveRoutePath,
+} from "#shared/eve-route-path.js";
 
 const EVE_SVELTEKIT_PRODUCTION_ORIGIN_ENV = "EVE_SVELTEKIT_PRODUCTION_ORIGIN";
 const EVE_SVELTEKIT_PRODUCTION_PORT_ENV = "EVE_SVELTEKIT_PRODUCTION_PORT";
@@ -39,31 +46,81 @@ export interface EveSvelteKitHandleOptions {
   readonly agents?: Readonly<Record<string, string>>;
 }
 
+type ResolvedSvelteKitTarget =
+  | { readonly kind: "passthrough" }
+  | { readonly kind: "reject" }
+  | { readonly kind: "proxy"; readonly target: URL };
+
 function matchesPrefix(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(`${prefix}/`);
 }
 
-function resolveTarget(pathname: string, options: EveSvelteKitHandleOptions): URL | undefined {
+function resolveSafeUpstreamUrl(
+  targetPathname: string,
+  origin: string,
+  expectedPrefix: string,
+): ResolvedSvelteKitTarget {
+  const upstreamOrigin = new URL(origin);
+  const target = new URL(targetPathname, upstreamOrigin);
+  if (
+    target.origin !== upstreamOrigin.origin ||
+    !matchesPrefix(target.pathname, expectedPrefix) ||
+    !matchesPrefix(normalizePublicEveRoutePath(target.pathname), EVE_ROUTE_PREFIX) ||
+    hasUnsafeEveRoutePath(target.pathname)
+  ) {
+    return { kind: "reject" };
+  }
+  return { kind: "proxy", target };
+}
+
+function resolveTarget(
+  urlPathname: string,
+  rawRequestPathname: string,
+  options: EveSvelteKitHandleOptions,
+): ResolvedSvelteKitTarget {
   if (options.agents !== undefined) {
     for (const [name, origin] of Object.entries(options.agents)) {
       const prefix = joinEveRoutePath(`/eve/${name}`, EVE_ROUTE_PREFIX);
-      if (matchesPrefix(pathname, prefix)) {
-        return new URL(`${EVE_ROUTE_PREFIX}${pathname.slice(prefix.length)}`, origin);
+      if (
+        hasUnsafeEveRoutePrefixPath(urlPathname, prefix) ||
+        hasUnsafeEveRoutePrefixPath(rawRequestPathname, prefix)
+      ) {
+        return { kind: "reject" };
+      }
+      if (matchesPrefix(urlPathname, prefix)) {
+        if (hasUnsafeEveRoutePath(urlPathname) || hasUnsafeEveRoutePath(rawRequestPathname)) {
+          return { kind: "reject" };
+        }
+        return resolveSafeUpstreamUrl(
+          `${EVE_ROUTE_PREFIX}${urlPathname.slice(prefix.length)}`,
+          origin,
+          EVE_ROUTE_PREFIX,
+        );
       }
     }
-    return undefined;
+    return { kind: "passthrough" };
   }
-  if (matchesPrefix(normalizePublicEveRoutePath(pathname), EVE_ROUTE_PREFIX)) {
-    return new URL(
-      pathname,
-      options.origin ??
-        resolveHostProductionOrigin({
-          originEnv: EVE_SVELTEKIT_PRODUCTION_ORIGIN_ENV,
-          portEnv: EVE_SVELTEKIT_PRODUCTION_PORT_ENV,
-        }).origin,
+  if (hasUnsafePublicEveRoutePath(urlPathname) || hasUnsafePublicEveRoutePath(rawRequestPathname)) {
+    return { kind: "reject" };
+  }
+  const normalized = normalizePublicEveRoutePath(urlPathname);
+  if (matchesPrefix(normalized, EVE_ROUTE_PREFIX)) {
+    if (hasUnsafeEveRoutePath(urlPathname) || hasUnsafeEveRoutePath(rawRequestPathname)) {
+      return { kind: "reject" };
+    }
+    const matchedPrefix = urlPathname.slice(
+      0,
+      urlPathname.length - normalized.length + EVE_ROUTE_PREFIX.length,
     );
+    const origin =
+      options.origin ??
+      resolveHostProductionOrigin({
+        originEnv: EVE_SVELTEKIT_PRODUCTION_ORIGIN_ENV,
+        portEnv: EVE_SVELTEKIT_PRODUCTION_PORT_ENV,
+      }).origin;
+    return resolveSafeUpstreamUrl(urlPathname, origin, matchedPrefix);
   }
-  return undefined;
+  return { kind: "passthrough" };
 }
 
 function createProxyHeaders(source: Headers): Headers {
@@ -121,10 +178,15 @@ export function createEveHandle(options: EveSvelteKitHandleOptions = {}) {
   return async <TEvent extends EveSvelteKitHandleEvent>(
     input: EveSvelteKitHandleInput<TEvent>,
   ): Promise<Response> => {
-    const target = resolveTarget(input.event.url.pathname, options);
-    if (target === undefined) {
+    const rawRequestPathname = extractRawRequestPathname(input.event.request.url);
+    const resolved = resolveTarget(input.event.url.pathname, rawRequestPathname, options);
+    if (resolved.kind === "passthrough") {
       return await input.resolve(input.event);
     }
+    if (resolved.kind === "reject") {
+      return new Response(null, { status: 404 });
+    }
+    const { target } = resolved;
     target.search = input.event.url.search;
 
     const upstream = await fetch(createForwardedRequest(input.event.request, target));

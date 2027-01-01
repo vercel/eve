@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ensureSandboxAccess } from "#sandbox/ensure.js";
+import { ensureSandboxAccess, sandboxIdleTimeoutMs } from "#sandbox/ensure.js";
 import type { HarnessSession } from "#harness/types.js";
 import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
@@ -9,11 +9,16 @@ import { createSessionAgent } from "#definitions/session-agent.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import { ContextContainer } from "#context/container.js";
-import { sandboxProvider } from "#execution/session/step-scope/providers/sandbox.js";
+import { resolveSessionSandboxTarget } from "#execution/agent-sessions/context.js";
+import {
+  sandboxProvider,
+  sessionSandboxIdleTimeoutMs,
+} from "#execution/session/step-scope/providers/sandbox.js";
 import { createStubSandboxRegistry } from "#testing/sandbox/stub-sandbox-registry.js";
 
 vi.mock("#sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn(),
+  sandboxIdleTimeoutMs: vi.fn(),
 }));
 
 function createHarnessSession(): HarnessSession {
@@ -161,5 +166,90 @@ describe("sandboxProvider", () => {
     await expect(sandboxProvider.dispose?.(created!.value)).resolves.toBeUndefined();
 
     expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores parentSandboxState and sandboxSessionId on non-subagent channel adapters", async () => {
+    const ctx = new ContextContainer();
+    const registry: RuntimeSandboxRegistry = createStubSandboxRegistry();
+    const channelParentState = { initialized: true, session: null };
+    const agent = createAgent({ agentName: "weather-agent", registry });
+
+    ctx.set(SessionAgentKey, agent);
+    ctx.set(ChannelKey, {
+      kind: "slack",
+      state: {
+        parentSandboxState: channelParentState,
+        sandboxSessionId: "other-session",
+      },
+    });
+    ctx.set(SessionIdKey, "current-session");
+
+    await sandboxProvider.create(ctx, createHarnessSession());
+
+    expect(ensureSandboxAccess).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ownsSandbox: true,
+        sessionId: "current-session",
+        state: null,
+      }),
+    );
+
+    expect(
+      resolveSessionSandboxTarget(
+        {
+          parentSandboxState: channelParentState,
+          sandboxSessionId: "other-session",
+        },
+        { sessionId: "current-session" },
+        "slack",
+      ),
+    ).toEqual({
+      sandboxSessionId: "current-session",
+      sandboxState: undefined,
+    });
+
+    expect(
+      resolveSessionSandboxTarget(
+        {
+          parentSandboxState: channelParentState,
+          sandboxSessionId: "root-session",
+        },
+        { sessionId: "child-session" },
+        "subagent",
+      ),
+    ).toEqual({
+      sandboxSessionId: "root-session",
+      sandboxState: channelParentState,
+    });
+
+    vi.mocked(sandboxIdleTimeoutMs).mockClear().mockReturnValue(60_000);
+    await expect(
+      sessionSandboxIdleTimeoutMs({
+        agent,
+        channelKind: "http",
+        channelState: {
+          parentSandboxState: channelParentState,
+          sandboxSessionId: "other-session",
+        },
+        sandboxState: undefined,
+        sessionId: "current-session",
+      }),
+    ).resolves.toBe(60_000);
+    expect(sandboxIdleTimeoutMs).toHaveBeenCalledWith(registry, "current-session", undefined);
+
+    vi.mocked(sandboxIdleTimeoutMs).mockClear();
+    await expect(
+      sessionSandboxIdleTimeoutMs({
+        agent,
+        channelKind: "subagent",
+        channelState: {
+          parentSandboxState: channelParentState,
+          sandboxSessionId: "root-session",
+        },
+        sandboxState: undefined,
+        sessionId: "child-session",
+      }),
+    ).resolves.toBeUndefined();
+    expect(sandboxIdleTimeoutMs).not.toHaveBeenCalled();
   });
 });

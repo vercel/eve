@@ -9,7 +9,9 @@ import {
   SteeredByKey,
 } from "#context/keys.js";
 import { deserializeContext } from "#execution/session/serialize-context.js";
+import { revokeOpenSignInCallbackSecrets } from "#execution/connections/sign-in-secret.js";
 import { readDurableSession, type DurableSessionState } from "#execution/durable-session-store.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import { createLineCommitter } from "#harness/session-machine/lines.js";
 import { enterSessionProjectionAt } from "#harness/session-machine/current.js";
 import { storedProjection } from "#harness/session-machine/view.js";
@@ -87,6 +89,12 @@ export async function publishTerminalSessionEventWithHost(
     });
     throw error;
   }
+  await revokeOpenSignInCallbackSecrets(
+    projection.view,
+    input.sessionState === undefined
+      ? undefined
+      : readHitlState(readDurableSession(input.sessionState).state).signIns,
+  );
   let ctx: ContextContainer;
   let publisher: SessionEventPublisher;
   try {

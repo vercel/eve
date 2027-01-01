@@ -16,6 +16,7 @@ import { logicalSessionToken } from "#shared/session-inbox-address.js";
 import { requireSessionId } from "#hosts/workflow/session-inbox/resume.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#context/logging.js";
+import { revokeOpenSignInCallbackSecrets } from "#execution/connections/sign-in-secret.js";
 import { streamSessionEvents } from "#execution/session-event-stream.js";
 import { createLineCommitter } from "#harness/session-machine/lines.js";
 import { isRunInactive } from "#shared/run-errors.js";
@@ -87,6 +88,7 @@ async function publishTerminalEvent(
 ): Promise<void> {
   const view = await readRecordedView(sessionId);
   if (view === undefined) return;
+  await revokeOpenSignInCallbackSecrets(view);
   const writer = getRun(sessionId).getWritable<Uint8Array>().getWriter();
   const publication = (async () => {
     const facts = endSession(

@@ -60,6 +60,7 @@ const EMPTY_STATE: DefinitionsStateBase = { latest: {} };
 
 export const DefinitionsStateKey = /*#__PURE__*/ new ContextKey<DefinitionsStateBase>(
   REACTIONS_STATE_KEY,
+  { persistence: "durable" },
 );
 
 const activeBatches = /*#__PURE__*/ eveGlobal(

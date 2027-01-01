@@ -49,6 +49,24 @@ describe("verifyGitHubRequest", () => {
     );
   });
 
+  it.each([
+    ["an empty string", ""],
+    ["whitespace only", "   "],
+    ["a callback returning an empty string", async () => ""],
+    ["a callback returning whitespace", async () => "  \t "],
+  ])("rejects a webhook secret that resolves to %s", async (_label, webhookSecret) => {
+    const body = JSON.stringify({ action: "created" });
+    const req = signedRequest(body, "sha256=deadbeef");
+
+    await expect(verifyGitHubRequest(req, { webhookSecret })).rejects.toThrow(
+      "GITHUB_WEBHOOK_SECRET",
+    );
+  });
+
+  it.each(["", "   "])("rejects empty or whitespace secret in signGitHubWebhookBody (%j)", (s) => {
+    expect(() => signGitHubWebhookBody("{}", s)).toThrow("GITHUB_WEBHOOK_SECRET");
+  });
+
   it("verifies the raw form-encoded body", async () => {
     const body = new URLSearchParams({
       payload: JSON.stringify({ action: "created", body: "a=b" }),

@@ -3,8 +3,10 @@ export type { TeamsChannelCredentials } from "#channels/teams/credentials.js";
 
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
+import { isBlockedDestinationHost } from "#shared/network-address.js";
 import { parseResponseBody } from "#channel/http.js";
 import { splitMessageText } from "#channel/text.js";
+import { requestPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
 
 /** Microsoft application id, materialized directly or from an async secret provider. */
 export type TeamsAppId = string | (() => string | Promise<string>);
@@ -113,6 +115,8 @@ export const TEAMS_MESSAGE_TEXT_MAX_LENGTH = 80 * 1024;
 const DEFAULT_LOGIN_BASE_URL = "https://login.microsoftonline.com";
 const BOT_FRAMEWORK_TENANT = "botframework.com";
 const BOT_FRAMEWORK_SCOPE = "https://api.botframework.com/.default";
+const TEAMS_CONNECTOR_TIMEOUT_MS = 30_000;
+const TEAMS_CONNECTOR_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 const accessTokenCache = new Map<
   string,
@@ -155,14 +159,22 @@ export function normalizeTeamsContinuationAddress(input: {
 export async function resolveTeamsAppId(appId?: TeamsAppId): Promise<string> {
   const source = appId ?? process.env.MICROSOFT_APP_ID ?? process.env.TEAMS_APP_ID;
   if (!source) throw new Error("MICROSOFT_APP_ID or TEAMS_APP_ID is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) {
+    throw new Error("MICROSOFT_APP_ID or TEAMS_APP_ID is required.");
+  }
+  return value;
 }
 
 export async function resolveTeamsAppPassword(appPassword?: TeamsAppPassword): Promise<string> {
   const source =
     appPassword ?? process.env.MICROSOFT_APP_PASSWORD ?? process.env.TEAMS_APP_PASSWORD;
   if (!source) throw new Error("MICROSOFT_APP_PASSWORD or TEAMS_APP_PASSWORD is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) {
+    throw new Error("MICROSOFT_APP_PASSWORD or TEAMS_APP_PASSWORD is required.");
+  }
+  return value;
 }
 
 export async function resolveTeamsTenantId(tenantId?: TeamsTenantId): Promise<string | undefined> {
@@ -241,26 +253,79 @@ export async function callTeamsConnectorApi(
       "Teams Connector service URL must be an absolute HTTPS URL without credentials, query, or fragment.",
     );
   }
-  const apiFetch = input.fetch ?? fetch;
-  const headers = new Headers();
-  headers.set("authorization", `Bearer ${await resolveTeamsAccessToken(input)}`);
-  headers.set("content-type", "application/json; charset=utf-8");
-
-  const init: RequestInit = {
-    headers,
-    method: input.method ?? "POST",
-    redirect: "error",
-  };
-  if (input.body !== undefined) {
-    init.body = JSON.stringify(parseJsonObject(input.body));
+  if (isBlockedDestinationHost(destination.hostname, { allowLoopback: false })) {
+    throw new Error(
+      `Teams Connector service URL points to a blocked host ("${destination.hostname}").`,
+    );
   }
+  const requestUrl = `${trimTrailingSlash(input.serviceUrl)}${input.path}`;
+  const target = URL.parse(requestUrl);
+  if (target === null || target.origin !== destination.origin) {
+    throw new Error("Teams Connector request path must stay on the verified service URL origin.");
+  }
+  const method = input.method ?? "POST";
+  const body = input.body === undefined ? undefined : JSON.stringify(parseJsonObject(input.body));
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${await resolveTeamsAccessToken(input)}`,
+    "content-type": "application/json; charset=utf-8",
+  };
 
-  const response = await apiFetch(`${trimTrailingSlash(input.serviceUrl)}${input.path}`, init);
+  const response = await requestTeamsConnectorUrl({
+    body,
+    customFetch: input.fetch,
+    headers,
+    hostname: destination.hostname,
+    method,
+    url: requestUrl,
+  });
   return {
     body: await parseResponseBody(response),
     ok: response.ok,
     status: response.status,
   };
+}
+
+async function requestTeamsConnectorUrl(input: {
+  readonly body?: string;
+  readonly customFetch?: TeamsFetch;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly hostname: string;
+  readonly method: string;
+  readonly url: string;
+}): Promise<Response> {
+  if (input.customFetch !== undefined) {
+    const init: RequestInit = {
+      headers: new Headers(input.headers),
+      method: input.method,
+      redirect: "error",
+    };
+    if (input.body !== undefined) {
+      init.body = input.body;
+    }
+    return await input.customFetch(input.url, init);
+  }
+  try {
+    return await requestPublicDestination(
+      input.url,
+      { allowLoopback: false },
+      {
+        ...(input.body !== undefined && { body: input.body }),
+        headers: input.headers,
+        maxResponseSize: TEAMS_CONNECTOR_MAX_RESPONSE_BYTES,
+        method: input.method,
+        redirect: "error",
+        signal: AbortSignal.timeout(TEAMS_CONNECTOR_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    if (error instanceof UnsafeDestinationError) {
+      throw new Error(
+        `Teams Connector service URL points to a blocked host ("${input.hostname}").`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
 }
 
 export async function sendTeamsActivity(

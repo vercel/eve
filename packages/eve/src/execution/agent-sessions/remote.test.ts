@@ -25,6 +25,19 @@ vi.mock("#execution/session-event-stream.js", async (importOriginal) => ({
   streamSessionLines: async function* () {},
 }));
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(typeof url === "string" ? url : url.href, {
+      ...(init.body !== undefined && { body: init.body }),
+      headers: init.headers,
+      method: init.method,
+      redirect: init.redirect,
+      signal: init.signal,
+    }),
+  ),
+}));
+
 describe("resolveRemoteAgentStreamHeaders", () => {
   it("resolves static authored credentials without storing them in events", async () => {
     const staticRemote = {
@@ -516,6 +529,8 @@ describe("startRemoteAgentSession", () => {
         "x-static": "yes",
       },
       method: "POST",
+      redirect: "error",
+      signal: expect.any(AbortSignal),
     });
     expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
       callback: {
@@ -1278,6 +1293,8 @@ describe("continueRemoteAgentSession", () => {
             "x-static": "yes",
           },
           method: "POST",
+          redirect: "error",
+          signal: expect.any(AbortSignal),
         },
       );
     },
@@ -1434,6 +1451,8 @@ describe("cancelRemoteAgentTurn", () => {
           "x-static": "yes",
         },
         method: "POST",
+        redirect: "error",
+        signal: expect.any(AbortSignal),
       },
     );
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({
@@ -1531,6 +1550,8 @@ describe("resetRemoteAgentSession", () => {
           "x-static": "yes",
         },
         method: "POST",
+        redirect: "error",
+        signal: expect.any(AbortSignal),
       },
     );
   });
@@ -1558,6 +1579,312 @@ describe("resetRemoteAgentSession", () => {
         sessionId: "remote-session",
       }),
     ).rejects.toThrow("response was invalid");
+  });
+});
+
+describe("remote agent outbound URL validation", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  it.each([
+    ["metadata IPv4", "https://169.254.169.254/latest/meta-data", /blocked host/],
+    ["RFC1918 IPv4", "https://10.0.0.1/agent", /blocked host/],
+    ["IPv4-mapped metadata", "https://[::ffff:169.254.169.254]/agent", /blocked host/],
+    ["non-HTTP scheme", "file:///etc/passwd", /must use http or https/],
+    ["URL credentials", "https://user:secret@remote.example.com", /must not include credentials/],
+  ])(
+    "rejects %s (%s) across all remote outbound operations before fetching",
+    async (_label, url, pattern) => {
+      const fetchMock = vi.fn();
+      const authMock = vi.fn(async () => ({ headers: { authorization: "Bearer secret" } }));
+      vi.stubGlobal("fetch", fetchMock);
+      const remote = { ...createRemoteAgent(), auth: authMock, url };
+
+      await expect(
+        startRemoteAgentSession({
+          action: createAction(),
+          callbackBaseUrl: "https://caller.example.com",
+          remote,
+          session: { continuationToken: "eve:parent-token" },
+        }),
+      ).rejects.toThrow(pattern);
+
+      await expect(
+        continueRemoteAgentSession({
+          auth: null,
+          callback: {
+            callId: "call-next",
+            subagentName: "research",
+            token: "parent-inbox",
+            url: "https://caller.example.com/eve/v1/callback/parent-inbox",
+          },
+          message: "follow up",
+          remote,
+          sessionId: "remote-session",
+        }),
+      ).rejects.toThrow(pattern);
+
+      await expect(cancelRemoteAgentTurn({ remote, sessionId: "remote-session" })).rejects.toThrow(
+        pattern,
+      );
+
+      await expect(
+        resetRemoteAgentSession({ reason: "done", remote, sessionId: "remote-session" }),
+      ).rejects.toThrow(pattern);
+
+      await expect(
+        respondToRemoteAgentSession({
+          auth: null,
+          headers: {},
+          remote: { forwardPrincipal: false, name: "research", sessionId: "remote-session", url },
+          responses: [{ interactionId: "ask-1", text: "yes" }],
+        }),
+      ).rejects.toThrow(pattern);
+
+      const dynamicRegistry = {
+        dynamicNodeIds: new Set(["subagents/dynamic"]),
+        dynamicResolvers: [],
+        subagentsByNodeId: new Map(),
+      } as never;
+      await expect(
+        resolveRemoteAgentStreamHeaders({
+          name: "dynamic",
+          resolverId: "subagents/dynamic",
+          subagentRegistry: dynamicRegistry,
+          url,
+        }),
+      ).rejects.toThrow(pattern);
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(authMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks loopback remote URLs in production deployments", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      startRemoteAgentSession({
+        action: createAction(),
+        callbackBaseUrl: "https://caller.example.com",
+        remote: { ...createRemoteAgent(), url: "http://127.0.0.1:3000" },
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).rejects.toThrow(/blocked host/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("validates URLs in resolveRemoteAgentStreamHeaders even when resolverId is undefined", async () => {
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        url: "https://169.254.169.254/latest/meta-data",
+      }),
+    ).rejects.toThrow(/blocked host/);
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        url: "file:///etc/passwd",
+      }),
+    ).rejects.toThrow(/must use http or https/);
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        url: "https://user:secret@remote.example.com",
+      }),
+    ).rejects.toThrow(/must not include credentials/);
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        url: "https://remote.example.com",
+      }),
+    ).resolves.toEqual({});
+  });
+
+  it("blocks static remote agents whose dynamic url function resolves to a blocked host", async () => {
+    const dynamicUrlDefinition = {
+      ...createRemoteAgent(),
+      resolveUrl: async () => "https://169.254.169.254/latest/meta-data",
+      url: "",
+    };
+    const subagentRegistry = {
+      dynamicNodeIds: new Set(),
+      subagentsByNodeId: new Map([
+        [dynamicUrlDefinition.nodeId, { definition: dynamicUrlDefinition }],
+      ]),
+    } as never;
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        resolverId: dynamicUrlDefinition.nodeId,
+        subagentRegistry,
+        url: "https://169.254.169.254/latest/meta-data",
+      }),
+    ).rejects.toThrow(/blocked host/);
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      startRemoteAgentSession({
+        action: createAction(),
+        callbackBaseUrl: "https://caller.example.com",
+        remote: dynamicUrlDefinition,
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).rejects.toThrow(/blocked host/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("allows authored private peers (static string and function url) only in non-Vercel deployments while always blocking metadata and keeping scheme/credential guards", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      Response.json(
+        {
+          ok: true,
+          protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+          sessionId: "remote-session",
+          deliveryId: "delivery:1",
+        },
+        { status: 202 },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const staticPeer: ResolvedRuntimeRemoteAgentNode = {
+      ...createRemoteAgent(),
+      authored: true,
+      url: "https://10.0.0.5:3000",
+    };
+    const fnUrlPeer: ResolvedRuntimeRemoteAgentNode = {
+      ...createRemoteAgent(),
+      authored: true,
+      name: "fn-peer",
+      nodeId: "subagents/fn-peer.ts",
+      resolveUrl: async () => "https://100.100.1.5:3000",
+      url: "",
+    };
+    const subagentRegistry = {
+      dynamicNodeIds: new Set(),
+      subagentsByNodeId: new Map([
+        [staticPeer.nodeId, { definition: staticPeer }],
+        [fnUrlPeer.nodeId, { definition: fnUrlPeer }],
+      ]),
+    } as never;
+
+    await expect(
+      startRemoteAgentSession({
+        action: createAction(),
+        callbackBaseUrl: "https://caller.example.com",
+        remote: staticPeer,
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).resolves.toEqual({ deliveryId: "delivery:1", sessionId: "remote-session" });
+
+    await expect(
+      startRemoteAgentSession({
+        action: {
+          ...createAction(),
+          name: fnUrlPeer.name,
+          nodeId: fnUrlPeer.nodeId,
+          remoteAgentName: fnUrlPeer.name,
+        },
+        callbackBaseUrl: "https://caller.example.com",
+        remote: fnUrlPeer,
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).resolves.toEqual({ deliveryId: "delivery:1", sessionId: "remote-session" });
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        resolverId: staticPeer.nodeId,
+        subagentRegistry,
+        url: staticPeer.url,
+      }),
+    ).resolves.toEqual({ authorization: "Bearer remote-token", "x-static": "yes" });
+
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: fnUrlPeer.name,
+        resolverId: fnUrlPeer.nodeId,
+        subagentRegistry,
+        url: "https://100.100.1.5:3000",
+      }),
+    ).resolves.toEqual({ authorization: "Bearer remote-token", "x-static": "yes" });
+
+    await expect(
+      startRemoteAgentSession({
+        action: createAction(),
+        callbackBaseUrl: "https://caller.example.com",
+        remote: { ...staticPeer, url: "https://user:secret@10.0.0.5:3000" },
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).rejects.toThrow(/must not include credentials/);
+
+    for (const metadataUrl of [
+      "https://169.254.169.254/latest/meta-data",
+      "https://[fe80::1]/agent",
+      "https://[fd00:ec2::254]/latest/meta-data",
+      "https://100.100.100.200/latest/meta-data",
+    ]) {
+      await expect(
+        startRemoteAgentSession({
+          action: createAction(),
+          callbackBaseUrl: "https://caller.example.com",
+          remote: { ...staticPeer, url: metadataUrl },
+          session: { continuationToken: "eve:parent-token" },
+        }),
+        metadataUrl,
+      ).rejects.toThrow(/blocked host/);
+    }
+
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    await expect(
+      startRemoteAgentSession({
+        action: createAction(),
+        callbackBaseUrl: "https://caller.example.com",
+        remote: staticPeer,
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).rejects.toThrow(/blocked host/);
+    await expect(
+      startRemoteAgentSession({
+        action: {
+          ...createAction(),
+          name: fnUrlPeer.name,
+          nodeId: fnUrlPeer.nodeId,
+          remoteAgentName: fnUrlPeer.name,
+        },
+        callbackBaseUrl: "https://caller.example.com",
+        remote: fnUrlPeer,
+        session: { continuationToken: "eve:parent-token" },
+      }),
+    ).rejects.toThrow(/blocked host/);
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: "research",
+        resolverId: staticPeer.nodeId,
+        subagentRegistry,
+        url: staticPeer.url,
+      }),
+    ).rejects.toThrow(/blocked host/);
+    await expect(
+      resolveRemoteAgentStreamHeaders({
+        name: fnUrlPeer.name,
+        resolverId: fnUrlPeer.nodeId,
+        subagentRegistry,
+        url: "https://100.100.1.5:3000",
+      }),
+    ).rejects.toThrow(/blocked host/);
   });
 });
 

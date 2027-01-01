@@ -28,6 +28,7 @@ const InstrumentationStateKey = new ContextKey<InstrumentationStateMap>(
       deserialize: deserializeState,
       serialize: (state) => state,
     },
+    persistence: "durable",
   },
 );
 

@@ -1,11 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
   createDevDiagnosticDump,
+  findOnPath,
   measureSessionsDirectory,
   type DevEnvironmentInfo,
 } from "./diagnostic-dump.js";
@@ -126,4 +127,52 @@ describe("measureSessionsDirectory", () => {
 
     expect(await measureSessionsDirectory(root)).toBeUndefined();
   });
+});
+
+describe("findOnPath filesystem trust", () => {
+  const roots: string[] = [];
+
+  afterEach(async () => {
+    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+    roots.length = 0;
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "allows current-user 0o775 directories and skips world-writable dirs and symlinks into untrusted dirs",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "eve-dump-path-"));
+      roots.push(root);
+
+      const worldDir = join(root, "world");
+      await mkdir(worldDir, { recursive: true });
+      const worldBin = join(worldDir, "vercel");
+      await writeFile(worldBin, "#!/bin/sh\necho blocked\n", "utf8");
+      await chmod(worldBin, 0o755);
+      await chmod(worldDir, 0o777);
+
+      const symlinkDir = join(root, "symlink-dir");
+      await mkdir(symlinkDir, { recursive: true });
+      await chmod(symlinkDir, 0o755);
+      await symlink(worldBin, join(symlinkDir, "vercel"));
+
+      const userGroupWritableDir = join(root, "user-0775");
+      await mkdir(userGroupWritableDir, { recursive: true });
+      const trustedBin = join(userGroupWritableDir, "vercel");
+      await writeFile(trustedBin, "#!/bin/sh\necho ok\n", "utf8");
+      await chmod(trustedBin, 0o775);
+      await chmod(userGroupWritableDir, 0o775);
+
+      expect(
+        await findOnPath("vercel", {
+          env: { PATH: [worldDir, symlinkDir].join(delimiter) },
+        }),
+      ).toBeUndefined();
+
+      expect(
+        await findOnPath("vercel", {
+          env: { PATH: [worldDir, symlinkDir, userGroupWritableDir].join(delimiter) },
+        }),
+      ).toBe(trustedBin);
+    },
+  );
 });

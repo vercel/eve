@@ -16,6 +16,8 @@ import {
   requestMayReachSessionAgent,
 } from "#execution/request-agent.js";
 import { createRuntimeSession, withRuntimeSession } from "#execution/session/runtime-session.js";
+import { loadDescribedAgent } from "#channel/agent-description.js";
+import { loadAgentInfoData } from "#internal/nitro/routes/agent-info/load-agent-info-data.js";
 import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 
@@ -231,19 +233,30 @@ describe("resolveNitroCompiledArtifactsSource", () => {
       expect(alreadyScoped.source?.agentId).toBe("route:/eve/other");
       expect(alreadyScoped.source?.legacyAgentNames).toBeUndefined();
 
+      const memorySource = {
+        agentConfig,
+        appRoot: "/virtual",
+        hostMetadata,
+        id: "override-1",
+        kind: "memory" as const,
+        metadata: null,
+        modelMetadata: EMPTY_MODEL_METADATA,
+      };
+      installCompiledArtifactsOverride({
+        materialize: async () => undefined,
+        resolve: () => memorySource,
+      });
       const memoryOverride = await resolveSessionAgentFromSource({
-        compiledArtifactsSource: {
-          agentConfig,
-          appRoot: "/virtual",
-          hostMetadata,
-          id: "override-1",
-          kind: "memory",
-          metadata: null,
-          modelMetadata: EMPTY_MODEL_METADATA,
-        },
+        compiledArtifactsSource: memorySource,
+        origin: "direct",
       });
       expect(memoryOverride.source?.agentId).toBeUndefined();
       expect(memoryOverride.source?.legacyAgentNames).toBeUndefined();
+
+      const described = await loadDescribedAgent(memorySource);
+      expect(described.description.name).toBe("sales-agent");
+      const info = await loadAgentInfoData({ compiledArtifactsSource: memorySource });
+      expect(info.agentConfig.name).toBe("sales-agent");
     });
   });
 });

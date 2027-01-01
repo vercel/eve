@@ -13,7 +13,9 @@ interface DeliveryAttempt {
 }
 
 const log = createLogger("channel.delivery");
-const DeliveryAttemptKey = new ContextKey<DeliveryAttempt>("eve.channelDeliveryAttempt");
+const DeliveryAttemptKey = new ContextKey<DeliveryAttempt>("eve.channelDeliveryAttempt", {
+  persistence: "virtual",
+});
 
 export function recordChannelDeliveryFailure(code: string, errorId?: string): void {
   const attempt = contextStorage.getStore()?.get(DeliveryAttemptKey);

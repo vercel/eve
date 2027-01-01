@@ -13,7 +13,7 @@ const {
 } = vi.hoisted(() => ({
   chatSdkChannel: vi.fn(),
   createiMessageAdapter: vi.fn(
-    (_config: { webhookVerifier?: (request: Request) => unknown }) => ({}),
+    (_config: { webhookSecret?: string; webhookVerifier?: (request: Request) => unknown }) => ({}),
   ),
   createMemoryState: vi.fn(() => ({ kind: "memory-state" })),
   directMessage: vi.fn(),
@@ -55,6 +55,53 @@ import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 describe("photonIMessageChannel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  it.each(["", "   "])(
+    "throws instead of falling back to OIDC when webhookSecret is %j",
+    (blankSecret) => {
+      expect(() =>
+        photonIMessageChannel({
+          credentials: async () => ({ projectId: "project-id", projectSecret: "project-secret" }),
+          webhookSecret: blankSecret,
+        }),
+      ).toThrow(/webhookSecret must not be empty/u);
+      expect(createiMessageAdapter).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["", "   "])(
+    "throws instead of falling back to OIDC when IMESSAGE_WEBHOOK_SECRET is %j",
+    (blankSecret) => {
+      vi.stubEnv("IMESSAGE_WEBHOOK_SECRET", blankSecret);
+      expect(() =>
+        photonIMessageChannel({
+          credentials: async () => ({ projectId: "project-id", projectSecret: "project-secret" }),
+        }),
+      ).toThrow(/IMESSAGE_WEBHOOK_SECRET must not be empty/u);
+      expect(createiMessageAdapter).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves valid untrimmed webhook secrets from config and env", () => {
+    photonIMessageChannel({
+      credentials: async () => ({ projectId: "project-id", projectSecret: "project-secret" }),
+      webhookSecret: " padded-secret ",
+    });
+    expect(createiMessageAdapter.mock.calls[0]?.[0]).toMatchObject({
+      webhookSecret: " padded-secret ",
+    });
+    expect(createiMessageAdapter.mock.calls[0]?.[0].webhookVerifier).toBeUndefined();
+
+    vi.stubEnv("IMESSAGE_WEBHOOK_SECRET", " env-padded-secret ");
+    photonIMessageChannel({
+      credentials: async () => ({ projectId: "project-id", projectSecret: "project-secret" }),
+    });
+    expect(createiMessageAdapter.mock.calls[1]?.[0]).toMatchObject({
+      webhookSecret: " env-padded-secret ",
+    });
+    expect(createiMessageAdapter.mock.calls[1]?.[0].webhookVerifier).toBeUndefined();
   });
 
   it("verifies webhooks by default only with Vercel OIDC from the current environment", async () => {

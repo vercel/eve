@@ -8,6 +8,7 @@ import type { DiscordAttachment } from "#channels/discord/inbound.js";
 import { DEFAULT_UPLOAD_POLICY } from "#channel/upload-policy.js";
 
 const DISCORD_CDN_HOSTS = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
+const FILE_FETCH_TIMEOUT_MS = 30_000;
 
 export function discordCommandContent(
   text: string,
@@ -39,8 +40,19 @@ export function createDiscordFetchFile(
 ): (url: string) => Promise<FetchFileResult | null> {
   return async (url) => {
     const parsed = URL.parse(url);
-    if (parsed?.protocol !== "https:" || !DISCORD_CDN_HOSTS.has(parsed.hostname)) return null;
-    const response = await fetchImpl(url, { redirect: "error" });
+    if (
+      parsed?.protocol !== "https:" ||
+      parsed.port !== "" ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      !DISCORD_CDN_HOSTS.has(parsed.hostname)
+    ) {
+      return null;
+    }
+    const response = await fetchImpl(url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
+    });
     if (!response.ok) {
       throw new EveAttachmentError({
         adapterKind: "discord",

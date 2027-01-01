@@ -66,13 +66,17 @@ export async function resolveDiscordApplicationId(
 ): Promise<string> {
   const source = applicationId ?? process.env.DISCORD_APPLICATION_ID;
   if (!source) throw new Error("DISCORD_APPLICATION_ID is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) throw new Error("DISCORD_APPLICATION_ID is required.");
+  return value;
 }
 
 export async function resolveDiscordBotToken(botToken?: DiscordBotToken): Promise<string> {
   const source = botToken ?? process.env.DISCORD_BOT_TOKEN;
   if (!source) throw new Error("DISCORD_BOT_TOKEN is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) throw new Error("DISCORD_BOT_TOKEN is required.");
+  return value;
 }
 
 export { resolveDiscordPublicKey };

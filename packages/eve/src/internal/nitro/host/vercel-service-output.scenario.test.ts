@@ -3,9 +3,14 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV,
+  EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV,
+} from "#internal/application/build-output-environment.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { buildApplication } from "#internal/nitro/host.js";
+import { VERCEL_DOT_SEGMENT_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
 import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#protocol/routes.js";
@@ -56,21 +61,52 @@ describe("Vercel service build output", () => {
     vi.stubEnv("VERCEL_DEPLOYMENT_ID", "");
     const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
     const config = JSON.parse(await readFile(join(outputDir, "config.json"), "utf8")) as {
-      readonly routes: readonly { readonly dest?: string }[];
+      readonly routes: readonly {
+        readonly dest?: string;
+        readonly src?: string;
+        readonly status?: number;
+      }[];
     };
 
-    for (const [route, topic] of [
-      [EVE_WORKFLOW_FLOW_ROUTE_PATH, deriveEveWorkflowQueueTopic(AGENT_NAME)],
-      [EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH, deriveEveScheduleQueueTopic(AGENT_NAME)],
+    expect(config.routes[0]).toEqual(VERCEL_DOT_SEGMENT_ROUTE);
+
+    for (const [route, topic, expectedEnv, forbiddenEnv] of [
+      [
+        EVE_WORKFLOW_FLOW_ROUTE_PATH,
+        deriveEveWorkflowQueueTopic(AGENT_NAME),
+        EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV,
+        EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV,
+      ],
+      [
+        EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
+        deriveEveScheduleQueueTopic(AGENT_NAME),
+        EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV,
+        EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV,
+      ],
     ] as const) {
       const functionConfig = JSON.parse(
         await readFile(
           join(outputDir, "functions", `${route.slice(1)}.func`, ".vc-config.json"),
           "utf8",
         ),
-      ) as { readonly experimentalTriggers?: readonly { readonly topic?: string }[] };
+      ) as {
+        readonly environment?: Record<string, string>;
+        readonly experimentalTriggers?: readonly { readonly topic?: string }[];
+      };
       expect(functionConfig.experimentalTriggers).toEqual([expect.objectContaining({ topic })]);
+      expect(functionConfig.environment?.[expectedEnv]).toBe("1");
+      expect(functionConfig.environment?.[forbiddenEnv]).toBeUndefined();
       expect(config.routes).not.toContainEqual(expect.objectContaining({ dest: route }));
+    }
+
+    for (const nonQueueFunc of ["eve/__server.func", "_vercel/tasks.func"]) {
+      const functionConfig = JSON.parse(
+        await readFile(join(outputDir, "functions", nonQueueFunc, ".vc-config.json"), "utf8"),
+      ) as { readonly environment?: Record<string, string> };
+      expect(functionConfig.environment?.[EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV]).toBeUndefined();
+      expect(
+        functionConfig.environment?.[EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV],
+      ).toBeUndefined();
     }
 
     await expect(

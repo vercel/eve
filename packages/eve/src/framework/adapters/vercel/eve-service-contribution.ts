@@ -7,7 +7,7 @@ import {
   EVE_INTERNAL_HOST_BUILD_OUTPUT_DIRECTORY_ENV,
 } from "#internal/application/build-output-environment.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import { joinEveRoutePath } from "#shared/eve-route-path.js";
+import { createEveVercelRoutePathBlockRoute, joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
@@ -45,6 +45,7 @@ export interface EveVercelBuildTarget {
 interface EveVercelServiceContribution {
   readonly homeRouteSrc: string | undefined;
   readonly rootDirectory: string;
+  readonly routePathBlockRoute: VercelRouteConfig;
   readonly routeSrc: string;
   readonly service: GeneratedVercelServiceConfig;
   readonly serviceName: string;
@@ -74,10 +75,18 @@ function escapeVercelRouteLiteral(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function createEveServiceRouteSrc(publicRoutePrefix: string): string {
-  if (publicRoutePrefix.length === 0) return `^${EVE_ROUTE_PREFIX}/(.*)$`;
+function resolveEveServiceProtocolPrefix(publicRoutePrefix: string): string {
+  if (publicRoutePrefix.length === 0) return EVE_ROUTE_PREFIX;
   const prefix = publicRoutePrefix.startsWith("/") ? publicRoutePrefix : `/${publicRoutePrefix}`;
-  return `^${escapeVercelRouteLiteral(joinEveRoutePath(prefix, EVE_ROUTE_PREFIX))}/(.*)$`;
+  return joinEveRoutePath(prefix, EVE_ROUTE_PREFIX);
+}
+
+export function createEveServiceRouteSrc(publicRoutePrefix: string): string {
+  return `^${escapeVercelRouteLiteral(resolveEveServiceProtocolPrefix(publicRoutePrefix))}/(.*)$`;
+}
+
+export function createEveRoutePathBlockRoute(publicRoutePrefix: string): VercelRouteConfig {
+  return createEveVercelRoutePathBlockRoute(resolveEveServiceProtocolPrefix(publicRoutePrefix));
 }
 
 export function createEveRequestPathRoute(routeSrc: string): VercelRouteConfig {
@@ -152,6 +161,7 @@ export function compileEveVercelService(input: {
 }): EveVercelServiceContribution {
   const serviceName = createEveServiceName(input.agent.name);
   const routeSrc = createEveServiceRouteSrc(input.agent.publicRoutePrefix);
+  const routePathBlockRoute = createEveRoutePathBlockRoute(input.agent.publicRoutePrefix);
   const homeRouteSrc =
     input.agent.workspaceMember === true
       ? createEveHomeRouteSrc(input.agent.publicRoutePrefix)
@@ -182,6 +192,7 @@ export function compileEveVercelService(input: {
   return {
     homeRouteSrc,
     rootDirectory: isolated.rootDirectory,
+    routePathBlockRoute,
     routeSrc,
     service,
     serviceName,

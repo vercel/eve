@@ -92,7 +92,11 @@ export function telegramContinuationToken(input: {
 export async function resolveTelegramBotToken(token?: TelegramBotToken): Promise<string> {
   const source = token ?? process.env.TELEGRAM_BOT_TOKEN;
   if (!source) throw new Error("TELEGRAM_BOT_TOKEN is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error("TELEGRAM_BOT_TOKEN is required.");
+  }
+  return value;
 }
 
 export async function callTelegramApi(input: {
@@ -251,18 +255,44 @@ export async function getTelegramFile(
   return { filePath: result.file_path, raw: response.body };
 }
 
+const TELEGRAM_FILE_FETCH_TIMEOUT_MS = 30_000;
+
 export async function downloadTelegramFile(
   input: TelegramApiOptions & {
     readonly filePath: string;
   },
 ): Promise<Response> {
+  const encodedPath = encodeTelegramFilePath(input.filePath);
   const apiFetch = input.fetch ?? fetch;
   const token = await resolveTelegramBotToken(input.credentials?.botToken);
   return apiFetch(
-    `${input.fileBaseUrl ?? input.apiBaseUrl ?? "https://api.telegram.org"}/file/bot${token}/${
-      input.filePath
-    }`,
+    `${input.fileBaseUrl ?? input.apiBaseUrl ?? "https://api.telegram.org"}/file/bot${token}/${encodedPath}`,
+    {
+      redirect: "error",
+      signal: AbortSignal.timeout(TELEGRAM_FILE_FETCH_TIMEOUT_MS),
+    },
   );
+}
+
+function encodeTelegramFilePath(filePath: string): string {
+  if (
+    filePath.length === 0 ||
+    filePath.includes("\\") ||
+    filePath.includes("?") ||
+    filePath.includes("#") ||
+    filePath.includes("\0")
+  ) {
+    throw new Error("Telegram file_path is invalid.");
+  }
+  const segments = filePath.split("/");
+  const encoded: string[] = [];
+  for (const segment of segments) {
+    if (segment === "" || segment === "." || segment === "..") {
+      throw new Error("Telegram file_path is invalid.");
+    }
+    encoded.push(encodeURIComponent(segment));
+  }
+  return encoded.join("/");
 }
 
 export function splitTelegramMessageText(text: string): readonly string[] {

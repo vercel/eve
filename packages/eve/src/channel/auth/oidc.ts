@@ -1,20 +1,25 @@
 import type { JWTPayload } from "jose";
-import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
+import { createRemoteJWKSet, customFetch, decodeJwt, jwtVerify } from "jose";
 import { z } from "zod";
 
+import { readBoundedBytes } from "#attachments/limited-read.js";
 import {
   areTokenClaimMatchersSatisfied,
   createJwtAuthenticatedCallerPrincipal,
 } from "#channel/auth/token-claims.js";
+import { isBlockedDestinationHost, isLoopbackHostname } from "#shared/network-address.js";
 import { isVercelOidcIssuer } from "#shared/vercel-project.js";
 import type {
   ResolvedOidcAuthStrategy,
   RouteStrategyAuthenticationResult,
 } from "#channel/auth/types.js";
 
+const OIDC_DISCOVERY_TIMEOUT_MS = 10_000;
+const MAX_OIDC_DISCOVERY_BYTES = 64 * 1024;
+
 const oidcDiscoveryDocumentSchema = z
   .object({
-    issuer: z.string().optional(),
+    issuer: z.string(),
     jwks_uri: z.string().url(),
   })
   .passthrough();
@@ -158,46 +163,117 @@ function unverifiedIssuer(token: string): unknown {
 async function getOidcRemoteJwks(
   strategy: ResolvedOidcAuthStrategy,
 ): Promise<ReturnType<typeof createRemoteJWKSet>> {
-  const discoveryDocument = await getOidcDiscoveryDocument(strategy.discoveryUrl);
+  const discoveryDocument = await getOidcDiscoveryDocument(strategy.discoveryUrl, strategy.issuer);
   const existing = oidcJwksCache.get(discoveryDocument.jwks_uri);
 
   if (existing !== undefined) {
     return existing;
   }
 
-  const remoteJwks = createRemoteJWKSet(new URL(discoveryDocument.jwks_uri));
+  const remoteJwks = createRemoteJWKSet(new URL(discoveryDocument.jwks_uri), {
+    [customFetch]: (url, options) => fetch(url, { ...options, redirect: "error" }),
+  });
   oidcJwksCache.set(discoveryDocument.jwks_uri, remoteJwks);
 
   return remoteJwks;
 }
 
+function isLoopbackHttpUrl(rawUrl: string): boolean {
+  const parsed = URL.parse(rawUrl);
+  return parsed !== null && parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname);
+}
+
+function validateOidcEndpointUrl(
+  rawUrl: string,
+  expectedIssuer: string,
+  label: "Discovery URL" | "Discovery jwks_uri",
+  configuredDiscoveryUrl?: string,
+): URL {
+  const url = URL.parse(rawUrl);
+  if (url === null) {
+    throw new Error(`${label} is not a valid URL.`);
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new Error(`${label} must not contain credentials.`);
+  }
+
+  const allowLoopbackHttp =
+    isLoopbackHttpUrl(expectedIssuer) ||
+    (configuredDiscoveryUrl !== undefined && isLoopbackHttpUrl(configuredDiscoveryUrl));
+  const isAllowedLoopbackHttp =
+    allowLoopbackHttp && url.protocol === "http:" && isLoopbackHostname(url.hostname);
+
+  if (url.protocol !== "https:" && !isAllowedLoopbackHttp) {
+    throw new Error(`${label} must use https: (received "${url.protocol}").`);
+  }
+
+  if (isBlockedDestinationHost(url.hostname, { allowLoopback: allowLoopbackHttp })) {
+    throw new Error(`${label} must not target a private or reserved host.`);
+  }
+
+  return url;
+}
+
+function validateOidcDiscoveryDocument(
+  document: z.output<typeof oidcDiscoveryDocumentSchema>,
+  expectedIssuer: string,
+  configuredDiscoveryUrl?: string,
+): z.output<typeof oidcDiscoveryDocumentSchema> {
+  if (document.issuer !== expectedIssuer) {
+    throw new Error(
+      `Discovery issuer "${document.issuer}" does not match expected issuer "${expectedIssuer}".`,
+    );
+  }
+
+  validateOidcEndpointUrl(
+    document.jwks_uri,
+    expectedIssuer,
+    "Discovery jwks_uri",
+    configuredDiscoveryUrl,
+  );
+
+  return document;
+}
+
 async function getOidcDiscoveryDocument(
   discoveryUrl: string,
+  expectedIssuer: string,
 ): Promise<z.output<typeof oidcDiscoveryDocumentSchema>> {
-  const cached = oidcDiscoveryDocumentCache.get(discoveryUrl);
+  const cacheKey = `${expectedIssuer}\0${discoveryUrl}`;
+  const cached = oidcDiscoveryDocumentCache.get(cacheKey);
 
   if (cached !== undefined) {
     return await cached;
   }
 
+  validateOidcEndpointUrl(discoveryUrl, expectedIssuer, "Discovery URL", discoveryUrl);
+
   const discoveryPromise = fetch(discoveryUrl, {
     headers: {
       accept: "application/json",
     },
+    redirect: "error",
+    signal: AbortSignal.timeout(OIDC_DISCOVERY_TIMEOUT_MS),
   })
     .then(async (response) => {
       if (!response.ok) {
         throw new Error(`Discovery route returned HTTP ${response.status}.`);
       }
 
-      return oidcDiscoveryDocumentSchema.parse(await response.json());
+      const bytes = await readBoundedBytes(
+        response,
+        MAX_OIDC_DISCOVERY_BYTES,
+        (limit) => new Error(`Discovery document exceeds maximum size of ${limit} bytes.`),
+      );
+      const parsed = oidcDiscoveryDocumentSchema.parse(JSON.parse(bytes.toString("utf8")));
+      return validateOidcDiscoveryDocument(parsed, expectedIssuer, discoveryUrl);
     })
     .catch((error) => {
-      oidcDiscoveryDocumentCache.delete(discoveryUrl);
+      oidcDiscoveryDocumentCache.delete(cacheKey);
       throw error;
     });
 
-  oidcDiscoveryDocumentCache.set(discoveryUrl, discoveryPromise);
+  oidcDiscoveryDocumentCache.set(cacheKey, discoveryPromise);
 
   return await discoveryPromise;
 }

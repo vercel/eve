@@ -61,7 +61,9 @@ type DefaultSandboxSessionState = {
   readonly stateProtocolVersion: number;
 };
 
-type NetworkPolicyExtensions = Pick<DefaultSandboxSession, "setNetworkPolicy">;
+type NetworkPolicyExtensions = Pick<DefaultSandboxSession, "setNetworkPolicy"> & {
+  readonly getNetworkPolicy?: () => SandboxNetworkPolicy | undefined;
+};
 
 const SELECTED_PROVIDERS: readonly SelectedProvider[] = ["docker", "just-bash", "vercel"];
 
@@ -266,7 +268,11 @@ function withNetworkPolicy(connection: SandboxConnection<object>) {
   }
   return {
     ...connection,
-    extensions: { ...extensions, setNetworkPolicy: rejectJustBashNetworkPolicy },
+    extensions: {
+      ...extensions,
+      getNetworkPolicy: () => "allow-all",
+      setNetworkPolicy: rejectJustBashNetworkPolicy,
+    },
   } as SandboxConnection<NetworkPolicyExtensions>;
 }
 

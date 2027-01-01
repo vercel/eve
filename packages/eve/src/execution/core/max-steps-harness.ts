@@ -25,7 +25,9 @@ interface StepCounterState {
 
 const DEFAULT_MAX_STEPS = 200;
 
-const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit");
+const maxStepsLimitKey = new ContextKey<number>("eve/max-steps:limit", {
+  persistence: "durable",
+});
 const suppressedLimitActions = new WeakMap<object, HarnessAction>();
 
 const maxStepsState = /*#__PURE__*/ defineState<StepCounterState | undefined>(

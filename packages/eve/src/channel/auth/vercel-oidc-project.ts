@@ -1,11 +1,15 @@
 import type { CurrentVercelProject } from "#channel/auth/types.js";
+import { eveGlobal } from "#shared/eve-global.js";
 
 type VercelOidcProjectResolver = () =>
   | CurrentVercelProject
   | undefined
   | Promise<CurrentVercelProject | undefined>;
 
-const projectResolvers = new WeakMap<Request, VercelOidcProjectResolver>();
+const projectResolvers = eveGlobal(
+  "eve.vercel-oidc-project-resolvers",
+  () => new WeakMap<Request, VercelOidcProjectResolver>(),
+);
 
 export async function withVercelOidcProjectResolver<T>(
   input: {

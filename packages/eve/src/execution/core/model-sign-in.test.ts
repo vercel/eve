@@ -9,6 +9,17 @@ import {
 } from "#connections/errors.js";
 import { mergeCoreHost, type HostPorts } from "#context/core-host.js";
 import { ScheduleIdKey } from "#context/keys.js";
+import {
+  parseSignInCallbackSecret,
+  readSignInCallbackSecret,
+  recordSignInCallbackSecret,
+  revokeSignInCallbackSecret,
+} from "#execution/connections/sign-in-secret.js";
+import {
+  RecordSignInCallbackSecretKey,
+  RevokeSignInCallbackSecretKey,
+} from "#execution/hitl/authorization-attempts.js";
+import { registerInProcessRun } from "#execution/hosts.js";
 import { eveModelErrorsPort } from "#execution/model-port/call/gateway-errors.js";
 import { registerSemanticErrorRules } from "#execution/model-port/semantic-errors/index.js";
 import { GATEWAY_RULES } from "#execution/model-port/semantic-errors/rules/gateway.js";
@@ -47,6 +58,7 @@ interface BillingOptions {
 }
 
 interface BillingProvider {
+  completes(): number;
   evictions: number;
   readonly model: DefinedModel;
   onStart?: () => Promise<void>;
@@ -63,6 +75,7 @@ function billingProvider(
     readonly refresh?: string;
     readonly failCompletion?: string;
     readonly rejectEveryToken?: boolean;
+    readonly verifyState?: boolean;
     readonly outage?:
       | "getToken"
       | "refresh"
@@ -75,6 +88,7 @@ function billingProvider(
   let stored = initial.token;
   let issued = 0;
   let starts = 0;
+  let completes = 0;
   const auth = {
     principalType: "user",
     vercelConnect: { connector: "oauth/billing" },
@@ -106,7 +120,24 @@ function billingProvider(
         resume: { nonce: "billing-nonce" },
       };
     },
-    async completeAuthorization(): Promise<TokenResult> {
+    async completeAuthorization({ callback, resume }): Promise<TokenResult> {
+      completes += 1;
+      if (initial.verifyState === true) {
+        if (callback.params.state !== resume?.nonce) {
+          throw new ConnectionAuthorizationFailedError("billing", {
+            message: "OAuth state mismatch.",
+            reason: "invalid_state",
+            retryable: false,
+          });
+        }
+        if (callback.params.error === "access_denied") {
+          throw new ConnectionAuthorizationFailedError("billing", {
+            message: "Sign-in was declined.",
+            reason: "access_denied",
+            retryable: false,
+          });
+        }
+      }
       if (initial.failCompletion !== undefined) {
         throw new ConnectionAuthorizationFailedError("billing", {
           message: initial.failCompletion,
@@ -120,6 +151,7 @@ function billingProvider(
     },
   } satisfies AuthorizationDefinition<{ nonce: string }>;
   const billing: BillingProvider = {
+    completes: () => completes,
     evictions: 0,
     model: defineModel({
       auth,
@@ -954,6 +986,139 @@ describe("a model sign-in that ends without a credential over coreTestSession", 
       "Try again.",
     ]);
   });
+
+  it("settles an external access_denied callback on a model sign-in as declined without calling completeAuthorization", async () => {
+    const billing = billingProvider({ verifyState: true });
+    const session = openModelSession({
+      models: { "billing/claude": billing.model },
+      sessionId: "model-sign-in-external-declined",
+    });
+
+    expect((await session.send(FIRST, { auth: ALICE })).status).toBe("parked");
+    const [signIn] = await session.pending();
+    const before = (await session.readEvents()).length;
+    await session.completeAuthorization([
+      {
+        ...signInCallback(signIn!, { error: "access_denied" }),
+        source: "external",
+      },
+    ]);
+    const after = (await session.readEvents()).slice(before);
+    expect(cardOutcome(after, signIn!.interactionId)).toBe("declined");
+    expect(billing.completes()).toBe(0);
+    expect(ofType(after, "model.requested")).toHaveLength(0);
+    expect(ofType(after, "turn.settled").at(-1)?.data).toMatchObject(
+      authorizationFailed("The Billing sign-in ended without a credential."),
+    );
+  });
+
+  it.each([
+    ["unverified code", { code: "unverified-code", state: "wrong-state" }],
+    ["provider error with invalid state", { error: "server_error", state: "wrong-state" }],
+  ] as const)(
+    "does not prematurely settle a model sign-in as accepted on an external callback with invalid state (%s)",
+    async (label, params) => {
+      const billing = billingProvider({ verifyState: true });
+      const session = openModelSession({
+        models: { "billing/claude": billing.model },
+        sessionId: `model-sign-in-external-bad-state-${label.replaceAll(" ", "-")}`,
+      });
+
+      expect((await session.send(FIRST, { auth: ALICE })).status).toBe("parked");
+      const [signIn] = await session.pending();
+      const before = (await session.readEvents()).length;
+      await session.completeAuthorization([
+        {
+          ...signInCallback(signIn!, params),
+          source: "external",
+        },
+      ]);
+      const after = (await session.readEvents()).slice(before);
+      const settled = ofType(after, "interaction.settled").filter(
+        (event) => event.data.interactionId === signIn!.interactionId,
+      );
+      expect(settled).toHaveLength(1);
+      expect(settled[0]?.data).toMatchObject({
+        outcome: "failed",
+        reason: "invalid_state",
+      });
+      expect(billing.completes()).toBe(1);
+      expect(billing.tokensSeen).toEqual([]);
+      expect(ofType(after, "model.requested")).toHaveLength(0);
+    },
+  );
+
+  it.each([
+    [
+      "cancelling",
+      "model-sign-in-revoke-cancel",
+      async (session: ReturnType<typeof openModelSession>) => {
+        await session.cancel();
+      },
+    ],
+    [
+      "steering",
+      "model-sign-in-revoke-steer",
+      async (session: ReturnType<typeof openModelSession>) => {
+        await session.send("Only the open ones.", { auth: ALICE });
+      },
+    ],
+    [
+      "ending",
+      "model-sign-in-revoke-end",
+      async (session: ReturnType<typeof openModelSession>) => {
+        await session.end();
+      },
+    ],
+  ] as const)(
+    "revokes a pending sign-in callback secret when %s the session",
+    async (_label, sessionId, finish) => {
+      const unregister = registerInProcessRun(sessionId, () => ({
+        attributes: {},
+        createdAt: new Date(),
+        runId: sessionId,
+        status: "running",
+      }));
+      try {
+        const billing = billingProvider();
+        const session = openModelSession({
+          hostPorts: {
+            host: {
+              stepLifecycle: {
+                seedContext: (ctx) => {
+                  ctx.setVirtualContext(
+                    RecordSignInCallbackSecretKey,
+                    ({ attemptId, connectionName, secret, sessionId: sid }) =>
+                      recordSignInCallbackSecret(sid, secret, { attemptId, connectionName }),
+                  );
+                  ctx.setVirtualContext(
+                    RevokeSignInCallbackSecretKey,
+                    ({ secret, sessionId: sid }) => revokeSignInCallbackSecret(sid, secret),
+                  );
+                },
+              },
+            },
+          },
+          models: { "billing/claude": billing.model },
+          sessionId,
+        });
+
+        expect((await session.send(FIRST, { auth: ALICE })).status).toBe("parked");
+        const [signIn] = await session.pending();
+        const parsed = parseSignInCallbackSecret(signIn!.request.signIn!.callbackUrl!);
+        expect(parsed).toBeDefined();
+        expect(await readSignInCallbackSecret(parsed!.sessionId, parsed!.secret)).toMatchObject({
+          active: true,
+          attemptId: signIn!.interactionId,
+        });
+
+        await finish(session);
+        expect(await readSignInCallbackSecret(parsed!.sessionId, parsed!.secret)).toBeUndefined();
+      } finally {
+        unregister();
+      }
+    },
+  );
 
   it.each([
     [

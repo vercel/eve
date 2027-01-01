@@ -14,6 +14,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { SandboxKey, SessionKey } from "#context/keys.js";
 import { mockChannelContext } from "#testing/mocks/mock-channel-operations.js";
 import { mockSandbox, type MockSandbox } from "#testing/mocks/mock-sandbox.js";
+import { GitHubCredentialRevocationError } from "#channels/github/checkout.js";
 import { defaultGitHubAuth } from "#channels/github/defaults.js";
 import { githubChannel, type GitHubChannelContext } from "#channels/github/githubChannel.js";
 import { type GitHubChannelState } from "#channels/github/state.js";
@@ -98,8 +99,11 @@ function callEvent(
   );
 }
 
-function makeEvent<T extends SessionEvent["type"]>(type: T, data: unknown): SessionEvent {
-  return { data, type } as SessionEvent;
+function makeEvent<T extends SessionEvent["type"]>(
+  type: T,
+  data: unknown,
+): Extract<SessionEvent, { readonly type: T }> {
+  return { data, type } as Extract<SessionEvent, { readonly type: T }>;
 }
 
 function signedRequest(event: string, payload: Record<string, unknown>): Request {
@@ -1162,6 +1166,134 @@ describe("githubChannel", () => {
     expect(ctx.state.triggeringUserLogin).toBe("hubot");
     expect(fetchMock.mock.calls.map((call) => String(call[0]))).toContain(
       "https://github.test/repos/vercel/eve/issues/comments/11/reactions",
+    );
+  });
+
+  it("turn.started stops the sandbox and aborts when GitHub credential revocation fails", async () => {
+    const logs = captureLogRecords();
+    const headSha = "a".repeat(40);
+    const stopSpy = vi.fn().mockResolvedValue(undefined);
+    const sandbox = mockSandbox({
+      networkPolicy: "deny-all",
+      run(options) {
+        if (options.command.includes("git rev-parse HEAD 2>/dev/null")) {
+          return { exitCode: 128, stderr: "", stdout: "" };
+        }
+        if (options.command.includes("git rev-parse HEAD")) {
+          return { exitCode: 0, stderr: "", stdout: `${headSha}\n` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      stop: stopSpy,
+    });
+    let policyCalls = 0;
+    const originalSetPolicy = sandbox.session.setNetworkPolicy;
+    sandbox.session.setNetworkPolicy = async (policy, options) => {
+      policyCalls += 1;
+      if (policyCalls === 2) {
+        throw new Error("firewall unreachable");
+      }
+      await originalSetPolicy(policy, options);
+    };
+    const adapter = withState(
+      getAdapter(
+        githubChannel({
+          credentials: { installationToken: "ghs_test", webhookSecret: SECRET },
+          progress: { reactions: false },
+        }),
+      ),
+      {
+        baseRef: "main",
+        baseSha: "b".repeat(40),
+        conversationKind: "pull_request",
+        defaultBranch: "main",
+        headRef: "feature",
+        headSha,
+        installationId: 55,
+        issueNumber: 7,
+        owner: "vercel",
+        pullRequestNumber: 7,
+        repo: "eve",
+        repositoryId: 123,
+      },
+    );
+    const ctx = buildAdapterContext(adapter, stubAccessor());
+
+    await expect(
+      contextStorage.run(createAlsContext(sandbox), () =>
+        adapter["turn.started"]!(
+          makeEvent("turn.started", {
+            cause: { policy: "system" },
+            sequence: 0,
+            turnId: "t-revoke-fail",
+          }),
+          ctx,
+        ),
+      ),
+    ).rejects.toThrow(GitHubCredentialRevocationError);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        message: "GitHub credential revocation failed — stopping sandbox",
+      }),
+    );
+  });
+
+  it("turn.started swallows ordinary checkout failures without stopping the sandbox", async () => {
+    const logs = captureLogRecords();
+    const headSha = "e".repeat(40);
+    const stopSpy = vi.fn().mockResolvedValue(undefined);
+    const sandbox = mockSandbox({
+      networkPolicy: "deny-all",
+      run(options) {
+        if (options.command.includes("git fetch")) {
+          return { exitCode: 128, stderr: "fetch failed", stdout: "" };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      stop: stopSpy,
+    });
+    const adapter = withState(
+      getAdapter(
+        githubChannel({
+          credentials: { installationToken: "ghs_test", webhookSecret: SECRET },
+          progress: { reactions: false },
+        }),
+      ),
+      {
+        conversationKind: "issue",
+        defaultBranch: "main",
+        headSha,
+        installationId: 55,
+        issueNumber: 7,
+        owner: "vercel",
+        pullRequestNumber: null,
+        repo: "eve",
+        repositoryId: 123,
+      },
+    );
+    const ctx = buildAdapterContext(adapter, stubAccessor());
+
+    await expect(
+      callEvent(
+        adapter,
+        makeEvent("turn.started", {
+          cause: { policy: "system" },
+          sequence: 0,
+          turnId: "t-fetch-fail",
+        }),
+        ctx,
+        sandbox,
+      ),
+    ).resolves.toBeUndefined();
+    expect(stopSpy).not.toHaveBeenCalled();
+    expect(sandbox.networkPolicyUpdates.at(-1)).toBe("deny-all");
+    expect(logs.records).toContainEqual(
+      expect.objectContaining({
+        level: "error",
+        message: "GitHub checkout failed — swallowed",
+      }),
     );
   });
 

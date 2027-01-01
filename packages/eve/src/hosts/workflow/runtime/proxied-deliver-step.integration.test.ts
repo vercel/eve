@@ -32,6 +32,19 @@ vi.mock("@workflow/core", async (importOriginal) => ({
   getWorkflowMetadata: () => ({}),
 }));
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(url, {
+      body: init.body,
+      headers: init.headers,
+      method: init.method,
+      redirect: init.redirect,
+      signal: init.signal,
+    }),
+  ),
+}));
+
 const cleanups: (() => void)[] = [];
 let runtime: TestRuntime;
 

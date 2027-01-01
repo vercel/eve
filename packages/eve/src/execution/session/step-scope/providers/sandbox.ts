@@ -24,6 +24,7 @@ import {
 import type { FrameworkContextProvider } from "#execution/session/step-scope/provider.js";
 import type { SessionPrewarmer } from "#execution/session/step-scope/prewarm.js";
 import { createLogger, logError } from "#context/logging.js";
+import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 
 const log = createLogger("context.sandbox");
 
@@ -44,16 +45,24 @@ export type StepSandboxSource = {
 
 async function selectSessionSandbox(input: {
   readonly agent: StepSandboxSource | undefined;
+  readonly channelKind?: string;
   readonly channelState: unknown;
   readonly sessionId: string;
 }) {
   const sandbox = await input.agent?.sandbox();
   if (input.agent === undefined || sandbox === undefined) return undefined;
-  const adapterState = input.channelState as Record<string, unknown> | undefined;
+  const isSubagent = input.channelKind === SUBAGENT_ADAPTER_KIND;
+  const adapterState = isSubagent
+    ? (input.channelState as Record<string, unknown> | undefined)
+    : undefined;
   const parentSandboxState = adapterState?.parentSandboxState as SandboxState | undefined;
-  const inheritsParent = sandbox.registry.sandbox?.definition.kind === "parent";
-  const ownerSandboxSessionId = adapterState?.sandboxSessionId as string | undefined;
-  const reusesOwnerSandbox = inheritsParent || ownerSandboxSessionId !== undefined;
+  const inheritsParent = isSubagent && sandbox.registry.sandbox?.definition.kind === "parent";
+  const rawOwnerSessionId = adapterState?.sandboxSessionId;
+  const ownerSandboxSessionId =
+    typeof rawOwnerSessionId === "string" && rawOwnerSessionId.length > 0
+      ? rawOwnerSessionId
+      : undefined;
+  const reusesOwnerSandbox = isSubagent && (inheritsParent || ownerSandboxSessionId !== undefined);
   return {
     agent: input.agent,
     ownsSandbox: !reusesOwnerSandbox,
@@ -67,6 +76,7 @@ async function selectSessionSandbox(input: {
 
 export async function sessionSandboxIdleTimeoutMs(input: {
   readonly agent: SessionAgent | undefined;
+  readonly channelKind?: string;
   readonly channelState: unknown;
   readonly sandboxState: SandboxState | undefined;
   readonly sessionId: string;
@@ -92,9 +102,11 @@ export async function createStepSandboxAccess(
     }
   | undefined
 > {
+  const channel = ctx.get(ChannelKey);
   const selected = await selectSessionSandbox({
     agent: source,
-    channelState: ctx.get(ChannelKey)?.state,
+    channelKind: channel?.kind,
+    channelState: channel?.state,
     sessionId: ctx.require(SessionIdKey),
   });
   if (selected === undefined) return undefined;

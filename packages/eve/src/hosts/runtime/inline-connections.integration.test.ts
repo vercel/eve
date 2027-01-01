@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  ConnectionAuthorizationFailedError,
   ConnectionAuthorizationRequiredError,
   defineInteractiveAuthorization,
   defineMcpClientConnection,
@@ -268,6 +269,25 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     const forgedRes = await handler(new Request(`${forgedUrl}?code=bad`, { method: "GET" }));
     expect(forgedRes.status).toBe(404);
 
+    const deterministicUrl = callbackUrl!.replace(
+      /\/callback\/([^/]+)\/[^/]+$/,
+      `/callback/$1/${encodeURIComponent("eve:inbox:v1:eve:session:s-oauth-mem:inbox")}`,
+    );
+    const deterministicRes = await handler(
+      new Request(`${deterministicUrl}?error=access_denied`, { method: "GET" }),
+    );
+    expect(deterministicRes.status).toBe(404);
+
+    const wrongSecretUrl = callbackUrl!.replace(
+      /\/callback\/([^/]+)\/[^/]+$/,
+      `/callback/$1/${encodeURIComponent("eve:sign-in:v1:session:s-oauth-mem:wrongsecret0123456789")}`,
+    );
+    const wrongSecretRes = await handler(
+      new Request(`${wrongSecretUrl}?error=access_denied`, { method: "GET" }),
+    );
+    expect(wrongSecretRes.status).toBe(404);
+    expect((await rt.session("s-oauth-mem").snapshot()).pending).toHaveLength(1);
+
     const callbackRes = await handler(
       new Request(`${callbackUrl!}?code=code-77`, { method: "GET" }),
     );
@@ -287,6 +307,167 @@ describe("inline connections and OAuth callback parity on createRuntime", () => 
     expect(completedSnapshot.pending).toHaveLength(0);
     const toolResult = JSON.stringify(scripted.calls[1]?.prompt.at(-1) ?? "");
     expect(toolResult).toContain("enterprise");
+
+    await closeRuntime(rt);
+  });
+
+  it("settles external access_denied callbacks as declined without invoking completeAuthorization while verifying OAuth state on external code callbacks", async () => {
+    const api = await startApiServer({ requiredToken: "tok_unused" });
+    const seenCallbacks: {
+      readonly code?: string;
+      readonly error?: string;
+      readonly state?: string;
+    }[] = [];
+
+    const crmConnection = defineOpenAPIConnection({
+      auth: defineInteractiveAuthorization<{ readonly state: string }>({
+        async completeAuthorization({ callback, resume }) {
+          seenCallbacks.push({
+            code: callback.params.code,
+            error: callback.params.error,
+            state: callback.params.state,
+          });
+          if (callback.params.state !== resume?.state) {
+            throw new ConnectionAuthorizationFailedError("crm", {
+              message: "Invalid OAuth state.",
+              reason: "invalid_state",
+              retryable: true,
+            });
+          }
+          if (callback.params.code === undefined) {
+            throw new Error("OAuth code is missing.");
+          }
+          return { token: "tok_ok" };
+        },
+        async getToken() {
+          throw new ConnectionAuthorizationRequiredError("crm");
+        },
+        async startAuthorization({ callbackUrl }) {
+          return {
+            challenge: {
+              kind: "oauth",
+              url: `https://oauth.example.test/authorize?state=expected-state&redirect_uri=${encodeURIComponent(callbackUrl)}`,
+            },
+            resume: { state: "expected-state" },
+          };
+        },
+      }),
+      baseUrl: api.baseUrl,
+      description: "Authenticated CRM API.",
+      spec: CRM_OPENAPI_SPEC,
+    });
+
+    const scripted = createScriptedModel([
+      {
+        toolCall: {
+          id: "c-decline-1",
+          input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+          name: "eve__tool",
+        },
+      },
+      "Handled decline.",
+      {
+        toolCall: {
+          id: "c-state-1",
+          input: { input: { accountId: "acme" }, name: "crm__getAccount" },
+          name: "eve__tool",
+        },
+      },
+      "Handled invalid state.",
+    ]);
+
+    const rt = createAgent(
+      {
+        connections: { crm: crmConnection },
+        instructions: "Look up CRM accounts.",
+        model: scripted.model,
+        modelContextWindowTokens: 128_000,
+      },
+      { storage: memory() },
+    );
+    trackRuntime(rt);
+
+    const handler = createFetchHandler(rt, {
+      authorize: () => ({ id: "user_alice", name: "Alice" }),
+      basePath: "/api/agent",
+      canAccessSession: "any",
+    });
+
+    const declineStart = await handler(
+      new Request("https://app.example.test/api/agent/eve/v1/session", {
+        body: JSON.stringify({ message: "Fetch acme account", sessionId: "s-oauth-decline" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(declineStart.status).toBe(202);
+
+    const declinedSignIn = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-decline").snapshot();
+      return snap.pending.find((item) => item.request.kind === "sign-in");
+    });
+
+    const declineCallbackUrl = new URL(declinedSignIn.request.signIn!.url!).searchParams.get(
+      "redirect_uri",
+    )!;
+    const declineRes = await handler(
+      new Request(`${declineCallbackUrl}?error=access_denied`, { method: "GET" }),
+    );
+    expect(declineRes.status).toBe(200);
+
+    const declinedSnapshot = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-decline").snapshot();
+      const latestTurnId = sessionTables(snap.view).session.latestTurnId;
+      if (latestTurnId === undefined) return undefined;
+      const turn = sessionTables(snap.view).turns[latestTurnId];
+      return turn?.status === "settled" ? snap : undefined;
+    });
+
+    expect(seenCallbacks).toEqual([]);
+    const declinedInteraction = sessionTables(declinedSnapshot.view).interactions[
+      declinedSignIn.interactionId
+    ];
+    expect(declinedInteraction?.outcome).toBe("declined");
+    expect(declinedInteraction?.reason).toBe("access_denied");
+
+    const startRes = await handler(
+      new Request("https://app.example.test/api/agent/eve/v1/session", {
+        body: JSON.stringify({ message: "Fetch acme account", sessionId: "s-oauth-state" }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      }),
+    );
+    expect(startRes.status).toBe(202);
+
+    const pendingSignIn = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-state").snapshot();
+      return snap.pending.find((item) => item.request.kind === "sign-in");
+    });
+
+    const callbackUrl = new URL(pendingSignIn.request.signIn!.url!).searchParams.get(
+      "redirect_uri",
+    )!;
+    const unverifiedRes = await handler(
+      new Request(`${callbackUrl}?code=unverified-code&state=wrong-state`, { method: "GET" }),
+    );
+    expect(unverifiedRes.status).toBe(200);
+
+    const settledSnapshot = await waitFor(async () => {
+      const snap = await rt.session("s-oauth-state").snapshot();
+      const latestTurnId = sessionTables(snap.view).session.latestTurnId;
+      if (latestTurnId === undefined) return undefined;
+      const turn = sessionTables(snap.view).turns[latestTurnId];
+      return turn?.status === "settled" ? snap : undefined;
+    });
+
+    expect(seenCallbacks).toEqual([
+      { code: "unverified-code", error: undefined, state: "wrong-state" },
+    ]);
+    const interaction = sessionTables(settledSnapshot.view).interactions[
+      pendingSignIn.interactionId
+    ];
+    expect(interaction?.outcome).toBe("failed");
+    expect(interaction?.reason).toBe("invalid_state");
 
     await closeRuntime(rt);
   });

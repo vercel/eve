@@ -10,6 +10,7 @@ import { findOnPath } from "#cli/dev/diagnostic-dump.js";
 import { appendEnv, parseEnvValues } from "#setup/append-env.js";
 import { detectPackageManager, type PackageManagerKind } from "#setup/package-manager.js";
 import { formatWindowsCmdCommand } from "#setup/primitives/run-vercel.js";
+import { isBlockedDevelopmentEnvKey } from "#shared/development-env-files.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
 const execFileAsync = promisify(execFile);
@@ -217,6 +218,11 @@ function validateEnvEntries(entries: unknown): Record<string, string> {
   for (const [key, value] of Object.entries(entries)) {
     if (!ENV_KEY_PATTERN.test(key)) {
       throw new Error(`Invalid registry environment variable name: "${key}".`);
+    }
+    if (isBlockedDevelopmentEnvKey(key)) {
+      throw new RegistryInstallValidationError(
+        `Registry item cannot set blocked environment variable: "${key}".`,
+      );
     }
     if (typeof value !== "string" || /[\r\n\0]/u.test(value)) {
       throw new Error(`Invalid registry environment variable value for "${key}".`);

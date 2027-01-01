@@ -30,7 +30,11 @@ export interface TwilioVerifyOptions {
 
 export async function resolveTwilioAuthToken(authToken?: TwilioAuthToken): Promise<string> {
   try {
-    return await resolveTwilioCredential(authToken, "TWILIO_AUTH_TOKEN");
+    const resolved = await resolveTwilioCredential(authToken, "TWILIO_AUTH_TOKEN");
+    if (!resolved || resolved.trim().length === 0) {
+      throw new Error("TWILIO_AUTH_TOKEN is required.");
+    }
+    return resolved;
   } catch (error) {
     if (error instanceof TwilioApiError && error.status === 0) {
       throw new Error("TWILIO_AUTH_TOKEN is required.");
@@ -49,13 +53,22 @@ export async function verifyTwilioRequest(
   }
 
   const authToken = await resolveTwilioAuthToken(options.authToken);
-  const url =
+  const rawWebhookUrl =
     typeof options.webhookUrl === "function"
       ? await options.webhookUrl(request)
       : (options.webhookUrl ?? request.url);
 
   const isGet = request.method.toUpperCase() === "GET";
-  let params = isGet ? new URL(request.url).searchParams : new URLSearchParams();
+  const requestUrl = isGet ? new URL(request.url) : undefined;
+  const url =
+    requestUrl === undefined
+      ? rawWebhookUrl
+      : resolveTwilioGetSignedUrl(
+          requestUrl,
+          rawWebhookUrl,
+          typeof options.webhookUrl === "string",
+        );
+  let params = requestUrl !== undefined ? requestUrl.searchParams : new URLSearchParams();
   const { body } = await readVerifiedWebhookBody(
     request,
     (_req, rawBody) => {
@@ -70,11 +83,44 @@ export async function verifyTwilioRequest(
   return { body, params };
 }
 
+function resolveTwilioGetSignedUrl(
+  requestUrl: URL,
+  rawWebhookUrl: string,
+  isStaticWebhookUrl: boolean,
+): string {
+  const signedUrl = new URL(rawWebhookUrl);
+  const hashIndex = rawWebhookUrl.indexOf("#");
+  const withoutFragment = hashIndex === -1 ? rawWebhookUrl : rawWebhookUrl.slice(0, hashIndex);
+  const queryIndex = withoutFragment.indexOf("?");
+  const baseWithoutQuery =
+    queryIndex === -1 ? withoutFragment : withoutFragment.slice(0, queryIndex);
+
+  if (signedUrl.search === "" && requestUrl.search !== "") {
+    return `${baseWithoutQuery}${requestUrl.search}`;
+  }
+  if (isStaticWebhookUrl && signedUrl.search !== "") {
+    if (
+      requestUrl.search === signedUrl.search ||
+      requestUrl.search.startsWith(`${signedUrl.search}&`)
+    ) {
+      return `${baseWithoutQuery}${requestUrl.search}`;
+    }
+    throw new Error("twilioChannel: inbound request signature mismatch.");
+  }
+  if (signedUrl.search !== requestUrl.search) {
+    throw new Error("twilioChannel: inbound request signature mismatch.");
+  }
+  return withoutFragment;
+}
+
 export function signTwilioRequest(input: {
   readonly authToken: string;
   readonly url: string;
   readonly params: URLSearchParams;
 }): string {
+  if (!input.authToken || input.authToken.trim().length === 0) {
+    throw new Error("TWILIO_AUTH_TOKEN is required.");
+  }
   const base = buildTwilioSignatureBase(input.url, input.params);
   return createHmac("sha1", input.authToken).update(base).digest("base64");
 }

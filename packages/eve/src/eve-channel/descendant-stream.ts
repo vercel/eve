@@ -16,6 +16,12 @@ import { createSessionStreamResponse } from "#eve-channel/request.js";
 import { findRemoteAgentBinding, type RemoteAgentBinding } from "#eve-channel/support.js";
 import { proxyStreamResponse } from "#eve-channel/stream-headers.js";
 import { createRemoteAgentRouteUrl } from "#subagents/remote-route-url.js";
+import {
+  assertRemoteAgentUrl,
+  isPrivateAuthoredRemoteStreamHeaders,
+  remoteAgentAllowsLoopback,
+} from "#subagents/dynamic-remote-agent-config.js";
+import { streamPublicDestination } from "#execution/public-destination.js";
 import { waitWithSignal } from "#shared/wait-with-signal.js";
 import { isObject } from "#shared/guards.js";
 import { isRunExpired } from "#shared/run-errors.js";
@@ -78,7 +84,6 @@ export async function descendantStreamResponse(input: {
         input.resolveHeaders === undefined
       )
         return unavailable("unsupported", 422);
-      const headers = await waitWithSignal(input.resolveHeaders(binding), signal);
       const route =
         remaining.length === 0
           ? createEveSessionStreamRoutePath(childId)
@@ -90,13 +95,25 @@ export async function descendantStreamResponse(input: {
       }
       if (remaining.length !== 0)
         upstreamUrl.searchParams.set("children", JSON.stringify(remaining));
+      assertRemoteAgentUrl(upstreamUrl.href, binding.name, {
+        allowPrivateNetworks: binding.resolverId !== undefined,
+      });
+      const headers = await waitWithSignal(input.resolveHeaders(binding), signal);
+      const allowPrivateNetworks = isPrivateAuthoredRemoteStreamHeaders(headers);
+      assertRemoteAgentUrl(upstreamUrl.href, binding.name, { allowPrivateNetworks });
       const upstream = await resolvedResponse(
-        fetch(upstreamUrl, {
-          cache: "no-store",
-          headers,
-          redirect: "manual",
-          signal,
-        }),
+        streamPublicDestination(
+          upstreamUrl,
+          {
+            allowLoopback: remoteAgentAllowsLoopback(),
+            allowPrivateNetworks,
+          },
+          {
+            headers,
+            redirect: "manual",
+            signal,
+          },
+        ),
         signal,
       );
       if (upstream.status >= 300 && upstream.status < 400) {

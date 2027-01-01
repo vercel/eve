@@ -10,9 +10,11 @@ import type { CreateRuntime } from "#execution/node-step.js";
 import type { Answer } from "#shared/input.js";
 import type { MessageContent } from "#shared/message-content.js";
 import type { WorkflowRunRecord } from "#hosts/runtime/workflow-run-reader.js";
+import { getWorldDeploymentId, workflowStorage } from "#hosts/runtime/workflow-storage.js";
 
 export { subagentAdapter } from "#hosts/runtime/subagent-adapter.js";
 export { workflowCallbacks } from "#hosts/runtime/workflow-callbacks.js";
+export { workflowStorage };
 export type { WorkflowRunRecord } from "#hosts/runtime/workflow-run-reader.js";
 
 export interface OwnedWorkflowRunRecord extends WorkflowRunRecord {
@@ -46,7 +48,6 @@ export interface AgentInvocationExecution {
 }
 
 const loadOwnedRun = () => import("#hosts/workflow/invocation/owned-run.js");
-const loadRunStorage = () => import("#hosts/workflow/run-storage.js");
 
 export const workflowRuns = {
   async createAgentInvocationExecution(
@@ -56,9 +57,7 @@ export const workflowRuns = {
       await import("#hosts/workflow/invocation/workflow-execution.js");
     return new WorkflowAgentInvocationExecution(input);
   },
-  async getWorldDeploymentId(): Promise<string> {
-    return await (await loadRunStorage()).getWorldDeploymentId();
-  },
+  getWorldDeploymentId,
   async loadCreateRuntime(): Promise<CreateRuntime> {
     return (await import("#hosts/workflow/runtime.js")).createWorkflowRuntime;
   },
@@ -78,21 +77,6 @@ export const workflowRuns = {
   async retireSubscriptionOwner(bindingId: string): Promise<void> {
     const { retireSubscriptionOwner } = await import("#hosts/workflow/subscriptions/owner.js");
     await retireSubscriptionOwner(bindingId);
-  },
-};
-
-export const workflowStorage = {
-  async assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
-    await (await loadRunStorage()).assertSessionAnchorKeyAvailable(sessionId);
-  },
-  async readFirstRunNamespaceValue(runId: string, namespace: string): Promise<unknown> {
-    return await (await loadRunStorage()).readFirstRunNamespaceValue(runId, namespace);
-  },
-  async readLatestRunNamespaceValue(runId: string, namespace: string): Promise<unknown> {
-    return await (await loadRunStorage()).readLatestRunNamespaceValue(runId, namespace);
-  },
-  async writeRunNamespaceValue(runId: string, namespace: string, value: unknown): Promise<void> {
-    await (await loadRunStorage()).writeRunNamespaceValue(runId, namespace, value);
   },
 };
 

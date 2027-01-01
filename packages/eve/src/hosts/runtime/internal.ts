@@ -126,7 +126,12 @@ export interface RuntimeBackend {
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
   ): Promise<boolean>;
-  hasPendingSignIn?(sessionId: string, connectionName: string, attemptId: string): Promise<boolean>;
+  hasPendingSignIn?(
+    sessionId: string,
+    connectionName: string,
+    attemptId: string,
+    token?: string,
+  ): Promise<boolean>;
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;

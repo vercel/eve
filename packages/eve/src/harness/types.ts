@@ -28,6 +28,7 @@ export type SessionStateMap = Readonly<Record<string, unknown>>;
 export interface SignInCompletions {
   readonly challenges: readonly AuthorizationChallenge[];
   readonly declined: ReadonlySet<string>;
+  readonly deferred?: ReadonlySet<string>;
 }
 
 export interface PromptMeasurement {
@@ -87,6 +88,7 @@ export interface AuthorizationCallbackInput {
   readonly attemptId: string;
   readonly callback: AuthorizationCallback;
   readonly connectionName: string;
+  readonly source?: "external" | "internal";
 }
 
 export interface HarnessStepInput extends Omit<StepInput, "answers"> {
