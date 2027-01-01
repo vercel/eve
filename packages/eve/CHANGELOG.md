@@ -1,5 +1,37 @@
 # eve
 
+## 1.33.0
+
+Released 2027-01-01 · [Compare with 1.32.0](https://github.com/vercel/eve/compare/eve%401.32.0...eve%401.33.0)
+
+### Features
+
+- Use `scheduleToolCalls` in `defineHarness()` to serialize tool calls that share a resource or defer calls until the model stream ends, without changing tool approval policies. ([#8351](https://github.com/vercel/eve/pull/8351))
+- Include the eve coding agent skill in the npm package so pnpm can link it after you approve it. ([#8443](https://github.com/vercel/eve/pull/8443))
+- Export `createSlackThreadFacade` from `eve/channels/slack` so external integrations can compose Slack thread delivery, Block Kit interactions, file uploads, edits, deletes, reactions, assistant status updates, and inbound action parsing through one thread-scoped facade. ([#8356](https://github.com/vercel/eve/pull/8356))
+- Allow channel subscription `onEvent` callbacks to return `{ message, metadata }` to attach structured JSON metadata to queued subscription deliveries and turns. ([#8445](https://github.com/vercel/eve/pull/8445))
+- Overlap independent Board wake reads and typing updates with turn dispatch and emit distinct OpenTelemetry spans for Board pre-send stages versus session enqueue. ([#8412](https://github.com/vercel/eve/pull/8412))
+
+### Bug Fixes
+
+- Allow local subagents to `web_fetch` URLs that reached the parent session from trusted human input or trusted tool results while continuing to block model-invented delegation URLs and keeping remote subagents fail-closed. ([#8471](https://github.com/vercel/eve/pull/8471))
+- Mark delegated subagent messages with `eve.origin: "delegated"` so `web_fetch` `seenUrls` treats model-authored delegation prompts as untrusted text across local and remote subagents, and skip structured tool result URLs on records carrying a non-empty `error` field. ([#8470](https://github.com/vercel/eve/pull/8470))
+- Read `agent/sandbox/` (including its `Dockerfile`) when `eve dev` and `eve eval` prepare an inline sandbox, instead of `<cwd>/sandbox`, so `DockerSandbox.dockerfile()` builds the authored image in development as it does after `eve build`. ([#8449](https://github.com/vercel/eve/pull/8449))
+- Align answer admission and turn principal handling across durable session runtimes so unknown interaction answers are dropped, stale-only answers do not clear steering attribution, unauthenticated steps always preserve explicit null auth context, and session auth summaries preserve explicit null initiators and turn metadata. ([#8301](https://github.com/vercel/eve/pull/8301))
+- Externalize CommonJS dependencies, native `.node` addons, and `build.externalDependencies` from `agent.ts` during compile-time agent manifest bundling so packages with optional native bindings (such as `mongodb`) load without bundler errors. ([#8444](https://github.com/vercel/eve/pull/8444))
+- Apply session-scoped host telemetry settings, including error content redaction, when logging without an explicit context argument. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Fix a request-shaping bug where re-announcing context after mid-turn compaction on turns with file or image attachments could split a trailing assistant tool call from its tool result and fail with a missing tool result error. ([#8411](https://github.com/vercel/eve/pull/8411))
+- Preserve session context detection and steered-response approval tracking across bundled or duplicated copies of `eve`. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Enforce forwarded trace content ceilings, persisted session trace decisions, and active trace suppression on direct tool invocations. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Honor `label: false` (hidden) and custom `label` functions on tool-call events scheduled by a harness `next` hook. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Resolve in-process subscription actions, event emission, and session cleanup consistently from the same active subscription registry. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Skip wrapping lazily resolved provider-handled tools with agent-level approval policies, matching eager tool registration. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Evaluate agent-level approval request and response policies once for subscription tools instead of running them twice in server-assembled agents. ([#8307](https://github.com/vercel/eve/pull/8307))
+- Repair saved sessions whose local tool results landed after a user boundary or inline inside an assistant message so follow-up turns no longer fail repeatedly before reaching the model provider. ([#8408](https://github.com/vercel/eve/pull/8408))
+- Record auxiliary token usage reliably when `recordUsage` runs inside child execution contexts or across bundled copies of `eve`. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Fix Gemini rejecting tools that accept recursive JSON records, including when using AI Gateway. ([#8414](https://github.com/vercel/eve/pull/8414))
+- Guide users through organization single sign-on and a fresh GitHub sign-in when GitHub confirms that SAML blocks repository access. ([#8437](https://github.com/vercel/eve/pull/8437))
+
 ## 1.32.0
 
 Released 2026-12-30 · [Compare with 1.31.0](https://github.com/vercel/eve/compare/eve%401.31.0...eve%401.32.0)
