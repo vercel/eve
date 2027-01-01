@@ -792,6 +792,7 @@ function lowerSubagentNodes(
         definedFields({
           ...baseMeta,
           auth: entry.auth,
+          authored: true as const,
           description: entry.description ?? `Remote agent ${subName}.`,
           forwardPrincipal: entry.forwardPrincipal,
           headers: entry.headers,

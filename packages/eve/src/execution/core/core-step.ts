@@ -4,6 +4,7 @@ import {
   isActiveContext,
   runWithIsolatedAsyncContext,
 } from "#context/container.js";
+import { parseRelayedAuthorizationCallbacks } from "#context/codecs.js";
 import { ContextKey } from "#context/key.js";
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
 import {
@@ -124,7 +125,13 @@ const log = /*#__PURE__*/ createLogger("execution.core-step");
 
 export const RelayedAuthorizationCallbacksKey = new ContextKey<
   readonly AuthorizationCallbackInput[]
->("eve.relayedAuthorizationCallbacks");
+>("eve.relayedAuthorizationCallbacks", {
+  codec: {
+    deserialize: parseRelayedAuthorizationCallbacks,
+    serialize: (value) => value,
+  },
+  persistence: "durable",
+});
 
 const EMPTY_HOST_PORTS: HostPorts = {};
 
@@ -593,21 +600,30 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
           const current = await cancelContinuations(from);
           const projection = currentProjection(ctx);
           const view = sessionView(projection, current.state);
-          const ended = isEnded()
-            ? current
-            : await applyTransition(
-                current,
-                unchangedBy(
-                  endSession(
-                    projection,
-                    cause !== undefined
-                      ? { cause, outcome: "completed" }
-                      : { control: controlDeliveryFor(view), outcome: "completed" },
-                  ),
-                  { batches: [], remembered: view.turn.remembered },
-                ),
-                publish,
+          const endedCommit = isEnded()
+            ? undefined
+            : endSession(
+                projection,
+                cause !== undefined
+                  ? { cause, outcome: "completed" }
+                  : { control: controlDeliveryFor(view), outcome: "completed" },
               );
+          if (endedCommit !== undefined) {
+            await hostPorts.auth?.authorization?.settleEndingSignIns(
+              ctx,
+              current.sessionId,
+              projection.view,
+              endedCommit,
+            );
+          }
+          const ended =
+            endedCommit === undefined
+              ? current
+              : await applyTransition(
+                  current,
+                  unchangedBy(endedCommit, { batches: [], remembered: view.turn.remembered }),
+                  publish,
+                );
           setSlice({ kind: "ended", output: undefined }, ended, stepsRun);
         };
         if (control !== undefined) {
@@ -661,11 +677,14 @@ export async function runCoreStep(input: CoreStepInput): Promise<CoreStepResult>
         const stopWith = async (stop: CoreStop, from: HarnessSession) => {
           const current = stop === "cancel" ? await cancelContinuations(from) : from;
           const view = sessionView(currentProjection(ctx), current.state);
-          const stopped = await applyTransition(
-            current,
-            stop === "cancel" ? cancel(view) : fail(view, stop),
-            publish,
+          const stopping = stop === "cancel" ? cancel(view) : fail(view, stop);
+          await hostPorts.auth?.authorization?.settleEndingSignIns(
+            ctx,
+            current.sessionId,
+            view.projection.view,
+            stopping.events,
           );
+          const stopped = await applyTransition(current, stopping, publish);
           const { outputSchema: _clearedSchema, ...settled } = saveSessionProjection(stopped, ctx);
           slice = {
             outcome: {

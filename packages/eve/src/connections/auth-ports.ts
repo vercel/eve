@@ -14,14 +14,22 @@ import {
   prepareModelSignIn,
 } from "#execution/model-port/call/credential-failure.js";
 import { buildApprovalResponseAuth } from "#execution/tool-auth.js";
-import { PendingAuthorizationResultKey } from "#harness/authorization.js";
+import {
+  mergePendingAuthorizationResults,
+  PendingAuthorizationResultKey,
+} from "#harness/authorization.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import { SIGN_IN_DECLINED } from "#harness/hitl/sign-ins.js";
 import { signInInteractionId } from "#harness/interaction-facts.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import { currentProjection } from "#harness/session-machine/current.js";
+import { currentProjection, projectionFor } from "#harness/session-machine/current.js";
 import { matchSignIns } from "#harness/session-machine/host-transitions.js";
-import type { HarnessSession, HarnessStepInput, SignInCompletions } from "#harness/types.js";
+import type {
+  HarnessSession,
+  HarnessStepInput,
+  SessionStateMap,
+  SignInCompletions,
+} from "#harness/types.js";
 import { createAuthorizationContext } from "#connections/authorization-context.js";
 
 export interface EveAuthPortsOptions {
@@ -35,14 +43,21 @@ export interface EveAuthPorts {
   };
 }
 
-export function dropClosedSignInResults(ctx: ContextContainer): void {
+export function dropClosedSignInResults(ctx: ContextContainer, state?: SessionStateMap): void {
   const results = ctx.get(PendingAuthorizationResultKey);
   if (results === undefined) return;
-  const { interactions } = currentProjection(ctx).view;
-  const open = results.filter(
-    (result) => interactions[signInInteractionId(result)]?.status === "open",
-  );
-  if (open.length === results.length) return;
+  const projection = state === undefined ? currentProjection(ctx) : projectionFor(ctx, state);
+  const { interactions } = projection.view;
+  const open = results.filter((result) => {
+    if (result.attemptId === undefined || result.attemptId.length === 0) return false;
+    const row = interactions[signInInteractionId(result)];
+    return (
+      row?.status === "open" &&
+      row.request.kind === "sign-in" &&
+      (row.request.signIn?.name === undefined || row.request.signIn.name === result.name)
+    );
+  });
+  if (open.length === results.length && open.length > 0) return;
   ctx.delete(PendingAuthorizationResultKey);
   if (open.length > 0) ctx.set(PendingAuthorizationResultKey, open);
 }
@@ -56,6 +71,7 @@ export function consumeAuthorizationCallbacks(input: {
   let session = input.session;
   let stepInput = input.input;
   let signInCompletions: SignInCompletions | undefined;
+  dropClosedSignInResults(ctx, session.state);
   if (
     stepInput?.authorizationCallbacks !== undefined &&
     stepInput.authorizationCallbacks.length > 0
@@ -69,7 +85,10 @@ export function consumeAuthorizationCallbacks(input: {
       if (matches.length > 0) {
         ctx.set(
           PendingAuthorizationResultKey,
-          matches.map((match) => match.result),
+          mergePendingAuthorizationResults(
+            ctx.get(PendingAuthorizationResultKey),
+            matches.map((match) => match.result),
+          ),
         );
         const transition = matchSignIns(sessionView(currentProjection(ctx), session.state), {
           attemptIds: matches.map((match) => match.result.attemptId),
@@ -80,6 +99,14 @@ export function consumeAuthorizationCallbacks(input: {
           declined: new Set(
             matches.flatMap(({ result }) =>
               result.callback.params.error === SIGN_IN_DECLINED ? [result.attemptId] : [],
+            ),
+          ),
+          deferred: new Set(
+            matches.flatMap(({ result }) =>
+              result.callback.params.error !== SIGN_IN_DECLINED &&
+              (result.source === "external" || result.callback.params.error !== undefined)
+                ? [result.attemptId]
+                : [],
             ),
           ),
         };
@@ -113,8 +140,8 @@ export function createEveAuthPorts(options: EveAuthPortsOptions = {}): EveAuthPo
       authorization: {
         buildApprovalResponseAuth,
         consumeCallbacks(step) {
-          if (configuredBaseUrl !== undefined && step.ctx.get(CallbackBaseUrlKey) === undefined) {
-            step.ctx.set(CallbackBaseUrlKey, configuredBaseUrl);
+          if (configuredBaseUrl !== undefined) {
+            step.ctx.setVirtualContext(CallbackBaseUrlKey, configuredBaseUrl);
           }
           return consumeAuthorizationCallbacks(step);
         },

@@ -37,6 +37,7 @@ import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import type { SessionAgent } from "#execution/session/session-agent.js";
 import type { SandboxState } from "#sandbox/state.js";
+import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
 import { STUB_CONTEXT_KEY, type StubScope } from "#tool-stubs/types.js";
 import type { WorkflowAgentMetadata } from "#tools/workflow-definition.js";
 
@@ -92,13 +93,15 @@ export interface AgentSessionCallerDispatch {
 export function resolveSessionSandboxTarget(
   adapterState: unknown,
   session: { readonly sandboxState?: SandboxState; readonly sessionId: string },
+  adapterKind?: string,
 ): { readonly sandboxSessionId: string; readonly sandboxState: SandboxState | undefined } {
+  const isSubagent = adapterKind === SUBAGENT_ADAPTER_KIND;
   const rawSessionId =
-    typeof adapterState === "object" && adapterState !== null
+    isSubagent && typeof adapterState === "object" && adapterState !== null
       ? (adapterState as Record<string, unknown>).sandboxSessionId
       : undefined;
   const parentState =
-    typeof adapterState === "object" && adapterState !== null
+    isSubagent && typeof adapterState === "object" && adapterState !== null
       ? ((adapterState as Record<string, unknown>).parentSandboxState as SandboxState | undefined)
       : undefined;
   return {
@@ -126,7 +129,11 @@ export function captureAgentSessionContextFromContainer(input: {
   const { callId, ctx, includeUrlGrants = false, sequence, session, turnId } = input;
   const owner = sessionAgent(ctx);
   const adapter = ctx.require(ChannelKey);
-  const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(adapter.state, session);
+  const { sandboxSessionId, sandboxState } = resolveSessionSandboxTarget(
+    adapter.state,
+    session,
+    adapter.kind,
+  );
   const serializedContext = serializeContext(ctx);
   const liveHistory =
     ctx.get(LiveStepScopeKey)?.store.session().history ??

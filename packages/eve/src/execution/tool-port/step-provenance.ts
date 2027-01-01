@@ -12,7 +12,9 @@ export interface StepToolProvenance {
   readonly unfoldedMessages: readonly ModelMessage[];
 }
 
-export const StepToolProvenanceKey = new ContextKey<StepToolProvenance>("eve.stepToolProvenance");
+export const StepToolProvenanceKey = new ContextKey<StepToolProvenance>("eve.stepToolProvenance", {
+  persistence: "virtual",
+});
 
 const STEP_PROVENANCE_BY_MESSAGES = new WeakMap<readonly unknown[], StepToolProvenance>();
 

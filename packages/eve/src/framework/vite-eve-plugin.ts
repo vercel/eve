@@ -2,7 +2,8 @@ import type { ChildProcess } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import { cp, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Plugin, PluginOption, ProxyOptions, UserConfig, ViteBuilder } from "vite";
 
@@ -14,7 +15,12 @@ import {
   type VercelServicesConfig,
 } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import { joinEveRoutePath, normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
+import {
+  hasUnsafeEveRoutePath,
+  hasUnsafeEveRoutePrefixPath,
+  joinEveRoutePath,
+  normalizePublicEveRoutePath,
+} from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
   eveStateFsDeny,
@@ -61,8 +67,29 @@ type NitroUserConfig = UserConfig & {
 interface EveNitroModule {
   readonly name: string;
   setup(nitro: {
-    readonly options: { vercel?: { config?: VercelServicesConfig; [key: string]: unknown } };
+    readonly options: {
+      plugins?: string[];
+      routeRules?: Record<string, { readonly proxy?: unknown }>;
+      vercel?: { config?: VercelServicesConfig; [key: string]: unknown };
+    };
   }): Promise<void>;
+}
+
+function resolveNitroRoutePathGuardPluginPath(): string {
+  const pluginExtension = extname(fileURLToPath(import.meta.url));
+  return fileURLToPath(
+    new URL(`./adapters/nuxt/route-path-guard-plugin${pluginExtension}`, import.meta.url),
+  );
+}
+
+function hasProxyRouteRule(
+  routeRules: Record<string, { readonly proxy?: unknown }> | undefined,
+): boolean {
+  if (routeRules === undefined) return false;
+  return Object.values(routeRules).some(
+    (rule) =>
+      rule !== null && typeof rule === "object" && rule.proxy !== undefined && rule.proxy !== false,
+  );
 }
 
 function isWithin(path: string, directory: string): boolean {
@@ -86,13 +113,48 @@ function flattenPlugins(options: readonly PluginOption[]): Plugin[] {
   return plugins;
 }
 
-function attachViteDevelopmentProxyPeer(server: {
-  readonly httpServer: EventEmitter | null;
-  readonly middlewares: {
-    use(fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void): unknown;
-  };
-}): void {
-  server.middlewares.use((req, _res, next) => {
+function isUnsafeEveProxyRequest(url: string, publicPrefixes: readonly string[]): boolean {
+  for (const prefix of publicPrefixes) {
+    if (hasUnsafeEveRoutePrefixPath(url, prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function attachViteRoutePathGuard(
+  server: {
+    readonly middlewares: {
+      use(fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void): unknown;
+    };
+  },
+  publicPrefixes: readonly string[],
+): void {
+  server.middlewares.use((req, res, next) => {
+    if (req.url !== undefined && isUnsafeEveProxyRequest(req.url, publicPrefixes)) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    next();
+  });
+}
+
+function attachViteDevelopmentProxyPeer(
+  server: {
+    readonly httpServer: EventEmitter | null;
+    readonly middlewares: {
+      use(fn: (req: IncomingMessage, res: ServerResponse, next: () => void) => void): unknown;
+    };
+  },
+  publicPrefixes: readonly string[],
+): void {
+  server.middlewares.use((req, res, next) => {
+    if (req.url !== undefined && isUnsafeEveProxyRequest(req.url, publicPrefixes)) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
     stampDevelopmentProxyPeerHeader(req);
     next();
   });
@@ -113,6 +175,7 @@ export function createEveVitePlugin(input: {
   let viteRoot: string;
   let projectRoot: string;
   let agents: readonly EveFrameworkAgent[];
+  let devProxyPrefixes: readonly string[] = [];
   let hasDevProxy = false;
   let isPreview = false;
   let isVercelBuild = false;
@@ -205,6 +268,14 @@ export function createEveVitePlugin(input: {
       async setup(nitro) {
         nitroModuleInstalled = true;
         if (!isVercelBuild) {
+          if (hasDevProxy || hasProxyRouteRule(nitro.options.routeRules)) {
+            const guardPluginPath = resolveNitroRoutePathGuardPluginPath();
+            const plugins = nitro.options.plugins ?? [];
+            if (!plugins.includes(guardPluginPath)) {
+              plugins.push(guardPluginPath);
+              nitro.options.plugins = plugins;
+            }
+          }
           return;
         }
         const config = await addEveVercelServices(async () => nitro.options.vercel?.config ?? {}, {
@@ -237,6 +308,9 @@ export function createEveVitePlugin(input: {
           configuredOrigin === undefined
             ? await resolveEveAgents(projectRoot)
             : [{ appRoot: projectRoot, publicRoutePrefix: "" }];
+        devProxyPrefixes = agents.map((agent) =>
+          joinEveRoutePath(agent.publicRoutePrefix, EVE_ROUTE_PREFIX),
+        );
         if (nitroServesPreview || (isPreview && nitroOnly)) {
           return {};
         }
@@ -253,10 +327,16 @@ export function createEveVitePlugin(input: {
         const proxy: Record<string, ProxyOptions> = {};
         const routeRules: Record<string, { readonly proxy: string }> = {};
         hasDevProxy = agents.length > 0;
-        for (const [index, agent] of agents.entries()) {
+        for (const [index, publicPrefix] of devProxyPrefixes.entries()) {
           const origin = origins[index];
-          const publicPrefix = joinEveRoutePath(agent.publicRoutePrefix, EVE_ROUTE_PREFIX);
-          proxy[publicPrefix] = {
+          const proxyKey = `^${escapeRegex(publicPrefix)}(?:/|\\?|$)`;
+          proxy[proxyKey] = {
+            bypass(req) {
+              if (req.url !== undefined && hasUnsafeEveRoutePath(req.url)) {
+                return false;
+              }
+              return undefined;
+            },
             changeOrigin: true,
             rewrite: normalizePublicEveRoutePath,
             target: origin,
@@ -279,7 +359,7 @@ export function createEveVitePlugin(input: {
       order: "pre",
       handler(server) {
         if (hasDevProxy) {
-          attachViteDevelopmentProxyPeer(server);
+          attachViteDevelopmentProxyPeer(server, devProxyPrefixes);
         }
       },
     },
@@ -287,7 +367,12 @@ export function createEveVitePlugin(input: {
       order: "pre",
       handler(server) {
         if (hasDevProxy) {
-          attachViteDevelopmentProxyPeer(server);
+          attachViteDevelopmentProxyPeer(server, devProxyPrefixes);
+        } else if (
+          (nitroServesPreview || (isPreview && nitroOnly)) &&
+          devProxyPrefixes.length > 0
+        ) {
+          attachViteRoutePathGuard(server, devProxyPrefixes);
         }
       },
     },

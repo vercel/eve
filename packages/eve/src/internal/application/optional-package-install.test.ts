@@ -30,6 +30,7 @@ vi.mock("node:fs", async (importOriginal) => ({
 vi.mock("node:fs/promises", () => ({
   mkdir: vi.fn(async () => {}),
   readFile: vi.fn(async () => "{}"),
+  realpath: vi.fn(async (target: string) => target),
   rm: vi.fn(async () => {}),
   stat: vi.fn(async () => {
     throw Object.assign(new Error("not found"), { code: "ENOENT" });

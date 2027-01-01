@@ -31,7 +31,9 @@ export interface DiscordVerifyOptions {
 export async function resolveDiscordPublicKey(publicKey?: DiscordPublicKey): Promise<string> {
   const source = publicKey ?? process.env.DISCORD_PUBLIC_KEY;
   if (!source) throw new Error("DISCORD_PUBLIC_KEY is required.");
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) throw new Error("DISCORD_PUBLIC_KEY is required.");
+  return value;
 }
 
 export async function verifyDiscordRequest(

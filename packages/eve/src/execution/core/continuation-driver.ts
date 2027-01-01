@@ -49,6 +49,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 
 export const ContinuationWakesKey = /*#__PURE__*/ new ContextKey<ContinuationWakePayload[]>(
   "eve.continuationWakes",
+  { persistence: "virtual" },
 );
 
 export function peekContinuationWakes(

@@ -1,7 +1,10 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, realpath } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
+
+const NPM_PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
+const MAX_NPM_PACKAGE_NAME_LENGTH = 214;
 
 export async function importInstalledEnginePackage<T>(input: {
   readonly appRoot: string;
@@ -34,7 +37,8 @@ export async function resolveInstalledEnginePackageEntrypointHref(input: {
   readonly appRoot: string;
   readonly packageName: string;
 }): Promise<string> {
-  const packageRoot = findInstalledPackageRoot(input);
+  assertValidPackageName(input.packageName);
+  const packageRoot = resolve(findInstalledPackageRoot(input));
   const packageJsonPath = join(packageRoot, "package.json");
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8")) as {
     readonly exports?: unknown;
@@ -42,10 +46,40 @@ export async function resolveInstalledEnginePackageEntrypointHref(input: {
     readonly module?: unknown;
   };
   const entry = resolvePackageEntryPoint(packageJson);
-  if (entry.startsWith("/")) {
+  if (entry.includes("\0") || isAbsolute(entry)) {
     throw new Error(`Invalid absolute entrypoint for optional package "${input.packageName}".`);
   }
-  return pathToFileURL(join(packageRoot, entry)).href;
+  const resolvedEntry = resolve(packageRoot, entry);
+  assertContainedEntry(packageRoot, resolvedEntry, input.packageName);
+  const [realPackageRoot, realEntry] = await Promise.all([
+    realpath(packageRoot),
+    realpath(resolvedEntry),
+  ]);
+  assertContainedEntry(realPackageRoot, realEntry, input.packageName);
+  return pathToFileURL(realEntry).href;
+}
+
+function assertContainedEntry(root: string, entry: string, packageName: string): void {
+  const relativeEntry = relative(root, entry);
+  if (
+    relativeEntry === "" ||
+    isAbsolute(relativeEntry) ||
+    relativeEntry === ".." ||
+    relativeEntry.startsWith(`..${sep}`)
+  ) {
+    throw new Error(`Entrypoint for optional package "${packageName}" escapes the package root.`);
+  }
+}
+
+function assertValidPackageName(packageName: string): void {
+  if (
+    packageName.length === 0 ||
+    packageName.length > MAX_NPM_PACKAGE_NAME_LENGTH ||
+    !NPM_PACKAGE_NAME_PATTERN.test(packageName) ||
+    packageName.split("/").some((segment) => segment === "." || segment === "..")
+  ) {
+    throw new Error(`Invalid optional package name "${packageName}".`);
+  }
 }
 
 function findInstalledPackageRoot(input: {

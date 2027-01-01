@@ -69,12 +69,11 @@ export function createJustBashSandboxProvider(
   return {
     async onSessionEnd(context, state) {
       if (state != null) {
-        const loc = sessionLocation(context.storagePath, state.rootPath);
+        const loc = requireSessionState(state, context);
         if (
-          loc !== undefined &&
-          (!loc.fallback ||
-            ((await verifyFallbackRoot(loc.storagePath, false)) &&
-              (await isOwnedDir(loc.rootPath, { allowMissing: true }))))
+          !loc.fallback ||
+          ((await verifyFallbackRoot(loc.storagePath, false)) &&
+            (await isOwnedDir(loc.rootPath, { allowMissing: true })))
         ) {
           await rm(loc.rootPath, { force: true, recursive: true });
         }
@@ -148,15 +147,14 @@ export function createJustBashSandboxProvider(
       return { templateKey };
     },
     async resume(context, _artifact, stateValue) {
-      const { rootPath } = requireSessionState(stateValue);
-      const loc = sessionLocation(context.storagePath, rootPath);
-      const valid =
-        loc !== undefined &&
-        (loc.fallback
-          ? (await verifyFallbackRoot(loc.storagePath, false)) && (await isOwnedDir(loc.rootPath))
-          : await pathExists(loc.rootPath));
+      const loc = requireSessionState(stateValue, context);
+      const valid = loc.fallback
+        ? (await verifyFallbackRoot(loc.storagePath, false)) && (await isOwnedDir(loc.rootPath))
+        : await pathExists(loc.rootPath);
       if (!valid) {
-        throw new SandboxSessionGoneError(`just-bash session root "${rootPath}" no longer exists.`);
+        throw new SandboxSessionGoneError(
+          `just-bash session root "${loc.rootPath}" no longer exists.`,
+        );
       }
       return await connect(context, loc.rootPath, loc.storagePath);
     },
@@ -242,11 +240,13 @@ async function verifyFallbackRoot(fallbackRoot: string, create: boolean): Promis
 function sessionLocation(
   storagePath: string,
   rootPath: string,
+  expectedKey: string,
 ):
   | { readonly fallback: boolean; readonly rootPath: string; readonly storagePath: string }
   | undefined {
   const resolvedRoot = resolve(rootPath);
   if (resolvedRoot !== rootPath) return undefined;
+  if (basename(resolvedRoot) !== expectedKey) return undefined;
   const sessionsDir = dirname(resolvedRoot);
   if (resolvedRoot === sessionsDir) return undefined;
   if (sessionsDir === resolve(storagePath, PROVIDER_DIR, "sessions")) {
@@ -355,9 +355,16 @@ function requirePreparedArtifact(artifact: SandboxJson): JustBashPreparedArtifac
   return { templateKey: artifact.templateKey };
 }
 
-function requireSessionState(state: SandboxJson): JustBashSessionState {
+function requireSessionState(
+  state: SandboxJson,
+  context: SandboxSessionContext,
+): { readonly fallback: boolean; readonly rootPath: string; readonly storagePath: string } {
   if (!isObject(state) || state.version !== 2 || typeof state.rootPath !== "string") {
     throw invalidSandboxSessionStateError("just-bash sandbox");
   }
-  return { rootPath: state.rootPath, version: 2 };
+  const loc = sessionLocation(context.storagePath, state.rootPath, sessionKey(context));
+  if (loc === undefined) {
+    throw invalidSandboxSessionStateError("just-bash sandbox");
+  }
+  return loc;
 }

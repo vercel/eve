@@ -221,7 +221,7 @@ importers:
         version: 2.8.0
       '@vercel/connect':
         specifier: ^2.7.0
-        version: 2.9.3(ai@7.1.22(zod@4.6.7))(better-auth@1.7.7(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.32.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
+        version: 2.9.3(ai@7.1.22(zod@4.6.7))(better-auth@1.7.7(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.34.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
       '@vercel/oidc':
         specifier: 3.8.5
         version: 3.8.5
@@ -241,8 +241,8 @@ importers:
         specifier: ^0.45.2
         version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+        specifier: 1.34.0
+        version: 1.34.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       ipaddr.js:
         specifier: 2.2.0
         version: 2.2.0
@@ -1863,8 +1863,8 @@ packages:
     resolution: {integrity: sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw==}
     engines: {node: '>=12'}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -3414,13 +3414,13 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.22(zod@4.6.7))(better-auth@1.7.7(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.32.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
+  '@vercel/connect@2.9.3(ai@7.1.22(zod@4.6.7))(better-auth@1.7.7(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.34.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.22(zod@4.6.7)
       better-auth: 1.7.7(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.11)(drizzle-orm@0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(kysely@0.29.9)(pg@8.23.1)(sql.js@1.16.0))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(pg@8.23.1)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
-      eve: 1.32.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+      eve: 1.34.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
 
   '@vercel/oidc@3.8.5':
     dependencies:
@@ -3651,7 +3651,7 @@ snapshots:
 
   escape-string-regexp@5.0.0: {}
 
-  eve@1.32.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
+  eve@1.34.0(@linqapp/sdk@0.47.1)(ai@7.1.22(zod@4.6.7))(chat@4.43.0(ai@7.1.22(zod@4.6.7))(zod@4.6.7))(just-bash@3.6.1)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.22(zod@4.6.7)

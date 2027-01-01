@@ -102,7 +102,12 @@ describe("framework-nuxt build", () => {
     const app = await scenarioApp(NUXT_EVE_REMOTE_DESCRIPTOR);
     const { routes, services } = await buildForVercel(app.appRoot);
 
-    expect(routes[0]).toEqual({
+    expect(routes[0]).toEqual(
+      expect.objectContaining({
+        status: 404,
+      }),
+    );
+    expect(routes[1]).toEqual({
       dest: "https://agent.example.com/eve/v1/$1",
       src: "^/eve/v1/(.*)$",
     });

@@ -64,7 +64,9 @@ export function toolModelOutputContext(
 
 const log = /*#__PURE__*/ createLogger("harness.tool-model-output");
 
-const WarnedKey = new ContextKey<readonly string[]>("eve.toolModelOutput.warned");
+const WarnedKey = new ContextKey<readonly string[]>("eve.toolModelOutput.warned", {
+  persistence: "durable",
+});
 
 const CONTENT_FILE_WARN_BYTES = 3 * 1024 * 1024;
 

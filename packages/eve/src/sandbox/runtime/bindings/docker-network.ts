@@ -1,12 +1,15 @@
 import type { DockerCli } from "#sandbox/runtime/bindings/docker-cli.js";
 import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
-import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
+import {
+  UnsupportedSandboxNetworkPolicyError,
+  type SandboxNetworkPolicy,
+} from "#shared/sandbox-network-policy.js";
 
 export function assertDockerNetworkPolicy(
   policy: SandboxNetworkPolicy,
 ): asserts policy is "allow-all" | "deny-all" {
   if (policy !== "allow-all" && policy !== "deny-all") {
-    throw new Error(
+    throw new UnsupportedSandboxNetworkPolicyError(
       'The local Docker sandbox provider supports only the "allow-all" and "deny-all" network ' +
         "policies. Domain-level allow-lists and credential brokering require the Vercel provider " +
         "(VercelSandbox).",

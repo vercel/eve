@@ -1506,11 +1506,11 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/runtime/workflow-host.ts": [
       "invocation/owned-run.js",
       "invocation/workflow-execution.js",
-      "run-storage.js",
       "runtime.js",
       "subscriptions/owner.js",
     ],
     "hosts/runtime/workflow-run-reader.ts": ["invocation/owned-run.js"],
+    "hosts/runtime/workflow-storage.ts": ["run-storage.js"],
     "hosts/runtime/workflow-tool-stubs.ts": ["tool-stub-submission.js", "world.js"],
     "hosts/runtime/world-strategy.ts": ["default-world.js"],
     "services/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
@@ -1845,6 +1845,7 @@ const WORKFLOW_DYNAMIC_BRIDGE_FILES = new Set([
   "hosts/runtime/workflow-callbacks.ts",
   "hosts/runtime/workflow-host.ts",
   "hosts/runtime/workflow-run-reader.ts",
+  "hosts/runtime/workflow-storage.ts",
   "hosts/runtime/workflow-tool-stubs.ts",
 ]);
 

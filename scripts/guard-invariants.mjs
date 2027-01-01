@@ -364,6 +364,13 @@
  *              `#internal/nitro/*`; `lowering/` cannot reach `#compiler/*`,
  *              `#internal/*`, `#cli/*`, or `#hosts/*` except
  *              `#hosts/register-eve-host.js`).
+ *   rule 103 — Nitro host route auth classification & private Vercel function
+ *              guard (zero baseline): (a) `HOST_ROUTE_AUTH_CLASSIFICATION` in
+ *              `internal/nitro/host/host-routes.ts` covers every `HostRoute["kind"]`,
+ *              (b) every `HostRoute` variant and route object literal setting
+ *              `vercelFunction` also wires `privateVercelFunction`, and
+ *              (c) `internal/nitro/host/route-handlers.ts` invokes
+ *              `rejectUnlessPrivateFunction` whenever `privateVercelFunction` is set.
  *
  * Baselines for rules with pre-existing violations live in
  * `guard-invariants-baseline.json`. Counts and allowlists in that file
@@ -377,11 +384,12 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { load as loadYaml } from "js-yaml";
+import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
 import { publishablePackages } from "../apps/package-artifacts/lib/package.mjs";
 import { parseSummary } from "./changeset-format.mjs";
 import { builtInExtensions, syncExtensions } from "../packages/eve/scripts/sync-extensions.mjs";
-import { createSourceFileCache } from "./guard-ast.mjs";
+import { createSourceFileCache, lineOf } from "./guard-ast.mjs";
 import { checkRule101RuntimeValueSccs, runSyntaxRules } from "./guard-syntax-rules.mjs";
 
 const WORKER_URL = new URL("./guard-worker.mjs", import.meta.url);
@@ -1437,6 +1445,851 @@ export async function checkRule93PackagingAndCiIntegrity(
   return violations;
 }
 
+// ---------- Rule 103: Nitro host route auth classification & private Vercel function guard ----------
+
+const RULE103_HOST_ROUTES_FILE = "packages/eve/src/internal/nitro/host/host-routes.ts";
+const RULE103_ROUTE_HANDLERS_FILE = "packages/eve/src/internal/nitro/host/route-handlers.ts";
+
+/**
+ * @param {import("typescript/ast").Node} node
+ * @param {(child: import("typescript/ast").Node) => void} visit
+ */
+function walkAst(node, visit) {
+  visit(node);
+  node.forEachChild((child) => walkAst(child, visit));
+}
+
+/** @param {import("typescript/ast").PropertyName | undefined} name */
+function propertyKeyOf(name) {
+  if (name === undefined) return undefined;
+  if (
+    ts.isIdentifier(name) ||
+    ts.isStringLiteral(name) ||
+    ts.isNoSubstitutionTemplateLiteral(name)
+  ) {
+    return name.text;
+  }
+  return undefined;
+}
+
+/** @param {import("typescript/ast").Expression} expr */
+function unwrapExpression(expr) {
+  let current = expr;
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    current.kind === ts.SyntaxKind.TypeAssertionExpression
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/** @param {import("typescript/ast").Expression} expr */
+function isExplicitUndefinedExpression(expr) {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined") return true;
+  if (unwrapped.kind === ts.SyntaxKind.VoidExpression) return true;
+  return false;
+}
+
+/** @param {import("typescript/ast").ObjectLiteralExpression} obj */
+function directPropertyStatus(obj, propName) {
+  let status = "missing";
+  for (const prop of obj.properties) {
+    if (ts.isPropertyAssignment(prop) && propertyKeyOf(prop.name) === propName) {
+      status = isExplicitUndefinedExpression(prop.initializer) ? "undefined" : "defined";
+    } else if (ts.isShorthandPropertyAssignment(prop) && propertyKeyOf(prop.name) === propName) {
+      status = "defined";
+    }
+  }
+  return status;
+}
+
+/** @param {import("typescript/ast").ObjectLiteralExpression} obj */
+function objectLiteralHasDirectProperty(obj, propName) {
+  return directPropertyStatus(obj, propName) === "defined";
+}
+
+/** @param {import("typescript/ast").ObjectLiteralExpression} obj */
+function objectLiteralWiresProperty(obj, propName) {
+  const direct = directPropertyStatus(obj, propName);
+  if (direct === "defined") return true;
+  if (direct === "undefined") return false;
+  for (const prop of obj.properties) {
+    if (!ts.isSpreadAssignment(prop)) continue;
+    let found = false;
+    walkAst(prop.expression, (child) => {
+      if (
+        ts.isObjectLiteralExpression(child) &&
+        directPropertyStatus(child, propName) === "defined"
+      ) {
+        found = true;
+      }
+    });
+    if (found) return true;
+  }
+  return false;
+}
+
+/** @param {import("typescript/ast").Node} node */
+function isNestedFunctionLike(node) {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node)
+  );
+}
+
+/**
+ * Walk descendants of `root` without descending into nested function bodies.
+ *
+ * @param {import("typescript/ast").Node} root
+ * @param {(child: import("typescript/ast").Node) => void} visit
+ */
+function walkDirectAst(root, visit) {
+  /** @param {import("typescript/ast").Node} node */
+  const step = (node) => {
+    visit(node);
+    node.forEachChild((child) => {
+      if (isNestedFunctionLike(child)) return;
+      step(child);
+    });
+  };
+  root.forEachChild((child) => {
+    if (isNestedFunctionLike(child)) return;
+    step(child);
+  });
+}
+
+/**
+ * @param {import("typescript/ast").Node} typeNode
+ * @param {Map<string, import("typescript/ast").Node>} typeDecls
+ * @param {Set<string>} [visited]
+ */
+function typeNodeAcceptsPrivateVercelFunction(typeNode, typeDecls, visited = new Set()) {
+  let found = false;
+  walkAst(typeNode, (child) => {
+    if (found) return;
+    if (
+      child.kind === ts.SyntaxKind.PropertySignature &&
+      propertyKeyOf(child.name) === "privateVercelFunction"
+    ) {
+      found = true;
+      return;
+    }
+    if (ts.isTypeReferenceNode(child) && ts.isIdentifier(child.typeName)) {
+      const refName = child.typeName.text;
+      if (!visited.has(refName) && typeDecls.has(refName)) {
+        visited.add(refName);
+        if (typeNodeAcceptsPrivateVercelFunction(typeDecls.get(refName), typeDecls, visited)) {
+          found = true;
+        }
+      }
+    }
+  });
+  return found;
+}
+
+/**
+ * @param {import("typescript/ast").ParameterDeclaration} param
+ * @param {Map<string, import("typescript/ast").Node>} typeDecls
+ */
+function paramAcceptsPrivateVercelFunction(param, typeDecls) {
+  if (ts.isIdentifier(param.name) && param.name.text === "privateVercelFunction") return true;
+  if (ts.isObjectBindingPattern(param.name)) {
+    for (const element of param.name.elements) {
+      if (!ts.isBindingElement(element)) continue;
+      const key =
+        element.propertyName !== undefined
+          ? propertyKeyOf(element.propertyName)
+          : ts.isIdentifier(element.name)
+            ? element.name.text
+            : undefined;
+      if (key === "privateVercelFunction") return true;
+    }
+  }
+  if (param.type !== undefined) {
+    return typeNodeAcceptsPrivateVercelFunction(param.type, typeDecls);
+  }
+  return false;
+}
+
+/**
+ * @param {import("typescript/ast").Node} node
+ * @param {{ varName?: string; importsId?: string; statementId?: string }} guardRef
+ * @param {"imports" | "statement"} propName
+ */
+function nodeMatchesGuardProp(node, guardRef, propName) {
+  if (
+    guardRef.varName !== undefined &&
+    ts.isPropertyAccessExpression(node) &&
+    ts.isIdentifier(node.expression) &&
+    node.expression.text === guardRef.varName &&
+    node.name.text === propName
+  ) {
+    return true;
+  }
+  const destructuredId = propName === "imports" ? guardRef.importsId : guardRef.statementId;
+  if (destructuredId !== undefined && ts.isIdentifier(node) && node.text === destructuredId) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {import("typescript/ast").Expression} expr
+ * @param {Set<string>} knownVars
+ * @param {{ varName?: string; importsId?: string; statementId?: string }} guardRef
+ * @param {"imports" | "statement"} propName
+ */
+function exprIncorporatesGuardProp(expr, knownVars, guardRef, propName) {
+  const unwrapped = unwrapExpression(expr);
+  if (ts.isConditionalExpression(unwrapped)) {
+    return (
+      exprIncorporatesGuardProp(unwrapped.whenTrue, knownVars, guardRef, propName) &&
+      exprIncorporatesGuardProp(unwrapped.whenFalse, knownVars, guardRef, propName)
+    );
+  }
+  let found = false;
+  /** @param {import("typescript/ast").Node} node */
+  const visit = (node) => {
+    if (found) return;
+    if (nodeMatchesGuardProp(node, guardRef, propName)) {
+      found = true;
+      return;
+    }
+    if (ts.isIdentifier(node) && knownVars.has(node.text)) {
+      found = true;
+      return;
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      visit(node.expression);
+      return;
+    }
+    if (ts.isPropertyAssignment(node)) {
+      visit(node.initializer);
+      return;
+    }
+    node.forEachChild((child) => {
+      if (isNestedFunctionLike(child)) return;
+      visit(child);
+    });
+  };
+  visit(unwrapped);
+  return found;
+}
+
+/** @param {import("typescript/ast").Statement | undefined} stmt */
+function statementAlwaysTerminates(stmt) {
+  if (stmt === undefined) return false;
+  if (ts.isReturnStatement(stmt) || stmt.kind === ts.SyntaxKind.ThrowStatement) return true;
+  if (ts.isBlock(stmt)) {
+    return stmt.statements.some((s) => statementAlwaysTerminates(s));
+  }
+  if (ts.isIfStatement(stmt)) {
+    return (
+      statementAlwaysTerminates(stmt.thenStatement) && statementAlwaysTerminates(stmt.elseStatement)
+    );
+  }
+  return false;
+}
+
+/**
+ * @param {import("typescript/ast").Node} body
+ * @param {Set<string>} guardHelperNames
+ */
+function checkRendererGuardPaths(body, guardHelperNames) {
+  let callsGuardHelper = false;
+  /** @type {{ varName?: string; importsId?: string; statementId?: string }} */
+  const guardRef = {};
+
+  const recordGuardHelper = (node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer !== undefined &&
+      ts.isCallExpression(unwrapExpression(node.initializer))
+    ) {
+      const call = unwrapExpression(node.initializer);
+      if (ts.isIdentifier(call.expression) && guardHelperNames.has(call.expression.text)) {
+        callsGuardHelper = true;
+        if (ts.isIdentifier(node.name)) {
+          guardRef.varName = node.name.text;
+        } else if (ts.isObjectBindingPattern(node.name)) {
+          for (const element of node.name.elements) {
+            if (!ts.isBindingElement(element) || !ts.isIdentifier(element.name)) continue;
+            const key =
+              element.propertyName !== undefined
+                ? propertyKeyOf(element.propertyName)
+                : element.name.text;
+            if (key === "imports") guardRef.importsId = element.name.text;
+            if (key === "statement") guardRef.statementId = element.name.text;
+          }
+        }
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      guardHelperNames.has(node.expression.text)
+    ) {
+      callsGuardHelper = true;
+    }
+  };
+
+  if (!ts.isBlock(body)) {
+    recordGuardHelper(body);
+    walkDirectAst(body, recordGuardHelper);
+    const hasRef =
+      guardRef.varName !== undefined ||
+      (guardRef.importsId !== undefined && guardRef.statementId !== undefined);
+    if (!callsGuardHelper || !hasRef) return false;
+    const empty = new Set();
+    return (
+      exprIncorporatesGuardProp(body, empty, guardRef, "statement") &&
+      exprIncorporatesGuardProp(body, empty, guardRef, "imports")
+    );
+  }
+
+  walkDirectAst(body, recordGuardHelper);
+  const hasRef =
+    guardRef.varName !== undefined ||
+    (guardRef.importsId !== undefined && guardRef.statementId !== undefined);
+  if (!callsGuardHelper || !hasRef) return false;
+
+  let directReturnCount = 0;
+  let unguardedReturnCount = 0;
+
+  /**
+   * @param {{ statementVars: Set<string>; importsVars: Set<string> }} state
+   */
+  const cloneState = (state) => ({
+    statementVars: new Set(state.statementVars),
+    importsVars: new Set(state.importsVars),
+  });
+
+  /**
+   * @param {import("typescript/ast").Statement} stmt
+   * @param {{ statementVars: Set<string>; importsVars: Set<string> }} state
+   */
+  const walkStmt = (stmt, state) => {
+    if (ts.isBlock(stmt)) {
+      for (const inner of stmt.statements) {
+        walkStmt(inner, state);
+      }
+      return;
+    }
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || decl.initializer === undefined) continue;
+        const name = decl.name.text;
+        if (
+          exprIncorporatesGuardProp(decl.initializer, state.statementVars, guardRef, "statement")
+        ) {
+          state.statementVars.add(name);
+        }
+        if (exprIncorporatesGuardProp(decl.initializer, state.importsVars, guardRef, "imports")) {
+          state.importsVars.add(name);
+        }
+      }
+      return;
+    }
+    if (ts.isExpressionStatement(stmt)) {
+      const expr = unwrapExpression(stmt.expression);
+      if (
+        ts.isCallExpression(expr) &&
+        ts.isPropertyAccessExpression(expr.expression) &&
+        ts.isIdentifier(expr.expression.expression) &&
+        (expr.expression.name.text === "push" ||
+          expr.expression.name.text === "unshift" ||
+          expr.expression.name.text === "splice")
+      ) {
+        const target = expr.expression.expression.text;
+        for (const arg of expr.arguments) {
+          if (exprIncorporatesGuardProp(arg, state.statementVars, guardRef, "statement")) {
+            state.statementVars.add(target);
+          }
+          if (exprIncorporatesGuardProp(arg, state.importsVars, guardRef, "imports")) {
+            state.importsVars.add(target);
+          }
+        }
+      } else if (ts.isBinaryExpression(expr) && ts.isIdentifier(expr.left)) {
+        const target = expr.left.text;
+        const op = expr.operatorToken.kind;
+        if (op === ts.SyntaxKind.PlusEqualsToken) {
+          if (exprIncorporatesGuardProp(expr.right, state.statementVars, guardRef, "statement")) {
+            state.statementVars.add(target);
+          }
+          if (exprIncorporatesGuardProp(expr.right, state.importsVars, guardRef, "imports")) {
+            state.importsVars.add(target);
+          }
+        } else if (op === ts.SyntaxKind.EqualsToken) {
+          if (exprIncorporatesGuardProp(expr.right, state.statementVars, guardRef, "statement")) {
+            state.statementVars.add(target);
+          } else {
+            state.statementVars.delete(target);
+          }
+          if (exprIncorporatesGuardProp(expr.right, state.importsVars, guardRef, "imports")) {
+            state.importsVars.add(target);
+          } else {
+            state.importsVars.delete(target);
+          }
+        }
+      }
+      return;
+    }
+    if (ts.isReturnStatement(stmt)) {
+      directReturnCount += 1;
+      const hasStatement =
+        stmt.expression !== undefined &&
+        exprIncorporatesGuardProp(stmt.expression, state.statementVars, guardRef, "statement");
+      const hasImports =
+        stmt.expression !== undefined &&
+        exprIncorporatesGuardProp(stmt.expression, state.importsVars, guardRef, "imports");
+      if (!hasStatement || !hasImports) {
+        unguardedReturnCount += 1;
+      }
+      return;
+    }
+    if (ts.isIfStatement(stmt)) {
+      const thenState = cloneState(state);
+      walkStmt(stmt.thenStatement, thenState);
+      if (stmt.elseStatement !== undefined) {
+        const elseState = cloneState(state);
+        walkStmt(stmt.elseStatement, elseState);
+        const thenEnds = statementAlwaysTerminates(stmt.thenStatement);
+        const elseEnds = statementAlwaysTerminates(stmt.elseStatement);
+        if (!thenEnds && !elseEnds) {
+          state.statementVars = new Set(
+            [...thenState.statementVars].filter((v) => elseState.statementVars.has(v)),
+          );
+          state.importsVars = new Set(
+            [...thenState.importsVars].filter((v) => elseState.importsVars.has(v)),
+          );
+        } else if (thenEnds && !elseEnds) {
+          state.statementVars = elseState.statementVars;
+          state.importsVars = elseState.importsVars;
+        } else if (!thenEnds && elseEnds) {
+          state.statementVars = thenState.statementVars;
+          state.importsVars = thenState.importsVars;
+        }
+      }
+      return;
+    }
+    if (ts.isSwitchStatement(stmt)) {
+      for (const clause of stmt.caseBlock.clauses) {
+        const clauseState = cloneState(state);
+        for (const inner of clause.statements) {
+          walkStmt(inner, clauseState);
+        }
+      }
+      return;
+    }
+    if (ts.isTryStatement(stmt)) {
+      walkStmt(stmt.tryBlock, cloneState(state));
+      if (stmt.catchClause !== undefined) {
+        walkStmt(stmt.catchClause.block, cloneState(state));
+      }
+      if (stmt.finallyBlock !== undefined) {
+        walkStmt(stmt.finallyBlock, cloneState(state));
+      }
+      return;
+    }
+    if (
+      ts.isForStatement(stmt) ||
+      ts.isForOfStatement(stmt) ||
+      ts.isForInStatement(stmt) ||
+      ts.isWhileStatement(stmt) ||
+      ts.isDoStatement(stmt)
+    ) {
+      walkStmt(stmt.statement, cloneState(state));
+    }
+  };
+
+  walkStmt(body, { statementVars: new Set(), importsVars: new Set() });
+  return directReturnCount > 0 && unguardedReturnCount === 0;
+}
+
+/** @param {import("typescript/ast").Node} node */
+function nodeMentionsTextInLiteral(node, needle) {
+  let found = false;
+  walkAst(node, (child) => {
+    if (found) return;
+    if (
+      (ts.isStringLiteral(child) ||
+        ts.isNoSubstitutionTemplateLiteral(child) ||
+        ts.isTemplateHead(child) ||
+        ts.isTemplateMiddle(child) ||
+        ts.isTemplateTail(child)) &&
+      child.text.includes(needle)
+    ) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+/**
+ * Rule 103 — Nitro host route auth classification & private Vercel function guard.
+ *
+ * @param {ReturnType<typeof createSourceFileCache>} sourceFileCache
+ * @param {string} [repoRoot]
+ * @returns {Promise<Violation[]>}
+ */
+export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repoRoot = REPO_ROOT) {
+  /** @type {Violation[]} */
+  const violations = [];
+  const hostRoutesAbs = join(repoRoot, RULE103_HOST_ROUTES_FILE);
+  const routeHandlersAbs = join(repoRoot, RULE103_ROUTE_HANDLERS_FILE);
+  const [hostRoutesRaw, routeHandlersRaw] = await Promise.all([
+    readFile(hostRoutesAbs, "utf8"),
+    readFile(routeHandlersAbs, "utf8"),
+  ]);
+  const hostRoutesAst = sourceFileCache.getOrParse(hostRoutesAbs, hostRoutesRaw);
+  const routeHandlersAst = sourceFileCache.getOrParse(routeHandlersAbs, routeHandlersRaw);
+
+  /** @type {Map<string, import("typescript/ast").TypeLiteralNode>} */
+  const declaredKinds = new Map();
+  /** @type {Set<string>} */
+  const vercelFunctionKinds = new Set();
+  /** @type {import("typescript/ast").VariableDeclaration | undefined} */
+  let classificationDecl;
+  /** @type {Map<string, import("typescript/ast").Node>} */
+  const hostLocalFunctions = new Map();
+
+  walkAst(hostRoutesAst, (node) => {
+    if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {
+      hostLocalFunctions.set(node.name.text, node.body);
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined
+    ) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        hostLocalFunctions.set(node.name.text, init.body);
+      }
+    }
+
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === "HostRoute") {
+      const members = ts.isUnionTypeNode(node.type) ? node.type.types : [node.type];
+      for (const member of members) {
+        const unwrappedMember = ts.isParenthesizedTypeNode(member) ? member.type : member;
+        if (!ts.isTypeLiteralNode(unwrappedMember)) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, member),
+            message:
+              "`HostRoute` union variants must be inline object type literals so Rule 103 can verify `kind`, `vercelFunction`, and `privateVercelFunction`.",
+          });
+          continue;
+        }
+        let kindValue;
+        let hasVercelFunction = false;
+        let hasPrivateVercelFunction = false;
+        for (const prop of unwrappedMember.members) {
+          if (prop.kind !== ts.SyntaxKind.PropertySignature) continue;
+          const propName = propertyKeyOf(prop.name);
+          if (propName === "kind" && prop.type && ts.isLiteralTypeNode(prop.type)) {
+            if (ts.isStringLiteral(prop.type.literal)) kindValue = prop.type.literal.text;
+          } else if (propName === "vercelFunction") {
+            hasVercelFunction = true;
+          } else if (propName === "privateVercelFunction") {
+            hasPrivateVercelFunction = true;
+          }
+        }
+        if (kindValue !== undefined) {
+          declaredKinds.set(kindValue, unwrappedMember);
+          if (hasVercelFunction) vercelFunctionKinds.add(kindValue);
+        }
+        if (hasVercelFunction && !hasPrivateVercelFunction) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, unwrappedMember),
+            message: `HostRoute variant "${kindValue ?? "<unknown>"}" declares \`vercelFunction\` without \`privateVercelFunction\`. Every Vercel-function host route must wire \`privateVercelFunction\` so \`rejectUnlessPrivateFunction\` enforces private-function invocation on Vercel.`,
+          });
+        }
+      }
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === "HOST_ROUTE_AUTH_CLASSIFICATION"
+    ) {
+      classificationDecl = node;
+    } else if (
+      ts.isObjectLiteralExpression(node) &&
+      objectLiteralHasDirectProperty(node, "vercelFunction") &&
+      !objectLiteralWiresProperty(node, "privateVercelFunction")
+    ) {
+      violations.push({
+        rule: 103,
+        file: RULE103_HOST_ROUTES_FILE,
+        line: lineOf(hostRoutesAst, node),
+        message:
+          "Route object literal sets `vercelFunction` without wiring `privateVercelFunction`. Wire `privateVercelFunction` on every Vercel-function route so `rejectUnlessPrivateFunction` guards it on Vercel.",
+      });
+    }
+  });
+
+  if (declaredKinds.size === 0) {
+    violations.push({
+      rule: 103,
+      file: RULE103_HOST_ROUTES_FILE,
+      message:
+        "Could not find any `HostRoute` union variants with string-literal `kind` fields in `host-routes.ts`.",
+    });
+  }
+
+  if (classificationDecl === undefined || classificationDecl.initializer === undefined) {
+    violations.push({
+      rule: 103,
+      file: RULE103_HOST_ROUTES_FILE,
+      message:
+        'Missing `HOST_ROUTE_AUTH_CLASSIFICATION` map in `host-routes.ts`. Classify every `HostRoute["kind"]` explicitly.',
+    });
+  } else {
+    const init = unwrapExpression(classificationDecl.initializer);
+    if (!ts.isObjectLiteralExpression(init)) {
+      violations.push({
+        rule: 103,
+        file: RULE103_HOST_ROUTES_FILE,
+        line: lineOf(hostRoutesAst, classificationDecl),
+        message:
+          '`HOST_ROUTE_AUTH_CLASSIFICATION` must be an object literal mapping every `HostRoute["kind"]` to a `HostRouteAuthPolicy`.',
+      });
+    } else {
+      /** @type {Set<string>} */
+      const classifiedKinds = new Set();
+      for (const prop of init.properties) {
+        if (!ts.isPropertyAssignment(prop)) continue;
+        const key = propertyKeyOf(prop.name);
+        const value = unwrapExpression(prop.initializer);
+        if (
+          key !== undefined &&
+          (ts.isStringLiteral(value) || ts.isNoSubstitutionTemplateLiteral(value)) &&
+          value.text.length > 0
+        ) {
+          classifiedKinds.add(key);
+        }
+      }
+      for (const kind of declaredKinds.keys()) {
+        if (!classifiedKinds.has(kind)) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, classificationDecl),
+            message: `\`HOST_ROUTE_AUTH_CLASSIFICATION\` is missing an auth classification for \`HostRoute["kind"]\` "${kind}".`,
+          });
+        }
+      }
+      for (const key of classifiedKinds) {
+        if (!declaredKinds.has(key)) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, classificationDecl),
+            message: `\`HOST_ROUTE_AUTH_CLASSIFICATION\` contains unknown \`HostRoute["kind"]\` "${key}".`,
+          });
+        }
+      }
+    }
+  }
+
+  const RENDERER_CALL_NAMES = new Set(["renderHostHandler", "renderWorkflowFileHandler"]);
+  /** @type {Set<import("typescript/ast").CallExpression>} */
+  const flaggedRenderCalls = new Set();
+
+  /**
+   * @param {import("typescript/ast").Node[]} roots
+   * @param {string} contextLabel
+   */
+  const collectAndVerifyRendererCalls = (roots, contextLabel) => {
+    let rendererCallCount = 0;
+    /** @type {Set<string>} */
+    const visitedFns = new Set();
+    /** @param {import("typescript/ast").Node} root */
+    const scan = (root) => {
+      walkAst(root, (child) => {
+        if (!ts.isCallExpression(child) || !ts.isIdentifier(child.expression)) return;
+        const callee = child.expression.text;
+        if (RENDERER_CALL_NAMES.has(callee)) {
+          rendererCallCount += 1;
+          const arg0 = child.arguments[0];
+          const unwrappedArg = arg0 !== undefined ? unwrapExpression(arg0) : undefined;
+          if (
+            unwrappedArg === undefined ||
+            !ts.isObjectLiteralExpression(unwrappedArg) ||
+            !objectLiteralWiresProperty(unwrappedArg, "privateVercelFunction")
+          ) {
+            if (!flaggedRenderCalls.has(child)) {
+              flaggedRenderCalls.add(child);
+              violations.push({
+                rule: 103,
+                file: RULE103_HOST_ROUTES_FILE,
+                line: lineOf(hostRoutesAst, child),
+                message: `\`${callee}\` call for ${contextLabel} does not forward \`privateVercelFunction\`. Forward \`privateVercelFunction: route.privateVercelFunction\` on every Vercel-function route.`,
+              });
+            }
+          }
+          return;
+        }
+        if (hostLocalFunctions.has(callee) && !visitedFns.has(callee)) {
+          visitedFns.add(callee);
+          scan(hostLocalFunctions.get(callee));
+        }
+      });
+    };
+    for (const root of roots) scan(root);
+    return rendererCallCount;
+  };
+
+  if (vercelFunctionKinds.size > 0) {
+    const renderHostRoutesBody = hostLocalFunctions.get("renderHostRoutes");
+    if (renderHostRoutesBody === undefined) {
+      violations.push({
+        rule: 103,
+        file: RULE103_HOST_ROUTES_FILE,
+        message:
+          "Missing `renderHostRoutes` in `host-routes.ts`; Rule 103 requires verifying that Vercel-function routes forward `privateVercelFunction` to their handler renderer.",
+      });
+    } else {
+      /** @type {Map<string, import("typescript/ast").Statement[]>} */
+      const kindCases = new Map();
+      walkAst(renderHostRoutesBody, (node) => {
+        if (!ts.isSwitchStatement(node)) return;
+        const clauses = node.caseBlock.clauses;
+        /** @type {string[]} */
+        let pendingKinds = [];
+        for (const clause of clauses) {
+          if (ts.isCaseClause(clause)) {
+            const expr = unwrapExpression(clause.expression);
+            if (ts.isStringLiteral(expr) || ts.isNoSubstitutionTemplateLiteral(expr)) {
+              pendingKinds.push(expr.text);
+            }
+          } else {
+            pendingKinds = [];
+          }
+          if (clause.statements.length > 0 && pendingKinds.length > 0) {
+            for (const kind of pendingKinds) {
+              kindCases.set(kind, [...clause.statements]);
+            }
+            pendingKinds = [];
+          }
+        }
+      });
+
+      for (const kind of vercelFunctionKinds) {
+        const stmts = kindCases.get(kind);
+        if (stmts === undefined) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, renderHostRoutesBody),
+            message: `\`renderHostRoutes\` is missing a \`case "${kind}"\` branch that forwards \`privateVercelFunction\` for Vercel-function route "${kind}".`,
+          });
+          continue;
+        }
+        const callCount = collectAndVerifyRendererCalls(stmts, `Vercel-function route "${kind}"`);
+        if (callCount === 0) {
+          violations.push({
+            rule: 103,
+            file: RULE103_HOST_ROUTES_FILE,
+            line: lineOf(hostRoutesAst, stmts[0]),
+            message: `\`renderHostRoutes\` branch for Vercel-function route "${kind}" does not call \`renderHostHandler\` or \`renderWorkflowFileHandler\` with \`privateVercelFunction\`.`,
+          });
+        }
+      }
+    }
+
+    const writeWorkflowBody = hostLocalFunctions.get("writeWorkflowFileHandler");
+    if (writeWorkflowBody !== undefined) {
+      collectAndVerifyRendererCalls([writeWorkflowBody], "`writeWorkflowFileHandler`");
+    }
+  }
+
+  /** @type {Map<string, import("typescript/ast").Node>} */
+  const routeHandlerTypeDecls = new Map();
+  /** @type {Array<{ name: string; parameters: readonly import("typescript/ast").ParameterDeclaration[]; body: import("typescript/ast").Node; node: import("typescript/ast").Node }>} */
+  const candidateRouteFunctions = [];
+
+  walkAst(routeHandlersAst, (node) => {
+    if (ts.isTypeAliasDeclaration(node)) {
+      routeHandlerTypeDecls.set(node.name.text, node.type);
+    } else if (ts.isInterfaceDeclaration(node)) {
+      routeHandlerTypeDecls.set(node.name.text, node);
+    } else if (
+      ts.isFunctionDeclaration(node) &&
+      node.name !== undefined &&
+      node.body !== undefined
+    ) {
+      candidateRouteFunctions.push({
+        name: node.name.text,
+        parameters: node.parameters,
+        body: node.body,
+        node,
+      });
+    } else if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer !== undefined
+    ) {
+      const init = unwrapExpression(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        candidateRouteFunctions.push({
+          name: node.name.text,
+          parameters: init.parameters,
+          body: init.body,
+          node,
+        });
+      }
+    }
+  });
+
+  /** @type {Set<string>} */
+  const guardHelperNames = new Set();
+  /** @type {typeof candidateRouteFunctions} */
+  const privateFunctionRenderers = [];
+
+  for (const fn of candidateRouteFunctions) {
+    const acceptsPrivateVercelFunction = fn.parameters.some((param) =>
+      paramAcceptsPrivateVercelFunction(param, routeHandlerTypeDecls),
+    );
+    if (!acceptsPrivateVercelFunction) continue;
+    if (nodeMentionsTextInLiteral(fn.body, "rejectUnlessPrivateFunction(")) {
+      guardHelperNames.add(fn.name);
+    } else {
+      privateFunctionRenderers.push(fn);
+    }
+  }
+
+  if (guardHelperNames.size === 0) {
+    violations.push({
+      rule: 103,
+      file: RULE103_ROUTE_HANDLERS_FILE,
+      message:
+        "`route-handlers.ts` must emit a `rejectUnlessPrivateFunction(...)` guard when `privateVercelFunction` is set.",
+    });
+  }
+
+  for (const fn of privateFunctionRenderers) {
+    if (!checkRendererGuardPaths(fn.body, guardHelperNames)) {
+      violations.push({
+        rule: 103,
+        file: RULE103_ROUTE_HANDLERS_FILE,
+        line: lineOf(routeHandlersAst, fn.node),
+        message: `\`${fn.name}\` accepts \`privateVercelFunction\` but does not invoke the \`rejectUnlessPrivateFunction\` guard across all rendered handler paths.`,
+      });
+    }
+  }
+
+  return violations;
+}
+
 /**
  * @param {Map<string, number>} current
  * @param {Record<string, number>} baseline
@@ -1642,6 +2495,7 @@ async function main() {
     rule69,
     rule85,
     rule93,
+    rule103,
     publicExportIssues,
     commentIssues,
   ] = await Promise.all([
@@ -1653,6 +2507,7 @@ async function main() {
     checkRule69WorkspacePackagesNotFromRegistry(workspacePackageNames),
     checkRule85PackageArtifactsDependencies(),
     checkRule93PackagingAndCiIntegrity(new Set(baseline.rule93_unexportedPublicFiles ?? [])),
+    checkRule103NitroHostRouteInvariants(sourceFileCache),
     publicExportsPromise,
     commentsPromise,
   ]);
@@ -1666,6 +2521,7 @@ async function main() {
     ...rule69,
     ...rule85,
     ...rule93,
+    ...rule103,
     ...commentIssues,
   );
 

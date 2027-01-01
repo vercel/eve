@@ -7,7 +7,7 @@ type PrincipalTokenCache = Readonly<Record<string, TokenResult>>;
 
 export const ConnectionAuthorizationTokensKey = new ContextKey<
   Readonly<Record<string, PrincipalTokenCache>>
->(CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME);
+>(CONNECTION_AUTHORIZATION_TOKENS_KEY_NAME, { persistence: "virtual" });
 
 export function readCachedToken(
   ctx: AlsContext,

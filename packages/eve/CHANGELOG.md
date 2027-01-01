@@ -1,5 +1,15 @@
 # eve
 
+## 1.34.0
+
+Released 2027-01-01 · [Compare with 1.33.0](https://github.com/vercel/eve/compare/eve%401.33.0...eve%401.34.0)
+
+### Bug Fixes
+
+- Tighten request path normalization, route handling, and outbound destination validation across framework adapters, connections, channels, and remote agent sessions. ([#8482](https://github.com/vercel/eve/pull/8482))
+- Tighten compiled artifact loading, durable context key serialization, sandbox session state validation, sign-in callback matching, and local CLI environment and binary resolution. ([#8482](https://github.com/vercel/eve/pull/8482))
+- Apply configured span attribute redactors in the logging telemetry sink, restrict local trace directory permissions, and tighten GitHub shell command validation in the built-in git extension. ([#8482](https://github.com/vercel/eve/pull/8482))
+
 ## 1.33.0
 
 Released 2027-01-01 · [Compare with 1.32.0](https://github.com/vercel/eve/compare/eve%401.32.0...eve%401.33.0)

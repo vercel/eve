@@ -99,7 +99,10 @@ export async function resolveNitroChannelRuntimeBundle(
       };
     }
   }
-  const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+  const agent = await resolveSessionAgentFromSource({
+    compiledArtifactsSource,
+    origin: overrideSource !== undefined ? "direct" : "serialized",
+  });
   return {
     agentName: agent.name ?? agent.id ?? "eve",
     compiledArtifactsSource: agent.source ?? compiledArtifactsSource,

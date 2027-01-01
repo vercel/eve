@@ -8,10 +8,12 @@ import { expectDockerSuccess } from "#sandbox/runtime/bindings/docker-utils.js";
 import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
-import type { DockerSandboxSession } from "#public/sandbox/docker.js";
+import type { DockerSandboxNetworkPolicy, DockerSandboxSession } from "#public/sandbox/docker.js";
 import type { SandboxConnection } from "#public/sandbox/provider.js";
 
-export type DockerSandboxExtensions = Pick<DockerSandboxSession, "setNetworkPolicy">;
+export type DockerSandboxExtensions = Pick<DockerSandboxSession, "setNetworkPolicy"> & {
+  readonly getNetworkPolicy?: () => DockerSandboxNetworkPolicy | undefined;
+};
 
 const DOCKER_SPAWN_PID_FILE_PREFIX = "/tmp/.eve-sbx-spawn-";
 
@@ -88,8 +90,10 @@ async function openDockerReadStream(
 export function createDockerConnection(input: {
   readonly cli: DockerCli;
   readonly containerIdentity: string;
+  readonly initialNetworkPolicy?: DockerSandboxNetworkPolicy;
 }): SandboxConnection<DockerSandboxExtensions> {
   const { cli, containerIdentity } = input;
+  let currentNetworkPolicy = input.initialNetworkPolicy;
 
   async function killSpawnTree(pidFilePath: string): Promise<void> {
     await cli
@@ -107,7 +111,11 @@ export function createDockerConnection(input: {
 
   const connection: SandboxConnection<DockerSandboxExtensions> = {
     extensions: {
-      setNetworkPolicy: (policy) => setDockerNetworkPolicy(cli, containerIdentity, policy),
+      getNetworkPolicy: () => currentNetworkPolicy,
+      setNetworkPolicy: async (policy) => {
+        await setDockerNetworkPolicy(cli, containerIdentity, policy);
+        currentNetworkPolicy = policy;
+      },
     },
     async spawn(options) {
       const args = [

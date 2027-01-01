@@ -189,6 +189,139 @@ describe("createEveHandle", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "/eve/v1/../../secret",
+    "/eve/v1/%2e%2e/%2e%2e/secret",
+    "/eve/v1/%2e%2e%2f%2e%2e%2fsecret",
+    "/eve/v1/..\\..\\secret",
+    "/eve/v1\\..\\secret",
+    "/eve/v1/%5c..%5csecret",
+    "/eve/v1/foo%00bar",
+    "/eve/v1/.%09./.%09./secret",
+    "/eve/v1/.%0a./secret",
+    "/eve/v1/.%0A./secret",
+    "/eve/v1/.%0d./secret",
+    "/eve/v1/.%0D./secret",
+    "/eve/v1/.\t./.\t./secret",
+    "/eve/v1/.\r./.\r./secret",
+    "/eve/v1/.\n./.\n./secret",
+    "/eve/support/v1/%2e%2e/secret",
+    "/eve/support/v1/%2e%2e%2fsecret",
+  ])("rejects disallowed path %s before forwarding on shared origin", async (rawPath) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const resolve = vi.fn(async () => new Response("app"));
+    const event = {
+      request: {
+        headers: new Headers(),
+        method: "GET",
+        url: `https://app.example.com${rawPath}`,
+      } as Request,
+      url: { pathname: rawPath, search: "" } as URL,
+    };
+
+    const response = await createEveHandle({ origin: "http://127.0.0.1:4274" })({
+      event,
+      resolve,
+    });
+
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/eve/v1/%2e%2e%2f%2e%2e%2fsecret",
+    "/eve/v1/%5c..%5csecret",
+    "/eve/v1/foo%00bar",
+    "/eve/v1/.%09./.%09./secret",
+    "/eve/v1/.%0a./secret",
+    "/eve/v1/.%0A./secret",
+    "/eve/v1/.%0d./secret",
+    "/eve/v1/.%0D./secret",
+    "/eve/support/v1/%2e%2e%2fsecret",
+  ])("rejects WHATWG-preserved unsafe URL %s before forwarding", async (path) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const resolve = vi.fn(async () => new Response("app"));
+
+    const response = await createEveHandle({ origin: "http://127.0.0.1:4274" })({
+      event: createEvent(`https://app.example.com${path}`),
+      resolve,
+    });
+
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it("rejects when request.url contains disallowed path segments even if event.url was normalized", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const resolve = vi.fn(async () => new Response("app"));
+    const event = {
+      request: {
+        headers: new Headers(),
+        method: "GET",
+        url: "https://app.example.com/eve/v1/%2e%2e/%2e%2e/secret",
+      } as Request,
+      url: new URL("https://app.example.com/eve/v1/session"),
+    };
+
+    const response = await createEveHandle({ origin: "http://127.0.0.1:4274" })({
+      event,
+      resolve,
+    });
+
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/eve/support/v1/../../secret",
+    "/eve/support/v1/%2e%2e/secret",
+    "/eve/support/v1/%2e%2e%2fsecret",
+    "/eve/support/v1/..\\..\\secret",
+    "/eve/support/v1/%5c..%5csecret",
+    "/eve/support/v1/.%09./.%09./secret",
+  ])("rejects disallowed workspace path %s before forwarding", async (rawPath) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const resolve = vi.fn(async () => new Response("app"));
+    const event = {
+      request: {
+        headers: new Headers(),
+        method: "GET",
+        url: `https://app.example.com${rawPath}`,
+      } as Request,
+      url: { pathname: rawPath, search: "" } as URL,
+    };
+
+    const response = await createEveHandle({ agents: { support: "http://127.0.0.1:5001" } })({
+      event,
+      resolve,
+    });
+
+    expect(response.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "/eve/v1/sessions/a..b",
+    "/eve/v1/sessions/.hidden",
+    "/eve/v1/connections/extensions%2Fcrm/callback",
+  ])("forwards legitimate path %s", async (path) => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("ok"));
+    const resolve = vi.fn(async () => new Response("app"));
+
+    const response = await createEveHandle({ origin: "http://127.0.0.1:4274" })({
+      event: createEvent(`https://app.example.com${path}`),
+      resolve,
+    });
+
+    expect(response.status).toBe(200);
+    expect(forwardedUrl(fetchMock)).toBe(`http://127.0.0.1:4274${path}`);
+    expect(resolve).not.toHaveBeenCalled();
+  });
+
   it("keeps its transitive runtime import graph free of Node, zod, and dev-server modules", () => {
     const handleEntry = resolve(dirname(fileURLToPath(import.meta.url)), "handle.ts");
     const imports = collectTransitiveRuntimeImports(handleEntry);

@@ -152,4 +152,14 @@ describe("verifyDiscordRequest", () => {
       }),
     ).resolves.toBe('{"type":1}');
   });
+
+  it.each(["", "   "])("rejects an async publicKey callback resolving to %j", async (blank) => {
+    const { privateKey } = testKeys();
+
+    await expect(
+      verifyDiscordRequest(signedRequest({ body: "{}", privateKey }), {
+        publicKey: async () => blank,
+      }),
+    ).rejects.toThrow("DISCORD_PUBLIC_KEY");
+  });
 });

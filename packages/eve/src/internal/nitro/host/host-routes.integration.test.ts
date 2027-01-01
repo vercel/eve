@@ -5,16 +5,23 @@ import { pathToFileURL } from "node:url";
 import { createBacklogEndpoints } from "@workflow/world-postgres/kubernetes";
 import { getRouterParams, H3, type H3Event } from "nitro/h3";
 import pg from "pg";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import type { ChannelRouteDescriptor, ChannelRoutePlan } from "#shared/host-metadata.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import type { ChannelRouteMethod } from "#definitions/authoring/channel.js";
 import { markBuiltInHealthHandler } from "#eve-channel/support.js";
+import {
+  EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV,
+  EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV,
+} from "#internal/application/build-output-environment.js";
 import { WORKFLOW_BACKLOG_PATH } from "#shared/postgres-chart.js";
 import { workflowEntryReference } from "#hosts/workflow/references.js";
 import { installCompiledArtifactsOverride } from "#execution/session/runtime-artifacts-source.js";
 import { EVE_DEV_SESSION_ROUTE_PATH } from "#protocol/routes.js";
+import { EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH } from "#schedules/internal/consumer-route.js";
+import { defineDynamicSchedules } from "#schedules/subscription.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable, renderHostRoutes } from "#internal/nitro/host/host-routes.js";
@@ -33,6 +40,7 @@ const routeModules = vi.hoisted(() => ({
   dispatchChannelWebSocketRequest: vi.fn(async (_event: unknown) => ({})),
   dispatchScheduleTask: vi.fn(async (name: string) => `ran ${name}`),
   handleConnectionEventRequest: vi.fn(async () => new Response("connection")),
+  handleScheduleCollectionConsumer: vi.fn(async () => new Response("schedule-consumer")),
   handleWorkflowBacklogRequest: vi.fn(
     async (_modules: WorkflowBacklogModules, _request: Request) => new Response("backlog"),
   ),
@@ -45,6 +53,9 @@ vi.mock("#internal/nitro/routes/channel-dispatch.js", () => ({
 }));
 vi.mock("#internal/nitro/routes/connection-events.js", () => ({
   handleConnectionEventRequest: routeModules.handleConnectionEventRequest,
+}));
+vi.mock("#internal/nitro/routes/schedule-collection-consumer.js", () => ({
+  handleScheduleCollectionConsumer: routeModules.handleScheduleCollectionConsumer,
 }));
 vi.mock("#internal/nitro/routes/workflow-backlog.js", () => ({
   handleWorkflowBacklogRequest: routeModules.handleWorkflowBacklogRequest,
@@ -87,6 +98,7 @@ function schedule(taskName: string, cron: string): ScheduleRegistration {
 function makeTarget(
   world?: string,
   channels?: readonly unknown[],
+  vercelScheduleCollection = false,
 ): Pick<Parameters<typeof createHostRouteTable>[0], "agentConfig" | "channelRoutes"> {
   const channelRoutes: ChannelRoutePlan = {
     effective: [
@@ -138,6 +150,16 @@ function makeTarget(
       },
       ...(world !== undefined && { experimental: { workflow: { world } } }),
       name: "probe-agent",
+      ...(vercelScheduleCollection && {
+        schedules: {
+          reminders: defineDynamicSchedules({
+            auth: () => null,
+            inputSchema: z.object({ task: z.string() }),
+            run: async () => {},
+            tool: false,
+          }),
+        },
+      }),
     } as never,
     channelRoutes,
   };
@@ -147,6 +169,8 @@ async function serve(input: {
   readonly channels?: readonly unknown[];
   readonly mode: "development" | "production";
   readonly scheduleRegistrations?: readonly ScheduleRegistration[];
+  readonly vercel?: boolean;
+  readonly vercelScheduleCollection?: boolean;
   readonly world?: string;
 }) {
   const directory = await createDirectory("eve-host-routes-");
@@ -163,10 +187,10 @@ async function serve(input: {
 
   const routes = await renderHostRoutes(
     createHostRouteTable({
-      ...makeTarget(input.world, input.channels),
+      ...makeTarget(input.world, input.channels, input.vercelScheduleCollection),
       mode: input.mode,
       scheduleRegistrations: input.scheduleRegistrations ?? [],
-      vercel: false,
+      vercel: input.vercel ?? false,
     }),
     {
       appRoot: process.cwd(),
@@ -223,6 +247,10 @@ async function serve(input: {
 describe("rendered host routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("registers GET channel routes with head: false, explicit HEAD separately, and WEBSOCKET with ws: true", async () => {
@@ -331,26 +359,71 @@ describe("rendered host routes", () => {
   });
 
   it.each([
-    { world: undefined, registered: false },
-    { world: "@workflow/world-postgres", registered: true },
+    { world: undefined, registered: false, httpStatus: 200 },
+    { world: "@workflow/world-postgres", registered: true, httpStatus: 404 },
   ])(
-    "registers the production workflow bundle on the worker's own queue for custom worlds: $registered",
-    async ({ registered, world }) => {
+    "registers the production workflow bundle on the worker's own queue and closes HTTP flow delivery for direct worlds: $registered",
+    async ({ httpStatus, registered, world }) => {
       const registerHandler = vi.fn();
       vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
         getWorld: async () => ({ registerHandler }),
       }));
       const host = await serve({ mode: "production", world });
 
-      await host.load(
-        host.routes.handlers.find((entry) => entry.route === EVE_WORKFLOW_FLOW_ROUTE_PATH)!.handler,
-      );
-
       expect(registerHandler.mock.calls.map(([prefix]) => prefix)).toEqual(
         registered ? ["__eve70726f62652d6167656e74_wkf_workflow_"] : [],
       );
+      const httpResponse = await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" });
+      expect(httpResponse.status).toBe(httpStatus);
+      if (registered) {
+        const directHandler = registerHandler.mock.calls[0]![1] as (
+          request: Request,
+        ) => Promise<Response>;
+        const directResponse = await directHandler(
+          new Request(`http://localhost${EVE_WORKFLOW_FLOW_ROUTE_PATH}`, { method: "POST" }),
+        );
+        expect(await directResponse.text()).toBe("flow POST");
+      }
     },
   );
+
+  it.each([
+    { label: "loopback auth", world: { queueAuthMode: "loopback" }, status: 200 },
+    { label: "skip auth", world: { queueAuthMode: "skip" }, status: 404 },
+    { label: "undeclared auth", world: {}, status: 404 },
+  ])(
+    "only allows HTTP flow delivery without registerHandler for loopback-authenticated worlds ($label)",
+    async ({ status, world }) => {
+      vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
+        getWorld: async () => world,
+      }));
+      const host = await serve({ mode: "production", world: "@workflow/world-postgres" });
+
+      const response = await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" });
+      expect(response.status).toBe(status);
+      if (status === 200) {
+        expect(await response.text()).toBe("flow POST");
+      }
+    },
+  );
+
+  it("fails closed on HTTP flow delivery when direct world initialization throws", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      vi.doMock(resolveWorkflowModulePath("workflow/runtime"), () => ({
+        getWorld: async () => {
+          throw new Error("world unavailable");
+        },
+      }));
+      const host = await serve({ mode: "production", world: "@workflow/world-postgres" });
+
+      const response = await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" });
+      expect(response.status).toBe(404);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 
   it.each([
     { mode: "production", world: "@workflow/world-postgres", served: true },
@@ -468,5 +541,51 @@ describe("rendered host routes", () => {
     } finally {
       delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.compiledArtifactsOverride")];
     }
+  });
+
+  it("refuses Vercel queue routes outside their dedicated private functions", async () => {
+    const host = await serve({
+      mode: "production",
+      vercel: true,
+      vercelScheduleCollection: true,
+    });
+
+    vi.stubEnv(EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV, "");
+    vi.stubEnv(EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV, "");
+
+    expect((await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" })).status).toBe(404);
+    expect(
+      (await host.fetch(`/eve/v1/../..${EVE_WORKFLOW_FLOW_ROUTE_PATH}`, { method: "POST" })).status,
+    ).toBe(404);
+    expect(
+      (await host.fetch(EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH, { method: "POST" })).status,
+    ).toBe(404);
+    expect(
+      (
+        await host.fetch(`/eve/v1/../..${EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH}`, {
+          method: "POST",
+        })
+      ).status,
+    ).toBe(404);
+    expect(routeModules.handleScheduleCollectionConsumer).not.toHaveBeenCalled();
+
+    vi.stubEnv(EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV, "1");
+    expect(await (await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" })).text()).toBe(
+      "flow POST",
+    );
+    expect(
+      (await host.fetch(EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH, { method: "POST" })).status,
+    ).toBe(404);
+    expect(routeModules.handleScheduleCollectionConsumer).not.toHaveBeenCalled();
+
+    vi.stubEnv(EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV, "");
+    vi.stubEnv(EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV, "1");
+    expect((await host.fetch(EVE_WORKFLOW_FLOW_ROUTE_PATH, { method: "POST" })).status).toBe(404);
+    expect(
+      await (
+        await host.fetch(EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH, { method: "POST" })
+      ).text(),
+    ).toBe("schedule-consumer");
+    expect(routeModules.handleScheduleCollectionConsumer).toHaveBeenCalledTimes(1);
   });
 });

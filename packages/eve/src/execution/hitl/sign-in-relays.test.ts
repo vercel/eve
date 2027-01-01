@@ -6,7 +6,7 @@ import type {
 } from "#protocol/session-events/families/interaction.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
-import { authHookToken } from "#execution/hitl/authorization-attempts.js";
+import { directSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { callsBackFor, sameRelayedSignIn, waitingSignIn } from "./sign-in-callbacks.js";
 
@@ -14,7 +14,7 @@ const PARENT = { origin: "https://v.example", sessionId: "parent" };
 const OWN = callsBackFor(PARENT);
 
 function callbackUrl(origin = PARENT.origin, sessionId = PARENT.sessionId): string {
-  return `${origin}${createEveConnectionCallbackRoutePath("github", "attempt-1", authHookToken(sessionId))}`;
+  return `${origin}${createEveConnectionCallbackRoutePath("github", "attempt-1", directSessionSignInHookToken(sessionId, `secret0123456789_${sessionId}`))}`;
 }
 
 const RUI = { id: "rui", issuer: "vercel", type: "user" } as const;

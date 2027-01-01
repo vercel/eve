@@ -156,6 +156,7 @@ async function resolveSessionRemote(
   address: RemoteAgentSession["address"],
 ): Promise<ResolvedRuntimeRemoteAgentNode> {
   const registry = remoteRegistryOf(await loadAgentRoster(context), address.name);
+  const isDynamicNode = registry.dynamicNodeIds?.has(address.nodeId) === true;
   const selection = context.dynamicSelections[address.nodeId];
   const resolved = resolveRemoteAgentForAction({
     credentials: await credentialsOf(registry, address.nodeId, address.dynamicBinding, address),
@@ -164,7 +165,22 @@ async function resolveSessionRemote(
     registry: registry.subagentsByNodeId,
     remoteAgentName: address.name,
   });
-  return { ...resolved, resolveUrl: undefined, url: address.url };
+  let verifiedAuthored = false;
+  if (address.dynamicBinding === undefined) {
+    const expectedUrl = await resolveRemoteNodeUrl(resolved);
+    if (resolved.name !== address.name || address.url !== expectedUrl) {
+      throw new NonRetryableError(
+        `Remote agent "${address.name}" does not match the destination its child was opened at.`,
+      );
+    }
+    verifiedAuthored = !isDynamicNode && selection === undefined && resolved.authored === true;
+  }
+  return {
+    ...resolved,
+    authored: verifiedAuthored ? true : undefined,
+    resolveUrl: undefined,
+    url: address.url,
+  };
 }
 
 function bindingFor(

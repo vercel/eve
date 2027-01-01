@@ -204,6 +204,7 @@ describe("createSlackFetchFile", () => {
 
     expect(fetchSpy).toHaveBeenCalledWith(url, {
       headers: { authorization: "Bearer xoxb-test-token" },
+      redirect: "manual",
       signal: expect.any(AbortSignal),
     });
   });
@@ -235,6 +236,10 @@ describe("createSlackFetchFile", () => {
     "https://vercel.enterprise.slack.com.example.com/files/U123/F123/story.md",
     "http://vercel.enterprise.slack.com/files/U123/F123/story.md",
     "https://vercel.enterprise.slack.com/not-files/U123/F123/story.md",
+    "https://files.slack.com:8443/a/b/cat.png",
+    "https://vercel.enterprise.slack.com:8443/files/U123/F123/story.md",
+    "https://user:pass@files.slack.com/a/b/cat.png",
+    "https://user@vercel.enterprise.slack.com/files/U123/F123/story.md",
   ])("returns null for non-Slack URL %s", async (url) => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     const fetchFile = createSlackFetchFile({ botToken: "xoxb-test-token" });
@@ -291,6 +296,7 @@ describe("createSlackFetchFile", () => {
     expect(result?.bytes.equals(Buffer.from([7]))).toBe(true);
     expect(apiFetch).toHaveBeenCalledWith("http://localhost:3000/files/F01/cat.png", {
       headers: { authorization: "Bearer xoxb-test-token" },
+      redirect: "manual",
       signal: expect.any(AbortSignal),
     });
     expect(globalSpy).not.toHaveBeenCalled();
@@ -328,6 +334,7 @@ describe("createSlackFetchFile", () => {
     expect(result?.bytes.equals(Buffer.from([7]))).toBe(true);
     expect(globalFetch).toHaveBeenCalledWith("https://files.slack.com/files-pri/T01-F01/cat.png", {
       headers: { authorization: "Bearer xoxb-test-token" },
+      redirect: "manual",
       signal: expect.any(AbortSignal),
     });
     expect(apiFetch).not.toHaveBeenCalled();
@@ -345,9 +352,109 @@ describe("createSlackFetchFile", () => {
     expect(result?.bytes.equals(Buffer.from([7]))).toBe(true);
     expect(apiFetch).toHaveBeenCalledWith("https://files.slack.com/files-pri/T01-F01/cat.png", {
       headers: { authorization: "Bearer xoxb-test-token" },
+      redirect: "manual",
       signal: expect.any(AbortSignal),
     });
     expect(globalSpy).not.toHaveBeenCalled();
+  });
+
+  it("follows allowed Slack redirects, keeps auth same-origin, and strips auth cross-origin", async () => {
+    const canceled = vi.fn();
+    const redirectBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([9]));
+      },
+      cancel() {
+        canceled();
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(redirectBody, {
+          headers: { location: "https://vercel.enterprise.slack.com/files/U123/F123/v2.png" },
+          status: 302,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          headers: { location: "https://files.slack.com/files-pri/T1-F1/v2.png" },
+          status: 302,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([4, 5, 6]), {
+          headers: { "content-type": "image/png" },
+          status: 200,
+        }),
+      );
+
+    const fetchFile = createSlackFetchFile({ botToken: "xoxb-test-token" });
+    const result = await fetchFile("https://vercel.enterprise.slack.com/files/U123/F123/v1.png");
+
+    expect(result?.bytes.equals(Buffer.from([4, 5, 6]))).toBe(true);
+    expect(canceled).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(fetchSpy.mock.calls[1]?.[1]?.headers).toEqual({
+      authorization: "Bearer xoxb-test-token",
+    });
+    expect(fetchSpy.mock.calls[2]?.[1]?.headers).toEqual({});
+  });
+
+  it("blocks cross-origin redirects off allowed Slack file hosts and cancels redirect bodies", async () => {
+    const canceled = vi.fn();
+    const redirectBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel() {
+        canceled();
+      },
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(redirectBody, {
+        headers: { location: "https://external.example.com/file" },
+        status: 302,
+      }),
+    );
+
+    const fetchFile = createSlackFetchFile({ botToken: "xoxb-test-token" });
+    await expect(fetchFile("https://files.slack.com/files-pri/T1-F1/doc.pdf")).rejects.toThrow(
+      /not allowed/,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(canceled).toHaveBeenCalledTimes(1);
+  });
+
+  it("surfaces the files:read diagnostic when Slack redirects to a workspace sign-in URL", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(null, {
+        headers: { location: "https://myteam.slack.com/?redir=%2Ffiles-pri%2FT1-F1%2Fdoc.pdf" },
+        status: 302,
+      }),
+    );
+
+    const fetchFile = createSlackFetchFile({ botToken: "xoxb-test-token" });
+    await expect(fetchFile("https://files.slack.com/files-pri/T1-F1/doc.pdf")).rejects.toThrow(
+      /files:read.*reinstall/is,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after exceeding the bounded Slack redirect limit", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(null, {
+          headers: { location: "https://files.slack.com/files-pri/T1-F1/loop.png" },
+          status: 302,
+        }),
+    );
+
+    const fetchFile = createSlackFetchFile({ botToken: "xoxb-test-token" });
+    await expect(fetchFile("https://files.slack.com/files-pri/T1-F1/loop.png")).rejects.toThrow(
+      /exceeded 3 redirects/,
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
   });
 });
 

@@ -303,4 +303,136 @@ describe("runtime-artifacts-source overrides and materialization", () => {
       }),
     ).rejects.toBeInstanceOf(LoadAgentEntryError);
   });
+
+  it("rejects scheme-bearing appRoots and unmaterialized disk bundles on bundled hosts", async () => {
+    const sentinelKey = "__eveDataUrlImportProbe" as const;
+    delete (globalThis as Record<string, unknown>)[sentinelKey];
+    const dataUrlAppRoot = `data:text/javascript,globalThis.${sentinelKey}=true;export const bundleFormatVersion=${BUNDLE_FORMAT_VERSION};#`;
+
+    await expect(
+      loadStaticAgentEntry({
+        compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(dataUrlAppRoot),
+      }),
+    ).rejects.toBeInstanceOf(LoadAgentEntryError);
+    expect((globalThis as Record<string, unknown>)[sentinelKey]).toBeUndefined();
+
+    const { appRoot } = await compileFixtureApp();
+    const diskEntry = await loadStaticAgentEntry({
+      compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+    });
+
+    await withBundledCompiledArtifacts({ agentEntry: diskEntry }, async () => {
+      await expect(
+        resolveSessionAgentFromSource({
+          compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+        }),
+      ).rejects.toBeInstanceOf(LoadAgentEntryError);
+
+      installCompiledArtifactsOverride({
+        materialize: async () => ({
+          appRoot: dataUrlAppRoot,
+          kind: "disk",
+          materializationRef: "ws@v1",
+        }),
+        resolve: () => undefined,
+      });
+      await expect(
+        resolveSessionAgentFromSource({
+          compiledArtifactsSource: {
+            appRoot: "/recorded",
+            kind: "disk",
+            materializationRef: "ws@v1",
+          },
+        }),
+      ).rejects.toBeInstanceOf(LoadAgentEntryError);
+
+      installCompiledArtifactsOverride({
+        materialize: async () => undefined,
+        resolve: () => undefined,
+      });
+      await expect(
+        resolveSessionAgentFromSource({
+          compiledArtifactsSource: {
+            appRoot,
+            kind: "disk",
+            materializationRef: "ws@void",
+          },
+        }),
+      ).rejects.toThrow("must return a compiled artifacts source");
+
+      installCompiledArtifactsOverride({
+        materialize: async () => ({
+          appRoot,
+          kind: "disk",
+          materializationRef: "ws@bad-schedule",
+          scheduleCollectionsSource: createDiskRuntimeCompiledArtifactsSource(appRoot),
+        }),
+        resolve: () => undefined,
+      });
+      await expect(
+        resolveSessionAgentFromSource({
+          compiledArtifactsSource: {
+            appRoot: "/recorded",
+            kind: "disk",
+            materializationRef: "ws@bad-schedule",
+          },
+        }),
+      ).rejects.toThrow("bundled scheduleCollectionsSource");
+
+      installCompiledArtifactsOverride({
+        materialize: async () => ({
+          appRoot,
+          kind: "disk",
+          materializationRef: "ws@v2",
+        }),
+        resolve: () => undefined,
+      });
+      const materializedAgent = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: {
+          appRoot: "/recorded",
+          kind: "disk",
+          materializationRef: "ws@v2",
+        },
+      });
+      expect(materializedAgent.config?.name).toBe("override-agent");
+
+      installCompiledArtifactsOverride({
+        materialize: async () => createDiskRuntimeCompiledArtifactsSource(appRoot),
+        resolve: () => undefined,
+      });
+      const materializedSource = await materializeCompiledArtifactsSource({
+        appRoot: "/recorded",
+        kind: "disk",
+        materializationRef: "ws@v3",
+      });
+      expect(materializedSource).toMatchObject({
+        appRoot,
+        kind: "disk",
+        materializationRef: "ws@v3",
+        scheduleCollectionsSource: { kind: "bundled" },
+      });
+    });
+
+    installCompiledArtifactsOverride({
+      materialize: async () => createDiskRuntimeCompiledArtifactsSource(appRoot),
+      resolve: () => undefined,
+    });
+    await withBundledCompiledArtifacts({ agentEntry: diskEntry }, async () => {
+      const materializedWithoutRef = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: {
+          appRoot: "/recorded",
+          kind: "disk",
+          materializationRef: "ws@v3",
+        },
+      });
+      expect(materializedWithoutRef.config?.name).toBe("override-agent");
+      expect(materializedWithoutRef.source).toMatchObject({
+        appRoot,
+        kind: "disk",
+        materializationRef: "ws@v3",
+        scheduleCollectionsSource: { kind: "bundled" },
+      });
+    });
+    expect((globalThis as Record<string, unknown>)[sentinelKey]).toBeUndefined();
+  });
 });

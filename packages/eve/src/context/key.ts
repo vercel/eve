@@ -21,17 +21,22 @@ export interface ContextKeyCodec<T> {
   deserialize(data: unknown, ctx: ContextReader): T | Promise<T>;
 }
 
+export type ContextKeyPersistence = "durable" | "virtual";
+
 export interface ContextKeyOptions<T> {
   readonly codec?: ContextKeyCodec<T>;
+  readonly persistence?: ContextKeyPersistence;
 }
 
 export class ContextKey<T> {
   readonly name: string;
   readonly codec?: ContextKeyCodec<T>;
+  readonly persistence: ContextKeyPersistence;
 
   constructor(name: string, options: ContextKeyOptions<T> = {}) {
     this.name = name;
     this.codec = options.codec;
+    this.persistence = options.persistence ?? "virtual";
 
     const existing = keyRegistry.get(name);
     if (existing !== undefined && (existing.codec === undefined) !== (this.codec === undefined)) {
@@ -41,6 +46,11 @@ export class ContextKey<T> {
         } a codec, but a key ${
           this.codec ? "with" : "without"
         } a codec is being registered under the same name. This silently breaks context serialization — use a distinct name.`,
+      );
+    }
+    if (existing !== undefined && existing.persistence !== this.persistence) {
+      throw new Error(
+        `ContextKey name collision: "${name}" is already registered with persistence "${existing.persistence}", but a key with persistence "${this.persistence}" is being registered under the same name. Use a distinct name.`,
       );
     }
 

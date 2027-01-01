@@ -1,5 +1,17 @@
 # @eve/recall
 
+## 0.1.2
+
+Released 2027-01-01 · [Compare with 0.1.1](https://github.com/vercel/eve/compare/%40eve%2Frecall%400.1.1...%40eve%2Frecall%400.1.2)
+
+### Bug Fixes
+
+- Reject empty or whitespace-only webhook secrets during Recall webhook verification. ([#8482](https://github.com/vercel/eve/pull/8482))
+
+### Dependencies
+
+- Updated eve to 1.34.0.
+
 ## 0.1.1
 
 Released 2026-11-16 · [Compare with 0.1.0](https://github.com/vercel/eve/compare/%40eve%2Frecall%400.1.0...%40eve%2Frecall%400.1.1)

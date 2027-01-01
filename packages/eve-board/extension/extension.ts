@@ -1,3 +1,4 @@
+import type { AuthFn } from "eve/channels/auth";
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
@@ -54,6 +55,8 @@ const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
 const authorizeChannels = fn<BoardChannelsAuthorize>();
 const authorizeTool = fn<BoardToolAuthorize>();
+const authFn = fn<AuthFn<Request>>();
+const wakeAuth = z.union([authFn, z.array(authFn).readonly()]);
 
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
@@ -139,14 +142,12 @@ export default defineExtension({
           'an absolute path without parameters or query string, such as "/eve/v1/board"',
         )
         .optional(),
-      /**
-       * Applies to every board the deployment serves, whether a single pinned board, configured `boards`, or a tenant
-       * board. A board the deployment serves by itself is its own tenant: `resolve` and `session` see its configured
-       * board ID or key and its team, and without `resolve` matches follow stored watches.
-       */
+      /** Authentication policy for the board wake routes. Defaults to `none()` so Vercel Board can deliver wakes without credentials. */
+      wakeAuth: wakeAuth.optional(),
+      /** Applies to every board the deployment serves, whether a single pinned board, configured `boards`, or a tenant board. A board the deployment serves by itself is its own tenant: `resolve` and `session` see its configured board ID or key and its team, and without `resolve` matches follow stored watches. */
       multiTenant: z
         .object({
-          /** Adds the wake route `<route>/:team/:board/wake` for boards you don't configure. The route takes no credentials, so it serves only the pairs this returns true for; without `accept` the route doesn't exist. Not available with a pinned `url`, since a tenant board is a Vercel board addressed by ID. */
+          /** Adds the wake route `<route>/:team/:board/wake` for boards you don't configure. The route takes no credentials unless `wakeAuth` is set, so it serves only the pairs this returns true for; without `accept` the route doesn't exist. Not available with a pinned `url`, since a tenant board is a Vercel board addressed by ID. */
           accept: fn<BoardTenantAccept>().optional(),
           /** Chooses the sessions for each posted message or ready task instead of looking up a watch; `[]` skips the match. */
           resolve: fn<BoardTargetResolver>().optional(),

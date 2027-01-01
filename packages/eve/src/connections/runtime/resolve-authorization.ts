@@ -12,6 +12,7 @@ type AuthorizationResolverCache = Map<ResolvedConnectionDefinition, Promise<Reso
 
 const ConnectionAuthorizationResolversKey = new ContextKey<AuthorizationResolverCache>(
   CONNECTION_AUTHORIZATION_RESOLVERS_KEY_NAME,
+  { persistence: "virtual" },
 );
 
 export async function resolveConnectionAuthorization(

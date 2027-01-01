@@ -63,4 +63,16 @@ describe("verifyTelegramRequest", () => {
       }),
     ).rejects.toThrow(/verifier rejected/);
   });
+
+  it.each(["", "   "])("rejects an async secretToken callback resolving to %j", async (blank) => {
+    const request = new Request("https://example.com/eve/v1/telegram", {
+      body: "{}",
+      headers: { "x-telegram-bot-api-secret-token": "secret" },
+      method: "POST",
+    });
+
+    await expect(
+      verifyTelegramRequest(request, { secretToken: async () => blank }),
+    ).rejects.toThrow("TELEGRAM_WEBHOOK_SECRET_TOKEN");
+  });
 });

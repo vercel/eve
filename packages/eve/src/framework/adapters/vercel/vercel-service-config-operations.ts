@@ -128,19 +128,37 @@ function isEveServiceRoute(
   );
 }
 
+function isEveRoutePathBlockRoute(
+  route: VercelRouteConfig,
+  routePathBlockRoute: VercelRouteConfig | undefined,
+): boolean {
+  return (
+    routePathBlockRoute !== undefined &&
+    route.src === routePathBlockRoute.src &&
+    route.status === routePathBlockRoute.status
+  );
+}
+
 export function insertEveServiceRoutes(
   routes: readonly VercelRouteConfig[],
-  eveRoutes: readonly { readonly routeSrc: string; readonly serviceName: string }[],
+  eveRoutes: readonly {
+    readonly routePathBlockRoute?: VercelRouteConfig;
+    readonly routeSrc: string;
+    readonly serviceName: string;
+  }[],
 ): readonly VercelRouteConfig[] {
   const retained = routes.filter(
     (route) =>
-      !eveRoutes.some(({ routeSrc, serviceName }) =>
-        isEveServiceRoute(route, serviceName, routeSrc),
+      !eveRoutes.some(
+        ({ routePathBlockRoute, routeSrc, serviceName }) =>
+          isEveServiceRoute(route, serviceName, routeSrc) ||
+          isEveRoutePathBlockRoute(route, routePathBlockRoute),
       ),
   );
-  const generated = eveRoutes.map(({ routeSrc, serviceName }) =>
+  const generated = eveRoutes.flatMap(({ routePathBlockRoute, routeSrc, serviceName }) => [
+    ...(routePathBlockRoute === undefined ? [] : [routePathBlockRoute]),
     createEvePublicRoute(serviceName, routeSrc),
-  );
+  ]);
   const filesystemIndex = retained.findIndex((route) => route.handle === "filesystem");
   return filesystemIndex < 0
     ? [...generated, ...retained]

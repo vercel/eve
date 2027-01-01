@@ -306,7 +306,12 @@ export async function startInProcessHttpServer(
         return Response.json({ error: "Not found.", ok: false }, { status: 404 });
       });
 
-      httpApp.get(EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH, async () => {
+      httpApp.get(EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH, async (event) => {
+        const denied = await ensureLocalDevRequest(
+          event.req,
+          "Runtime artifact inspection is only available to local development callers.",
+        );
+        if (denied !== undefined) return denied;
         const revision = (await options.readRevision?.()) ?? (await getAgent().revision());
         return Response.json({
           revision,

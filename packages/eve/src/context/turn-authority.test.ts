@@ -131,10 +131,14 @@ describe("TurnAuthority", () => {
   it("isolates connection authorization resolver, token, and in-flight caches in detached auth scopes (security 1385)", async () => {
     const resolversKey = new ContextKey<Map<string, string>>(
       "eve.connectionAuthorizationResolvers",
+      { persistence: "virtual" },
     );
-    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens");
+    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens", {
+      persistence: "virtual",
+    });
     const inFlightKey = new ContextKey<Map<string, string>>(
       "eve.connectionAuthorizationInFlightTokens",
+      { persistence: "virtual" },
     );
     const sharedKey = new ContextKey<string>("eve.test.sharedNonCredential");
 
@@ -176,7 +180,9 @@ describe("TurnAuthority", () => {
   });
 
   it("yields scoped SessionKey and credential cache keys in entries() even when absent on parent", async () => {
-    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens");
+    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens", {
+      persistence: "virtual",
+    });
     const parent = new ContextContainer();
     parent.set(AuthKey, alice);
 

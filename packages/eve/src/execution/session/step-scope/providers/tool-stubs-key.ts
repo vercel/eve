@@ -6,4 +6,6 @@ export interface ToolStubPlayback {
   fail(callId: string, error: string): Promise<void>;
 }
 
-export const ToolStubPlaybackKey = new ContextKey<ToolStubPlayback>("eve.toolStubPlayback");
+export const ToolStubPlaybackKey = new ContextKey<ToolStubPlayback>("eve.toolStubPlayback", {
+  persistence: "virtual",
+});

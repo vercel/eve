@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { callTwilioApi, sendTwilioMessage, updateTwilioCall } from "#channels/twilio/api.js";
+import {
+  callTwilioApi,
+  createTwilioFetchFile,
+  sendTwilioMessage,
+  updateTwilioCall,
+} from "#channels/twilio/api.js";
 
 interface FetchCall {
   readonly url: string;
@@ -149,6 +154,18 @@ describe("Twilio REST API wrapper", () => {
         to: "+15551234567",
       }),
     ).rejects.toThrow("requires from or messagingServiceSid");
+    expect(mock.calls).toHaveLength(0);
+  });
+
+  it.each([
+    "https://user:pass@api.twilio.com/2010-04-01/Accounts/AC123/Media/ME123",
+    "https://user@api.twilio.com/2010-04-01/Accounts/AC123/Media/ME123",
+    "https://other.example.com/2010-04-01/Accounts/AC123/Media/ME123",
+  ])("createTwilioFetchFile rejects URL %s before fetching", async (url) => {
+    const mock = buildFetchMock();
+    const fetchFile = createTwilioFetchFile({ fetch: mock.fetch });
+
+    await expect(fetchFile(url)).resolves.toBeNull();
     expect(mock.calls).toHaveLength(0);
   });
 });

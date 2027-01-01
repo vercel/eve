@@ -8,6 +8,11 @@ vi.mock("#shared/resolve-eve-binary.js", () => ({
   resolveEveBinaryPath: (root: string) => join(root, "node_modules", "eve", "bin", "eve.js"),
 }));
 
+import {
+  createEveVercelRoutePathBlockRoute,
+  EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
+} from "#shared/eve-route-path.js";
+
 import { withEve } from "./index.js";
 
 async function createWorkspace(): Promise<string> {
@@ -41,6 +46,7 @@ describe("withEve", () => {
     expect(config.crons).toEqual([{ path: "/api/dispatch", schedule: "* * * * *" }]);
     expect(config.routes).toEqual([
       { destination: { service: "web", type: "service" }, src: "^/api/(.*)$" },
+      createEveVercelRoutePathBlockRoute("/eve/research/v1"),
       {
         destination: { service: "eve-research", type: "service" },
         src: "^/eve/research/v1/(.*)$",
@@ -49,6 +55,7 @@ describe("withEve", () => {
         destination: { service: "eve-research", type: "service" },
         src: "^/eve/research/?$",
       },
+      createEveVercelRoutePathBlockRoute("/eve/support/v1"),
       {
         destination: { service: "eve-support", type: "service" },
         src: "^/eve/support/v1/(.*)$",
@@ -213,6 +220,7 @@ describe("withEve", () => {
     const config = await withEve({}, { root });
 
     expect(config.routes).toEqual([
+      EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
       { destination: { service: "eve", type: "service" }, src: "^/eve/v1/(.*)$" },
     ]);
     expect(config.services.eve).toEqual({

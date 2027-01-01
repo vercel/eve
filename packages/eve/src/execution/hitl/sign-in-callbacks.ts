@@ -1,4 +1,10 @@
-import { authHookToken, CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { parseDirectSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
+import {
+  CallbackBaseUrlKey,
+  RevokeSignInCallbackSecretKey,
+  signInCallbackSecretsForUrls,
+  signInCallbackUrlsForEvents,
+} from "#execution/hitl/authorization-attempts.js";
 import { vercelConnectCallbackUrl } from "#shared/authorization-callback-url.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
@@ -44,8 +50,10 @@ export function localSignInCallback(
   const url = new URL(callbackUrl);
   if (url.origin !== own.origin) return undefined;
   const callback = parseEveConnectionCallbackRoutePath(url.pathname);
+  const direct =
+    callback === undefined ? undefined : parseDirectSessionSignInHookToken(callback.token);
   const asker = row.origin?.sessionId ?? own.sessionId;
-  return callback?.token === authHookToken(asker) ? callback : undefined;
+  return direct?.sessionId === asker ? callback : undefined;
 }
 
 export function callsBackFor(own: OwnCallbacks): CallsBack {
@@ -54,7 +62,9 @@ export function callsBackFor(own: OwnCallbacks): CallsBack {
 
 export type ResumeSignIn = (token: string, payload: AuthorizationCallbackPayload) => Promise<void>;
 
-export const ResumeSignInKey = new ContextKey<ResumeSignIn>("eve.resumeSignIn");
+export const ResumeSignInKey = new ContextKey<ResumeSignIn>("eve.resumeSignIn", {
+  persistence: "virtual",
+});
 
 function stepCallbacks(ctx: ContextReader, sessionId: string): OwnCallbacks | undefined {
   const baseUrl = ctx.get(CallbackBaseUrlKey);
@@ -74,6 +84,12 @@ export async function settleEndingSignIns(
   view: SessionView,
   events: readonly SessionEvent[],
 ): Promise<void> {
+  const revoke = ctx.get(RevokeSignInCallbackSecretKey);
+  if (revoke !== undefined) {
+    for (const secret of signInCallbackSecretsForUrls(signInCallbackUrlsForEvents(view, events))) {
+      await revoke(secret);
+    }
+  }
   const own = stepCallbacks(ctx, sessionId);
   if (own === undefined) return;
   const ended = events.flatMap((event) => {
@@ -82,7 +98,8 @@ export async function settleEndingSignIns(
     if (outcome === "accepted" || outcome === "declined") return [];
     return signInsEnded(view, { interactionId, reason: reason ?? outcome }, own);
   });
-  if (ended.length > 0) await settleSignIns(ctx.require(ResumeSignInKey), ended);
+  const resume = ended.length > 0 ? ctx.get(ResumeSignInKey) : undefined;
+  if (resume !== undefined) await settleSignIns(resume, ended);
 }
 
 export interface AnsweredSignIn {
@@ -121,6 +138,7 @@ export async function settleSignIns(
               attemptId: callback.attemptId,
               callback: { method: "GET", params },
               connectionName: callback.name,
+              source: "internal",
             },
           },
         ],

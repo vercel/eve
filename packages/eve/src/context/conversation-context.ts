@@ -171,6 +171,7 @@ export const ConversationContextKey = new ContextKey<ConversationContext>("eve.c
     serialize: (value) => value,
     deserialize: (data) => normalizeConversationContext(data) ?? UNKNOWN_CONVERSATION_CONTEXT,
   },
+  persistence: "durable",
 });
 
 export function normalizeConversationContext(value: unknown): ConversationContext | undefined {

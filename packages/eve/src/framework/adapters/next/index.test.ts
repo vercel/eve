@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,6 +54,8 @@ type EveNextRewriteSections = Extract<
 >;
 
 const EVE_NEXT_SERVICE_PREFIX = "/_eve_internal/eve";
+const expectSafeRewriteSource = (prefix: string) =>
+  expect.stringMatching(new RegExp(`^${prefix.replaceAll("/", "\\/")}\\/:path\\(.+\\)\\+$`));
 
 interface TestConfig extends EveNextConfig {
   readonly basePath?: string;
@@ -121,7 +124,7 @@ describe("withEve", () => {
 
     expect(eveRewrite).toEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
     expect(eveRewrite).not.toHaveProperty("basePath");
   });
@@ -135,7 +138,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -161,7 +164,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -174,7 +177,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "http://127.0.0.1:49152/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -242,7 +245,7 @@ describe("withEve", () => {
 
     expect(rewrites.beforeFiles).toContainEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
     expect(rewrites.afterFiles).toContainEqual({
       destination: "/legacy",
@@ -283,7 +286,7 @@ describe("withEve", () => {
 
     expect(rewrites.beforeFiles?.at(0)).toEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
     expect(rewrites.beforeFiles).toContainEqual({
       destination: "/before",
@@ -313,7 +316,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "https://agent.example.com/internal/eve/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -326,7 +329,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/eve/v1/:path+`,
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -340,7 +343,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "http://127.0.0.1:4274/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -355,7 +358,7 @@ describe("withEve", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "http://127.0.0.1:51234/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -384,11 +387,11 @@ describe("withEve", () => {
       expect.arrayContaining([
         {
           destination: `https://agent.example.com${EVE_NEXT_SERVICE_PREFIX}/support/eve/v1/:path+`,
-          source: "/eve/support/v1/:path+",
+          source: expectSafeRewriteSource("/eve/support/v1"),
         },
         {
           destination: "https://agent.example.com/_eve_internal/billing/eve/v1/:path+",
-          source: "/eve/billing/v1/:path+",
+          source: expectSafeRewriteSource("/eve/billing/v1"),
         },
       ]),
     );
@@ -434,11 +437,11 @@ describe("withEve", () => {
       expect.arrayContaining([
         {
           destination: "http://127.0.0.1:4274/eve/v1/:path+",
-          source: "/eve/billing/v1/:path+",
+          source: expectSafeRewriteSource("/eve/billing/v1"),
         },
         {
           destination: "http://127.0.0.1:4275/eve/v1/:path+",
-          source: "/eve/support/v1/:path+",
+          source: expectSafeRewriteSource("/eve/support/v1"),
         },
       ]),
     );
@@ -454,10 +457,102 @@ describe("withEve", () => {
     await expect(config.rewrites?.()).resolves.toEqual(
       expect.objectContaining({
         beforeFiles: expect.arrayContaining([
-          expect.objectContaining({ source: "/eve/support2/v1/:path+" }),
+          expect.objectContaining({ source: expectSafeRewriteSource("/eve/support2/v1") }),
         ]),
       }),
     );
+  });
+
+  it("constrains rewrite path segments against dot-segments, backslashes, and NUL bytes in Next.js", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("EVE_NEXT_PRODUCTION_ORIGIN", "https://agent.example.com");
+    const require = createRequire(import.meta.url);
+    const loadCustomRoutes = (
+      require("next/dist/lib/load-custom-routes") as {
+        default: (config: { basePath: string; rewrites: TestConfig["rewrites"] }) => Promise<{
+          rewrites: { beforeFiles: readonly { source: string; destination: string }[] };
+        }>;
+      }
+    ).default;
+    const { getPathMatch } = require("next/dist/shared/lib/router/utils/path-match") as {
+      getPathMatch: (path: string) => (pathname: string) => Record<string, unknown> | false;
+    };
+    const { prepareDestination } =
+      require("next/dist/shared/lib/router/utils/prepare-destination") as {
+        prepareDestination: (args: {
+          appendParamsToQuery: boolean;
+          destination: string;
+          params: Record<string, unknown>;
+          query: Record<string, unknown>;
+        }) => { parsedDestination: { pathname: string } };
+      };
+
+    const config = await resolveConfig(withEve<TestConfig>({}));
+    const loaded = await loadCustomRoutes({ basePath: "", rewrites: config.rewrites });
+    const [rule] = loaded.rewrites.beforeFiles;
+    expect(rule).toBeDefined();
+    const matcher = getPathMatch(rule!.source);
+
+    for (const [safePath, expectedDestinationPath] of [
+      ["/eve/v1/health", "/eve/v1/health"],
+      ["/eve/v1/health/", "/eve/v1/health"],
+      ["/eve/v1/session/abc/stream", "/eve/v1/session/abc/stream"],
+      ["/eve/v1/sessions/a..b", "/eve/v1/sessions/a..b"],
+      ["/eve/v1/sessions/.hidden", "/eve/v1/sessions/.hidden"],
+      ["/eve/v1/sessions/...", "/eve/v1/sessions/..."],
+      ["/eve/v1/sessions/hello%20world", "/eve/v1/sessions/hello%20world"],
+      ["/eve/v1/sessions/a%2Bb", "/eve/v1/sessions/a%2Bb"],
+      ["/eve/v1/sessions/100%25", "/eve/v1/sessions/100%25"],
+      [
+        "/eve/v1/connections/extensions%2Fcrm/callback",
+        "/eve/v1/connections/extensions%2Fcrm/callback",
+      ],
+    ] as const) {
+      const matched = matcher(safePath);
+      expect(matched, safePath).not.toBe(false);
+      const prepared = prepareDestination({
+        appendParamsToQuery: false,
+        destination: rule!.destination,
+        params: matched as Record<string, unknown>,
+        query: {},
+      });
+      expect(prepared.parsedDestination.pathname).toBe(
+        `${EVE_NEXT_SERVICE_PREFIX}${expectedDestinationPath}`,
+      );
+    }
+
+    for (const unsafePath of [
+      "/eve/v1/.",
+      "/eve/v1/..",
+      "/eve/v1/../../secret",
+      "/eve/v1/%2e%2e/%2e%2e/secret",
+      "/eve/v1/%2e%2e%2fsecret",
+      "/eve/v1/..%2fsecret",
+      "/eve/v1/%2f..",
+      "/eve/v1/%2f.",
+      "/eve/v1/a%2f%2e%2e%2fb",
+      "/eve/v1/a%2f..",
+      "/eve/v1/a%2f.",
+      "/eve/v1/.%2e/secret",
+      "/eve/v1/%2e./secret",
+      "/eve/v1/foo/../bar",
+      "/eve/v1/foo%5cbar",
+      "/eve/v1/foo\\bar",
+      "/eve/v1/foo%00bar",
+      "/eve/v1/foo\0bar",
+      "/eve/v1/.%09./.%09./secret",
+      "/eve/v1/.%0a./secret",
+      "/eve/v1/.%0A./secret",
+      "/eve/v1/.%0d./secret",
+      "/eve/v1/.%0D./secret",
+      "/eve/v1/.\t./.\t./secret",
+      "/eve/v1/.\r./.\r./secret",
+      "/eve/v1/.\n./.\n./secret",
+      "/eve/v1",
+      "/eve/v1-docs",
+    ]) {
+      expect(matcher(unsafePath), unsafePath).toBe(false);
+    }
   });
 
   it("rejects eveRoot when named agents are configured", () => {

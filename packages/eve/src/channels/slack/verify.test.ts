@@ -96,6 +96,12 @@ describe("verifySlackRequest — HMAC path", () => {
     await expect(
       verifySlackRequest(req, { signingSecret: undefined, webhookVerifier: undefined }),
     ).rejects.toThrow("missing signing secret");
+    await expect(
+      verifySlackRequest(signedRequest({ body }), {
+        signingSecret: "   ",
+        webhookVerifier: undefined,
+      }),
+    ).rejects.toThrow("missing signing secret");
   });
 
   it("accepts older timestamps when a wider skew is supplied", async () => {

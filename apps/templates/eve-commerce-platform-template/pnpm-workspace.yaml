@@ -6,7 +6,7 @@ permissions:
   sharp:
     build: true
 minimumReleaseAgeExclude:
-  - eve@1.32.0
+  - eve@1.34.0
   - nitro@3.0.26123000
 # Patched versions of transitive dependencies that upstream still pins.
 overrides:

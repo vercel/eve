@@ -1,3 +1,8 @@
+import {
+  UnsupportedSandboxNetworkPolicyError,
+  type SandboxNetworkPolicy,
+  type SandboxNetworkRule,
+} from "#shared/sandbox-network-policy.js";
 import type { NetworkPolicySandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 import {
   getGitHubPullRequest,
@@ -16,6 +21,14 @@ import { shellQuote } from "#shared/shell-quote.js";
 const DEFAULT_CHECKOUT_DEPTH = 1;
 const GITHUB_CHECKOUT_NETWORK_HINT =
   "Verify the GitHub App installation has access to this repository.";
+
+export class GitHubCredentialRevocationError extends Error {
+  override readonly name = "GitHubCredentialRevocationError";
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
 
 interface GitHubCheckoutOptions {
   readonly depth?: number;
@@ -57,6 +70,18 @@ export async function checkoutGitHubRepository(
   if (isFullGitSha(checkoutRef)) {
     const currentHead = await readCheckoutHead(sandbox, checkoutPath);
     if (currentHead === checkoutRef) {
+      const previousPolicy = readSandboxNetworkPolicy(sandbox);
+      const restorePolicy = sanitizeRestoreNetworkPolicy(previousPolicy);
+      if (previousPolicy !== undefined && restorePolicy !== previousPolicy) {
+        try {
+          await sandbox.setNetworkPolicy(restorePolicy, { persist: false });
+        } catch (revocationError) {
+          throw new GitHubCredentialRevocationError(
+            "Could not revoke the brokered GitHub credential from the sandbox.",
+            { cause: revocationError },
+          );
+        }
+      }
       return {
         baseRef: descriptor.baseRef,
         path: checkoutPath,
@@ -73,66 +98,229 @@ export async function checkoutGitHubRepository(
     api: input.api,
     credentials: input.credentials,
     installationId: descriptor.installationId,
+    permissions: { contents: "read" },
+    repositories: [descriptor.repo],
   });
   const remote = gitHubRemoteUrl({ owner: descriptor.owner, repo: descriptor.repo });
   const fetchedRef = isFullGitSha(checkoutRef) ? checkoutRef : "FETCH_HEAD";
+  const previousPolicy = readSandboxNetworkPolicy(sandbox);
+  const restorePolicy = sanitizeRestoreNetworkPolicy(previousPolicy);
+  let brokerPolicyApplied = false;
 
-  await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token));
+  let outcome:
+    | { readonly ok: true; readonly value: GitHubCheckout }
+    | { readonly error: unknown; readonly ok: false };
+  try {
+    try {
+      await sandbox.setNetworkPolicy(gitHubGitBrokerNetworkPolicy(token, restorePolicy), {
+        persist: false,
+      });
+      brokerPolicyApplied = true;
+    } catch (error) {
+      if (!(error instanceof UnsupportedSandboxNetworkPolicyError)) {
+        brokerPolicyApplied = true;
+      }
+      throw error;
+    }
 
-  await runCheckoutCommand({
-    command: `mkdir -p ${shellQuote(checkoutPath)}`,
-    label: "create checkout directory",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git init`,
-    label: "initialize git repository",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
-    label: "reset git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
-    label: "configure git remote",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-      checkoutRef,
-    )}`,
-    label: "fetch GitHub ref",
-    sandbox,
-  });
-  await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
-    label: "checkout GitHub ref",
-    sandbox,
-  });
-  if (input.includeBase === true && descriptor.baseSha !== null) {
     await runCheckoutCommand({
-      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
-        descriptor.baseSha,
-      )}`,
-      label: "fetch GitHub base ref",
+      command: `mkdir -p ${shellQuote(checkoutPath)}`,
+      label: "create checkout directory",
       sandbox,
     });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git init`,
+      label: "initialize git repository",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote remove origin >/dev/null 2>&1 || true`,
+      label: "reset git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git remote add origin ${shellQuote(remote)}`,
+      label: "configure git remote",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+        checkoutRef,
+      )}`,
+      label: "fetch GitHub ref",
+      sandbox,
+    });
+    await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git checkout --detach ${shellQuote(fetchedRef)}`,
+      label: "checkout GitHub ref",
+      sandbox,
+    });
+    if (input.includeBase === true && descriptor.baseSha !== null) {
+      await runCheckoutCommand({
+        command: `cd ${shellQuote(checkoutPath)} && GIT_TERMINAL_PROMPT=0 git fetch${fetchDepth} origin ${shellQuote(
+          descriptor.baseSha,
+        )}`,
+        label: "fetch GitHub base ref",
+        sandbox,
+      });
+    }
+
+    const head = await runCheckoutCommand({
+      command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
+      label: "resolve checked out commit",
+      sandbox,
+    });
+    const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
+    outcome = {
+      ok: true,
+      value: {
+        baseRef: descriptor.baseRef,
+        path: checkoutPath,
+        ref: checkoutRef,
+        sha,
+      },
+    };
+  } catch (error) {
+    outcome = { error, ok: false };
   }
 
-  const head = await runCheckoutCommand({
-    command: `cd ${shellQuote(checkoutPath)} && git rev-parse HEAD`,
-    label: "resolve checked out commit",
-    sandbox,
-  });
-  const sha = head.stdout.trim() || descriptor.headSha || checkoutRef;
+  if (brokerPolicyApplied) {
+    try {
+      await sandbox.setNetworkPolicy(restorePolicy, { persist: false });
+    } catch (revocationError) {
+      throw new GitHubCredentialRevocationError(
+        "Could not revoke the brokered GitHub credential from the sandbox.",
+        {
+          cause: outcome.ok
+            ? revocationError
+            : new AggregateError([outcome.error, revocationError]),
+        },
+      );
+    }
+  }
+
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
+}
+
+const GITHUB_BROKER_PRIMARY_DOMAIN = "github.com";
+const GITHUB_BROKER_CODELOAD_DOMAIN = "codeload.github.com";
+
+function readCheckoutBrokerAuthorization(rule: SandboxNetworkRule): string | undefined {
+  if (rule.match !== undefined || rule.transform === undefined || rule.transform.length !== 1) {
+    return undefined;
+  }
+  const headers = rule.transform[0]?.headers;
+  if (headers === undefined) return undefined;
+  const entries = Object.entries(headers);
+  if (entries.length !== 1) return undefined;
+  const [key, value] = entries[0]!;
+  return key.toLowerCase() === "authorization" && value.startsWith("Basic ") ? value : undefined;
+}
+
+function sanitizeRestoreNetworkPolicy(
+  policy: SandboxNetworkPolicy | undefined,
+): SandboxNetworkPolicy {
+  if (policy === undefined) return "deny-all";
+  if (typeof policy === "string") return policy;
+  if (policy.allow === undefined || Array.isArray(policy.allow)) return policy;
+
+  const codeloadBrokerCounts = new Map<string, number>();
+  const githubBrokerCounts = new Map<string, number>();
+  for (const [domain, rules] of Object.entries(policy.allow)) {
+    const normalized = domain.toLowerCase();
+    const counts =
+      normalized === GITHUB_BROKER_CODELOAD_DOMAIN
+        ? codeloadBrokerCounts
+        : normalized === GITHUB_BROKER_PRIMARY_DOMAIN
+          ? githubBrokerCounts
+          : undefined;
+    if (counts === undefined) continue;
+    for (const rule of rules) {
+      const authValue = readCheckoutBrokerAuthorization(rule);
+      if (authValue !== undefined) {
+        counts.set(authValue, (counts.get(authValue) ?? 0) + 1);
+      }
+    }
+  }
+  if (codeloadBrokerCounts.size === 0 || githubBrokerCounts.size === 0) {
+    return policy;
+  }
+
+  const pairedCounts = new Map<string, number>();
+  for (const [value, codeloadCount] of codeloadBrokerCounts) {
+    const paired = Math.min(codeloadCount, githubBrokerCounts.get(value) ?? 0);
+    if (paired > 0) pairedCounts.set(value, paired);
+  }
+  const hasPairedValue = pairedCounts.size > 0;
+  const codeloadRemaining = new Map(pairedCounts);
+  const githubRemaining = new Map(pairedCounts);
+
+  let strippedAny = false;
+  const allowEntries: [string, readonly SandboxNetworkRule[]][] = [];
+  for (const [domain, rules] of Object.entries(policy.allow)) {
+    const normalized = domain.toLowerCase();
+    if (
+      normalized !== GITHUB_BROKER_PRIMARY_DOMAIN &&
+      normalized !== GITHUB_BROKER_CODELOAD_DOMAIN
+    ) {
+      allowEntries.push([domain, rules]);
+      continue;
+    }
+    const remainingMap =
+      normalized === GITHUB_BROKER_CODELOAD_DOMAIN ? codeloadRemaining : githubRemaining;
+    let strippedDomain = false;
+    const remainingRules: SandboxNetworkRule[] = [];
+    for (const rule of rules) {
+      const authValue = readCheckoutBrokerAuthorization(rule);
+      if (authValue !== undefined) {
+        if (!hasPairedValue) {
+          strippedDomain = true;
+          continue;
+        }
+        const remaining = remainingMap.get(authValue) ?? 0;
+        if (remaining > 0) {
+          remainingMap.set(authValue, remaining - 1);
+          strippedDomain = true;
+          continue;
+        }
+      }
+      remainingRules.push(rule);
+    }
+    if (strippedDomain) strippedAny = true;
+    if (strippedDomain && remainingRules.length === 0) continue;
+    allowEntries.push([domain, remainingRules]);
+  }
+
+  if (!strippedAny) return policy;
+
+  if (allowEntries.length === 0) {
+    if (policy.subnets?.allow !== undefined && policy.subnets.allow.length > 0) {
+      return { allow: {}, subnets: policy.subnets };
+    }
+    return "deny-all";
+  }
+  if (
+    policy.subnets === undefined &&
+    allowEntries.length === 1 &&
+    allowEntries[0]?.[0] === "*" &&
+    allowEntries[0][1].length === 0
+  ) {
+    return "allow-all";
+  }
   return {
-    baseRef: descriptor.baseRef,
-    path: checkoutPath,
-    ref: checkoutRef,
-    sha,
+    ...(policy.subnets !== undefined && { subnets: policy.subnets }),
+    allow: Object.fromEntries(allowEntries),
   };
+}
+
+function readSandboxNetworkPolicy(
+  sandbox: NetworkPolicySandboxSession,
+): SandboxNetworkPolicy | undefined {
+  if (typeof sandbox.getNetworkPolicy === "function") {
+    return sandbox.getNetworkPolicy();
+  }
+  return sandbox.networkPolicy;
 }
 
 interface ResolvedCheckoutDescriptor {

@@ -38,6 +38,7 @@ import type { VercelSandboxRuntimeOptions } from "#sandbox/contracts/vercel-sand
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
+import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 
 vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => ({ snapshotId: "prepared-snapshot" })),
@@ -1511,9 +1512,11 @@ describe("createVercelSandbox", () => {
   });
 
   describe("resuming recorded state", () => {
-    const sandboxName = "eve-sbx-vercel-recorded";
+    const expectedSandboxName = (sessionId: string) =>
+      `eve-sbx-vercel-${createSandboxProviderIdentity({ sessionId, version: 2 }).slice(0, 32)}`;
 
     function resumeFailing(error: Error, sessionId: string) {
+      const sandboxName = expectedSandboxName(sessionId);
       const stopped = createMockSandbox({ name: sandboxName, status: "stopped" });
       stopped.runCommand.mockRejectedValue(error);
       const sandboxModule = { Sandbox: { create: vi.fn(), get: vi.fn(async () => stopped) } };
@@ -1534,6 +1537,7 @@ describe("createVercelSandbox", () => {
     });
 
     it("skips base-runtime setup when resuming a running prepared eve-base sandbox without shadowing mounts", async () => {
+      const sandboxName = expectedSandboxName("session_running");
       for (const scenario of [
         { createOptions: {}, mounts: undefined },
         {
@@ -1570,6 +1574,8 @@ describe("createVercelSandbox", () => {
     it.each(["stopped", "pending", "stopping", "snapshotting"] as const)(
       "still runs base-runtime setup when resuming a %s sandbox",
       async (status) => {
+        const sessionId = `session_${status}`;
+        const sandboxName = expectedSandboxName(sessionId);
         const sandbox = createMockSandbox({
           name: sandboxName,
           sourceSnapshotId: "prepared-snapshot",
@@ -1584,7 +1590,7 @@ describe("createVercelSandbox", () => {
           appRoot: "/tmp/test-app-root",
           existing: { sandboxName, version: 3 },
           prepared: { snapshotId: "prepared-snapshot" },
-          sandboxName: `session_${status}`,
+          sandboxName: sessionId,
         });
 
         expect(sandbox.runCommand).toHaveBeenCalledTimes(1);
@@ -1592,6 +1598,7 @@ describe("createVercelSandbox", () => {
     );
 
     it("still runs base-runtime setup when resuming a running custom-image, custom-source, template-less, mismatched-snapshot, or shadowing-mount sandbox", async () => {
+      const sandboxName = expectedSandboxName("session_guarded");
       for (const scenario of [
         {
           createOptions: { image: "custom/image:latest" },
@@ -2369,6 +2376,45 @@ describe("createVercelSandbox", () => {
     expect(sessionSandbox.updateNetworkPolicy).toHaveBeenCalledTimes(1);
   });
 
+  it("tracks networkPolicy across start, setNetworkPolicy, and resume", async () => {
+    const fake = createFakeVercelProvider();
+    const provider = vercelHarness(
+      {
+        createSandbox: async ({ createOptions, sandboxModule }) =>
+          await sandboxModule.Sandbox.create(createOptions),
+        loadSandboxModule: async () => fake.sandboxModule as never,
+      },
+      { networkPolicy: "deny-all" },
+      { preparedArtifact: () => ({}) },
+    );
+
+    const started = await provider.start({
+      appRoot: "/tmp/test-app-root",
+      sandboxName: "policy_tracking_session",
+    });
+    const trackedSandbox = started.sandbox as VercelSandboxSession & {
+      getNetworkPolicy?: () => unknown;
+    };
+    expect(trackedSandbox.getNetworkPolicy?.()).toBe("deny-all");
+
+    const customPolicy = { allow: ["registry.npmjs.org"] } as const;
+    await started.sandbox.setNetworkPolicy(customPolicy, { persist: false });
+    expect(trackedSandbox.getNetworkPolicy?.()).toEqual(customPolicy);
+
+    const sessionSandbox = [...fake.sandboxes.values()][0]!;
+    Object.assign(sessionSandbox.currentSession(), { networkPolicy: customPolicy });
+
+    const resumed = await provider.openSession({
+      appRoot: "/tmp/test-app-root",
+      existing: started.state,
+      sandboxName: "policy_tracking_session",
+    });
+    const resumedSandbox = resumed.sandbox as VercelSandboxSession & {
+      getNetworkPolicy?: () => unknown;
+    };
+    expect(resumedSandbox.getNetworkPolicy?.()).toEqual(customPolicy);
+  });
+
   it("runs commands in a working directory resolved from /workspace", async () => {
     const { handle, sessionSandbox } = await createTestVercelSession();
     vi.mocked(sessionSandbox.runCommand).mockImplementation(createMockStreamingCommand() as never);
@@ -2963,7 +3009,10 @@ describe("createVercelSandbox", () => {
         create: vi.fn(),
         get: vi.fn().mockRejectedValue(getCause),
       });
-      const recordedState = { sandboxName: "eve-sbx-vercel-recorded", version: 3 } as const;
+      const recordedState = {
+        sandboxName: `eve-sbx-vercel-${createSandboxProviderIdentity({ sessionId: "session-key", version: 2 }).slice(0, 32)}`,
+        version: 3,
+      } as const;
 
       for (const run of [
         () => provider.prepare({ appRoot: "/tmp/test-app-root" }),
@@ -3092,7 +3141,10 @@ describe("createVercelSandbox", () => {
           appRoot: "/tmp/test-app-root",
           sandboxName: "session-key",
           signal: controller.signal,
-          state: { sandboxName: "session-key", version: 3 },
+          state: {
+            sandboxName: `eve-sbx-vercel-${createSandboxProviderIdentity({ sessionId: "session-key", version: 2 }).slice(0, 32)}`,
+            version: 3,
+          },
         })
         .catch((caught: unknown) => caught);
       await vi.advanceTimersByTimeAsync(100);
@@ -3391,4 +3443,51 @@ describe("Vercel active timeout", () => {
     expect(pooling!.isReusable?.()).toBe(false);
     await sandboxConnectionDisposal(reopened)?.();
   });
+});
+
+describe("Vercel sandbox state session-identity binding", () => {
+  it.each([
+    [
+      "cross-session sandbox name",
+      `eve-sbx-vercel-${createSandboxProviderIdentity({ sessionId: "other-session", version: 2 }).slice(0, 32)}`,
+    ],
+    ["leading dash option", "--delete-all"],
+    ["unmatched name", "eve-sbx-vercel-unmatched"],
+  ])(
+    "rejects invalid %s across resume, idle, and end without calling the Vercel SDK",
+    async (_label, invalidName) => {
+      const get = vi.fn();
+      const create = vi.fn();
+      const provider = createTestVercelSandbox({
+        loadSandboxModule: async () => ({ Sandbox: { create, get } }) as never,
+      });
+      const invalidState = { sandboxName: invalidName, version: 3 } as const;
+
+      await expect(
+        provider.openSession({
+          appRoot: "/tmp/test-app-root",
+          existing: invalidState,
+          prepared: { snapshotId: "prepared-snapshot" },
+          sandboxName: "current-session",
+        }),
+      ).rejects.toThrow(/Invalid Vercel sandbox session state/u);
+      await expect(
+        provider.idleSession({
+          appRoot: "/tmp/test-app-root",
+          sandboxName: "current-session",
+          state: invalidState,
+        }),
+      ).rejects.toThrow(/Invalid Vercel sandbox session state/u);
+      await expect(
+        provider.endSession({
+          appRoot: "/tmp/test-app-root",
+          sandboxName: "current-session",
+          state: invalidState,
+        }),
+      ).rejects.toThrow(/Invalid Vercel sandbox session state/u);
+
+      expect(get).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+    },
+  );
 });

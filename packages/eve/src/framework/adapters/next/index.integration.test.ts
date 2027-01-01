@@ -27,12 +27,19 @@ vi.mock("node:child_process", () => ({
 }));
 
 import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import {
+  createEveVercelRoutePathBlockRoute,
+  EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
+} from "#shared/eve-route-path.js";
 import { withEve } from "./index.js";
 import type { NextConfig as EveNextConfig } from "next";
 type EveNextRewriteSections = Extract<
   Awaited<ReturnType<NonNullable<EveNextConfig["rewrites"]>>>,
   { beforeFiles?: unknown; afterFiles?: unknown; fallback?: unknown }
 >;
+
+const expectSafeRewriteSource = (prefix: string) =>
+  expect.stringMatching(new RegExp(`^${prefix.replaceAll("/", "\\/")}\\/:path\\(.+\\)\\+$`));
 
 interface TestConfig extends EveNextConfig {
   readonly basePath?: string;
@@ -103,8 +110,14 @@ describe("withEve Vercel config", () => {
 
     expect(spawnMock).toHaveBeenCalledTimes(2);
     expect(getBeforeFiles(rewrites)).toEqual([
-      { destination: "http://127.0.0.1:4274/eve/v1/:path+", source: "/eve/billing/v1/:path+" },
-      { destination: "http://127.0.0.1:4275/eve/v1/:path+", source: "/eve/support/v1/:path+" },
+      {
+        destination: "http://127.0.0.1:4274/eve/v1/:path+",
+        source: expectSafeRewriteSource("/eve/billing/v1"),
+      },
+      {
+        destination: "http://127.0.0.1:4275/eve/v1/:path+",
+        source: expectSafeRewriteSource("/eve/support/v1"),
+      },
     ]);
   });
 
@@ -129,8 +142,14 @@ describe("withEve Vercel config", () => {
       { cwd: sharedRoot, port: "4275" },
     ]);
     expect(getBeforeFiles(rewrites)).toEqual([
-      { destination: "http://127.0.0.1:4274/eve/v1/:path+", source: "/eve/billing/v1/:path+" },
-      { destination: "http://127.0.0.1:4275/eve/v1/:path+", source: "/eve/support/v1/:path+" },
+      {
+        destination: "http://127.0.0.1:4274/eve/v1/:path+",
+        source: expectSafeRewriteSource("/eve/billing/v1"),
+      },
+      {
+        destination: "http://127.0.0.1:4275/eve/v1/:path+",
+        source: expectSafeRewriteSource("/eve/support/v1"),
+      },
     ]);
   });
 
@@ -198,6 +217,7 @@ describe("withEve Vercel config", () => {
 
     expect(outputConfig).toEqual({
       routes: [
+        EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
         {
           destination: {
             service: "eve",
@@ -278,6 +298,7 @@ describe("withEve Vercel config", () => {
 
     expect(outputConfig).toEqual({
       routes: [
+        EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
         {
           destination: {
             service: "eve",
@@ -390,6 +411,7 @@ describe("withEve Vercel config", () => {
 
     expect(outputConfig).toEqual({
       routes: [
+        EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
         {
           destination: {
             service: "agent",
@@ -461,7 +483,7 @@ describe("withEve Vercel config", () => {
       const outputConfig = JSON.parse(await loadOverFinishedOutput("phase-production-build")) as {
         routes?: unknown;
       };
-      expect(outputConfig.routes).toEqual([eveRoute]);
+      expect(outputConfig.routes).toEqual([EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE, eveRoute]);
     });
   });
 
@@ -677,6 +699,7 @@ describe("withEve Vercel config", () => {
 
     expect(outputConfig).toEqual({
       routes: [
+        createEveVercelRoutePathBlockRoute("/eve/billing/v1"),
         {
           destination: {
             service: "eve-billing",
@@ -684,6 +707,7 @@ describe("withEve Vercel config", () => {
           },
           src: "^/eve/billing/v1/(.*)$",
         },
+        createEveVercelRoutePathBlockRoute("/eve/support/v1"),
         {
           destination: {
             service: "eve-support",
@@ -796,6 +820,7 @@ describe("withEve Vercel config", () => {
 
     expect(outputConfig).toEqual({
       routes: [
+        createEveVercelRoutePathBlockRoute("/eve/billing/v1"),
         {
           destination: {
             service: "eve-billing",
@@ -803,6 +828,7 @@ describe("withEve Vercel config", () => {
           },
           src: "^/eve/billing/v1/(.*)$",
         },
+        createEveVercelRoutePathBlockRoute("/eve/support/v1"),
         {
           destination: {
             service: "eve-support",
@@ -874,7 +900,7 @@ describe("withEve Vercel config", () => {
 
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "http://127.0.0.1:4274/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 
@@ -919,7 +945,7 @@ describe("withEve Vercel config", () => {
     );
     expect(getBeforeFiles(rewrites)).toContainEqual({
       destination: "http://127.0.0.1:49152/eve/v1/:path+",
-      source: "/eve/v1/:path+",
+      source: expectSafeRewriteSource("/eve/v1"),
     });
   });
 });

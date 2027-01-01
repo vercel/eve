@@ -141,6 +141,7 @@ const log = /*#__PURE__*/ createLogger("harness.step");
 const blockingFailures = new WeakMap<object, unknown>();
 export const TurnContextEvaluatedKey = /*#__PURE__*/ new ContextKey<string>(
   "eve.harness.turnContextEvaluated",
+  { persistence: "durable" },
 );
 
 const instructionsCtxFor = (run: InternalLayerRun): HD.HarnessInstructionsContext => ({

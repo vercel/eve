@@ -1,7 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer } from "#context/container.js";
-import { authHookToken, CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { directSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
+import {
+  readSignInCallbackSecret,
+  recordSignInCallbackSecret,
+  revokeSignInCallbackSecret,
+} from "#execution/connections/sign-in-secret.js";
+import {
+  CallbackBaseUrlKey,
+  RevokeSignInCallbackSecretKey,
+} from "#execution/hitl/authorization-attempts.js";
+import { registerInProcessRun } from "#execution/hosts.js";
+import { fact } from "#harness/facts.js";
 import { interactionSettled } from "#harness/interaction-facts.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
@@ -17,9 +28,12 @@ const resume = vi.fn<ResumeSignIn>(async (token, payload) => {
 });
 
 const OWN = "https://v.example";
+const secretFor = (sessionId: string) => `secret0123456789_${sessionId}`;
+const tokenFor = (sessionId: string) =>
+  directSessionSignInHookToken(sessionId, secretFor(sessionId));
 
 function signInRow(interactionId: string, asker?: string, waitsOn?: string): InteractionRow {
-  const token = authHookToken(asker ?? "parent");
+  const token = tokenFor(asker ?? "parent");
   return {
     interactionId,
     introducedAt: 0,
@@ -53,6 +67,9 @@ function parentSignIns() {
   const ctx = new ContextContainer();
   ctx.set(CallbackBaseUrlKey, OWN);
   ctx.setVirtualContext(ResumeSignInKey, resume);
+  ctx.setVirtualContext(RevokeSignInCallbackSecretKey, ({ secret, sessionId }) =>
+    revokeSignInCallbackSecret(sessionId, secret),
+  );
   return { ctx, view };
 }
 
@@ -68,8 +85,8 @@ describe("settleEndingSignIns", () => {
         interactionSettled("shown", outcome, { reason }),
       ]);
       expect(resumed, outcome).toEqual([
-        { params: { error: reason }, token: authHookToken("child-a") },
-        { params: { error: reason }, token: authHookToken("child-b") },
+        { params: { error: reason }, token: tokenFor("child-a") },
+        { params: { error: reason }, token: tokenFor("child-b") },
       ]);
     }
   });
@@ -80,6 +97,43 @@ describe("settleEndingSignIns", () => {
       const { ctx, view } = parentSignIns();
       await settleEndingSignIns(ctx, "parent", view, [interactionSettled("shown", outcome)]);
       expect(resumed, outcome).toEqual([]);
+    }
+  });
+
+  it("revokes direct-session callback secrets when sign-ins are withdrawn, cancelled, or ended with the session", async () => {
+    const unregister = registerInProcessRun("parent", () => ({
+      attributes: {},
+      createdAt: new Date(),
+      runId: "parent",
+      status: "running",
+    }));
+    try {
+      for (const [label, events] of [
+        ["withdrawn", [interactionSettled("shown", "withdrawn", { reason: "steered" })]],
+        ["turn cancelled", [fact("turn.settled", { outcome: "cancelled", turnId: "turn-1" })]],
+        ["session ended", [fact("session.ended", { outcome: "completed" })]],
+      ] as const) {
+        const { ctx, view } = parentSignIns();
+        view.interactions["shown"] = {
+          ...view.interactions["shown"]!,
+          subject: { turnId: "turn-1" },
+        };
+        await recordSignInCallbackSecret("parent", secretFor("parent"), {
+          attemptId: "attempt-parent",
+          connectionName: "github",
+        });
+        expect(
+          await readSignInCallbackSecret("parent", secretFor("parent")),
+          `${label}: before`,
+        ).toBeDefined();
+        await settleEndingSignIns(ctx, "parent", view, [...events]);
+        expect(
+          await readSignInCallbackSecret("parent", secretFor("parent")),
+          `${label}: after`,
+        ).toBeUndefined();
+      }
+    } finally {
+      unregister();
     }
   });
 });

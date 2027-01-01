@@ -112,7 +112,9 @@ function staticSkillsOptionsOf(plan: AgentPlan): SkillsLayerOptions | undefined 
   return undefined;
 }
 
-const WorkspaceHostCwdKey = new ContextKey<string>("eve.step.workspace.hostCwd");
+const WorkspaceHostCwdKey = new ContextKey<string>("eve.step.workspace.hostCwd", {
+  persistence: "virtual",
+});
 const cachedHostCwdBySandbox = new WeakMap<object, string>();
 
 async function resolveSandboxHostCwd(): Promise<string | undefined> {

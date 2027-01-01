@@ -45,8 +45,8 @@ const log = createLogger("recall.channel");
 
 const MAX_WEBHOOK_BYTES = 256 * 1024;
 
-const PostedOutboxKey = new ContextKey<number>("recall.posted-outbox");
-const TranscriptKey = new ContextKey<string[]>("recall.transcript");
+const PostedOutboxKey = new ContextKey<number>("recall.posted-outbox", { persistence: "durable" });
+const TranscriptKey = new ContextKey<string[]>("recall.transcript", { persistence: "durable" });
 
 const IGNORED = {};
 

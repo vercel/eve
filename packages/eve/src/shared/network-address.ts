@@ -4,32 +4,43 @@ import { z } from "zod";
 
 export const httpServerUrlSchema = z.url({ protocol: /^https?$/ });
 
+function addAlwaysBlockedRanges(list: BlockList): void {
+  list.addSubnet("0.0.0.0", 8, "ipv4");
+  list.addAddress("100.100.100.200", "ipv4");
+  list.addSubnet("169.254.0.0", 16, "ipv4");
+  list.addSubnet("192.0.0.0", 24, "ipv4");
+  list.addSubnet("192.0.2.0", 24, "ipv4");
+  list.addSubnet("192.88.99.0", 24, "ipv4");
+  list.addSubnet("198.18.0.0", 15, "ipv4");
+  list.addSubnet("198.51.100.0", 24, "ipv4");
+  list.addSubnet("203.0.113.0", 24, "ipv4");
+  list.addSubnet("224.0.0.0", 4, "ipv4");
+  list.addSubnet("240.0.0.0", 4, "ipv4");
+  list.addAddress("::", "ipv6");
+  list.addSubnet("::", 96, "ipv6");
+  list.addSubnet("::ffff:0:0:0", 96, "ipv6");
+  list.addSubnet("64:ff9b::", 96, "ipv6");
+  list.addSubnet("64:ff9b:1::", 48, "ipv6");
+  list.addSubnet("100::", 64, "ipv6");
+  list.addSubnet("2001::", 23, "ipv6");
+  list.addSubnet("2001:db8::", 32, "ipv6");
+  list.addSubnet("2002::", 16, "ipv6");
+  list.addSubnet("fd00:ec2::", 32, "ipv6");
+  list.addSubnet("fe80::", 10, "ipv6");
+  list.addSubnet("fec0::", 10, "ipv6");
+  list.addSubnet("ff00::", 8, "ipv6");
+}
+
+const alwaysBlockedRanges = new BlockList();
+addAlwaysBlockedRanges(alwaysBlockedRanges);
+
 const reservedRanges = new BlockList();
-reservedRanges.addSubnet("0.0.0.0", 8, "ipv4");
+addAlwaysBlockedRanges(reservedRanges);
 reservedRanges.addSubnet("10.0.0.0", 8, "ipv4");
 reservedRanges.addSubnet("100.64.0.0", 10, "ipv4");
-reservedRanges.addSubnet("169.254.0.0", 16, "ipv4");
 reservedRanges.addSubnet("172.16.0.0", 12, "ipv4");
-reservedRanges.addSubnet("192.0.0.0", 24, "ipv4");
-reservedRanges.addSubnet("192.0.2.0", 24, "ipv4");
-reservedRanges.addSubnet("192.88.99.0", 24, "ipv4");
 reservedRanges.addSubnet("192.168.0.0", 16, "ipv4");
-reservedRanges.addSubnet("198.18.0.0", 15, "ipv4");
-reservedRanges.addSubnet("198.51.100.0", 24, "ipv4");
-reservedRanges.addSubnet("203.0.113.0", 24, "ipv4");
-reservedRanges.addSubnet("224.0.0.0", 4, "ipv4");
-reservedRanges.addSubnet("240.0.0.0", 4, "ipv4");
-reservedRanges.addAddress("::", "ipv6");
-reservedRanges.addSubnet("::", 96, "ipv6");
-reservedRanges.addSubnet("64:ff9b::", 96, "ipv6");
-reservedRanges.addSubnet("64:ff9b:1::", 48, "ipv6");
-reservedRanges.addSubnet("100::", 64, "ipv6");
-reservedRanges.addSubnet("2001::", 23, "ipv6");
-reservedRanges.addSubnet("2001:db8::", 32, "ipv6");
-reservedRanges.addSubnet("2002::", 16, "ipv6");
 reservedRanges.addSubnet("fc00::", 7, "ipv6");
-reservedRanges.addSubnet("fe80::", 10, "ipv6");
-reservedRanges.addSubnet("ff00::", 8, "ipv6");
 
 const loopbackRanges = new BlockList();
 loopbackRanges.addSubnet("127.0.0.0", 8, "ipv4");
@@ -72,6 +83,20 @@ export function isLoopbackServerUrl(urlText: string): boolean {
   return parsed.success && isLoopbackHostname(new URL(parsed.data).hostname);
 }
 
+export function isAlwaysBlockedIpAddress(host: string): boolean {
+  const normalized = normalizeAddress(host);
+
+  if (isLoopbackHostname(normalized)) {
+    return false;
+  }
+
+  const family = isIP(normalized);
+  if (family === 0) {
+    return false;
+  }
+  return alwaysBlockedRanges.check(normalized, family === 4 ? "ipv4" : "ipv6");
+}
+
 export function isReservedIpAddress(host: string): boolean {
   const normalized = normalizeAddress(host);
 
@@ -92,7 +117,12 @@ export function isPrivateOrReservedIpAddress(host: string): boolean {
 
 export function isBlockedDestinationHost(
   host: string,
-  options: { readonly allowLoopback: boolean },
+  options: { readonly allowLoopback: boolean; readonly allowPrivateNetworks?: boolean },
 ): boolean {
-  return options.allowLoopback ? isReservedIpAddress(host) : isPrivateOrReservedIpAddress(host);
+  if (!options.allowLoopback && isLoopbackHostname(host)) {
+    return true;
+  }
+  return options.allowPrivateNetworks === true
+    ? isAlwaysBlockedIpAddress(host)
+    : isReservedIpAddress(host);
 }

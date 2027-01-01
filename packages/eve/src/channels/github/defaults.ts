@@ -7,7 +7,10 @@ import type { SessionAuthContext } from "#channel/types.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { GitHubApiOptions } from "#channels/github/api.js";
 import type { GitHubBotNameResolver, GitHubChannelCredentials } from "#channels/github/auth.js";
-import { checkoutGitHubRepository } from "#channels/github/checkout.js";
+import {
+  checkoutGitHubRepository,
+  GitHubCredentialRevocationError,
+} from "#channels/github/checkout.js";
 import { shouldDispatchGitHubComment, type GitHubComment } from "#channels/github/inbound.js";
 import type {
   GitHubChannelEvents,
@@ -135,8 +138,9 @@ async function checkoutRepositoryForTurn(
   options: GitHubDefaultEventOptions,
 ): Promise<void> {
   const { state } = channel;
+  let sandbox: RuntimeSandboxSession | undefined;
   try {
-    const sandbox = await ctx.getSandbox();
+    sandbox = await ctx.getSandbox();
     if (!("setNetworkPolicy" in sandbox)) {
       throw new Error("GitHub checkout requires a sandbox provider with mutable network policy.");
     }
@@ -161,6 +165,19 @@ async function checkoutRepositoryForTurn(
     state.headSha = checkout.sha;
     state.baseRef = checkout.baseRef;
   } catch (error) {
+    if (error instanceof GitHubCredentialRevocationError) {
+      logError(log, "GitHub credential revocation failed — stopping sandbox", error);
+      if (sandbox !== undefined && typeof sandbox.stop === "function") {
+        await sandbox.stop().catch((stopError: unknown) => {
+          logError(
+            log,
+            "Failed to stop sandbox after GitHub credential revocation failure",
+            stopError,
+          );
+        });
+      }
+      throw error;
+    }
     logError(log, "GitHub checkout failed — swallowed", error);
   }
 }

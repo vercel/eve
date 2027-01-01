@@ -1,13 +1,14 @@
 import type { ChildProcess } from "node:child_process";
-import { resolve } from "node:path";
+import { extname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { addImports, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
+import { addImports, addServerPlugin, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { attachDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
 import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
-import { joinEveRoutePath } from "#shared/eve-route-path.js";
+import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE, joinEveRoutePath } from "#shared/eve-route-path.js";
 import {
   addEveVercelServices,
   eveStateFsDeny,
@@ -114,6 +115,7 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
           config: {
             ...config,
             routes: [
+              EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,
               { src: `^${EVE_ROUTE_PREFIX}/(.*)$`, dest: `${origin}${EVE_ROUTE_PREFIX}/$1` },
               ...(config?.routes ?? []),
             ],
@@ -171,8 +173,15 @@ const eveNuxtModule: EveNuxtModule = defineNuxtModule<EveNuxtModuleOptions>({
           extendRouteRules(`${publicPrefix}/**`, { proxy: `${target}/**` });
         }),
       );
+      const hasProxy = Boolean(remote) || agents.length > 0;
+      if (hasProxy) {
+        const pluginExtension = extname(fileURLToPath(import.meta.url));
+        addServerPlugin(
+          fileURLToPath(new URL(`./route-path-guard-plugin${pluginExtension}`, import.meta.url)),
+        );
+      }
       const detachHandlers: (() => void)[] = [];
-      const stampDevPeer = nuxt.options.dev && (Boolean(remote) || agents.length > 0);
+      const stampDevPeer = nuxt.options.dev && hasProxy;
       if (stampDevPeer) {
         nuxt.hook("listen", (server) => {
           detachHandlers.push(attachDevelopmentProxyPeerHeader(server));

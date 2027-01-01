@@ -1,13 +1,10 @@
 import { buildAuthorizationCallbackPage } from "#connections/runtime/authorization-callback-page.js";
-import { isSignInCallbackToken } from "#execution/callback-hook-tokens.js";
-import { logicalSessionInboxToken } from "#shared/session-inbox-address.js";
+import { parseDirectSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 import { PayloadTooLargeError, readLimitedText } from "./http-security.js";
 import type { RuntimeBackend } from "./internal.js";
 
 const MAX_CALLBACK_BODY_BYTES = 64 * 1024;
-const SESSION_TOKEN_PREFIX = "eve:session:";
-const SESSION_TOKEN_SUFFIX = ":inbox";
 
 export interface OAuthCallbackRouteParams {
   readonly attemptId: string;
@@ -16,17 +13,7 @@ export interface OAuthCallbackRouteParams {
 }
 
 export function extractSessionIdFromAuthHookToken(token: string): string | undefined {
-  if (!isSignInCallbackToken(token)) return undefined;
-  const logical = logicalSessionInboxToken(token);
-  if (
-    logical === undefined ||
-    !logical.startsWith(SESSION_TOKEN_PREFIX) ||
-    !logical.endsWith(SESSION_TOKEN_SUFFIX)
-  ) {
-    return undefined;
-  }
-  const sessionId = logical.slice(SESSION_TOKEN_PREFIX.length, -SESSION_TOKEN_SUFFIX.length);
-  return sessionId.length > 0 ? sessionId : undefined;
+  return parseDirectSessionSignInHookToken(token)?.sessionId;
 }
 
 async function projectAuthorizationCallback(
@@ -74,7 +61,7 @@ async function projectAuthorizationCallback(
 export async function handleRuntimeOAuthCallback(
   request: Request,
   routeParams: OAuthCallbackRouteParams,
-  backend: RuntimeBackend,
+  backend: Pick<RuntimeBackend, "deliverAuthorizationCallback" | "hasPendingSignIn">,
   ctx?: { readonly waitUntil?: (promise: Promise<unknown>) => void },
 ): Promise<Response> {
   const { attemptId, name, token } = routeParams;
@@ -97,7 +84,7 @@ export async function handleRuntimeOAuthCallback(
     );
   }
 
-  const pending = await backend.hasPendingSignIn(sessionId, name, attemptId);
+  const pending = await backend.hasPendingSignIn(sessionId, name, attemptId, token);
   if (!pending) {
     return Response.json(
       { error: "Connection callback not pending.", ok: false },
@@ -114,6 +101,7 @@ export async function handleRuntimeOAuthCallback(
       attemptId,
       callback: projected.callback,
       connectionName: name,
+      source: "external",
     },
     ctx,
   );

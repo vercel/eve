@@ -42,7 +42,7 @@ export function connectUserAuthorization(
     }
     return { subject: { type: "user" as const, id: principal.id, issuer: principal.issuer } };
   };
-  const token = async (principal: ConnectionPrincipal, phase: Phase) => {
+  const token = async (principal: ConnectionPrincipal, phase: Phase, callbackError?: string) => {
     try {
       const response = await client.getTokenResponse(
         connector,
@@ -51,7 +51,7 @@ export function connectUserAuthorization(
       );
       return { token: response.token, expiresAt: response.expiresAt };
     } catch (error) {
-      throw translate(error, phase);
+      throw translate(error, phase, connector, callbackError);
     }
   };
   const auth: GitHubUserAuthorization = {
@@ -84,11 +84,11 @@ export function connectUserAuthorization(
           },
         };
       } catch (error) {
-        throw translate(error, "startAuthorization");
+        throw translate(error, "startAuthorization", connector);
       }
     },
-    async completeAuthorization({ principal }) {
-      const result = await token(principal, "completeAuthorization");
+    async completeAuthorization({ callback, principal }) {
+      const result = await token(principal, "completeAuthorization", callback.params.error);
       auth.justAuthorized = true;
       return result;
     },
@@ -101,9 +101,16 @@ export function connectUserAuthorization(
   return auth;
 }
 
-function translate(error: unknown, phase: Phase): Error {
+function translate(error: unknown, phase: Phase, connector: string, callbackError?: string): Error {
   if (error instanceof UserAuthorizationRequiredError || error instanceof NoValidTokenError) {
     if (phase === "completeAuthorization") {
+      if (callbackError === "access_denied") {
+        return new ConnectionAuthorizationFailedError("connect", {
+          message: `Sign-in to "${connector}" was declined.`,
+          reason: "access_denied",
+          retryable: false,
+        });
+      }
       return new ConnectionAuthorizationFailedError("connect", {
         message:
           "The sign-in didn't finish, so you do not have access yet. Ask again for a new sign-in link and complete all steps to gain access.",

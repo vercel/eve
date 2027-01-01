@@ -19,6 +19,7 @@ export async function resolveSessionAgent(
           dynamicSubagentAgentConfig: options.dynamicSubagentAgentConfig,
         }),
         nodeId: reference.nodeId,
+        origin: "serialized",
       });
     }
     case "runtime":

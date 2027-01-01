@@ -219,7 +219,9 @@ describe("runStep with sessionProvider", () => {
   });
 });
 
-const TestCounterKey = new ContextKey<{ count: number }>("test.context.counter");
+const TestCounterKey = new ContextKey<{ count: number }>("test.context.counter", {
+  persistence: "durable",
+});
 const TestCodecKey = new ContextKey<{ value: string }>("test.context.codec", {
   codec: {
     deserialize: (data) => {
@@ -228,6 +230,7 @@ const TestCodecKey = new ContextKey<{ value: string }>("test.context.codec", {
     },
     serialize: (value) => ({ encoded: value.value }),
   },
+  persistence: "durable",
 });
 
 describe("durable authored context", () => {

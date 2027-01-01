@@ -56,6 +56,7 @@ const HYDRATED_BLOB_PART = Symbol.for("eve:hydrated-blob-part");
 const log = createLogger("harness.attachment-staging");
 
 const UNSAFE_FILENAME_CHARS = /[^\w.-]+/g;
+const DOT_ONLY_FILENAME = /^\.+$/;
 const SHA_PREFIX_LENGTH = 16;
 
 const DEFAULT_MEDIA_TYPE = "application/octet-stream";
@@ -810,7 +811,7 @@ function sha256Prefix(bytes: Uint8Array): string {
 
 function safeFilename(provided: string | undefined, sha: string, mediaType: string): string {
   const base = provided === undefined ? "" : basename(provided).replace(UNSAFE_FILENAME_CHARS, "_");
-  const name = base.length > 0 ? base : `file-${sha}`;
+  const name = base.length > 0 && !DOT_ONLY_FILENAME.test(base) ? base : `file-${sha}`;
   const extension = MEDIA_TYPE_EXTENSIONS[mediaType];
   return extension === undefined || extname(name) !== "" ? name : `${name}${extension}`;
 }

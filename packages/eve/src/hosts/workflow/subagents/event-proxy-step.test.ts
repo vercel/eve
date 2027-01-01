@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { authHookToken } from "#execution/hitl/authorization-attempts.js";
+import { directSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { createEveConnectionCallbackRoutePath } from "#protocol/routes.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import { localSignInCallback, ownCallbacks } from "#execution/hitl/sign-in-callbacks.js";
 import { signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
 import { signInsAnswered } from "#execution/hitl/sign-in-callbacks.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const OWN = "https://v.example";
 const PARENT = { origin: OWN, sessionId: "parent" };
+const signInToken = (sessionId: string) =>
+  directSessionSignInHookToken(sessionId, `secret0123456789_${sessionId}`);
 
 function row(
   callbackUrl: string,
@@ -31,21 +34,25 @@ function url(origin: string, token: string): string {
 
 describe("localSignInCallback", () => {
   it("reads the callback of a sign-in this deployment's own child asked", () => {
-    expect(localSignInCallback(row(url(OWN, authHookToken("child-a"))), PARENT)).toEqual({
+    expect(localSignInCallback(row(url(OWN, signInToken("child-a"))), PARENT)).toEqual({
       attemptId: "attempt-a",
       name: "github",
-      token: authHookToken("child-a"),
+      token: signInToken("child-a"),
     });
   });
 
   it("never resumes a callback on another deployment, as a remote child's is", () => {
     expect(
-      localSignInCallback(row(url("https://remote.example", authHookToken("child-a"))), PARENT),
+      localSignInCallback(row(url("https://remote.example", signInToken("child-a"))), PARENT),
     ).toBeUndefined();
   });
 
-  it("never resumes a hook the URL names other than the asking child's inbox", () => {
-    for (const token of [authHookToken("other-session"), "some-hook-token"])
+  it("never resumes a hook the URL names other than the asking child's sign-in token", () => {
+    for (const token of [
+      signInToken("other-session"),
+      sessionInboxHookToken(sessionCommandHookToken("child-a")),
+      "some-hook-token",
+    ])
       expect(localSignInCallback(row(url(OWN, token)), PARENT), token).toBeUndefined();
   });
 
@@ -55,7 +62,7 @@ describe("localSignInCallback", () => {
     for (const path of [
       "/eve/v1/connections/%ZZ/callback/attempt-a/token",
       "/eve/v1/connections/github/callback/%ZZ/token",
-      `/eve/v1/connections/github/callback/attempt-a/%ZZ${authHookToken("child-a")}`,
+      `/eve/v1/connections/github/callback/attempt-a/%ZZ${signInToken("child-a")}`,
     ])
       expect(localSignInCallback(row(`${OWN}${path}`), PARENT), path).toBeUndefined();
   });
@@ -63,12 +70,12 @@ describe("localSignInCallback", () => {
 
 describe("localSignInCallback for this session's own sign-in", () => {
   it("reads the callback of a sign-in this session asked itself", () => {
-    const own = { ...row(url(OWN, authHookToken("parent"))), origin: undefined };
-    expect(localSignInCallback(own, PARENT)?.token).toBe(authHookToken("parent"));
+    const own = { ...row(url(OWN, signInToken("parent"))), origin: undefined };
+    expect(localSignInCallback(own, PARENT)?.token).toBe(signInToken("parent"));
   });
 
   it("never resumes another session's hook from a row this session asked", () => {
-    const own = { ...row(url(OWN, authHookToken("child-a"))), origin: undefined };
+    const own = { ...row(url(OWN, signInToken("child-a"))), origin: undefined };
     expect(localSignInCallback(own, PARENT)).toBeUndefined();
   });
 });
@@ -76,8 +83,8 @@ describe("localSignInCallback for this session's own sign-in", () => {
 describe("ownCallbacks", () => {
   it("names a loopback dev server localhost, as Connect's callback URLs do", () => {
     const own = ownCallbacks("parent", "http://127.0.0.1:3000");
-    const local = row(url("http://localhost:3000", authHookToken("child-a")));
-    expect(localSignInCallback(local, own)?.token).toBe(authHookToken("child-a"));
+    const local = row(url("http://localhost:3000", signInToken("child-a")));
+    expect(localSignInCallback(local, own)?.token).toBe(signInToken("child-a"));
   });
 
   it("keeps a deployment's own origin as it is", () => {
@@ -104,7 +111,7 @@ describe("signInsAnswered", () => {
         kind: "sign-in",
         prompt: "Sign in to GitHub",
         signIn: {
-          callbackUrl: url(OWN, authHookToken(asker ?? "parent")),
+          callbackUrl: url(OWN, signInToken(asker ?? "parent")),
           grant: "github/vercel-v",
           name: "github",
           principal,
@@ -133,8 +140,8 @@ describe("signInsAnswered", () => {
       signInRow("child-b-sign-in", "child-b", ALICE),
     ]);
     expect(signInsAnswered(view, answer(parent), PARENT).map((s) => s.callback.token)).toEqual([
-      authHookToken("child-a"),
-      authHookToken("child-b"),
+      signInToken("child-a"),
+      signInToken("child-b"),
     ]);
   });
 
@@ -143,7 +150,7 @@ describe("signInsAnswered", () => {
     const view = tables([signInRow("parent-sign-in", undefined, ALICE), child]);
     expect(signInsAnswered(view, answer(child), PARENT)).toEqual([
       {
-        callback: { attemptId: "attempt-a", name: "github", token: authHookToken("parent") },
+        callback: { attemptId: "attempt-a", name: "github", token: signInToken("parent") },
         params: {},
       },
     ]);
@@ -183,11 +190,11 @@ describe("signInsAnswered", () => {
     const ending = { interactionId: shown.interactionId, reason: "server_error" };
     expect(signInsEnded(view, ending, PARENT)).toEqual([
       {
-        callback: { attemptId: "attempt-a", name: "github", token: authHookToken("child-b") },
+        callback: { attemptId: "attempt-a", name: "github", token: signInToken("child-b") },
         params: { error: "server_error" },
       },
       {
-        callback: { attemptId: "attempt-a", name: "github", token: authHookToken("parent") },
+        callback: { attemptId: "attempt-a", name: "github", token: signInToken("parent") },
         params: { error: "server_error" },
       },
     ]);

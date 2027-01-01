@@ -37,7 +37,7 @@ import {
   stopInterruptedSteps,
 } from "#harness/session-machine/host-transitions.js";
 import { sessionEndedFacts } from "#harness/facts.js";
-import { authHookToken } from "#execution/hitl/authorization-attempts.js";
+import { directSessionSignInHookToken } from "#execution/callback-hook-tokens.js";
 import { callsBackFor, signInsEnded } from "#execution/hitl/sign-in-callbacks.js";
 import {
   forwardAgentSessionRequest,
@@ -58,6 +58,19 @@ import type { AuthorizationChallenge } from "#harness/authorization.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(typeof url === "string" ? url : url.href, {
+      ...(init.body !== undefined && { body: init.body }),
+      headers: init.headers,
+      method: init.method,
+      redirect: init.redirect,
+      signal: init.signal,
+    }),
+  ),
+}));
 import { storedProjection } from "#harness/session-machine/view.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import type { HarnessSession } from "#harness/types.js";
@@ -555,6 +568,15 @@ describe("controls and callbacks as deliveries", () => {
       outcome: "declined",
       reason: "access_denied",
     });
+  });
+
+  it("defers settlement for deferred callbacks on non-tool sign-ins until OAuth completion verifies state", () => {
+    const { events } = completeSignIn(viewOf(waitingTurn()), {
+      completions: [GITHUB_CALLBACK],
+      declined: new Set(),
+      deferred: new Set([GITHUB_CALLBACK.attemptId]),
+    });
+    expect(events).toEqual([]);
   });
 
   it("ignores a callback for a sign-in that already ended", () => {
@@ -1323,7 +1345,7 @@ describe("a remote agent's relayed sign-in", () => {
   const ALICE = { id: "alice", issuer: "idp", type: "user" };
   const REMOTE = { name: "partner", sessionId: "remote-1", url: "https://partner.example" };
   const signIn = (asker: string) => ({
-    callbackUrl: `${OWN.origin}${createEveConnectionCallbackRoutePath("github", `attempt-${asker}`, authHookToken(asker))}`,
+    callbackUrl: `${OWN.origin}${createEveConnectionCallbackRoutePath("github", `attempt-${asker}`, directSessionSignInHookToken(asker, `secret0123456789_${asker}`))}`,
     grant: "github/vercel-v",
     name: "github",
     principal: ALICE,

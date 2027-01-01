@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { access, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -21,7 +22,7 @@ const SERVED_AGENT_HEADER = "x-served-agent";
 const SERVED_VERSION_HEADER = "x-served-version";
 const SERVED_AGENT_NAME = "alpha";
 
-const SERVED_ROOT = join(tmpdir(), "eve-served-agents");
+const SERVED_ROOT = join(realpathSync(tmpdir()), "eve-served-agents");
 const HOST_SCHEME = "eve-host:";
 
 const hostModules: Readonly<Record<string, Readonly<Record<string, unknown>>>> = {
@@ -129,12 +130,14 @@ registerHooks({
 
 installCompiledArtifactsOverride({
   materialize: async (source) => {
-    if (await exists(join(source.appRoot, ".eve", "compile", "compile-metadata.json"))) return;
     const served = servedByRef.get(source.materializationRef);
     if (served === undefined) {
       throw new Error(`Unknown served bundle "${source.materializationRef}".`);
     }
-    await writeBundle(source.appRoot, served.files);
+    if (!(await exists(join(served.source.appRoot, ".eve", "compile", "compile-metadata.json")))) {
+      await writeBundle(served.source.appRoot, served.files);
+    }
+    return served.source;
   },
   resolve: (request) => {
     if (request.headers.get(SERVED_AGENT_HEADER) !== SERVED_AGENT_NAME) return undefined;

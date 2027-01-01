@@ -15,7 +15,12 @@ import {
 import { validateRepositoryRoot } from "./repository-root.ts";
 import { withSessionGitHubLease, type LeaseRules } from "./session-lease-group.ts";
 import { connectUserAuthorization } from "./connect-user-auth.ts";
-import { GITHUB_REPOSITORY_SEGMENT, GITHUB_TARGET } from "./github-shell-schema.ts";
+import { GITHUB_REPOSITORY_SEGMENT } from "./github-shell-schema.ts";
+import {
+  parseGitHubCommand,
+  validateGitHubShellCommand,
+  type DeclaredGitHubTarget,
+} from "./github-shell-validation.ts";
 import { shellQuote } from "./shell.ts";
 import { GITHUB_TOOLING_PATHS } from "./tooling.ts";
 
@@ -157,7 +162,6 @@ const MAX_OUTPUT_BYTES = 100_000;
 const inFlightAppTokens = new Map<string, Promise<string>>();
 const tokenFetcherIds = new WeakMap<object, number>();
 let nextTokenFetcherId = 1;
-const EXECUTABLES = new Set(["gh", "git", "gh-signed-commit"]);
 const COALESCIBLE_GH_TOP_LEVEL = new Set(["api", "search", "status"]);
 const COALESCIBLE_GH_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["gist", new Set(["list", "view"])],
@@ -345,6 +349,7 @@ export async function executeGitHubShell(
         const env: Record<string, string> = {
           GH_CONFIG_DIR: githubConfig,
           GH_PROMPT_DISABLED: "1",
+          XDG_DATA_HOME: `${githubConfig}/data`,
         };
         if (argv[0] !== "git") env.GH_TOKEN = placeholder;
         const gitConfig: [string, string][] = [
@@ -625,95 +630,18 @@ function repositoryPath(owner: string, name: string | null): string {
 }
 
 export function parseCommand(command: string): string[] {
-  const value = command.trim();
-  if (!value) throw new GitHubCommandInputError("GitHub command must not be empty.");
-  const argv: string[] = [];
-  let token = "";
-  let quote: "single" | "double" | null = null;
-  let escaped = false;
-  let started = false;
-  for (const character of value) {
-    if (escaped) {
-      token += character;
-      escaped = false;
-      started = true;
-      continue;
-    }
-    if (character === "\\" && quote !== "single") {
-      escaped = true;
-      started = true;
-      continue;
-    }
-    if (quote === "single") {
-      if (character === "'") quote = null;
-      else token += character;
-      continue;
-    }
-    if (quote === "double") {
-      if (character === '"') quote = null;
-      else if (character === "$" || character === "`") throw unsupportedSyntax();
-      else token += character;
-      continue;
-    }
-    if (character === "'") {
-      quote = "single";
-      started = true;
-    } else if (character === '"') {
-      quote = "double";
-      started = true;
-    } else if (/\s/u.test(character)) {
-      if (started) {
-        argv.push(token);
-        token = "";
-        started = false;
-      }
-    } else if (";&|<>$`(){}".includes(character)) {
-      throw unsupportedSyntax();
-    } else {
-      token += character;
-      started = true;
-    }
-  }
-  if (escaped || quote) {
-    throw new GitHubCommandInputError("GitHub command contains an unfinished quote or escape.");
-  }
-  if (started) argv.push(token);
-  if (argv.length === 0) throw new GitHubCommandInputError("GitHub command must not be empty.");
-  return argv;
+  const result = parseGitHubCommand(command);
+  if (!result.ok) throw new GitHubCommandInputError(result.reason);
+  return result.argv;
 }
 
 function validateGitHubShellInput(input: GitHubShellInput): {
   argv: string[];
-  target: ReturnType<typeof declaredTarget>;
+  target: DeclaredGitHubTarget;
 } {
-  const argv = parseCommand(input.command);
-  if (!input.description.trim()) {
-    throw new GitHubCommandInputError("description must describe the intended result.");
-  }
-  if (!EXECUTABLES.has(argv[0]!)) {
-    throw new GitHubCommandInputError("GitHub commands must use gh, git, or gh-signed-commit.");
-  }
-  if (argv.length < 2) {
-    throw new GitHubCommandInputError(`A ${argv[0]} subcommand or argument is required.`);
-  }
-  return { argv, target: declaredTarget(input.repository) };
-}
-
-function declaredTarget(value: string | undefined): {
-  owner: string | null;
-  repository: string | null;
-  name: string | null;
-} {
-  const declared = value?.trim();
-  if (!declared) return { owner: null, repository: null, name: null };
-  const match = GITHUB_TARGET.exec(declared.replace(/\.git$/iu, ""));
-  if (!match) {
-    throw new GitHubCommandInputError(
-      `Invalid GitHub repository or owner ${JSON.stringify(value)}.`,
-    );
-  }
-  const [, owner, name] = match;
-  return { owner: owner!, repository: name ? `${owner}/${name}` : null, name: name ?? null };
+  const result = validateGitHubShellCommand(input);
+  if (!result.ok) throw new GitHubCommandInputError(result.reason);
+  return { argv: result.argv, target: result.target };
 }
 
 function executablePath(executable: string): string {
@@ -767,10 +695,4 @@ function sanitizeOutput(
     value: `[output truncated: showing final ${MAX_OUTPUT_BYTES} bytes]\n${Buffer.from(redacted).subarray(-MAX_OUTPUT_BYTES).toString()}`,
     truncated: true,
   };
-}
-
-function unsupportedSyntax(): GitHubCommandInputError {
-  return new GitHubCommandInputError(
-    "GitHub commands support argv syntax only, not pipes, redirects, substitutions, or shell operators.",
-  );
 }
