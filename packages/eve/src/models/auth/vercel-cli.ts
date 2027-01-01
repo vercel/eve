@@ -132,9 +132,29 @@ function formatWindowsCmdCommand(target: string, args: readonly string[]): strin
   return `"${[quotedTarget, ...quotedArgs].join(" ")}"`;
 }
 
+function resolveTrustedWindowsComSpec(cwdRoots: readonly string[]): string {
+  const configured = readEnvCaseInsensitive("ComSpec")?.trim();
+  const systemRoot = readEnvCaseInsensitive("SystemRoot")?.trim();
+  const candidate =
+    configured && configured.length > 0
+      ? configured
+      : systemRoot && isAbsoluteNonUncDirectory(systemRoot)
+        ? win32.join(systemRoot, "System32", "cmd.exe")
+        : undefined;
+  if (
+    candidate === undefined ||
+    !isAbsoluteNonUncDirectory(candidate) ||
+    isInsideCurrentWorkingDirectory(candidate, cwdRoots)
+  ) {
+    throw new Error("Vercel CLI Windows shell path is unavailable.");
+  }
+  return candidate;
+}
+
 function resolveRefreshInvocation(
   commandPath: string,
   args: readonly string[],
+  cwdRoots: readonly string[],
 ): {
   readonly command: string;
   readonly commandArgs: readonly string[];
@@ -143,7 +163,7 @@ function resolveRefreshInvocation(
   if (process.platform !== "win32" || /\.(?:exe|com)$/iu.test(commandPath)) {
     return { command: commandPath, commandArgs: args };
   }
-  const comSpec = readEnvCaseInsensitive("ComSpec")?.trim() || "cmd.exe";
+  const comSpec = resolveTrustedWindowsComSpec(cwdRoots);
   return {
     command: comSpec,
     commandArgs: ["/d", "/s", "/c", formatWindowsCmdCommand(commandPath, args)],
@@ -160,7 +180,11 @@ export async function refreshVercelCliConnection(): Promise<void> {
   }
   const env = buildSanitizedEnv(await sanitizeEnvPath());
   try {
-    const invocation = resolveRefreshInvocation(executable.commandPath, ["whoami"]);
+    const invocation = resolveRefreshInvocation(
+      executable.commandPath,
+      ["whoami"],
+      resolveCurrentWorkingDirectories(),
+    );
     await promisify(execFile)(invocation.command, invocation.commandArgs, {
       env,
       timeout: 15_000,

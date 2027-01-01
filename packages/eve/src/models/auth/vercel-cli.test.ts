@@ -525,6 +525,7 @@ it("rejects Windows drive-relative and UNC PATH entries, reads Path case-insensi
     const trustedWinBin = "C:\\Program Files\\vercel";
     const expectedCommand = win32.join(trustedWinBin, "vercel.cmd");
     const winTarget = "C:\\Program Files\\vercel\\node_modules\\vercel\\dist\\vc.js";
+    vi.stubEnv("ComSpec", "C:\\Windows\\System32\\cmd.exe");
     vi.stubEnv("PATH", undefined);
     vi.stubEnv(
       "Path",
@@ -586,6 +587,19 @@ it("rejects Windows drive-relative and UNC PATH entries, reads Path case-insensi
     expect(exeFile).toBe(expectedExe);
     expect(exeArgs).toEqual(["whoami"]);
     expect(exeOptions.windowsVerbatimArguments).toBeUndefined();
+
+    mocks.execFile.mockClear();
+    vi.stubEnv("ComSpec", "");
+    vi.stubEnv("SystemRoot", "");
+    mocks.realpath.mockImplementation(async (target: string) => {
+      if (target === expectedCommand) return winTarget;
+      if (target === trustedWinBin) return trustedWinBin;
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+    await expect(refreshVercelCliConnection()).rejects.toThrow(
+      "Vercel CLI access expired. Run /login to reconnect.",
+    );
+    expect(mocks.execFile).not.toHaveBeenCalled();
   } finally {
     if (originalDescriptor) {
       Object.defineProperty(process, "platform", originalDescriptor);
@@ -992,6 +1006,7 @@ it("rejects Windows UNC resolved executables, PATH symlinks, and keyring modules
     const localKeyringSymlink =
       "C:\\Program Files\\vercel\\node_modules\\@napi-rs\\keyring\\index.js";
 
+    vi.stubEnv("ComSpec", "C:\\Windows\\System32\\cmd.exe");
     vi.stubEnv("PATH", undefined);
     vi.stubEnv("Path", `"${winBin}"`);
     mocks.realpath.mockImplementation(async (target: string) => {
