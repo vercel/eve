@@ -98,6 +98,10 @@ const BUILD_ENV_BY_TEMPLATE = {
     KERNEL_API_KEY: "compatibility-build-only",
     BETTER_AUTH_URL: "http://localhost:3000",
   },
+  "personal-agent-template": {
+    DATABASE_URL: "postgresql://compatibility:compatibility@127.0.0.1:1/compatibility",
+    NUXT_HUB_APPLY_MIGRATIONS: "false",
+  },
 };
 
 // Templates ordered by their measured wall time in CI, longest first, so the
@@ -254,12 +258,7 @@ const WEB_BUNDLE_SENSITIVE_PREFIXES = [
 // production build; `nonBundleScripts` run in the `agent` phase instead, whose
 // shard finishes far earlier than the repository's longest task (the web
 // production bundle) and would otherwise idle until it ends.
-const SMOKE_SPLIT_BY_TEMPLATE = {
-  "personal-agent-template": {
-    bundle: "node scripts/smoke.mjs",
-    nonBundleScripts: ["test:markdown", "test:regression"],
-  },
-};
+const SMOKE_SPLIT_BY_TEMPLATE = {};
 
 const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 

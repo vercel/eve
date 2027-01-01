@@ -1,27 +1,29 @@
 # Personal Agent Template
 
-Durable personal AI assistant built with eve and Nuxt.
+Durable personal AI assistant built with Eve and Nuxt.
 
 ## Quick Reference
 
-| Command                | Description                               |
-| ---------------------- | ----------------------------------------- |
-| `pnpm install`         | Install dependencies                      |
-| `pnpm dev`             | Start the Nuxt web app                    |
-| `pnpm dev:all`         | Start the local Vercel service graph      |
-| `pnpm build`           | Production build                          |
-| `pnpm test:smoke`      | Sign up against the production build      |
-| `pnpm test:regression` | Focused chat recovery and rendering tests |
-| `pnpm typecheck`       | TypeScript check                          |
-| `pnpm db:generate`     | Generate Drizzle migrations               |
-| `pnpm db:migrate`      | Apply migrations                          |
+| Command            | Description                                            |
+| ------------------ | ------------------------------------------------------ |
+| `pnpm install`     | Install dependencies                                   |
+| `pnpm dev`         | Generate Nuxt types, then start Nuxt + Eve             |
+| `pnpm build`       | Production build                                       |
+| `pnpm lint`        | ESLint (`pnpm lint:fix` to autofix)                    |
+| `pnpm typecheck`   | TypeScript check — app/server/shared plus `agent/`     |
+| `pnpm build:agent` | Build the Eve agent on its own                         |
+| `pnpm auth:schema` | Regenerate the Better Auth Drizzle schema              |
+| `pnpm db:generate` | Regenerate the auth schema, then the Drizzle migration |
+| `pnpm db:migrate`  | Apply migrations                                       |
 
 ## Structure
 
 ```
 personal-agent-template/
-├── agent/          # eve agent (channels, tools, skills, connections)
-├── apps/web/       # Nuxt UI, Nitro API, and shared application code
+├── agent/          # Eve agent (channels, tools, skills, connections)
+├── app/            # Nuxt UI (pages, components, composables)
+├── server/         # Nitro API, Drizzle schema, server utils
+├── shared/         # Cross-layer types and helpers
 └── docs/           # Architecture, environment, customization
 ```
 
@@ -32,32 +34,37 @@ personal-agent-template/
 - [Customization](docs/CUSTOMIZATION.md) — Rename agent, add tools, integrations
 - [README](README.md) — Quick start and feature overview
 
-## eve framework
+## Eve Framework
 
-This project deploys its Nuxt frontend and eve agent as peer Vercel services through `vercel.ts`. Before writing agent code, read the relevant guide in `node_modules/eve/docs/`.
+This project uses Eve with a Nuxt frontend (`eve/nuxt` module). Before writing agent code, read the relevant guide in `node_modules/eve/docs/` — start with `docs/README.md`, which maps each task to its page.
+
+`nuxt typecheck` does not cover `agent/`, and `eve build` bundles without typechecking. `pnpm typecheck` runs both halves; keep it that way when adding agent code.
 
 ## Internal API Pattern
 
-The eve agent calls Nuxt over HTTP:
+The Eve agent calls Nuxt over HTTP:
 
 ```
 agent/lib/*-internal.ts  →  /api/internal/*  →  server/utils/*
 ```
 
-Authenticated with `Authorization: Bearer <INTERNAL_API_SECRET>`. See [`apps/web/server/utils/internal-api.ts`](apps/web/server/utils/internal-api.ts).
+Authenticated with `Authorization: Bearer <INTERNAL_API_SECRET>`. See [`server/utils/internal-api.ts`](server/utils/internal-api.ts).
 
-## Memory Flow
+## Memory
 
-1. **Session injection** — [`agent/instructions.ts`](agent/instructions.ts), with the profile memoized per user
-2. **Agent save** — [`agent/tools/save_memory.ts`](agent/tools/save_memory.ts) with web approval UI
-3. **Profile UI** — import, view, edit, delete on Settings → Profile
+The caller's account identity — name, timezone, locale, bio — is injected into
+the session instructions by [`agent/instructions.ts`](agent/instructions.ts),
+read over the internal API. That is app data the Profile page owns, distinct
+from the memory slot below, which holds what the agent chooses to remember.
 
-Categories: [`lib/types/memory.ts`](lib/types/memory.ts). One prose block per category; saves replace the full block.
+Eve's `fileMemory()` provider, bound in [`agent/memory/profile.ts`](agent/memory/profile.ts)
+and scoped per principal. Documents live in private Vercel Blob storage; the
+agent maintains them with `profile__save_memory` and `profile__remove_memory`.
 
 ## Customization Checklist
 
-- [`lib/agent.ts`](lib/agent.ts) — branding
-- [`agent/lib/base-instructions.ts`](agent/lib/base-instructions.ts) — persona
+- [`shared/agent.ts`](shared/agent.ts) — branding
+- [`agent/instructions.ts`](agent/instructions.ts) — persona
 - [`agent/channels/slack.ts`](agent/channels/slack.ts) — Slack Connect slug
 - [`agent/agent.ts`](agent/agent.ts) — AI model
 

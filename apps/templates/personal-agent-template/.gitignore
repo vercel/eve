@@ -14,7 +14,4 @@ dist
 *.tsbuildinfo
 .nuxt
 .pnpm-store
-apps/web/.next
-apps/web/.nuxt
-apps/web/.output
-apps/web/node_modules
+.env*
