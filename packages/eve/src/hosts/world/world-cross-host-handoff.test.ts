@@ -16,6 +16,7 @@ import {
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 import {
   sessionCommandHookToken,
   sessionInboxHookToken,
@@ -437,10 +438,61 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
     process.env.VERCEL_DEPLOYMENT_ID = "dpl_workflow_a";
     try {
-      const transferState = buildTransferState({
-        continuationToken: "eve:cross-deploy",
-        sessionId: "wrun_01CROSSDEPLOY",
-      });
+      // Run a REAL Turn 1 on WorldActor A to produce a realistic post-Turn-1 session.state + history
+      // (identical to Workflow host's runCoreStep output), then seed into a fresh WorldActor run
+      // on Deployment A and drive Turn 2 on Deployment B!
+      const eveA = createServerAgent(
+        {
+          instructions: "Remember codewords.",
+          model: createScriptedModel(() => "STORED").model,
+          name: "cross-deploy",
+        },
+        {
+          storage: vercel({
+            queueNamespace: "eveactor74657374",
+            world: worldA,
+          }),
+        },
+      );
+      const turn1 = await eveA.session("wf-source-1").send("Remember codeword: ZEPHYR-99");
+      await turn1.result();
+      const sourceRecord = await getRuntimeBackend(eveA).readRecord("wf-source-1");
+      const ioA = createRunIo({ queueNamespace: "eveactor74657374", world: worldA }, 11);
+      const sourceHandle = (await ioA.open("wf-source-1", false))!;
+      const sourceLoaded = (await ioA.load(sourceHandle)).record!;
+      const sourceHistory = [
+        ...(await loadHistoryChunks(sourceHandle.chunks, sourceLoaded.historyChunkIds)),
+        ...(sourceLoaded.historyTail ?? []),
+      ];
+      await eveA.close();
+
+      const transferState: SessionTransferState = {
+        admittedDeliveryKeys: [...(sourceRecord?.deliveredIds ?? [])],
+        history: sourceHistory,
+        serializedContext: {
+          "eve.auth": {
+            attributes: {},
+            authenticator: "bearer",
+            principalId: "user-owen",
+            principalType: "user",
+          },
+          // Workflow host always serializes "eve.channel" which requires SessionAgentKey
+          // to deserialize; WorldActor must strip it during seedWorldActorFromTransferState.
+          "eve.channel": {
+            kind: "channel:eve",
+            state: {},
+          },
+        },
+        sessionState: createDurableSessionState({
+          session: {
+            compaction: {},
+            continuationToken: "eve:cross-deploy",
+            rootSessionId: "wrun_01CROSSDEPLOY",
+            sessionId: "wrun_01CROSSDEPLOY",
+            state: sourceRecord?.state,
+          },
+        }),
+      };
       await seedWorldActorFromTransferState(worldA, "wrun_01CROSSDEPLOY", transferState, {
         queueNamespace: "eveactor74657374",
       });
@@ -451,7 +503,49 @@ describe("Workflow → WorldActor cross-host handoff", () => {
       expect(handleB).toBeDefined();
       const loaded = await ioB.load(handleB);
       expect(loaded.record?.sessionId).toBe("wrun_01CROSSDEPLOY");
-      expect(loaded.record?.deliveredIds).toEqual(["deliv-1", "deliv-2"]);
+      expect(loaded.record?.deliveredIds).toEqual(transferState.admittedDeliveryKeys);
+
+      // Now drive Turn 2 on Deployment B via createServerAgent + createEmbeddedRuntime!
+      const eveB = createServerAgent(
+        {
+          instructions: "Recall the codeword from history.",
+          model: createScriptedModel((call) => {
+            const seen = JSON.stringify(call);
+            return seen.includes("ZEPHYR-99") ? "TURN2_RECALLED" : "TURN2_MISSING";
+          }).model,
+          name: "cross-deploy",
+        },
+        {
+          storage: vercel({
+            lazyWorkflowHandoff: true,
+            queueNamespace: "eveactor74657374",
+            world: worldB,
+          }),
+        },
+      );
+      try {
+        const channelRuntimeB = createEmbeddedRuntime(eveB);
+        const sent = await channelRuntimeB.dispatchSession({
+          command: {
+            kind: "send",
+            payload: { message: "What was the codeword in turn 1?" },
+          },
+          sessionId: "wrun_01CROSSDEPLOY",
+        });
+        expect(sent.status).toBe("accepted");
+
+        const events: Array<{ readonly type: string }> = [];
+        for await (const event of eveB.session("wrun_01CROSSDEPLOY").stream({ follow: true })) {
+          events.push(event);
+          if (event.type === "turn.settled") break;
+        }
+        expect(events.some((e) => e.type === "turn.settled")).toBe(true);
+        expect(JSON.stringify(events)).toContain("TURN2_RECALLED");
+        const tailIndex = await channelRuntimeB.getStreamTailIndex("wrun_01CROSSDEPLOY");
+        expect(tailIndex).toBeGreaterThanOrEqual(0);
+      } finally {
+        await eveB.close();
+      }
     } finally {
       if (prevDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
       else process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
