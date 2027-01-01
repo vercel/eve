@@ -33,7 +33,7 @@ Configure each replica the same way, and give every replica access to the same s
 
 `eve start` runs every authored schedule. On a custom HTTP-only host or preset, run Nitro scheduled tasks or invoke the same work from your scheduler.
 
-On the [Postgres world](./workflow-worlds#use-the-postgres-world), eve 1.33.1 and later runs each tick of a schedule on one replica. Before a tick fires, each process claims it in the `eve.schedule_ticks` table, keyed on the schedule and the tick's scheduled time, and only the winner fires it. The database role must be able to create the `eve` schema on the first tick. A tick whose winner stops before firing is skipped. A replica on an earlier eve doesn't claim ticks, so during a rollout from one, both versions can fire the same tick.
+On the [Postgres world](./workflow-worlds#use-the-postgres-world), eve 1.33.1 and later runs each tick of a schedule on one replica. Before a tick fires, each process claims it in the `eve.schedule_ticks` table, keyed on the schedule and the tick's scheduled time, and only the winner fires it. The database role must be able to create the `eve` schema on the first tick. Without that permission, every replica fires every tick and logs a warning. A tick whose winner stops before firing is skipped. A replica on an earlier eve doesn't claim ticks, so during a rollout from one, both versions can fire the same tick.
 
 On other worlds, start one replica normally and start the others with `eve start --no-schedules`, or set `EVE_SCHEDULES_DISABLED=1` in their environment. See [`eve start`](../../reference/cli#eve-start). With the [Helm chart](./postgres-multi-deployment#deploy-with-the-helm-chart), `worker` pods skip schedules on their own.
 

@@ -124,23 +124,14 @@ export function renderScheduleTaskModule(input: {
   readonly description: string;
   readonly taskName: string;
   readonly tickClaim?: {
-    readonly agent: string;
-    readonly cron: string;
+    readonly claimsPath: string;
     readonly pgModulePath: string;
-    readonly schedule: string;
-    readonly timezone?: string;
   };
 }): string {
   const { tickClaim } = input;
   const dispatchArgs = [JSON.stringify(input.taskName), "config"];
   if (tickClaim !== undefined) {
-    const claim = {
-      agent: tickClaim.agent,
-      cron: tickClaim.cron,
-      schedule: tickClaim.schedule,
-      ...(tickClaim.timezone !== undefined && { timezone: tickClaim.timezone }),
-    };
-    dispatchArgs.push(`{ ...${JSON.stringify(claim)}, Pool: (pg.default ?? pg).Pool }`);
+    dispatchArgs.push("{ ...tickClaim, firedAt, Pool: (pg.default ?? pg).Pool }");
   }
   return [
     importRouteConfig,
@@ -151,15 +142,20 @@ export function renderScheduleTaskModule(input: {
     ),
     ...(tickClaim === undefined
       ? []
-      : renderLazyModuleLoader(
-          "loadPg",
-          "pgModule",
-          stringifyEsmImportSpecifier(tickClaim.pgModulePath),
-          false,
-        )),
+      : [
+          `import tickClaims from ${stringifyNitroDataImportSpecifier("text", tickClaim.claimsPath)};`,
+          `const tickClaim = JSON.parse(tickClaims)[${JSON.stringify(input.taskName)}];`,
+          ...renderLazyModuleLoader(
+            "loadPg",
+            "pgModule",
+            stringifyEsmImportSpecifier(tickClaim.pgModulePath),
+            false,
+          ),
+        ]),
     `export default {`,
     `  meta: { description: ${JSON.stringify(input.description)} },`,
     `  async run(event) {`,
+    ...(tickClaim === undefined ? [] : [`    const firedAt = Date.now();`]),
     tickClaim === undefined
       ? `    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);`
       : `    const [, { dispatchScheduleTask }, pg] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask(), loadPg()]);`,

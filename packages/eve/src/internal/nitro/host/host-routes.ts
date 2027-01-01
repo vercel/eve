@@ -36,6 +36,7 @@ import {
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
 import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import type { ScheduleTickClaimData } from "#internal/nitro/routes/schedule-tick-claim.js";
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
@@ -376,6 +377,20 @@ export async function renderHostRoutes(
   const scheduledTasks: Record<string, string[]> = {};
   const pgModulePath =
     table.scheduleTickClaim === undefined ? undefined : worldPostgresModulePaths()?.pgModulePath;
+  const claimsPath = join(dirname(input.artifactsConfigPath), "schedule-tick-claims.json");
+  if (table.scheduleTickClaim !== undefined && pgModulePath !== undefined) {
+    const { agent } = table.scheduleTickClaim;
+    const claims: Record<string, ScheduleTickClaimData> = {};
+    for (const { cron, scheduleId, taskName, timezone } of table.scheduleTasks) {
+      claims[taskName] = {
+        agent,
+        cron,
+        schedule: scheduleId,
+        ...(timezone !== undefined && { timezone }),
+      };
+    }
+    await writeFile(claimsPath, JSON.stringify(claims));
+  }
   for (const task of table.scheduleTasks) {
     const digest = createHash("sha256").update(task.taskName).digest("hex").slice(0, 16);
     const handler = addVirtualModule(
@@ -383,16 +398,7 @@ export async function renderHostRoutes(
       renderScheduleTaskModule({
         description: task.description,
         taskName: task.taskName,
-        ...(table.scheduleTickClaim !== undefined &&
-          pgModulePath !== undefined && {
-            tickClaim: {
-              agent: table.scheduleTickClaim.agent,
-              cron: task.cron,
-              pgModulePath,
-              schedule: task.scheduleId,
-              ...(task.timezone !== undefined && { timezone: task.timezone }),
-            },
-          }),
+        ...(pgModulePath !== undefined && { tickClaim: { claimsPath, pgModulePath } }),
       }),
     );
     tasks[task.nitroTaskName] = { description: task.description, handler };

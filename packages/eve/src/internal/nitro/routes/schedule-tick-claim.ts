@@ -7,7 +7,7 @@ const log = createLogger("schedule.claim");
 
 const CLAIM_POOL_SIZE = 2;
 const CLAIM_CONNECT_TIMEOUT_MS = 10_000;
-const TICK_LOOKAHEAD_MS = 5_000;
+const INSUFFICIENT_PRIVILEGE = "42501";
 const DEFAULT_JOB_PREFIX = "workflow_";
 const DEFAULT_CONNECTION_STRING = "postgres://world:world@localhost:5432/world";
 const CLAIMS_TABLE = "eve.schedule_ticks";
@@ -55,12 +55,16 @@ export type ClaimPoolConstructor = new (config: {
   max: number;
 }) => ClaimPool;
 
-export interface ScheduleTickClaim {
+export interface ScheduleTickClaimData {
   readonly agent: string;
   readonly cron: string;
-  readonly Pool: ClaimPoolConstructor;
   readonly schedule: string;
   readonly timezone?: string;
+}
+
+export interface ScheduleTickClaim extends ScheduleTickClaimData {
+  readonly firedAt: number;
+  readonly Pool: ClaimPoolConstructor;
 }
 
 interface ClaimStore {
@@ -69,15 +73,20 @@ interface ClaimStore {
 }
 
 const storesByPool = new WeakMap<ClaimPoolConstructor, ClaimStore>();
+let warnedUnclaimed = false;
 
-export function nominalScheduleTick(cron: string, timezone: string | undefined, now: number): Date {
+export function nominalScheduleTick(
+  cron: string,
+  timezone: string | undefined,
+  firedAt: number,
+): Date {
   const [tick] = new Cron(cron, timezone === undefined ? {} : { timezone }).previousRuns(
     1,
-    new Date(now + TICK_LOOKAHEAD_MS),
+    new Date(firedAt + 1),
   );
   if (tick === undefined) {
     throw new Error(
-      `Schedule cron "${cron}" has no tick at or before ${new Date(now).toISOString()}.`,
+      `Schedule cron "${cron}" has no tick at or before ${new Date(firedAt).toISOString()}.`,
     );
   }
   return tick;
@@ -86,7 +95,7 @@ export function nominalScheduleTick(cron: string, timezone: string | undefined, 
 export async function claimScheduleTick(
   claim: ScheduleTickClaim,
 ): Promise<{ readonly claimed: boolean; readonly tick: Date }> {
-  const tick = nominalScheduleTick(claim.cron, claim.timezone, Date.now());
+  const tick = nominalScheduleTick(claim.cron, claim.timezone, claim.firedAt);
   const store = claimStore(claim.Pool);
   try {
     store.ready ??= store.pool.query(ENSURE_CLAIMS_TABLE_SQL).then(
@@ -105,8 +114,18 @@ export async function claimScheduleTick(
     ]);
     return { claimed: (rows[0] as { claimed?: number } | undefined)?.claimed === 1, tick };
   } catch (error) {
+    if ((error as { code?: unknown } | undefined)?.code === INSUFFICIENT_PRIVILEGE) {
+      if (!warnedUnclaimed) {
+        warnedUnclaimed = true;
+        log.warn(
+          `Every process that runs schedules fires every tick, because the database role can't use ${CLAIMS_TABLE}. Let it create the "eve" schema once, then insert, select, and delete rows in ${CLAIMS_TABLE}, or run schedules in one process.`,
+          { error: toErrorMessage(error) },
+        );
+      }
+      return { claimed: true, tick };
+    }
     throw new Error(
-      `Couldn't claim the ${tick.toISOString()} tick of schedule "${claim.schedule}" in ${CLAIMS_TABLE}, so this process skipped it: ${toErrorMessage(error)}. The database role needs to create the "eve" schema once, then insert and delete rows in ${CLAIMS_TABLE}.`,
+      `Couldn't claim the ${tick.toISOString()} tick of schedule "${claim.schedule}" in ${CLAIMS_TABLE}, so this process skipped it: ${toErrorMessage(error)}.`,
       { cause: error },
     );
   }

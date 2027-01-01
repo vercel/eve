@@ -65,6 +65,13 @@ it("skips schedules on a worker pod of the Postgres world chart and names the ro
   ]);
 });
 
+const CLAIM = {
+  agent: "ops",
+  cron: "* * * * *",
+  firedAt: Date.parse("2026-12-17T10:05:00.010Z"),
+  schedule: "digest",
+};
+
 function claimPool(won: boolean) {
   const queries: string[] = [];
   const Pool = class {
@@ -79,14 +86,13 @@ function claimPool(won: boolean) {
 }
 
 it("skips a tick another process claimed before resolving the schedule", async () => {
-  vi.useFakeTimers({ now: new Date("2026-12-17T10:05:00.010Z") });
   const { Pool, queries } = claimPool(false);
 
   await expect(
     dispatchScheduleTask(
       "eve.schedule.digest",
       { kind: "production", sandboxScope: "test" },
-      { agent: "ops", cron: "* * * * *", Pool, schedule: "digest" },
+      { ...CLAIM, Pool },
     ),
   ).resolves.toEqual({
     skipped: "tick-claimed-elsewhere",
@@ -97,7 +103,6 @@ it("skips a tick another process claimed before resolving the schedule", async (
   expect(queries).toEqual(["ensure", "claim"]);
   expect(mocks.resolveNitroCompiledArtifactsSource).not.toHaveBeenCalled();
   expect(mocks.loadResolvedCompiledScheduleByTaskName).not.toHaveBeenCalled();
-  vi.useRealTimers();
 });
 
 it("dispatches a tick this process claimed", async () => {
@@ -108,7 +113,7 @@ it("dispatches a tick this process claimed", async () => {
     dispatchScheduleTask(
       "eve.schedule.digest",
       { kind: "production", sandboxScope: "test" },
-      { agent: "ops", cron: "* * * * *", Pool, schedule: "digest" },
+      { ...CLAIM, Pool },
     ),
   ).rejects.toThrow("resolved schedule");
 
@@ -123,7 +128,7 @@ it("doesn't claim ticks while schedules are disabled", async () => {
     dispatchScheduleTask(
       "eve.schedule.digest",
       { kind: "production", sandboxScope: "test" },
-      { agent: "ops", cron: "* * * * *", Pool, schedule: "digest" },
+      { ...CLAIM, Pool },
     ),
   ).resolves.toMatchObject({ skipped: "schedules-disabled" });
 

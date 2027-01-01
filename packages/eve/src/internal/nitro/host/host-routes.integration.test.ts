@@ -426,6 +426,7 @@ describe("rendered host routes", () => {
               {
                 agent: "probe-agent",
                 cron: "0 9 * * *",
+                firedAt: expect.any(Number),
                 Pool: pg.Pool,
                 schedule: "pacific",
                 timezone: "America/Los_Angeles",
