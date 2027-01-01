@@ -10,6 +10,7 @@ import { mergeCoreHost } from "#context/core-host.js";
 import type { RemoteChildBinding, RemoteReplySecretBinding } from "#execution/child-binding.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
 import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
+import { latchUnclaimedWorkflowChildWakes } from "#execution/agent-sessions/child-wake.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
 import type { StartWorkflowToolRun } from "#execution/tools/workflow/start.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
@@ -585,8 +586,47 @@ async function runSessionStepBody(
       ...(input.input?.continuationWake !== undefined ? [input.input.continuationWake] : []),
       ...(input.input?.continuationWakes ?? []),
     ];
+    let latchedUnclaimedChildWakes = false;
     if (wakes.length > 0) {
-      resolved = { ...resolved, continuationWakes: wakes };
+      const latched = latchUnclaimedWorkflowChildWakes(initialSession, wakes);
+      if (latched.changed) {
+        initialSession = latched.session;
+        latchedUnclaimedChildWakes = true;
+      }
+      if (latched.deliveredReports.length > 0) {
+        const reportTexts = latched.deliveredReports.map((report) => report.text);
+        const combinedText = reportTexts.join("\n\n");
+        const reportDeliveries = latched.deliveredReports.map((report) => ({
+          deliveryId: report.deliveryId,
+          parts: [{ kind: "text" as const, text: report.text }],
+        }));
+        const reportUsageEntries = latched.deliveredReports.flatMap((report) =>
+          report.settled.usage !== undefined
+            ? ([[report.callId, report.settled.usage]] as const)
+            : [],
+        );
+        const nextResolved: HarnessStepInput = {
+          ...resolved,
+          ...(reportUsageEntries.length > 0 && {
+            delegatedUsage: {
+              ...resolved?.delegatedUsage,
+              ...Object.fromEntries(reportUsageEntries),
+            },
+          }),
+        };
+        if (resolved?.message !== undefined) {
+          resolved = { ...nextResolved, context: [...(resolved.context ?? []), ...reportTexts] };
+        } else {
+          resolved = {
+            ...nextResolved,
+            deliveries: [...(resolved?.deliveries ?? []), ...reportDeliveries],
+            message: combinedText,
+          };
+        }
+      }
+      if (latched.remainingWakes.length > 0) {
+        resolved = { ...resolved, continuationWakes: latched.remainingWakes };
+      }
     }
 
     if (rawDelivery !== undefined) {
@@ -594,7 +634,7 @@ async function runSessionStepBody(
       setChannelContext(ctx, updatedAdapter);
     }
 
-    let admissionChangedSession = false;
+    let admissionChangedSession = latchedUnclaimedChildWakes;
     const admissionFacts = (runtime: ReturnType<typeof buildRuntimeIdentity>): Commit => {
       if (admission === undefined || admitDeliveries(admission.deliveries).length === 0)
         return admitDeliveries([]);
