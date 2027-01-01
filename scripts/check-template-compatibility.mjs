@@ -705,12 +705,12 @@ const checkTemplate = async (
   };
   const build = manifest.scripts?.build;
   const hasVercelTs = existsSync(join(destination, "vercel.ts"));
+  const buildRunsEve = scriptRunsEveBuild(manifest.scripts, "build");
+  const canRunBuildScript = Boolean(
+    build && build !== "eve build" && (!vercelSandbox || !buildRunsEve),
+  );
   const buildCoversEve =
-    !vercelSandbox &&
-    !hasVercelTs &&
-    build &&
-    build !== "eve build" &&
-    scriptRunsEveBuild(manifest.scripts, "build");
+    !vercelSandbox && !hasVercelTs && Boolean(build) && build !== "eve build" && buildRunsEve;
   const eveBuildArgs = [
     "exec",
     "eve",
@@ -759,7 +759,7 @@ const checkTemplate = async (
           for (const fn of services.web) await fn();
         })(),
       ]);
-    } else if (!vercelSandbox && build && build !== "eve build") {
+    } else if (canRunBuildScript) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
     await runBundleSmoke(template, manifest, { cwd: destination });
@@ -808,7 +808,7 @@ const checkTemplate = async (
         for (const fn of services.web) await fn();
       })(),
     ]);
-    if (!vercelSandbox && build && build !== "eve build" && builtServices === 0) {
+    if (canRunBuildScript && builtServices === 0) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
   } else {
@@ -816,7 +816,7 @@ const checkTemplate = async (
       run(template, "pnpm", ["typecheck"], { cwd: destination }),
       run(template, "pnpm", eveBuildArgs, buildOptions),
     ]);
-    if (!vercelSandbox && build && build !== "eve build") {
+    if (canRunBuildScript) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
   }
