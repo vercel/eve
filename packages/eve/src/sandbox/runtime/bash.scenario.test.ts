@@ -1009,9 +1009,79 @@ describe("executeBashOnSandbox with a real shell", () => {
       value: "(no output)\n[stages: 3 | 0]",
     });
   });
+
+  it("preserves current job identity and chmod target when dual-stream polling triggers eviction", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-evict-dual");
+    await mkdir(jobsRoot, { recursive: true });
+    const indexLines: string[] = [`next ${MAX_SPILL_FILES + 1}`];
+    for (let i = 1; i <= MAX_SPILL_FILES; i += 1) {
+      const oldDir = join(jobsRoot, `old_${i}`);
+      await mkdir(oldDir, { recursive: true });
+      const content = `old-${i}\n`;
+      await writeFile(join(oldDir, "stdout"), content);
+      indexLines.push(`entry ${i} ${Buffer.byteLength(content)} old_${i} stdout`);
+    }
+    await writeFile(join(jobsRoot, ".spill-index"), `${indexLines.join("\n")}\n`);
+
+    const curDir = join(jobsRoot, "cur_dual");
+    await mkdir(curDir, { recursive: true });
+    const bigOut = Array.from({ length: 2200 }, (_, i) => `cur-out-${i}`).join("\n") + "\n";
+    const bigErr = Array.from({ length: 2200 }, (_, i) => `cur-err-${i}`).join("\n") + "\n";
+    await writeFile(join(curDir, "stdout"), bigOut);
+    await writeFile(join(curDir, "stderr"), bigErr);
+    await writeFile(join(curDir, "exit"), "0\n");
+
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+    const polled = await pollBashJobOnSandbox(session, { directory: curDir, pid: 1 });
+    expect(polled.status).toBe("completed");
+    if (polled.status !== "completed") return;
+    expect(polled.result.stdout).toContain(`$OUT_${MAX_SPILL_FILES + 1}`);
+    expect(polled.result.stderr).toContain(`$OUT_${MAX_SPILL_FILES + 2}`);
+    expect(polled.result.stderr).not.toContain("full output unavailable");
+    expect(existsSync(join(jobsRoot, "old_1"))).toBe(false);
+    expect(existsSync(join(jobsRoot, "old_2"))).toBe(false);
+    expect(statSync(join(curDir, "stdout")).mode & 0o222).toBe(0);
+    expect(statSync(join(curDir, "stderr")).mode & 0o222).toBe(0);
+
+    const probe = await executeBashOnSandbox(session, {
+      command: `printf '%s|%s\\n' "$(head -n 1 "$OUT_${MAX_SPILL_FILES + 1}")" "$(head -n 1 "$OUT_${MAX_SPILL_FILES + 2}")"`,
+    });
+    expect(probe).toMatchObject({
+      exitCode: 0,
+      status: "completed",
+      stdout: "cur-out-0|cur-err-0\n",
+    });
+  });
+
+  it("preserves BASH_ENV and login-profile helper functions while still recording PIPESTATUS", async () => {
+    const setupDir = await createScratchDirectory("eve-bash-init-");
+    const bashEnvScript = join(setupDir, "setup.sh");
+    await writeFile(
+      bashEnvScript,
+      `project_helper() { printf 'env:%s\\n' "$1"; }\nPROJECT_LOCAL_VAR="from_bash_env"\n`,
+    );
+    const { home, sandbox } = await createHostSandbox({ BASH_ENV: bashEnvScript });
+    await writeFile(
+      join(home, ".bash_profile"),
+      `activate_helper() { printf 'profile:%s\\n' "$1"; }\n`,
+    );
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-init-preserve") });
+
+    const result = await executeBashOnSandbox(session, {
+      command: `(exit 2) | { project_helper ok; activate_helper ready; printf 'var=%s|be=%s\\n' "$PROJECT_LOCAL_VAR" "$BASH_ENV"; type _eve_register_spill >/dev/null 2>&1 && echo LEAKED || echo clean; }`,
+    });
+    expect(result).toMatchObject({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: `env:ok\nprofile:ready\nvar=from_bash_env|be=${bashEnvScript}\nclean\n`,
+    });
+    expect(getBashExecutionMetadata(result)?.pipestatus).toEqual([2, 0]);
+  });
 });
 
-async function createHostSandbox(): Promise<{
+async function createHostSandbox(extraEnv?: Record<string, string>): Promise<{
   readonly home: string;
   readonly launches: Promise<unknown>[];
   readonly sandbox: SandboxSession;
@@ -1029,7 +1099,7 @@ async function createHostSandbox(): Promise<{
     async spawn(options) {
       const child = spawn("bash", ["-lc", options.command], {
         cwd: home,
-        env: { ...process.env, ...options.env, HOME: home },
+        env: { ...process.env, ...extraEnv, ...options.env, HOME: home },
         stdio: ["ignore", "pipe", "pipe"],
       });
       const exited = new Promise<{ exitCode: number }>((resolve, reject) => {

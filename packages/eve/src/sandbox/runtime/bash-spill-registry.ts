@@ -13,159 +13,159 @@ export function isValidSpillVarName(value: string | undefined): value is string 
 
 export function buildSpillExportShell(): string {
   return `_eve_export_spills() {
-  _eve_sr=$1
-  _eve_idx="$_eve_sr/${SPILL_INDEX_FILE}"
-  [ -d "$_eve_sr" ] && [ ! -L "$_eve_sr" ] && [ -f "$_eve_idx" ] && [ ! -L "$_eve_idx" ] || {
-    unset _eve_sr _eve_idx
+  _eve_es_sr=$1
+  _eve_es_idx="$_eve_es_sr/${SPILL_INDEX_FILE}"
+  [ -d "$_eve_es_sr" ] && [ ! -L "$_eve_es_sr" ] && [ -f "$_eve_es_idx" ] && [ ! -L "$_eve_es_idx" ] || {
+    unset _eve_es_sr _eve_es_idx
     return 0
   }
-  while IFS=' ' read -r _eve_tag _eve_id _eve_eb _eve_ej _eve_es _eve_extra || [ -n "$_eve_tag" ]; do
-    [ "$_eve_tag" = "entry" ] && [ -z "$_eve_extra" ] || continue
-    case "$_eve_id" in ''|0*|*[!0-9]*) continue ;; esac
-    case "$_eve_ej" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
-    case "$_eve_es" in stdout|stderr) ;; *) continue ;; esac
-    _eve_ep="$_eve_sr/$_eve_ej/$_eve_es"
-    [ ! -L "$_eve_sr/$_eve_ej" ] && [ -f "$_eve_ep" ] && [ ! -L "$_eve_ep" ] || continue
-    export "OUT_\${_eve_id}=$_eve_ep"
-  done < "$_eve_idx"
-  unset _eve_sr _eve_idx _eve_tag _eve_id _eve_eb _eve_ej _eve_es _eve_extra _eve_ep
+  while IFS=' ' read -r _eve_es_tag _eve_es_id _eve_es_eb _eve_es_ej _eve_es_es _eve_es_extra || [ -n "$_eve_es_tag" ]; do
+    [ "$_eve_es_tag" = "entry" ] && [ -z "$_eve_es_extra" ] || continue
+    case "$_eve_es_id" in ''|0*|*[!0-9]*) continue ;; esac
+    case "$_eve_es_ej" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+    case "$_eve_es_es" in stdout|stderr) ;; *) continue ;; esac
+    _eve_es_ep="$_eve_es_sr/$_eve_es_ej/$_eve_es_es"
+    [ ! -L "$_eve_es_sr/$_eve_es_ej" ] && [ -f "$_eve_es_ep" ] && [ ! -L "$_eve_es_ep" ] || continue
+    export "OUT_\${_eve_es_id}=$_eve_es_ep"
+  done < "$_eve_es_idx"
+  unset _eve_es_sr _eve_es_idx _eve_es_tag _eve_es_id _eve_es_eb _eve_es_ej _eve_es_es _eve_es_extra _eve_es_ep
 }`;
 }
 
 export function buildSpillManagementShell(): string {
   return `_eve_remove_leaf() {
-  _eve_sr=$1 _eve_job=$2 _eve_stream=$3
-  case "$_eve_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
-  case "$_eve_stream" in stdout|stderr) ;; *) return 0 ;; esac
-  _eve_jd="$_eve_sr/$_eve_job"
-  [ -d "$_eve_jd" ] && [ ! -L "$_eve_jd" ] || return 0
-  if [ -f "$_eve_jd/$_eve_stream" ] || [ -L "$_eve_jd/$_eve_stream" ]; then
-    rm -f "$_eve_jd/$_eve_stream" 2>/dev/null || true
+  _eve_rl_sr=$1 _eve_rl_job=$2 _eve_rl_stream=$3
+  case "$_eve_rl_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  case "$_eve_rl_stream" in stdout|stderr) ;; *) return 0 ;; esac
+  _eve_rl_jd="$_eve_rl_sr/$_eve_rl_job"
+  [ -d "$_eve_rl_jd" ] && [ ! -L "$_eve_rl_jd" ] || return 0
+  if [ -f "$_eve_rl_jd/$_eve_rl_stream" ] || [ -L "$_eve_rl_jd/$_eve_rl_stream" ]; then
+    rm -f "$_eve_rl_jd/$_eve_rl_stream" 2>/dev/null || true
   fi
 }
 
 _eve_cleanup_job_dir_if_unused() {
-  _eve_sr=$1 _eve_job=$2
-  case "$_eve_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
-  _eve_jd="$_eve_sr/$_eve_job"
-  [ -d "$_eve_jd" ] && [ ! -L "$_eve_jd" ] || return 0
-  rm -f "$_eve_jd/init.sh" "$_eve_jd/pipestatus" "$_eve_jd/pid" "$_eve_jd/launcher" "$_eve_jd/exit" "$_eve_jd/exit.tmp" 2>/dev/null || true
-  if [ -d "$_eve_jd/claimed" ] && [ ! -L "$_eve_jd/claimed" ]; then
-    rmdir "$_eve_jd/claimed" 2>/dev/null || true
+  _eve_cj_sr=$1 _eve_cj_job=$2
+  case "$_eve_cj_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  _eve_cj_jd="$_eve_cj_sr/$_eve_cj_job"
+  [ -d "$_eve_cj_jd" ] && [ ! -L "$_eve_cj_jd" ] || return 0
+  rm -f "$_eve_cj_jd/init.sh" "$_eve_cj_jd/pipestatus" "$_eve_cj_jd/pid" "$_eve_cj_jd/launcher" "$_eve_cj_jd/exit" "$_eve_cj_jd/exit.tmp" 2>/dev/null || true
+  if [ -d "$_eve_cj_jd/claimed" ] && [ ! -L "$_eve_cj_jd/claimed" ]; then
+    rmdir "$_eve_cj_jd/claimed" 2>/dev/null || true
   fi
-  rmdir "$_eve_jd" 2>/dev/null || true
+  rmdir "$_eve_cj_jd" 2>/dev/null || true
 }
 
 _eve_acquire_spill_lock() {
-  _eve_lk="$1/${SPILL_LOCK_DIR}"
-  [ ! -L "$1" ] && [ ! -L "$_eve_lk" ] || return 1
-  _eve_li=0
-  while [ "$_eve_li" -lt 120 ]; do
-    if mkdir "$_eve_lk" 2>/dev/null; then
-      printf '%s\\n' "$$" > "$_eve_lk/pid" 2>/dev/null || true
+  _eve_lk_dir="$1/${SPILL_LOCK_DIR}"
+  [ ! -L "$1" ] && [ ! -L "$_eve_lk_dir" ] || return 1
+  _eve_lk_i=0
+  while [ "$_eve_lk_i" -lt 120 ]; do
+    if mkdir "$_eve_lk_dir" 2>/dev/null; then
+      printf '%s\\n' "$$" > "$_eve_lk_dir/pid" 2>/dev/null || true
       return 0
     fi
-    if [ "$_eve_li" -ge 20 ] && [ -d "$_eve_lk" ] && [ ! -L "$_eve_lk" ]; then
-      _eve_hp=""
-      if [ -f "$_eve_lk/pid" ] && [ ! -L "$_eve_lk/pid" ]; then
-        _eve_hp=$(head -c 16 "$_eve_lk/pid" 2>/dev/null)
+    if [ "$_eve_lk_i" -ge 20 ] && [ -d "$_eve_lk_dir" ] && [ ! -L "$_eve_lk_dir" ]; then
+      _eve_lk_hp=""
+      if [ -f "$_eve_lk_dir/pid" ] && [ ! -L "$_eve_lk_dir/pid" ]; then
+        _eve_lk_hp=$(head -c 16 "$_eve_lk_dir/pid" 2>/dev/null)
       fi
-      case "$_eve_hp" in
+      case "$_eve_lk_hp" in
         ''|*[!0-9]*)
-          if [ "$_eve_li" -ge 60 ]; then
-            rm -f "$_eve_lk/pid" 2>/dev/null || true
-            rmdir "$_eve_lk" 2>/dev/null || true
+          if [ "$_eve_lk_i" -ge 60 ]; then
+            rm -f "$_eve_lk_dir/pid" 2>/dev/null || true
+            rmdir "$_eve_lk_dir" 2>/dev/null || true
           fi
           ;;
         *)
-          if ! kill -0 "$_eve_hp" 2>/dev/null; then
-            rm -f "$_eve_lk/pid" 2>/dev/null || true
-            rmdir "$_eve_lk" 2>/dev/null || true
+          if ! kill -0 "$_eve_lk_hp" 2>/dev/null; then
+            rm -f "$_eve_lk_dir/pid" 2>/dev/null || true
+            rmdir "$_eve_lk_dir" 2>/dev/null || true
           fi
           ;;
       esac
     fi
     sleep 0.025
-    _eve_li=$((_eve_li + 1))
+    _eve_lk_i=$((_eve_lk_i + 1))
   done
   return 1
 }
 
 _eve_release_spill_lock() {
-  _eve_lk="$1/${SPILL_LOCK_DIR}"
-  if [ -d "$_eve_lk" ] && [ ! -L "$_eve_lk" ]; then
-    rm -f "$_eve_lk/pid" 2>/dev/null || true
-    rmdir "$_eve_lk" 2>/dev/null || true
+  _eve_lk_dir="$1/${SPILL_LOCK_DIR}"
+  if [ -d "$_eve_lk_dir" ] && [ ! -L "$_eve_lk_dir" ]; then
+    rm -f "$_eve_lk_dir/pid" 2>/dev/null || true
+    rmdir "$_eve_lk_dir" 2>/dev/null || true
   fi
 }
 
 _eve_cleanup_unregistered_job() {
-  _eve_sr=$1 _eve_job=$2
-  case "$_eve_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
-  [ -d "$_eve_sr" ] && [ ! -L "$_eve_sr" ] || return 0
-  if ! _eve_acquire_spill_lock "$_eve_sr"; then
+  _eve_cu_sr=$1 _eve_cu_job=$2
+  case "$_eve_cu_job" in ''|*[!A-Za-z0-9_-]*) return 0 ;; esac
+  [ -d "$_eve_cu_sr" ] && [ ! -L "$_eve_cu_sr" ] || return 0
+  if ! _eve_acquire_spill_lock "$_eve_cu_sr"; then
     return 0
   fi
-  _eve_idx="$_eve_sr/${SPILL_INDEX_FILE}"
-  _eve_in_idx=0
-  if [ -f "$_eve_idx" ] && [ ! -L "$_eve_idx" ]; then
-    while IFS=' ' read -r _eve_tag _eve_id _eve_eb _eve_ej _eve_es _eve_extra || [ -n "$_eve_tag" ]; do
-      if [ "$_eve_tag" = "entry" ] && [ -z "$_eve_extra" ] && [ "$_eve_ej" = "$_eve_job" ]; then
-        _eve_in_idx=1
+  _eve_cu_idx="$_eve_cu_sr/${SPILL_INDEX_FILE}"
+  _eve_cu_in=0
+  if [ -f "$_eve_cu_idx" ] && [ ! -L "$_eve_cu_idx" ]; then
+    while IFS=' ' read -r _eve_cu_tag _eve_cu_id _eve_cu_eb _eve_cu_ej _eve_cu_es _eve_cu_extra || [ -n "$_eve_cu_tag" ]; do
+      if [ "$_eve_cu_tag" = "entry" ] && [ -z "$_eve_cu_extra" ] && [ "$_eve_cu_ej" = "$_eve_cu_job" ]; then
+        _eve_cu_in=1
         break
       fi
-    done < "$_eve_idx"
+    done < "$_eve_cu_idx"
   fi
-  if [ "$_eve_in_idx" -eq 0 ]; then
-    _eve_remove_leaf "$_eve_sr" "$_eve_job" stdout
-    _eve_remove_leaf "$_eve_sr" "$_eve_job" stderr
-    _eve_cleanup_job_dir_if_unused "$_eve_sr" "$_eve_job"
+  if [ "$_eve_cu_in" -eq 0 ]; then
+    _eve_remove_leaf "$_eve_cu_sr" "$_eve_cu_job" stdout
+    _eve_remove_leaf "$_eve_cu_sr" "$_eve_cu_job" stderr
+    _eve_cleanup_job_dir_if_unused "$_eve_cu_sr" "$_eve_cu_job"
   fi
-  _eve_release_spill_lock "$_eve_sr"
+  _eve_release_spill_lock "$_eve_cu_sr"
 }
 
 _eve_register_spill() {
   _eve_reg_var=""
-  _eve_sr=$1 _eve_job=$2 _eve_stream=$3 _eve_bytes=$4
-  case "$_eve_job" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
-  case "$_eve_stream" in stdout|stderr) ;; *) return 1 ;; esac
-  case "$_eve_bytes" in ''|*[!0-9]*) return 1 ;; esac
-  [ -d "$_eve_sr" ] && [ ! -L "$_eve_sr" ] || return 1
-  [ -d "$_eve_sr/$_eve_job" ] && [ ! -L "$_eve_sr/$_eve_job" ] || return 1
-  [ -f "$_eve_sr/$_eve_job/$_eve_stream" ] && [ ! -L "$_eve_sr/$_eve_job/$_eve_stream" ] || return 1
-  _eve_acquire_spill_lock "$_eve_sr" || return 1
+  _eve_rs_sr=$1 _eve_rs_job=$2 _eve_rs_stream=$3 _eve_rs_bytes=$4
+  case "$_eve_rs_job" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+  case "$_eve_rs_stream" in stdout|stderr) ;; *) return 1 ;; esac
+  case "$_eve_rs_bytes" in ''|*[!0-9]*) return 1 ;; esac
+  [ -d "$_eve_rs_sr" ] && [ ! -L "$_eve_rs_sr" ] || return 1
+  [ -d "$_eve_rs_sr/$_eve_rs_job" ] && [ ! -L "$_eve_rs_sr/$_eve_rs_job" ] || return 1
+  [ -f "$_eve_rs_sr/$_eve_rs_job/$_eve_rs_stream" ] && [ ! -L "$_eve_rs_sr/$_eve_rs_job/$_eve_rs_stream" ] || return 1
+  _eve_acquire_spill_lock "$_eve_rs_sr" || return 1
 
-  _eve_idx="$_eve_sr/${SPILL_INDEX_FILE}"
-  if [ -L "$_eve_idx" ]; then
-    _eve_release_spill_lock "$_eve_sr"
+  _eve_rs_idx="$_eve_rs_sr/${SPILL_INDEX_FILE}"
+  if [ -L "$_eve_rs_idx" ]; then
+    _eve_release_spill_lock "$_eve_rs_sr"
     return 1
   fi
-  _eve_filtered="$_eve_sr/.spill-in.$$"
-  _eve_plan="$_eve_sr/.spill-plan.$$"
-  _eve_tmp="$_eve_sr/.spill-index.tmp.$$"
-  rm -f "$_eve_filtered" "$_eve_plan" "$_eve_tmp" 2>/dev/null || true
-  : > "$_eve_filtered"
-  if [ -f "$_eve_idx" ] && [ ! -L "$_eve_idx" ]; then
-    while IFS=' ' read -r _eve_tag _eve_id _eve_eb _eve_ej _eve_es _eve_extra || [ -n "$_eve_tag" ]; do
-      if [ "$_eve_tag" = "next" ] && [ -z "$_eve_eb" ]; then
-        case "$_eve_id" in ''|0*|*[!0-9]*) continue ;; esac
-        printf 'next %s\\n' "$_eve_id" >> "$_eve_filtered"
-      elif [ "$_eve_tag" = "entry" ] && [ -z "$_eve_extra" ]; then
-        case "$_eve_id" in ''|0*|*[!0-9]*) continue ;; esac
-        case "$_eve_eb" in ''|*[!0-9]*) continue ;; esac
-        case "$_eve_ej" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
-        case "$_eve_es" in stdout|stderr) ;; *) continue ;; esac
-        if [ ! -L "$_eve_sr/$_eve_ej" ] && [ -f "$_eve_sr/$_eve_ej/$_eve_es" ] && [ ! -L "$_eve_sr/$_eve_ej/$_eve_es" ]; then
-          printf 'entry %s %s %s %s\\n' "$_eve_id" "$_eve_eb" "$_eve_ej" "$_eve_es" >> "$_eve_filtered"
+  _eve_rs_filtered="$_eve_rs_sr/.spill-in.$$"
+  _eve_rs_plan="$_eve_rs_sr/.spill-plan.$$"
+  _eve_rs_tmp="$_eve_rs_sr/.spill-index.tmp.$$"
+  rm -f "$_eve_rs_filtered" "$_eve_rs_plan" "$_eve_rs_tmp" 2>/dev/null || true
+  : > "$_eve_rs_filtered"
+  if [ -f "$_eve_rs_idx" ] && [ ! -L "$_eve_rs_idx" ]; then
+    while IFS=' ' read -r _eve_rs_tag _eve_rs_id _eve_rs_eb _eve_rs_ej _eve_rs_es _eve_rs_extra || [ -n "$_eve_rs_tag" ]; do
+      if [ "$_eve_rs_tag" = "next" ] && [ -z "$_eve_rs_eb" ]; then
+        case "$_eve_rs_id" in ''|0*|*[!0-9]*) continue ;; esac
+        printf 'next %s\\n' "$_eve_rs_id" >> "$_eve_rs_filtered"
+      elif [ "$_eve_rs_tag" = "entry" ] && [ -z "$_eve_rs_extra" ]; then
+        case "$_eve_rs_id" in ''|0*|*[!0-9]*) continue ;; esac
+        case "$_eve_rs_eb" in ''|*[!0-9]*) continue ;; esac
+        case "$_eve_rs_ej" in ''|*[!A-Za-z0-9_-]*) continue ;; esac
+        case "$_eve_rs_es" in stdout|stderr) ;; *) continue ;; esac
+        if [ ! -L "$_eve_rs_sr/$_eve_rs_ej" ] && [ -f "$_eve_rs_sr/$_eve_rs_ej/$_eve_rs_es" ] && [ ! -L "$_eve_rs_sr/$_eve_rs_ej/$_eve_rs_es" ]; then
+          printf 'entry %s %s %s %s\\n' "$_eve_rs_id" "$_eve_rs_eb" "$_eve_rs_ej" "$_eve_rs_es" >> "$_eve_rs_filtered"
         fi
       fi
-    done < "$_eve_idx"
+    done < "$_eve_rs_idx"
   fi
 
-  _EVE_JOBS_ROOT="$_eve_sr" LC_ALL=C awk \
-    -v cand_job="$_eve_job" \
-    -v cand_stream="$_eve_stream" \
-    -v cand_bytes="$_eve_bytes" \
+  _EVE_JOBS_ROOT="$_eve_rs_sr" LC_ALL=C awk \
+    -v cand_job="$_eve_rs_job" \
+    -v cand_stream="$_eve_rs_stream" \
+    -v cand_bytes="$_eve_rs_bytes" \
     -v max_files=${MAX_SPILL_FILES} \
     -v max_bytes=${MAX_SPILL_TOTAL_BYTES} \
     -v max_env=${MAX_SPILL_ENV_BYTES} \
@@ -258,45 +258,45 @@ _eve_register_spill() {
         print "EVICT " cand_job " " cand_stream " " cleanup_dir
       }
     }
-    ' < "$_eve_filtered" > "$_eve_plan"
+    ' < "$_eve_rs_filtered" > "$_eve_rs_plan"
 
-  : > "$_eve_tmp"
-  _eve_alloc_id=0
-  _eve_rejected=1
-  while IFS=' ' read -r _eve_kind _eve_a _eve_b _eve_c _eve_d _eve_e; do
-    case "$_eve_kind" in
+  : > "$_eve_rs_tmp"
+  _eve_rs_alloc=0
+  _eve_rs_rej=1
+  while IFS=' ' read -r _eve_rs_kind _eve_rs_a _eve_rs_b _eve_rs_c _eve_rs_d _eve_rs_e; do
+    case "$_eve_rs_kind" in
       RESULT)
-        _eve_alloc_id=$_eve_a
-        _eve_rejected=$_eve_b
+        _eve_rs_alloc=$_eve_rs_a
+        _eve_rs_rej=$_eve_rs_b
         ;;
       INDEX)
-        if [ "$_eve_a" = "next" ]; then
-          printf 'next %s\\n' "$_eve_b" >> "$_eve_tmp"
-        elif [ "$_eve_a" = "entry" ]; then
-          printf 'entry %s %s %s %s\\n' "$_eve_b" "$_eve_c" "$_eve_d" "$_eve_e" >> "$_eve_tmp"
+        if [ "$_eve_rs_a" = "next" ]; then
+          printf 'next %s\\n' "$_eve_rs_b" >> "$_eve_rs_tmp"
+        elif [ "$_eve_rs_a" = "entry" ]; then
+          printf 'entry %s %s %s %s\\n' "$_eve_rs_b" "$_eve_rs_c" "$_eve_rs_d" "$_eve_rs_e" >> "$_eve_rs_tmp"
         fi
         ;;
       EVICT)
-        _eve_remove_leaf "$_eve_sr" "$_eve_a" "$_eve_b"
-        if [ "$_eve_c" = "1" ]; then
-          _eve_cleanup_job_dir_if_unused "$_eve_sr" "$_eve_a"
+        _eve_remove_leaf "$_eve_rs_sr" "$_eve_rs_a" "$_eve_rs_b"
+        if [ "$_eve_rs_c" = "1" ]; then
+          _eve_cleanup_job_dir_if_unused "$_eve_rs_sr" "$_eve_rs_a"
         fi
         ;;
     esac
-  done < "$_eve_plan"
+  done < "$_eve_rs_plan"
 
-  if [ ! -L "$_eve_idx" ] && mv -f "$_eve_tmp" "$_eve_idx" 2>/dev/null; then
-    _eve_saved=1
+  if [ ! -L "$_eve_rs_idx" ] && mv -f "$_eve_rs_tmp" "$_eve_rs_idx" 2>/dev/null; then
+    _eve_rs_saved=1
   else
-    rm -f "$_eve_tmp" 2>/dev/null || true
-    _eve_saved=0
+    rm -f "$_eve_rs_tmp" 2>/dev/null || true
+    _eve_rs_saved=0
   fi
-  rm -f "$_eve_filtered" "$_eve_plan" 2>/dev/null || true
-  _eve_release_spill_lock "$_eve_sr"
+  rm -f "$_eve_rs_filtered" "$_eve_rs_plan" 2>/dev/null || true
+  _eve_release_spill_lock "$_eve_rs_sr"
 
-  if [ "$_eve_saved" = "1" ] && [ "$_eve_rejected" = "0" ] && [ "$_eve_alloc_id" -gt 0 ] 2>/dev/null; then
-    chmod 0444 "$_eve_sr/$_eve_job/$_eve_stream" 2>/dev/null || true
-    _eve_reg_var="OUT_\${_eve_alloc_id}"
+  if [ "$_eve_rs_saved" = "1" ] && [ "$_eve_rs_rej" = "0" ] && [ "$_eve_rs_alloc" -gt 0 ] 2>/dev/null; then
+    chmod 0444 "$_eve_rs_sr/$_eve_rs_job/$_eve_rs_stream" 2>/dev/null || true
+    _eve_reg_var="OUT_\${_eve_rs_alloc}"
     return 0
   fi
   return 1

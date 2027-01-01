@@ -81,17 +81,30 @@ ${buildSpillExportShell()}
 ${buildSpillManagementShell()}
 trap 'exit 0' USR1
 echo "\${BASHPID:-$$}" > "$_eve_d/launcher"
-printf '%s' "$_eve_init_body" > "$_eve_d/init.sh" 2>/dev/null || true
 set -m
 (
   trap : TERM INT
   (
     _eve_run=$_eve_cmd
     _eve_init="$_eve_d/init.sh"
+    _eve_ib=$_eve_init_body
     _eve_export_spills "$_eve_root"
-    unset _eve_d _eve_root _eve_job _eve_cmd _eve_meta _eve_split _eve_init_body
+    unset -f _eve_export_spills _eve_remove_leaf _eve_cleanup_job_dir_if_unused _eve_acquire_spill_lock _eve_release_spill_lock _eve_cleanup_unregistered_job _eve_register_spill 2>/dev/null || true
+    if [ ! -L "$_eve_init" ]; then
+      {
+        if [ -n "\${BASH_VERSION:-}" ]; then
+          declare -f 2>/dev/null || true
+        fi
+        printf '%s' "$_eve_ib"
+      } > "$_eve_init" 2>/dev/null || true
+    fi
+    unset _eve_d _eve_root _eve_job _eve_cmd _eve_meta _eve_split _eve_init_body _eve_ib
     if [ -f "$_eve_init" ] && [ ! -L "$_eve_init" ]; then
-      BASH_ENV="$_eve_init" exec bash -c -- "$_eve_run"
+      if [ -n "\${BASH_ENV+x}" ]; then
+        _EVE_ORIG_BASH_ENV="$BASH_ENV" BASH_ENV="$_eve_init" exec bash -c -- "$_eve_run"
+      else
+        BASH_ENV="$_eve_init" exec bash -c -- "$_eve_run"
+      fi
     else
       unset _eve_init
       exec bash -c -- "$_eve_run"
@@ -903,7 +916,20 @@ function launchCommand(
 ): string {
   const psFile = `${directory}/pipestatus`;
   const trapBody = `{ builtin printf "%s\\n" "\${PIPESTATUS[@]}" >| ${shellQuote(psFile)}; } 2>/dev/null`;
-  const initBody = `unset BASH_ENV\ntrap ${shellQuote(trapBody)} EXIT\n`;
+  const initBody = [
+    `if [ -n "\${_EVE_ORIG_BASH_ENV+x}" ]; then`,
+    `  BASH_ENV="$_EVE_ORIG_BASH_ENV"`,
+    `  export BASH_ENV`,
+    `  unset _EVE_ORIG_BASH_ENV`,
+    `  if [ -n "$BASH_ENV" ] && [ -f "$BASH_ENV" ] && [ -r "$BASH_ENV" ]; then`,
+    `    . "$BASH_ENV"`,
+    `  fi`,
+    `else`,
+    `  unset BASH_ENV _EVE_ORIG_BASH_ENV`,
+    `fi`,
+    `trap ${shellQuote(trapBody)} EXIT`,
+    "",
+  ].join("\n");
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
     `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(metaMarker)} ${shellQuote(splitMarker)} ${shellQuote(initBody)}`,
