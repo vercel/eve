@@ -289,7 +289,9 @@ function remember<V>(map: Map<string, V>, key: string, value: V, limit = WARM_RU
 export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const { world } = config;
   const handles = new Map<string, Promise<RunHandle | undefined>>();
+  const resolvedHandles = new Map<string, RunHandle>();
   const views = new Map<string, View>();
+  const viewUpdatedAt = new Map<string, number>();
   const confirmed = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
@@ -517,17 +519,29 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (handles.size <= MAX_CACHED_HANDLES) break;
       if (key === keepSessionId || config.isSessionPinned?.(key) === true) continue;
       handles.delete(key);
+      resolvedHandles.delete(key);
     }
   };
 
   const cache = (sessionId: string, pending: Promise<RunHandle | undefined>) => {
     const tracked = pending.then(
       (handle) => {
-        if (handle === undefined && handles.get(sessionId) === tracked) handles.delete(sessionId);
+        if (handle === undefined) {
+          if (handles.get(sessionId) === tracked) {
+            handles.delete(sessionId);
+            resolvedHandles.delete(sessionId);
+          }
+        } else if (handles.get(sessionId) === tracked) {
+          resolvedHandles.delete(sessionId);
+          resolvedHandles.set(sessionId, handle);
+        }
         return handle;
       },
       (error: unknown) => {
-        if (handles.get(sessionId) === tracked) handles.delete(sessionId);
+        if (handles.get(sessionId) === tracked) {
+          handles.delete(sessionId);
+          resolvedHandles.delete(sessionId);
+        }
         throw error;
       },
     );
@@ -637,6 +651,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const base =
         stored ??
         (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
+      remember(viewUpdatedAt, handle.runId, Date.now());
       return remember(views, handle.runId, {
         cursor: {
           chain: deltas.length,
@@ -743,6 +758,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     };
     const cached = views.get(handle.runId);
     if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
+      remember(viewUpdatedAt, handle.runId, Date.now());
       remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
     }
     return { cursor: next, foreign };
@@ -1175,6 +1191,14 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return mark?.epoch === epoch ? mark : undefined;
   };
 
+  const peekRecord = (sessionId: string, maxAgeMs = 30_000): WorldSessionRecord | undefined => {
+    const handle = resolvedHandles.get(sessionId);
+    if (handle === undefined) return undefined;
+    const updatedAt = viewUpdatedAt.get(handle.runId);
+    if (updatedAt === undefined || Date.now() - updatedAt > maxAgeMs) return undefined;
+    return views.get(handle.runId)?.record;
+  };
+
   return {
     adopt,
     beginLocalFeed,
@@ -1187,6 +1211,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     invalidateLocalFeed,
     load,
     open: openHandle,
+    peekRecord,
     post,
     publishedThrough,
     readStream,

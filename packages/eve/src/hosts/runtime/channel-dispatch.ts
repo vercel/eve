@@ -408,7 +408,9 @@ export function createEmbeddedChannelRuntime(
       streamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> => {
       await backend.assertStreamReadable?.(sessionId);
-      if ((await backend.readRecord(sessionId)) === undefined) {
+      if (
+        (backend.peekRecord?.(sessionId) ?? (await backend.readRecord(sessionId))) === undefined
+      ) {
         throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
           name: "WorkflowRunNotFoundError",
         });
@@ -424,7 +426,9 @@ export function createEmbeddedChannelRuntime(
     },
     getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
       await backend.assertStreamReadable?.(sessionId);
-      if ((await backend.readRecord(sessionId)) === undefined) {
+      if (
+        (backend.peekRecord?.(sessionId) ?? (await backend.readRecord(sessionId))) === undefined
+      ) {
         throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
           name: "WorkflowRunNotFoundError",
         });

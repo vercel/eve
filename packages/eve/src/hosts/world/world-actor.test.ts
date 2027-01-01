@@ -1869,4 +1869,73 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(result.settledTurn?.output).toBe("OK_LIVE");
     expect(seenTypes).toContain("turn.settled");
   });
+
+  it("opens openEventsChannel before acquireOrEnqueue writes and serves warm peekRecord with zero events.list RPCs", async () => {
+    const baseWorld = createSimulatedWorld({ now: () => 1_700_000_000_000 })
+      .world as unknown as WorldPort;
+    const trace: string[] = [];
+    let held = 0;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "step_started") {
+            trace.push(`create:${held > 0 ? "ws" : "http"}`);
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["OK_1", "OK_2"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "ws-and-peek-agent",
+      },
+      {
+        io: sharedIo,
+        openEventsChannel: () => {
+          held += 1;
+          trace.push("open");
+          return () => {
+            held -= 1;
+            trace.push("release");
+          };
+        },
+        world: spiedWorld,
+      },
+    );
+
+    const turn1 = await runtime.deliver("sess-ws-warm", { message: "Turn 1" });
+    expect(turn1.settledTurn?.output).toBe("OK_1");
+    expect(held).toBe(0);
+    expect(trace[0]).toBe("open");
+    expect(
+      trace.filter((entry) => entry.startsWith("create:")).every((e) => e === "create:ws"),
+    ).toBe(true);
+
+    const listCallsAfterTurn1 = eventsListCalls;
+    const peeked = sharedIo.peekRecord("sess-ws-warm");
+    expect(peeked?.sessionId).toBe("sess-ws-warm");
+    expect(eventsListCalls).toBe(listCallsAfterTurn1);
+
+    trace.length = 0;
+    const turn2 = await runtime.deliver("sess-ws-warm", { message: "Turn 2" });
+    expect(turn2.settledTurn?.output).toBe("OK_2");
+    expect(held).toBe(0);
+    expect(eventsListCalls).toBe(listCallsAfterTurn1);
+    expect(trace[0]).toBe("open");
+    expect(
+      trace.filter((entry) => entry.startsWith("create:")).every((e) => e === "create:ws"),
+    ).toBe(true);
+  });
 });

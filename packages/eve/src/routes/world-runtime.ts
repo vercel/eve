@@ -109,7 +109,7 @@ export async function resolveProductionWorldRuntime(
       );
       const backend = getRuntimeBackend(eve);
       const unregisterMembersReader = registerSessionMembersReader(async (sessionId) => {
-        const record = await backend.readRecord(sessionId);
+        const record = backend.peekRecord?.(sessionId) ?? (await backend.readRecord(sessionId));
         if (record === undefined) return undefined;
         const continuationToken = record.channel?.continuationToken;
         return {

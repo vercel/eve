@@ -908,42 +908,62 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     expect(extractedFallback?.sessionState.sessionId).toBe(legacyRunId);
   });
 
-  it("matches bundled sandboxPreparedArtifacts root/subagent nodeIds for inline server agents", async () => {
+  it("matches bundled sandboxPreparedArtifacts root/subagent nodeIds for inline server agents and stamps nodeId for loadSandboxPreparedArtifact", async () => {
     const { ROOT_RUNTIME_AGENT_NODE_ID } = await import("#context/key-names.js");
     const { withBundledCompiledArtifacts } =
       await import("#execution/session/runtime-artifacts-source.js");
-    const { findBundledSandboxPreparedEntry } = await import("#sandbox/inline-sandbox.js");
+    const { findBundledSandboxPreparedEntry, normalizeInlineSandbox } =
+      await import("#sandbox/inline-sandbox.js");
+    const { loadSandboxPreparedArtifact } = await import("#sandbox/prepared-artifacts.js");
     const { createSandboxPreparedArtifactsManifest } =
       await import("#shared/sandbox-prepared-artifacts.js");
+    const { JustBashSandbox } = await import("#sandbox/providers/just-bash.js");
 
     const manifest = createSandboxPreparedArtifactsManifest([
       {
         artifact: { snapshotId: "snap_root" },
         nodeId: ROOT_RUNTIME_AGENT_NODE_ID,
-        providerName: "vercel",
+        providerName: "just-bash",
       },
       {
         artifact: { snapshotId: "snap_child" },
         nodeId: `${ROOT_RUNTIME_AGENT_NODE_ID}/subagent:worker`,
-        providerName: "vercel",
+        providerName: "just-bash",
       },
     ]);
 
-    await withBundledCompiledArtifacts({ sandboxPreparedArtifacts: manifest }, () => {
-      expect(findBundledSandboxPreparedEntry("inline:owen-harness", "vercel")?.artifact).toEqual({
-        snapshotId: "snap_root",
-      });
+    await withBundledCompiledArtifacts({ sandboxPreparedArtifacts: manifest }, async () => {
+      expect(findBundledSandboxPreparedEntry("inline:owen-harness", "just-bash")?.artifact).toEqual(
+        {
+          snapshotId: "snap_root",
+        },
+      );
       expect(
-        findBundledSandboxPreparedEntry("inline:owen-harness/subagent:worker", "vercel")?.artifact,
+        findBundledSandboxPreparedEntry("inline:owen-harness/subagent:worker", "just-bash")
+          ?.artifact,
       ).toEqual({
         snapshotId: "snap_child",
       });
       expect(
-        findBundledSandboxPreparedEntry(ROOT_RUNTIME_AGENT_NODE_ID, "vercel")?.artifact,
+        findBundledSandboxPreparedEntry(ROOT_RUNTIME_AGENT_NODE_ID, "just-bash")?.artifact,
       ).toEqual({
         snapshotId: "snap_root",
       });
       expect(findBundledSandboxPreparedEntry("inline:owen-harness", "docker")).toBeUndefined();
+
+      const info = normalizeInlineSandbox(
+        JustBashSandbox.environment(),
+        "owen-harness",
+        "inline:owen-harness",
+        "/tmp/eve-test-inline-sandbox",
+      );
+      const prepared = await info.prepare();
+      const loaded = await loadSandboxPreparedArtifact({
+        nodeId: "inline:owen-harness",
+        preparedArtifacts: () => prepared,
+        providerName: "just-bash",
+      });
+      expect(loaded).toEqual({ snapshotId: "snap_root" });
     });
   });
 });

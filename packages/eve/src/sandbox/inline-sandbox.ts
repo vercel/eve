@@ -224,7 +224,9 @@ export function normalizeInlineSandbox(
     preparedPromise ??= (async () => {
       const bundledEntry = findBundledSandboxPreparedEntry(nodeId, provider.providerName);
       if (bundledEntry !== undefined) {
-        return createSandboxPreparedArtifactsManifest([bundledEntry]);
+        return createSandboxPreparedArtifactsManifest([
+          bundledEntry.nodeId === nodeId ? bundledEntry : { ...bundledEntry, nodeId },
+        ]);
       }
       const skills = (staticSkills?.() ?? []).map((skill) => normalizeSkillPackage(skill));
       const skillsRevision = hashNormalizedSkills(skills);

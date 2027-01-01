@@ -294,14 +294,17 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const closeAbort = new AbortController();
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
+      let cachedIo: ReturnType<typeof createRunIo> | undefined;
       const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
-        const { openEventsChannel, world: resolvedWorld } = await ensureWorld();
+        const { io, openEventsChannel, world: resolvedWorld } = await ensureWorld();
+        cachedIo = io;
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
           capabilities: init.capabilities,
           ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
           handoverReserveMs: options.handoverReserveMs,
           importPendingHistory: importRuntimePendingHistory,
+          io,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
           ...(openEventsChannel !== undefined && { openEventsChannel }),
@@ -533,8 +536,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         return seeded ? targetSessionId : undefined;
       };
 
+      const peekRecord = (sid: string, maxAgeMs?: number) => cachedIo?.peekRecord(sid, maxAgeMs);
+
       const readRecord = async (sid: string) => {
         const { io } = await ensureWorld();
+        cachedIo = io;
         let handle = await io.open(sid, false);
         if (handle === undefined && options.lazyWorkflowHandoff === true) {
           const migrated = await triggerLegacyWorkflowHandoff(
@@ -586,6 +592,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             startIndexForControl: async (id, rt) => (await rt.getRecord(id))?.nextLineSeq ?? 0,
             track: inflight.track,
           }),
+        peekRecord,
         readRecord,
         async patchChannelState(sessionId, patch) {
           const { io } = await ensureWorld();

@@ -117,6 +117,7 @@ export interface WorldActorConfig
   readonly liveProgress?: boolean;
   readonly streamFlushMs?: number;
   readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
+  readonly io?: RunIo;
   readonly route?: readonly string[];
   readonly agentKey?: string;
   readonly queueConsumerGroup?: string;
@@ -342,10 +343,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     inbox: [],
     waiters: new Map(),
   }));
-  const io = createRunIo(
-    { ...config, isSessionPinned: (sessionId) => (getLocal(sessionId)?.driving ?? 0) > 0 },
-    specVersion,
-  );
+  const io =
+    config.io ??
+    createRunIo(
+      { ...config, isSessionPinned: (sessionId) => (getLocal(sessionId)?.driving ?? 0) > 0 },
+      specVersion,
+    );
   const leaseMs = config.leaseMs ?? DEFAULT_LEASE_MS;
   const maxStepsPerTurn = config.maxStepsPerTurn ?? DEFAULT_MAX_STEPS_PER_TURN;
   const reserveMs = config.handoverReserveMs ?? DEFAULT_HANDOVER_RESERVE_MS;
@@ -1185,6 +1188,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     claim: Claim,
     local: LocalSession,
     drive: Drive = {},
+    adoptedReleaseChannel?: () => void,
   ): Promise<WorldDeliverResult> {
     const handle = claim.handle!;
     local.driving += 1;
@@ -1243,7 +1247,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       takenIds: new Set(),
       turnOf: new Map(),
     };
-    const releaseChannel = config.openEventsChannel?.(handle.runId);
+    const releaseChannel = adoptedReleaseChannel ?? config.openEventsChannel?.(handle.runId);
     const lease = leaseControl(run);
     const settlement = waiterSettlement(run);
     const scheduler = wakeScheduler(run, lease, settlement);
@@ -1449,48 +1453,65 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     local: LocalSession,
     drive: Drive,
     preSent?: WorldQueueResult,
+    adoptedReleaseChannel?: () => void,
   ): Promise<WorldDeliverResult> {
+    let ownedRelease = adoptedReleaseChannel;
+    const takeRelease = () => {
+      const release = ownedRelease;
+      ownedRelease = undefined;
+      return release;
+    };
     const handle = claim.handle!;
-    if (world.capabilities?.experimental_queueHold === true) {
-      const sent =
-        preSent ??
-        (await enqueueQuietly(
-          handle,
-          ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
-        ));
-      const hold = sent?.experimental_hold;
-      if (hold?.status === "held") {
-        let result!: WorldDeliverResult;
-        await hold.consume(async () => {
-          result = await driveClaimed(sessionId, claim, local, { ...drive, inDelivery: true });
-          return result.handover === true ? { timeoutSeconds: 0 } : undefined;
-        });
-        return result;
+    try {
+      if (world.capabilities?.experimental_queueHold === true) {
+        const sent =
+          preSent ??
+          (await enqueueQuietly(
+            handle,
+            ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+          ));
+        const hold = sent?.experimental_hold;
+        if (hold?.status === "held") {
+          let result!: WorldDeliverResult;
+          await hold.consume(async () => {
+            result = await driveClaimed(
+              sessionId,
+              claim,
+              local,
+              { ...drive, inDelivery: true },
+              takeRelease(),
+            );
+            return result.handover === true ? { timeoutSeconds: 0 } : undefined;
+          });
+          return result;
+        }
+        if (preSent !== undefined) {
+          const backstop = enqueueQuietly(handle, wakeInput(sessionId, "backstop"), {
+            delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
+            idempotencyKey: `backstop:${handle.runId}:${claim.record.fence}`,
+          });
+          try {
+            return await driveClaimed(sessionId, claim, local, drive, takeRelease());
+          } finally {
+            await backstop;
+          }
+        }
+        return await driveClaimed(sessionId, claim, local, drive, takeRelease());
       }
       if (preSent !== undefined) {
-        const backstop = enqueueQuietly(handle, wakeInput(sessionId, "backstop"), {
-          delaySeconds: Math.max(1, Math.ceil(leaseMs / 1000)),
-          idempotencyKey: `backstop:${handle.runId}:${claim.record.fence}`,
-        });
-        try {
-          return await driveClaimed(sessionId, claim, local, drive);
-        } finally {
-          await backstop;
-        }
+        return await driveClaimed(sessionId, claim, local, drive, takeRelease());
       }
-      return driveClaimed(sessionId, claim, local, drive);
-    }
-    if (preSent !== undefined) {
-      return await driveClaimed(sessionId, claim, local, drive);
-    }
-    const backstop = enqueueQuietly(
-      handle,
-      ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
-    );
-    try {
-      return await driveClaimed(sessionId, claim, local, drive);
+      const backstop = enqueueQuietly(
+        handle,
+        ...driveWake(sessionId, `${handle.runId}:${claim.record.fence}`),
+      );
+      try {
+        return await driveClaimed(sessionId, claim, local, drive, takeRelease());
+      } finally {
+        await backstop;
+      }
     } finally {
-      await backstop;
+      takeRelease()?.();
     }
   }
 
@@ -1718,6 +1739,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
         }
+        let releaseDeliverChannel = config.openEventsChannel?.(handle.runId);
+        const takeDeliverChannel = () => {
+          const release = releaseDeliverChannel;
+          releaseDeliverChannel = undefined;
+          return release;
+        };
         const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
         const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
         let claim: Claim;
@@ -1730,6 +1757,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ]);
           sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
           if (claimResult.status === "rejected") {
+            takeDeliverChannel()?.();
             await releaseUnusedHold(sent, sessionId);
             leave();
             throw claimResult.reason;
@@ -1745,6 +1773,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             false,
             handle,
           ).catch((error: unknown) => {
+            takeDeliverChannel()?.();
             leave();
             throw error;
           }))!;
@@ -1776,11 +1805,17 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
                 error: rollbackError,
                 sessionId,
               });
+            })
+            .finally(() => {
+              takeDeliverChannel()?.();
             });
           leave();
           throw enqueueError;
         }
-        if (!claim.acquired) releaseUnusedHold(sent, sessionId);
+        if (!claim.acquired) {
+          takeDeliverChannel()?.();
+          releaseUnusedHold(sent, sessionId);
+        }
         if (claim.acquired && claim.takeover !== true) {
           io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
         }
@@ -1805,13 +1840,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
-          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
-            (error: unknown) => {
-              io.endLocalFeed(handle, claim.record.fence);
-              leave();
-              waiter.reject(error);
-            },
-          );
+          driveInRequest(
+            sessionId,
+            claim,
+            local,
+            driveOptions(options, startedAt),
+            sent,
+            takeDeliverChannel(),
+          ).catch((error: unknown) => {
+            io.endLocalFeed(handle, claim.record.fence);
+            leave();
+            waiter.reject(error);
+          });
         } else if (claim.ended === true) {
           leave();
           return report(claim.record, false, {

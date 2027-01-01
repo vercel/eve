@@ -139,6 +139,28 @@ export interface RuntimeBackend {
     },
   ): Promise<Delivery>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
+  peekRecord?(
+    sessionId: string,
+    maxAgeMs?: number,
+  ):
+    | Pick<
+        SessionRecord,
+        | "auth"
+        | "channel"
+        | "deliveredIds"
+        | "harnessState"
+        | "hasRunnableWork"
+        | "leaseExpiresAt"
+        | "linesClosed"
+        | "nextLineSeq"
+        | "ownerId"
+        | "pendingInputs"
+        | "sessionId"
+        | "state"
+        | "userState"
+        | "wakeAt"
+      >
+    | undefined;
   readRecord(
     sessionId: string,
   ): Promise<
