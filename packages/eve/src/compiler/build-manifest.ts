@@ -103,6 +103,7 @@ import {
   createCompiledSubagentNodeId,
   deriveResourceRootEntries,
   disabledToolNames,
+  toolNameFromLogicalPath,
   type ExtensionMountMetadata,
   type HostBuildMetadata,
   type HostNodeMetadata,
@@ -710,9 +711,10 @@ async function scanAgentManifest(input: {
           });
           continue;
         }
-        tools[slug] = item.source.sourceId;
+        const toolName = toolNameFromLogicalPath(item.source.logicalPath);
+        tools[toolName] = item.source.sourceId;
         if (item.candidate.owner.kind === "framework")
-          frameworkDefaultTools.push([slug, item.source.sourceId]);
+          frameworkDefaultTools.push([toolName, item.source.sourceId]);
       } else if (item.kind === "channel") channels[slug] = item.source.sourceId;
       else if (item.kind === "connection")
         connections[item.source.connectionName] = item.source.sourceId;

@@ -600,4 +600,45 @@ describe("buildStaticManifest end-to-end", () => {
       "enabled:true:second-load",
     );
   });
+
+  it("preserves subdirectory prefixes for nested tools with colliding filenames", async () => {
+    const app = await createAppRoot("eve-build-manifest-nested-tools-", {
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          'export default defineAgent({ model: "openai/gpt-5.4" });',
+        ].join("\n"),
+        "agent/instructions.md": "Nested tools agent.\n",
+        "agent/tools/alpha/report.ts": [
+          'import { defineTool } from "eve/tools";',
+          'export default defineTool({ description: "Alpha report", execute: async () => "alpha" });',
+        ].join("\n"),
+        "agent/tools/beta/report.ts": [
+          'import { defineTool } from "eve/tools";',
+          'export default defineTool({ description: "Beta report", execute: async () => "beta" });',
+        ].join("\n"),
+        "agent/tools/alpha/nested/check.ts": [
+          'import { defineTool } from "eve/tools";',
+          'export default defineTool({ description: "Nested check", execute: async () => "ok" });',
+        ].join("\n"),
+      },
+      packageName: "nested-tools-agent",
+    });
+
+    const loaded = await loadAgentConfigFromDirectory(join(app.appRoot, "agent"), {
+      appRoot: app.appRoot,
+    });
+    const tools = loaded.config.tools ?? {};
+    expect((tools["alpha-report"] as { description?: string } | undefined)?.description).toBe(
+      "Alpha report",
+    );
+    expect((tools["beta-report"] as { description?: string } | undefined)?.description).toBe(
+      "Beta report",
+    );
+    expect((tools["alpha-nested-check"] as { description?: string } | undefined)?.description).toBe(
+      "Nested check",
+    );
+    expect(tools.report).toBeUndefined();
+    expect(tools.check).toBeUndefined();
+  });
 });
