@@ -1,84 +1,9 @@
-import { PGlite } from "@electric-sql/pglite";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
-import { normalizePostgresClient } from "./postgres-drivers.js";
-import { createPostgresStorage } from "./postgres-storage.js";
-import { createUpstashStorage, UPSTASH_CAS_LUA, type UpstashRedisLike } from "./upstash-storage.js";
+import { encryptedStorage } from "./encryption.js";
 import { verifySessionStorage } from "./verify-session-storage.js";
-
-const pglite = await PGlite.create();
-
-afterAll(async () => {
-  await pglite.close();
-});
-
-function createFakeUpstashClient(): UpstashRedisLike {
-  const store = new Map<string, string>();
-  const globToRegex = (pattern: string) => {
-    let re = "^";
-    for (let i = 0; i < pattern.length; i += 1) {
-      const ch = pattern[i]!;
-      if (ch === "\\" && i + 1 < pattern.length) {
-        i += 1;
-        re += pattern[i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      } else if (ch === "*") {
-        re += ".*";
-      } else if (ch === "?") {
-        re += ".";
-      } else {
-        re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      }
-    }
-    return new RegExp(`${re}$`, "s");
-  };
-
-  return {
-    async del(...keys: string[]) {
-      let count = 0;
-      for (const k of keys) {
-        if (store.delete(k)) count += 1;
-      }
-      return count;
-    },
-    async eval<TArgs extends unknown[] = unknown[], TData = unknown>(
-      script: string,
-      keys: string[],
-      args: TArgs,
-    ): Promise<TData> {
-      if (script !== UPSTASH_CAS_LUA) throw new Error("unexpected lua script");
-      const [key] = keys;
-      const expected = String(args[0] ?? "");
-      const value = String(args[1] ?? "");
-      const raw = store.get(key!);
-      if (expected === "") {
-        if (raw !== undefined) return null as TData;
-        store.set(key!, `1:${value}`);
-        return "1" as TData;
-      }
-      if (raw === undefined) return null as TData;
-      const sep = raw.indexOf(":");
-      const curVer = sep < 0 ? "" : raw.slice(0, sep);
-      if (curVer !== expected) return null as TData;
-      const next = String(Number(curVer) + 1);
-      store.set(key!, `${next}:${value}`);
-      return next as TData;
-    },
-    async get<T = unknown>(key: string) {
-      return (store.get(key) ?? null) as T | null;
-    },
-    async scan(cursor, options) {
-      const idx = Number(cursor);
-      const regex = globToRegex(options?.match ?? "*");
-      const matched = [...store.keys()].filter((k) => regex.test(k)).sort();
-      const count = options?.count ?? 100;
-      const page = matched.slice(idx, idx + count);
-      const nextCursor = idx + page.length < matched.length ? String(idx + page.length) : "0";
-      return [nextCursor, page] as const;
-    },
-  };
-}
 
 describe("verifySessionStorage conformance helper", () => {
   it("passes on memory()", async () => {
@@ -89,15 +14,40 @@ describe("verifySessionStorage conformance helper", () => {
     await verifySessionStorage(() => createSqliteStorage(":memory:"));
   });
 
-  it("passes on postgres() backed by PGlite", async () => {
-    const queryable = normalizePostgresClient(pglite);
-    await verifySessionStorage(() =>
-      createPostgresStorage(queryable, { table: "eve_verify_storage_kv" }),
-    );
-  });
+  it.each(["aborted", "reordered", "rolled back"] as const)(
+    "rejects a batch with %s results or writes",
+    async (failure) => {
+      const storage = createMemoryStorage();
+      storage.casMany = async (ops) => {
+        const results: Awaited<ReturnType<SessionStorage["cas"]>>[] = [];
+        for (const { key, expectedVersion, value } of ops) {
+          const result = await storage.cas(key, expectedVersion, value);
+          results.push(result);
+          if (!result.ok && failure === "aborted") {
+            return ops.map((_, index) => results[index] ?? { ok: false });
+          }
+        }
+        if (failure === "rolled back" && results.some((result) => !result.ok)) {
+          await storage.delete(ops[0]!.key);
+        }
+        return failure === "reordered" ? results.reverse() : results;
+      };
+      await expect(verifySessionStorage(() => storage)).rejects.toThrow(/casMany\(\) must/);
+      await expect(storage.list("")).resolves.toEqual([]);
+    },
+  );
 
-  it("passes on upstash() mock client", async () => {
-    await verifySessionStorage(() => createUpstashStorage(createFakeUpstashClient()));
+  it("preserves batching and encrypts every value before passing it to storage", async () => {
+    const inner = createSqliteStorage(":memory:");
+    const batch = vi.spyOn(inner, "casMany");
+    const storage = encryptedStorage(inner, { secret: new Uint8Array(32).fill(9) });
+    await verifySessionStorage(() => storage);
+    expect(batch).toHaveBeenCalledWith([
+      expect.objectContaining({ value: expect.stringMatching(/^enc1:/) }),
+      expect.objectContaining({ value: expect.stringMatching(/^enc1:/) }),
+      expect.objectContaining({ value: expect.stringMatching(/^enc1:/) }),
+      expect.objectContaining({ value: expect.stringMatching(/^enc1:/) }),
+    ]);
   });
 
   it("fails loudly when a custom adapter returns the same version string on update", async () => {

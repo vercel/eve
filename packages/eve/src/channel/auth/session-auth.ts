@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 export type RuntimeSessionAuthenticator = "http-basic" | "jwt-hmac" | "jwt-ecdsa" | "oidc";
 

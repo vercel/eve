@@ -4,13 +4,13 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { copyCompiledAssets } from "./copy-compiled-assets.mjs";
 import { copyRuntimeAssets } from "./copy-runtime-assets.mjs";
+import { syncExtensions } from "./sync-extensions.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const require = createRequire(import.meta.url);
 
-await run(["./scripts/vendor-compiled.mjs"]);
+await syncExtensions();
 await rm(new URL("../dist", import.meta.url), { recursive: true, force: true });
 const results = await Promise.allSettled([
   run([
@@ -19,7 +19,6 @@ const results = await Promise.allSettled([
     "tsconfig.build.json",
   ]),
   run(["--conditions=eve-source", "./scripts/build-rolldown.mjs"]),
-  copyCompiledAssets(),
 ]);
 const errors = results
   .filter((result) => result.status === "rejected")

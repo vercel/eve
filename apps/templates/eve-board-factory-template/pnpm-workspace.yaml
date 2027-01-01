@@ -4,7 +4,9 @@ virtualStoreType: project
 # pnpm holds back releases newer than a day; the versions this template pins are let through.
 minimumReleaseAgeExclude:
   - eve
-  - "@vercel/board@0.74.1"
+  - "@eve/board@0.7.0"
+  - "@vercel/board@0.87.1"
+  - nitro@3.0.26123000
 
 overrides:
   "@mongodb-js/zstd:optional": "-"

@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 
+import { createBackgroundWork } from "#channel/background-work.js";
 import { startsNewAddress, type StartsNewAddressOption } from "#channel/channel-address.js";
 import type { ChannelFrom, ChannelResolveSession } from "#channel/channel-operations.js";
+import { applyResolvedSessionKey } from "#channel/continuation-token.js";
 import { toSessionSendOptions } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import type { UploadPolicy } from "#channel/upload-policy.js";
@@ -18,7 +20,8 @@ import {
   slackSessionToken,
   type SlackThreadCache,
 } from "#channels/slack/api.js";
-import { buildSlackAuthContext, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { slackUserIdFromAuthContext } from "#channels/slack/auth.js";
+import { defaultSlackAuth } from "#channels/slack/defaults.js";
 import {
   createSlackCodeChannel,
   isSlackCodeChannel,
@@ -26,15 +29,14 @@ import {
 } from "#channels/slack/code-channel.js";
 import type {
   SlackEventEnvelope,
-  SlackInboundContext,
   SlackMessage,
   SlackMessageEdit,
 } from "#channels/slack/inbound.js";
 import {
-  formatSlackInboundMessage,
-  formatSlackInboundMessageEdit,
-  formatSlackThreadContext,
-  slackThreadSessionHistory,
+  formatSlackThreadMessage,
+  slackModelTurn,
+  type SlackPendingThreadContextMessage,
+  type SlackThreadContextDeliveryState,
 } from "#channels/slack/model-context.js";
 import type {
   SlackConversationKind,
@@ -65,6 +67,7 @@ import type {
   SlackInboundEventContext,
   SlackInboundMessageContext,
   SlackInboundResult,
+  SlackMessageKind,
   SlackOpenCodeChannelOptions,
   SlackOpenedCodeChannel,
   SlackReceiveTarget,
@@ -79,7 +82,7 @@ import { createLogger, logError } from "#context/logging.js";
 const log = createLogger("slack.dispatch");
 const PRIVATE_SLACK_RUN_TITLE = "Private message";
 
-export type SlackMessageKind = "app_mention" | "channel_message" | "direct_message";
+export type { SlackMessageKind };
 
 export function mentionsBot(text: string | undefined, botUserId: string | undefined): boolean {
   return (
@@ -122,6 +125,7 @@ export async function dispatchSlackMessage(input: {
   readonly edit?: SlackMessageEdit;
   readonly received: SlackRenderChain["received"];
   readonly resolvesTypedInput: boolean;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly threadCache?: SlackThreadCache;
   readonly uploadPolicy: UploadPolicy;
@@ -131,11 +135,13 @@ export async function dispatchSlackMessage(input: {
   const { edit } = input;
   const request = buildSlackWorkspaceHandle({
     api: input.api,
+    ...(input.appId !== undefined && { appId: input.appId }),
     botToken: input.credentials?.botToken,
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
   }).request;
   const userLookup = {
+    ...(input.appId !== undefined && { appId: input.appId }),
     request,
     teamId: input.installationTeamId ?? input.message.teamId,
   };
@@ -152,7 +158,10 @@ export async function dispatchSlackMessage(input: {
         : withSlackUserInfo(input.message, input.userResolver, userLookup));
   const codeChannelLookup =
     input.detectCodeChannels && input.kind !== "direct_message"
-      ? isSlackCodeChannel(input.message.channelId, conversationRequest)
+      ? isSlackCodeChannel(input.message.channelId, conversationRequest, {
+          appId: input.appId,
+          teamId: input.installationTeamId ?? input.message.teamId,
+        })
       : Promise.resolve(false);
   const [message, codeChannel] = await Promise.all([
     input.kind === "channel_message" || edit !== undefined
@@ -172,9 +181,38 @@ export async function dispatchSlackMessage(input: {
   const threadTs = codeChannel ? "" : input.message.threadTs;
   const isThreadReply = input.message.threadTs !== input.message.ts;
   const replyThreadTs = codeChannel && isThreadReply ? input.message.threadTs : null;
-  const continuationToken = codeChannel
+  const defaultKey = codeChannel
     ? slackCodeChannelContinuationToken(input.message.channelId)
     : slackContinuationToken({ channelId: input.message.channelId, threadTs });
+  const continuationToken = applyResolvedSessionKey(
+    input.sessionKey === undefined
+      ? undefined
+      : await input.sessionKey({
+          appId: input.appId,
+          channelId: input.message.channelId,
+          codeChannel,
+          defaultKey,
+          installationTeamId: input.installationTeamId,
+          kind: input.kind,
+          message,
+          source: "message",
+          teamId: input.message.teamId,
+          threadTs,
+          userId: author?.userId,
+        }),
+    defaultKey,
+  );
+  const channelState: SlackChannelState = {
+    appId: input.appId ?? null,
+    channelId: input.message.channelId,
+    installationTeamId: input.installationTeamId ?? null,
+    teamId: input.message.teamId ?? null,
+    threadTs: threadTs || null,
+    triggeringMessageTs: input.message.ts,
+    triggeringUserId: author?.userId ?? null,
+    ...(codeChannel && { codeChannel: true, replyThreadTs }),
+    ...(edit !== undefined && { quiet: true }),
+  };
   const { thread, slack } = buildSlackBinding({
     api: input.api,
     appId: input.appId,
@@ -188,31 +226,11 @@ export async function dispatchSlackMessage(input: {
     installationTeamId: input.installationTeamId,
     teamId: input.message.teamId,
     threadCache: input.threadCache,
+    onSessionStatus(status) {
+      channelState.agentSessionStatus = status === "active" ? null : { atMs: Date.now(), status };
+    },
   });
-  const channelState: SlackChannelState = {
-    channelId: input.message.channelId,
-    installationTeamId: input.installationTeamId ?? null,
-    teamId: input.message.teamId ?? null,
-    threadTs: threadTs || null,
-    triggeringMessageTs: input.message.ts,
-    triggeringUserId: author?.userId ?? null,
-    ...(codeChannel && { codeChannel: true, replyThreadTs }),
-    ...(edit !== undefined && { quiet: true }),
-  };
-  const sessionDefaultAuth =
-    author === undefined
-      ? null
-      : buildSlackAuthContext({
-          channelId: input.message.channelId,
-          email: author.email,
-          fullName: author.fullName,
-          installationTeamId: input.installationTeamId,
-          isBot: author.isBot,
-          teamId: input.message.teamId,
-          threadTs,
-          userId: author.userId,
-          userName: author.userName,
-        });
+  const sessionDefaultAuth = defaultSlackAuth(message, { slack, thread });
   const sessionOperations = bindSlackSessionOperations({
     address: continuationToken,
     defaultAuth: sessionDefaultAuth,
@@ -223,6 +241,7 @@ export async function dispatchSlackMessage(input: {
   let conversationKind: Promise<SlackConversationKind> | undefined;
   const readConversationKind = () =>
     (conversationKind ??= input.conversationKindReader({
+      ...(input.appId !== undefined && { appId: input.appId }),
       channelId: input.message.channelId,
       raw: input.message.raw,
       request: conversationRequest,
@@ -239,6 +258,7 @@ export async function dispatchSlackMessage(input: {
       throw new Error("ctx.openCodeChannel(): this message is already in a code channel.");
     }
     return await openCodeChannelFromMessage({
+      ...(input.appId !== undefined && { appId: input.appId }),
       defaultAuth: sessionDefaultAuth,
       from: input.from,
       installationTeamId: input.installationTeamId,
@@ -246,6 +266,7 @@ export async function dispatchSlackMessage(input: {
       name: options.name,
       request,
       resolveSession: input.resolveSession,
+      sessionKey: input.sessionKey,
     });
   };
   const isMentionedNow =
@@ -315,6 +336,10 @@ export async function dispatchSlackMessage(input: {
     resolvesTypedInput: input.resolvesTypedInput,
     result,
     sessionOperations,
+    setPendingThreadContext: (entries) => {
+      (channelState as SlackChannelState & SlackThreadContextDeliveryState).pendingThreadContext =
+        entries;
+    },
     thread,
     threadContext: input.threadContext,
     uploadPolicy: input.uploadPolicy,
@@ -324,6 +349,7 @@ export async function dispatchSlackMessage(input: {
 }
 
 export async function openCodeChannelFromMessage(input: {
+  readonly appId?: string;
   readonly defaultAuth: SessionAuthContext | null;
   readonly from: ChannelFrom<SlackChannelState>;
   readonly installationTeamId: string | undefined;
@@ -331,14 +357,17 @@ export async function openCodeChannelFromMessage(input: {
   readonly name: string | undefined;
   readonly request: SlackRequest;
   readonly resolveSession: ChannelResolveSession;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
 }): Promise<SlackOpenedCodeChannel> {
   const opened = await openSlackCodeChannel({
+    ...(input.appId !== undefined && { appId: input.appId }),
     auth: input.defaultAuth,
     installationTeamId: input.installationTeamId,
     name: input.name,
     originChannelId: input.message.channelId,
     originTs: input.message.ts,
     request: input.request,
+    sessionKey: input.sessionKey,
     teamId: input.message.teamId,
     triggeringUserId: input.message.author?.userId,
   });
@@ -373,6 +402,7 @@ export async function acknowledgeMessage(
 
 export async function dispatchSlackEvent(input: {
   readonly api: SlackTransportOptions | undefined;
+  readonly appId?: string;
   readonly from: ChannelFrom<SlackChannelState>;
   readonly resolveSession: ChannelResolveSession;
   readonly credentials: SlackChannelCredentials | undefined;
@@ -388,7 +418,8 @@ export async function dispatchSlackEvent(input: {
       : typeof input.envelope.team_id === "string"
         ? input.envelope.team_id
         : undefined;
-  const waitUntilTasks: Promise<unknown>[] = [];
+  const background = createBackgroundWork({ adapterKind: "slack" });
+  const waitUntil = background.waitUntilFor(input.envelope.event.type);
   const targetSendCounts = new Map<string, number>();
   const sourceFor = (target: SlackSessionTarget) => input.from(slackSessionToken(target));
   const ctx: SlackInboundEventContext = {
@@ -410,6 +441,7 @@ export async function dispatchSlackEvent(input: {
       const baseContext = {
         from: input.from,
         api: input.api,
+        ...(input.appId !== undefined && { appId: input.appId }),
         codeChannels: input.codeChannels,
         credentials: input.credentials,
         installationTeamId: input.installationTeamId,
@@ -438,13 +470,12 @@ export async function dispatchSlackEvent(input: {
     },
     slack: buildSlackWorkspaceHandle({
       api: input.api,
+      ...(input.appId !== undefined && { appId: input.appId }),
       botToken: input.credentials?.botToken,
       installationTeamId: input.installationTeamId,
       teamId,
     }),
-    waitUntil(task) {
-      waitUntilTasks.push(task);
-    },
+    waitUntil,
   };
 
   try {
@@ -454,9 +485,10 @@ export async function dispatchSlackEvent(input: {
       eventId: input.envelope.event_id,
       eventType: input.envelope.event.type,
     });
+  } finally {
+    await background.settle(Number.POSITIVE_INFINITY);
+    background.close();
   }
-
-  await Promise.allSettled(waitUntilTasks);
 }
 
 export async function deliverSlackMessage(input: {
@@ -475,11 +507,13 @@ export async function deliverSlackMessage(input: {
   readonly edit: SlackMessageEdit | undefined;
   readonly resolvesTypedInput: boolean;
   readonly result: Exclude<SlackInboundResult, null>;
+  readonly setPendingThreadContext?: (entries: readonly SlackPendingThreadContextMessage[]) => void;
   readonly thread: SlackThread;
   readonly threadContext: LoadThreadContextMessagesOptions | undefined;
   readonly uploadPolicy: UploadPolicy;
   readonly users:
     | {
+        readonly appId?: string;
         readonly resolver: SlackUserResolver;
         readonly request: SlackRequest;
         readonly teamId: string | undefined;
@@ -515,6 +549,7 @@ export async function deliverSlackMessage(input: {
         ? Promise.resolve(undefined)
         : priorMessagesPromise.then((priorMessages) =>
             resolveSlackUsers(input.users!.resolver, {
+              ...(input.users!.appId !== undefined && { appId: input.users!.appId }),
               request: input.users!.request,
               teamId: input.users!.teamId,
               userIds: priorMessages.flatMap((prior) => (prior.user ? [prior.user] : [])),
@@ -533,45 +568,44 @@ export async function deliverSlackMessage(input: {
     await input.acknowledged;
 
     input.applyConversationKind(conversationKind);
+    const startsSession =
+      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined);
     const seedsHistory =
+      priorMessages.length > 0 && input.result.history === undefined && startsSession;
+    const deferThreadContext =
+      !seedsHistory &&
       priorMessages.length > 0 &&
-      input.result.history === undefined &&
-      existingSession === undefined;
-    const threadContext = seedsHistory ? undefined : formatSlackThreadContext(priorMessages, users);
-    const history =
-      input.result.history ??
-      (seedsHistory ? slackThreadSessionHistory(priorMessages, users) : undefined);
-    const inboundContext: SlackInboundContext = {
+      input.threadContext?.since === "last-agent-reply" &&
+      input.setPendingThreadContext !== undefined;
+    if (deferThreadContext) {
+      input.setPendingThreadContext!(
+        priorMessages.map((prior) => ({
+          text: formatSlackThreadMessage(prior, users),
+          ts: prior.ts,
+        })),
+      );
+    }
+    const shared = {
       botUserId: input.botUserId,
-      channelId: message.channelId,
-      displayName: message.author?.displayName,
-      email: message.author?.email,
-      fullName: message.author?.fullName,
+      guidance: input.result.guidance,
       isMentioned: input.isMentioned,
-      teamId: message.teamId,
-      threadTs: message.threadTs,
-      userId: message.author?.userId ?? "",
-      userName: message.author?.userName,
+      message,
     };
-    const { guidance } = input.result;
-    const attributedMessage =
+    const modelTurn = slackModelTurn(
       edit === undefined
-        ? formatSlackInboundMessage(inboundContext, {
-            guidance,
-            text: message.text,
-            ts: message.ts,
-          })
-        : formatSlackInboundMessageEdit(inboundContext, {
-            editedTs: edit.editedTs,
-            guidance,
-            previousText: edit.previousText,
-            text: message.text,
-            ts: message.ts,
-          });
-    const turnMessage = buildSlackTurnMessage(
-      threadContext === undefined ? attributedMessage : `${threadContext}\n\n${attributedMessage}`,
-      fileParts,
+        ? {
+            ...shared,
+            history: input.result.history,
+            thread: {
+              messages: deferThreadContext ? [] : priorMessages,
+              startsSession,
+              users,
+            },
+          }
+        : { ...shared, edit },
     );
+    const { history } = modelTurn;
+    const turnMessage = buildSlackTurnMessage(modelTurn.message, fileParts);
 
     const channelContext = input.result.context ?? [];
     const title = conversationKind.isPrivate
@@ -591,11 +625,10 @@ export async function deliverSlackMessage(input: {
       ...(fileParts.length === 0 && { answerText: typedText }),
     };
 
-    const startsSession: SlackSendOptions & StartsNewAddressOption =
-      input.startsThread || (existingSessionPromise !== undefined && existingSession === undefined)
-        ? { ...sendOptions, [startsNewAddress]: true }
-        : sendOptions;
-    await input.sessionOperations.send(turnMessage, startsSession);
+    const options: SlackSendOptions & StartsNewAddressOption = startsSession
+      ? { ...sendOptions, [startsNewAddress]: true }
+      : sendOptions;
+    await input.sessionOperations.send(turnMessage, options);
   } catch (error) {
     logError(log, `${input.kind} delivery failed`, error, { channelId: rawMessage.channelId });
   }
@@ -624,25 +657,29 @@ export async function receiveInNewCodeChannel(
   input: Parameters<typeof receiveOnSlack>[0],
   deps: Parameters<typeof receiveOnSlack>[1],
   target: {
+    readonly appId?: string;
     readonly codeChannel: SlackCodeChannelTarget;
     readonly installationTeamId: string | undefined;
     readonly originChannelId: string;
   },
 ): Promise<SlackDelivery> {
-  const { codeChannel, installationTeamId, originChannelId } = target;
+  const { appId, codeChannel, installationTeamId, originChannelId } = target;
   const { request } = buildSlackWorkspaceHandle({
     api: deps.api,
+    ...(appId !== undefined && { appId }),
     botToken: deps.credentials?.botToken,
     installationTeamId,
     teamId: deps.teamId,
   });
   const opened = await openSlackCodeChannel({
+    ...(appId !== undefined && { appId }),
     auth: input.auth,
     installationTeamId,
     name: codeChannel.name,
     originChannelId,
     originTs: codeChannel.originTs,
     request,
+    sessionKey: deps.sessionKey,
     teamId: deps.teamId,
     triggeringUserId: deps.triggeringUserId ?? slackUserIdFromAuthContext(input.auth),
   });
@@ -654,12 +691,14 @@ export async function receiveInNewCodeChannel(
 }
 
 export async function openSlackCodeChannel(input: {
+  readonly appId?: string;
   readonly auth: SessionAuthContext | null;
   readonly installationTeamId: string | undefined;
   readonly name: string | undefined;
   readonly originChannelId: string;
   readonly originTs: string;
   readonly request: SlackRequest;
+  readonly sessionKey?: SlackChannelConfig["sessionKey"];
   readonly teamId: string | undefined;
   readonly triggeringUserId: string | undefined;
 }): Promise<{
@@ -669,17 +708,37 @@ export async function openSlackCodeChannel(input: {
   readonly state: SlackChannelState;
 }> {
   const { channelId, isPrivate } = await createSlackCodeChannel({
+    ...(input.appId !== undefined && { appId: input.appId }),
     name: input.name ?? "",
     originChannelId: input.originChannelId,
     originTs: input.originTs,
     requester: input.auth?.principalId ?? "anonymous",
     request: input.request,
+    teamId: input.installationTeamId ?? input.teamId,
   });
+  const defaultKey = slackCodeChannelContinuationToken(channelId);
+  const address = applyResolvedSessionKey(
+    input.sessionKey === undefined
+      ? undefined
+      : await input.sessionKey({
+          appId: input.appId,
+          channelId,
+          codeChannel: true,
+          defaultKey,
+          installationTeamId: input.installationTeamId,
+          source: "message",
+          teamId: input.teamId,
+          threadTs: "",
+          userId: input.triggeringUserId,
+        }),
+    defaultKey,
+  );
   return {
-    address: slackCodeChannelContinuationToken(channelId),
+    address,
     auth: codeChannelAuth(input.auth, channelId),
     channelId,
     state: {
+      ...(input.appId !== undefined && { appId: input.appId }),
       audience: isPrivate ? "private" : "public",
       channelId,
       codeChannel: true,
@@ -709,9 +768,11 @@ export async function receiveOnSlack(
   deps: {
     readonly from: ChannelFrom<SlackChannelState>;
     readonly api: SlackTransportOptions | undefined;
+    readonly appId?: string;
     readonly codeChannels: boolean;
     readonly credentials: SlackChannelCredentials | undefined;
     readonly installationTeamId?: string;
+    readonly sessionKey?: SlackChannelConfig["sessionKey"];
     readonly teamId?: string;
     readonly triggeringUserId?: string;
   },
@@ -724,6 +785,7 @@ export async function receiveOnSlack(
   }
   const requestedThreadTs =
     typeof receiveTarget.threadTs === "string" ? receiveTarget.threadTs : "";
+  const appId = typeof receiveTarget.appId === "string" ? receiveTarget.appId : deps.appId;
   const installationTeamId =
     typeof receiveTarget.installationTeamId === "string"
       ? receiveTarget.installationTeamId
@@ -746,6 +808,7 @@ export async function receiveOnSlack(
       );
     }
     return await receiveInNewCodeChannel(input, deps, {
+      ...(appId !== undefined && { appId }),
       codeChannel: receiveTarget.codeChannel,
       installationTeamId,
       originChannelId: channelId,
@@ -756,6 +819,7 @@ export async function receiveOnSlack(
   if (initialMessage) {
     const { thread, slack } = buildSlackBinding({
       api: deps.api,
+      ...(appId !== undefined && { appId }),
       botToken: deps.credentials?.botToken,
       channelId,
       threadTs: "",
@@ -784,6 +848,7 @@ export async function receiveOnSlack(
       ? undefined
       : normalizeChannelAudience(receiveTarget.audience);
   const state: {
+    appId: string | null;
     channelId: string;
     installationTeamId: string | null;
     threadTs: string | null;
@@ -791,6 +856,7 @@ export async function receiveOnSlack(
     triggeringUserId: string | null;
     audience?: ChannelAudience;
   } = {
+    appId: appId ?? null,
     channelId,
     installationTeamId: installationTeamId ?? null,
     threadTs: threadTs || null,

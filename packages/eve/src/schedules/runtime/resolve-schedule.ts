@@ -1,36 +1,29 @@
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import {
+  ResolveScheduleError,
+  resolveScheduleByTaskNameFromConfig,
+  resolveSchedules,
+  resolveSchedulesFromConfig,
+} from "#agent-config/schedules-config.js";
+import type { ResolvedScheduleDefinition } from "#agent-config/types.js";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createScheduleRegistrations } from "#schedules/runtime/register.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import type { ResolvedScheduleDefinition } from "#runtime/types.js";
+
+export { resolveScheduleByTaskNameFromConfig, resolveSchedules, resolveSchedulesFromConfig };
 
 interface LoadResolvedCompiledSchedulesInput {
   readonly compiledArtifactsSource: RuntimeCompiledArtifactsSource;
 }
 
-class ResolveScheduleError extends Error {
-  readonly taskName?: string;
-
-  constructor(message: string, input: { taskName?: string } = {}) {
-    super(message);
-    this.name = "ResolveScheduleError";
-    if (input.taskName !== undefined) this.taskName = input.taskName;
-  }
-}
-
-export function resolveSchedules(input: {
-  readonly graph: ResolvedAgentGraphBundle;
-}): ResolvedScheduleDefinition[] {
-  return [...(input.graph.root.agent.schedules ?? [])];
-}
-
 export async function loadResolvedCompiledSchedules(
   input: LoadResolvedCompiledSchedulesInput,
 ): Promise<ResolvedScheduleDefinition[]> {
-  const bundle = await getCompiledRuntimeAgentBundle({
+  const agent = await resolveSessionAgentFromSource({
     compiledArtifactsSource: input.compiledArtifactsSource,
   });
-  return [...(bundle.resolvedAgent.schedules ?? [])];
+  return resolveSchedulesFromConfig(agent.config?.schedules, agent.name ?? agent.id);
 }
 
 export async function loadResolvedCompiledScheduleByTaskName(

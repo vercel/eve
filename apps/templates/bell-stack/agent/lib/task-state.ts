@@ -97,6 +97,7 @@ export function applyTaskEvent(
   const data = z.record(z.string(), z.unknown()).parse(event.data ?? {});
   const aliases: Record<string, string> = {
     "delivery.consumed": "message.received",
+    "model.started": "step.started",
     "run.started": "step.started",
     "interaction.opened": "input.requested",
     "interaction.settled": "input.resolved",

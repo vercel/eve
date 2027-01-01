@@ -1,3 +1,4 @@
+import { canonicalInput } from "./input-identity.js";
 import { createHmac } from "node:crypto";
 import { defineState } from "eve/context";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./config.js";
 import { store, storageBackend, type Storage } from "./store.js";
 import type { FrictionIssue, FrictionPattern } from "./friction-types.js";
+import type { ReviewHistory } from "./follow-ups.js";
 import type { Observation } from "./types.js";
 
 const PURGE_INTERVAL_MS = 3_600_000;
@@ -35,6 +37,7 @@ export const feedbackScope = defineState<{
   previous: string | null;
   currentTargets: string[];
   previousTargets: string[];
+  history?: ReviewHistory;
   pendingObservations?: Observation[];
   friction?: { answer: "previous" | "current"; issue?: FrictionIssue; pattern?: FrictionPattern };
 }>("feedback-scope", () => ({
@@ -60,8 +63,9 @@ export async function ensurePseudonymKey(c: Config): Promise<void> {
 export function pseudonym(c: Config, value: string): string {
   return createHmac("sha256", hmacSecret(c)).update(value).digest("hex").slice(0, 32);
 }
-export function fingerprint(c: Config, input: unknown): string {
-  return pseudonym(c, JSON.stringify(input) ?? "undefined");
+export function fingerprint(c: Config, input: unknown): string | undefined {
+  const json = canonicalInput(input);
+  return json === undefined ? undefined : pseudonym(c, json);
 }
 export function pseudonymizeObservation(
   c: Config,

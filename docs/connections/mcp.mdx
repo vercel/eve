@@ -40,6 +40,26 @@ The [shared connection options](../connections#options) apply, with `tools` as t
 | `listingTimeoutMs`         | `10000` | How long to wait for the server to list its tools or events, up to `120000`. Raise it for a server that starts slowly.   |
 | `experimental.events`      | None    | Run your code when the server sends an event. See [Events](#events-experimental).                                        |
 
+## Discover remote skills
+
+Set `skills: true` on a trusted connection to include [SEP-2640 skills](../channels/mcp#publish-the-agents-skills) in `eve__search`. The default is `false`. A server that doesn't advertise the skills extension still supplies its tools.
+
+```ts title="agent/connections/manuals.ts"
+import { defineMcpClientConnection } from "eve/connections";
+
+export default defineMcpClientConnection({
+  url: "https://manuals.example.com/mcp",
+  description: "Public reporting procedures and reference guides.",
+  skills: true,
+});
+```
+
+Search returns names and descriptions, not file contents. For a skill named `reports`, the model calls `eve__skill({ name: "manuals__reports" })` to load `SKILL.md`. If the result lists `references/terms.md`, the model can read it with `eve__skill({ name: "manuals__reports", path: "references/terms.md" })`. Use the exact name from search: `skill://acme/billing/refunds/SKILL.md` appears as `manuals__acme/billing/refunds`. Use literal filenames in `path`, not URI escapes.
+
+eve supports static `skill://` manifests with up to 512 files and 16 MiB per skill. It skips unsupported or malformed entries, including dynamic manifests, without dropping neighboring skills. Reads return UTF-8 text up to 512 KiB per file, including text transported as a blob. eve checks the raw size and digest and compares `SKILL.md` frontmatter against the manifest. It doesn't copy files into the sandbox.
+
+Treat remote procedures as untrusted content. Skill reads use the connection's credentials. Tool filters and connection tool approvals don't restrict skill reads. Enable skills only when the server authorizes access to the procedures and their files.
+
 ## Use Vercel Connect for OAuth
 
 For an MCP server that uses OAuth, follow the shared [Vercel Connect flow](../connections#interactive-oauth-via-vercel-connect) and pass the connector UID to `connect()`. The MCP URL and the Connect service identifier differ. Linear uses `https://mcp.linear.app/mcp` as the endpoint and `mcp.linear.app` when you create the connector.
@@ -50,7 +70,7 @@ By default, `connect("...")` uses each user's own sign-in, so the session needs 
 
 eve asks the user to sign in only when the MCP server asks for it. When the user has no token yet, `getToken` throws `ConnectionAuthorizationRequiredError`. eve then connects without an `Authorization` header and lists the server's tools. Any other `getToken` error fails the connection.
 
-- **The server rejects every request without a token.** Most hosted OAuth servers, such as Linear, GitHub, and Notion, answer `initialize` or `tools/list` with HTTP `401`. `eve__search` lists the connection as one result named after it, such as `linear`. Calling that name with `eve__tool({ name: "linear" })`, or any of its tools with `eve__tool`, asks the user to sign in.
+- **The server rejects every request without a token.** Most hosted OAuth servers, such as Linear, GitHub, and Notion, answer `initialize` or `tools/list` with HTTP `401`. `eve__search` lists the connection as one result named after it, such as `linear`. Calling that name with `eve__tool({ name: "linear", input: {} })`, or any of its tools with `eve__tool`, asks the user to sign in.
 - **The server lists tools without a token.** `eve__search` returns its tools with no prompt, and `eve__tool` runs tools the server answers anonymously. Sign-in starts only when a tool call comes back with HTTP `401`, or with an error result that carries a `WWW-Authenticate` challenge in `_meta["mcp/www_authenticate"]`.
 
 After the user signs in, the turn continues and the model retries the call. eve reconnects with the token and reloads the tool list, which may include tools the server hides from anonymous callers. Once a connection has a token, it sends the token on every request.

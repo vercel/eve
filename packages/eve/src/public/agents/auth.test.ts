@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("#compiled/@vercel/oidc/index.js", () => ({
+vi.mock("@vercel/oidc", () => ({
   getVercelOidcToken: vi.fn(),
 }));
 
-import { getVercelOidcToken } from "#compiled/@vercel/oidc/index.js";
+import { getVercelOidcToken } from "@vercel/oidc";
 import { VERCEL_TRUSTED_OIDC_IDP_TOKEN_HEADER } from "#client/types.js";
 import { vercelOidc } from "#public/agents/auth.js";
 

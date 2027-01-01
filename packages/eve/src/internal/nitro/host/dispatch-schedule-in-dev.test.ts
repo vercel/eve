@@ -49,9 +49,7 @@ const ARTIFACTS_CONFIG: DevelopmentNitroArtifactsConfig = {
   inProcess: {
     getAgent: () =>
       ({
-        compiled: {
-          compiledArtifactsSource: mocks.activeGeneration,
-        },
+        source: mocks.activeGeneration,
       }) as never,
     runtime: {} as never,
   },

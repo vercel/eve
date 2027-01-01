@@ -1,7 +1,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { resolveDevelopmentStateDirectory } from "#internal/application/dev-environment.js";
 import { httpServerUrlSchema } from "#shared/network-address.js";
 

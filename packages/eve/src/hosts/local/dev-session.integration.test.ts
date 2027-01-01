@@ -7,7 +7,7 @@ import { createSession } from "#hosts/local/dev-session.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import type { SessionHandle } from "#shared/session.js";
 import { always } from "#tools/approval/policies.js";

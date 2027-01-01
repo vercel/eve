@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { FatalError } from "#compiled/@workflow/core/index.js";
+import { FatalError } from "@workflow/core";
 import {
   EntityConflictError,
   HookNotFoundError as WorkflowHookNotFoundError,
   RunExpiredError,
   WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 import {
   HookNotFoundError,
   isHookNotFound,

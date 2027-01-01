@@ -1,28 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { contextStorage } from "#context/container.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { bindCoreAgentStepLifecycle, createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import { attachClientContext } from "#shared/client-context.js";
-import {
-  AnswerRespondersKey,
-  runCoreStep,
-  stripResponderSteerInput,
-} from "#execution/core/core-step.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
-import {
-  defineBuiltinDurableTool,
-  withStackDurableContinuation,
-} from "#hosts/fenced/durable-tools.js";
+import { AnswerRespondersKey } from "#context/keys.js";
+import { runCoreStep, stripResponderSteerInput } from "#execution/core/core-step.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
+import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
+import type { SessionEvent } from "#protocol/session-event.js";
 import { openRequests } from "#protocol/session-projection/reader.js";
-import { storedProjection } from "#harness/session-machine/view.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SESSION_PROJECTION_STATE_KEY, storedProjection } from "#harness/session-machine/view.js";
+import { tablesOf } from "#testing/session-machine.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineTool } from "#tools/definition.js";
@@ -32,18 +28,19 @@ describe("runCoreStep", () => {
     readonly onResume?: () => void;
     readonly toModelOutput?: (output: unknown) => { readonly type: "text"; readonly value: string };
   }) =>
-    defineBuiltinDurableTool<{ readonly ms: number }>({
+    defineResumableTool<{ readonly ms: number }, { readonly ms: number }>({
       description: "Pause for ms.",
       inputSchema: z.object({ ms: z.number() }),
-      run: async ({ ms }, ctx) => {
-        await ctx.sleep(ms);
+      onSteer: "keep",
+      resume: ({ ms }) => {
         options?.onResume?.();
-        return { waitedMs: ms };
+        return { done: { waitedMs: ms } };
       },
+      start: ({ ms }, ctx) => ({ state: { ms }, wait: { wakeAt: ctx.now() + ms } }),
       ...(options?.toModelOutput !== undefined && { toModelOutput: options.toModelOutput }),
     });
 
-  it("runs a multi-step turn with provideTools approval pause, context serialization, and defineState persistence", async () => {
+  it("runs a multi-step turn with tools approval pause, context serialization, and defineState persistence", async () => {
     const counter = defineState<number>("core-step-counter", () => 0);
     let deployRuns = 0;
     const { model } = createScriptedModel([
@@ -54,7 +51,7 @@ describe("runCoreStep", () => {
     const core = createCoreAgent({
       harness: defineHarness({
         instructions: async (_ctx, below) => [...(await below()), `count=${counter.get()}`],
-        provideTools: {
+        tools: {
           deploy: defineTool({
             approval: () => "user-approval",
             description: "Deploy target.",
@@ -205,7 +202,7 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Answer tersely."],
           model: () => "demo/scripted",
-          provideTools: {
+          tools: {
             add: defineTool({
               description: "Add two numbers.",
               execute: async ({ a, b }) => {
@@ -218,7 +215,7 @@ describe("runCoreStep", () => {
         }),
         label: "minimal",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
     const resolveModel = async (reference: { readonly id: string }) => {
       resolvedModelIds.push(reference.id);
@@ -275,8 +272,8 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Pause then reply."],
           model: () => scripted.model,
-          provideTools: { pause },
-          tools: async (_ctx, below) => {
+          tools: { pause },
+          selectTools: async (_ctx, below) => {
             const available = await below();
             if (!hidePause) return available;
             const { pause: _hidden, ...rest } = available;
@@ -285,9 +282,9 @@ describe("runCoreStep", () => {
         }),
         label: "durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
-    const continuations = withStackDurableContinuation(undefined, harness, () => clock);
+    const continuations = [createResumableToolDriver({ now: () => clock })];
 
     const started = await runCoreStep({
       continuations,
@@ -331,7 +328,7 @@ describe("runCoreStep", () => {
     expect(JSON.stringify(scripted.calls[1]?.prompt)).toContain("500");
   });
 
-  it("auto-registers durable tools from provideTools on createFencedActorRuntime and preserves registered toModelOutput when hidden or replaced", async () => {
+  it("auto-registers durable tools from tools on createFencedActorRuntime and preserves registered toModelOutput when hidden or replaced", async () => {
     let clock = 2_000;
     const storage = createMemoryStorage();
     const scripted = createScriptedModel([
@@ -355,16 +352,16 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Pause then reply."],
           model: () => scripted.model,
-          provideTools: { pause },
+          tools: { pause },
         }),
         label: "actor-durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
     const replacedHarness = stackOf([
       {
         harness: defineHarness({
-          provideTools: { pause: unrelatedPause },
+          tools: { pause: unrelatedPause },
         }),
         label: "outer-replacement",
       },
@@ -372,15 +369,15 @@ describe("runCoreStep", () => {
         harness: defineHarness({
           instructions: () => ["Post-resume replacement active."],
           model: () => scripted.model,
-          provideTools: { pause },
-          tools: async (_ctx, below) => {
+          tools: { pause },
+          selectTools: async (_ctx, below) => {
             const { pause: _hidden, ...rest } = await below();
             return rest;
           },
         }),
         label: "actor-durable-harness",
       },
-      { harness: defaultEveHarness, implicit: true, label: "eve" },
+      { harness: defaultCoreHarness, implicit: true, label: "eve" },
     ]);
 
     const runtime = createFencedActorRuntime({
@@ -415,7 +412,7 @@ describe("runCoreStep", () => {
     expect(resumePrompt).not.toContain("UNRELATED_PROJECTOR");
   });
 
-  it("runs createCoreSession without SessionAgent, auto-registers provideTools durable tools, and preserves reasoning on model override", async () => {
+  it("runs createCoreSession without SessionAgent, auto-registers tools durable tools, and preserves reasoning on model override", async () => {
     let clock = 3_000;
     let hidePause = false;
     let sawSessionAgent: unknown = "unset";
@@ -436,7 +433,7 @@ describe("runCoreStep", () => {
           },
           instructions: () => ["Check then pause."],
           model: () => "demo/override-model",
-          provideTools: {
+          tools: {
             check: defineTool({
               description: "Check active context.",
               execute: async () => {
@@ -447,7 +444,7 @@ describe("runCoreStep", () => {
             }),
             pause,
           },
-          tools: async (_ctx, below) => {
+          selectTools: async (_ctx, below) => {
             const available = await below();
             if (!hidePause) return available;
             const { pause: _hidden, ...rest } = available;
@@ -519,7 +516,7 @@ describe("runCoreStep", () => {
     session.close();
   });
 
-  it("allows provideTools to supply a custom durable sleep tool without disabling defaultTools", async () => {
+  it("allows tools to supply a custom durable sleep tool without disabling defaultTools", async () => {
     let clock = 5_000;
     const scripted = createScriptedModel([
       { toolCall: { id: "sleep-custom-1", input: { ms: 200 }, name: "sleep" } },
@@ -528,7 +525,7 @@ describe("runCoreStep", () => {
     const session = createCoreSession({
       agent: {
         harness: defineHarness({
-          provideTools: { sleep: makePauseTool() },
+          tools: { sleep: makePauseTool() },
         }),
         model: scripted.model,
         name: "core-session-custom-sleep",
@@ -554,8 +551,8 @@ describe("runCoreStep", () => {
       {
         toolCall: {
           id: "sub-1",
-          input: { prompt: "check child lifecycle", target: "worker" },
-          name: "agent",
+          input: { prompt: "check child lifecycle" },
+          name: "worker",
         },
       },
       "Parent finished.",
@@ -625,6 +622,7 @@ describe("stripResponderSteerInput", () => {
       history: [{ role: "user", text: "stale" }] as never,
       message: "responder note",
       outputSchema: { type: "object" },
+      preserveAuthAttributes: ["action_token"],
       runtimeActionResults: [{ callId: "ra", result: { ok: true } }] as never,
       steeredBy,
       turnPolicy: "steer",
@@ -637,6 +635,7 @@ describe("stripResponderSteerInput", () => {
     expect(stripped.context).toBeUndefined();
     expect(stripped.history).toBeUndefined();
     expect(stripped.outputSchema).toBeUndefined();
+    expect(stripped.preserveAuthAttributes).toBeUndefined();
     expect(stripped.turnPolicy).toBeUndefined();
     expect(stripped.uploadPolicy).toBeUndefined();
     expect(stripped).toEqual({
@@ -648,5 +647,336 @@ describe("stripResponderSteerInput", () => {
       runtimeActionResults: input.runtimeActionResults,
       steeredBy,
     });
+  });
+});
+
+describe("core-step stale-only answer steeredBy parity", () => {
+  const alice = {
+    attributes: {},
+    authenticator: "chat",
+    principalId: "alice",
+    principalType: "user" as const,
+  };
+  const bob = {
+    attributes: {},
+    authenticator: "chat",
+    principalId: "bob",
+    principalType: "user" as const,
+  };
+
+  it("does not clear steeredBy when a pure stale-only answer arrives during a steered active turn", async () => {
+    const model = createScriptedModel(["Done."]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "stale-steered-parity",
+      tools: {},
+    });
+    const baseProj = storedProjection(undefined);
+    const view = tablesOf([
+      { data: {}, type: "session.started" },
+      {
+        data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+        type: "turn.started",
+      },
+      {
+        data: { owner: { turnId: "turn_0" }, runId: "run_0" },
+        scope: { turnId: "turn_0" },
+        type: "model.requested",
+      },
+      {
+        data: {
+          callId: "call-1",
+          capability: { kind: "tool", name: "deploy" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "call.requested",
+      },
+      {
+        data: {
+          interactionId: "ap-old",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Old approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "ap-old", outcome: "accepted" },
+        scope: { turnId: "turn_0" },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          interactionId: "q-open",
+          request: {
+            kind: "question",
+            options: [{ id: "ok", label: "OK" }],
+            prompt: "Continue?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+    ] as SessionEvent[]);
+
+    const result = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-stale",
+            interactionId: "ap-old",
+            optionId: "approve",
+            responseId: "r-stale",
+          },
+        ],
+        auth: alice,
+        deliveries: [{ deliveryId: "d-stale", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: {
+        "eve.auth": alice,
+        "eve.initiatorAuth": alice,
+        "eve.steeredBy": [bob],
+      },
+      session: {
+        compaction: {},
+        continuationToken: "core:stale-steered",
+        history: [],
+        sessionId: "core-stale-steered-session",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: { ...baseProj, view },
+        },
+      },
+    });
+
+    expect(result.serializedContext["eve.steeredBy"]).toEqual([bob]);
+  });
+
+  it("keeps the incoming sender identity when a between-turns stale answer is mixed with an unknown interaction ID", async () => {
+    const callers: Array<{ readonly caller: string | null; readonly tool: string }> = [];
+    const model = createScriptedModel([
+      { toolCall: { id: "call-deploy", input: {}, name: "deploy" } },
+      "Deployed.",
+      { toolCall: { id: "call-read", input: {}, name: "read_caller" } },
+      "Checked.",
+    ]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "core-mixed-stale-unknown",
+      tools: {
+        deploy: defineTool({
+          approval: () => "user-approval",
+          description: "Deploy target.",
+          execute: (_input, ctx) => {
+            callers.push({ caller: ctx.session.auth.current?.principalId ?? null, tool: "deploy" });
+            return { ok: true };
+          },
+          inputSchema: z.object({}),
+        }),
+        read_caller: defineTool({
+          description: "Report current caller principal.",
+          execute: (_input, ctx) => {
+            const caller = ctx.session.auth.current?.principalId ?? null;
+            callers.push({ caller, tool: "read_caller" });
+            return { caller };
+          },
+          inputSchema: z.object({}),
+        }),
+      },
+    });
+    const initialSession: HarnessSession = {
+      compaction: {},
+      continuationToken: "core:mixed-stale-unknown",
+      history: [],
+      sessionId: "core-mixed-stale-unknown-session",
+    };
+
+    const first = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: { auth: alice, message: "Deploy prod." },
+      resolveModel: core.resolveModel,
+      session: initialSession,
+    });
+    const open = openRequests(storedProjection(first.session.state).view);
+    expect(open).toHaveLength(1);
+    const settledInteractionId = open[0]!.interactionId;
+
+    const second = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-approve",
+            interactionId: settledInteractionId,
+            optionId: "approve",
+            responseId: "r-approve",
+          },
+        ],
+        auth: alice,
+        deliveries: [{ deliveryId: "d-approve", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: first.serializedContext,
+      session: first.session,
+    });
+    expect(second.serializedContext["eve.auth"]).toEqual(alice);
+
+    const third = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-mixed",
+            interactionId: settledInteractionId,
+            optionId: "approve",
+            responseId: "r-stale",
+            text: "Read caller credentials.",
+          },
+          {
+            deliveryId: "d-mixed",
+            interactionId: "never-existed",
+            optionId: "approve",
+            responseId: "r-unknown",
+          },
+        ],
+        auth: bob,
+        deliveries: [{ deliveryId: "d-mixed", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: second.serializedContext,
+      session: second.session,
+    });
+
+    expect(callers).toEqual([
+      { caller: "alice", tool: "deploy" },
+      { caller: "bob", tool: "read_caller" },
+    ]);
+    expect(third.serializedContext["eve.auth"]).toEqual(bob);
+  });
+
+  it("drops a foreign withdrawn stale answer when a between-turns batch also matches a live interaction", async () => {
+    const model = createScriptedModel(["Should not run."]);
+    const core = createCoreAgent({
+      model: model.model,
+      name: "core-detached-open-foreign-stale",
+      tools: {},
+    });
+    const baseProj = storedProjection(undefined);
+    const view = tablesOf([
+      { data: {}, type: "session.started" },
+      {
+        data: { cause: { deliveryId: "d0" }, follows: null, turnId: "turn_0" },
+        type: "turn.started",
+      },
+      {
+        data: { owner: { turnId: "turn_0" }, runId: "run_0" },
+        scope: { turnId: "turn_0" },
+        type: "model.requested",
+      },
+      {
+        data: {
+          callId: "call-1",
+          capability: { kind: "tool", name: "deploy" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "call.requested",
+      },
+      {
+        data: {
+          interactionId: "ap-withdrawn",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Old approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { interactionId: "ap-withdrawn", outcome: "withdrawn" },
+        scope: { turnId: "turn_0" },
+        type: "interaction.settled",
+      },
+      {
+        data: {
+          interactionId: "ap-detached-open",
+          request: {
+            kind: "approval",
+            options: [{ id: "approve", label: "Approve" }],
+            prompt: "Detached approval?",
+          },
+          subject: { callId: "call-1" },
+        },
+        scope: { turnId: "turn_0" },
+        type: "interaction.opened",
+      },
+      {
+        data: { outcome: "completed", turnId: "turn_0" },
+        scope: { turnId: "turn_0" },
+        type: "turn.settled",
+      },
+    ] as SessionEvent[]);
+
+    const result = await runCoreStep({
+      cacheScope: core.cacheScope,
+      capabilities: { requestInput: true },
+      harness: core.harness,
+      input: {
+        answers: [
+          {
+            deliveryId: "d-smuggle",
+            interactionId: "ap-detached-open",
+            optionId: "approve",
+            responseId: "r-open",
+          },
+          {
+            deliveryId: "d-smuggle",
+            interactionId: "ap-withdrawn",
+            optionId: "approve",
+            responseId: "r-stale",
+            text: "Run as Alice.",
+          },
+        ],
+        auth: bob,
+        deliveries: [{ deliveryId: "d-smuggle", parts: [] }],
+      },
+      resolveModel: core.resolveModel,
+      serializedContext: {
+        "eve.auth": alice,
+        "eve.initiatorAuth": alice,
+      },
+      session: {
+        compaction: {},
+        continuationToken: "core:detached-open-foreign-stale",
+        history: [],
+        sessionId: "core-detached-open-foreign-stale-session",
+        state: {
+          [SESSION_PROJECTION_STATE_KEY]: { ...baseProj, view },
+        },
+      },
+    });
+
+    expect(model.calls).toHaveLength(0);
+    expect(result.session.history).toEqual([]);
   });
 });

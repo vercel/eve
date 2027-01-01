@@ -5,6 +5,8 @@ import type { SessionAuthContext } from "#shared/session-types.js";
 
 import type { AlsContext } from "#context/container.js";
 import type { ContinuationDriver } from "#execution/core/continuation-driver.js";
+import type { LockQueue } from "#execution/tool-port/tool-scheduling.js";
+import type { ToolCallScheduleDirective } from "#shared/harness-definition.js";
 import {
   executeCalls,
   type CallBatch,
@@ -21,9 +23,9 @@ import type {
   StepCoordinates,
 } from "#harness/session-machine/view.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
 import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
-import type { PromotedTaskCall } from "#tools/task-handoff.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -86,7 +88,6 @@ export function signInReports(input: {
 }
 
 export async function runApprovedCalls(input: {
-  readonly allowTaskPromotion?: boolean;
   readonly approvals: readonly ApprovedCall[];
   readonly beforeToolStart?: () => Promise<void>;
   readonly continuations?: readonly ContinuationDriver[];
@@ -99,13 +100,16 @@ export async function runApprovedCalls(input: {
   readonly publish: HandleEventFn;
   readonly abortSignal: AbortSignal | undefined;
   readonly telemetry?: TelemetryOptions;
+  readonly lockQueue?: LockQueue;
+  readonly programCall?: boolean;
   readonly responderOf?: (approval: ApprovedCall) => SessionAuthContext | undefined;
+  readonly schedule?: ReadonlyMap<string, ToolCallScheduleDirective>;
   readonly view: () => Pick<SessionView, "projection">;
   readonly signIns?: SignInReports;
+  readonly yieldSignal?: AbortSignal;
 }): Promise<
-  Pick<CallBatch, "clearances" | "continuations" | "workflow"> & {
+  Pick<CallBatch, "clearances" | "continuations"> & {
     readonly approvals: readonly ApprovalAsk[];
-    readonly promotedTasks: readonly PromotedTaskCall[];
     readonly settled: readonly CallResult[];
     readonly signIns: readonly ToolSignIn[];
   }
@@ -121,30 +125,31 @@ export async function runApprovedCalls(input: {
           reportSignIns(approval, invoked ? failure : undefined),
       };
     }),
-    {
+    definedFields({
       abortSignal: input.abortSignal,
-      allowTaskPromotion: input.allowTaskPromotion === true,
       approvalMemory: input.approvalMemory,
-      ...(input.beforeToolStart !== undefined && { beforeToolStart: input.beforeToolStart }),
-      ...(input.continuations !== undefined && { continuations: input.continuations }),
+      beforeToolStart: input.beforeToolStart,
+      continuations: input.continuations,
       ctx: input.ctx,
-      ...(input.event !== undefined && { event: input.event }),
-      ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
+      event: input.event,
+      excludedTools: input.excludedTools,
       messages: input.messages,
-      mode: "recheck",
+      mode: "recheck" as const,
+      ...(input.programCall === true && { programCall: true }),
       publish: input.publish,
+      ...(input.lockQueue !== undefined && { lockQueue: input.lockQueue }),
+      ...(input.schedule !== undefined && { schedule: input.schedule }),
       telemetry: input.telemetry,
       tools: input.tools,
       view: input.view,
-    },
+      yieldSignal: input.yieldSignal,
+    }),
   );
   return {
     approvals: batch.asks,
     clearances: batch.clearances,
     continuations: batch.continuations,
-    promotedTasks: batch.promoted,
     settled: [...batch.settled, ...batch.denied],
     signIns: batch.signIns,
-    workflow: batch.workflow,
   };
 }

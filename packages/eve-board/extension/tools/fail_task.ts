@@ -1,9 +1,9 @@
-import { defineDynamic } from "eve/tools";
-
 import extension from "../extension.ts";
-import { defineBoardFailTaskTool, holdsTask } from "../lib/tools.ts";
+import { defineBoardFailTaskTool, gateBoardTool } from "../lib/tools.ts";
 
-/** Gives up on the task the session holds, with why. Offered only while the session holds a task. */
-export default defineDynamic((ctx) =>
-  holdsTask(ctx) ? defineBoardFailTaskTool(() => extension.config) : null,
+/** Gives up on the task the session holds, with why. */
+export default gateBoardTool(
+  "fail_task",
+  () => extension.config,
+  () => defineBoardFailTaskTool(() => extension.config),
 );

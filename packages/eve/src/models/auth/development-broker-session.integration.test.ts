@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
 const stored = vi.hoisted(() => new Map<string, string>());
-vi.mock("#compiled/just-secrets/index.js", () => ({
+vi.mock("just-secrets", () => ({
   secrets: {
     get: async ({ name }: { name: string }) => stored.get(name) ?? null,
     set: async ({ name, value }: { name: string; value: string }) => {

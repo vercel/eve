@@ -6,6 +6,7 @@ import {
   resolvePostDeliverPrincipal,
   resolvePreDeliverPrincipal,
   steeredByAfter,
+  taintSteeredBy,
   type PrincipalAuth,
 } from "#kernel/principal.js";
 
@@ -103,5 +104,146 @@ describe("kernel/principal", () => {
     expect(post.turnAuth).toBe(alice);
     expect(post.clearInitiator).toBe(true);
     expect(post.steeredBy).toEqual([]);
+  });
+
+  it("replaces claims wholesale by default and preserves only opted-in keys for non-anonymous same-principal steering", () => {
+    const aliceWithClaims: PrincipalAuth = {
+      ...auth("alice"),
+      attributes: {
+        action_token: "tok-1",
+        "eve:forwarded-by": "router",
+        role: "admin",
+        user_id: "U1",
+      },
+    };
+    const downgraded: PrincipalAuth = { ...auth("alice"), attributes: { user_id: "U1" } };
+    expect(continueTurnAuth(aliceWithClaims, downgraded)).toBe(downgraded);
+
+    expect(continueTurnAuth(aliceWithClaims, downgraded, "match", ["action_token"])).toEqual({
+      ...downgraded,
+      attributes: { action_token: "tok-1", user_id: "U1" },
+    });
+
+    const refreshedToken: PrincipalAuth = {
+      ...auth("alice"),
+      attributes: { action_token: "tok-2", user_id: "U1" },
+    };
+    expect(continueTurnAuth(aliceWithClaims, refreshedToken, "match", ["action_token"])).toBe(
+      refreshedToken,
+    );
+
+    expect(
+      continueTurnAuth(aliceWithClaims, downgraded, "match", [
+        "__proto__",
+        "eve:forwarded-by",
+        "action_token",
+      ]),
+    ).toEqual({
+      ...downgraded,
+      attributes: { action_token: "tok-1", user_id: "U1" },
+    });
+
+    const anonOne: PrincipalAuth = {
+      ...auth("anon-1", "anonymous"),
+      attributes: { action_token: "secret" },
+    };
+    const anonTwo: PrincipalAuth = { ...auth("anon-2", "anonymous"), attributes: {} };
+    expect(continueTurnAuth(anonOne, anonTwo, "match", ["action_token"])).toBe(anonTwo);
+  });
+
+  it("carries preserveAuthAttributes mid-turn but replaces wholesale between turns", () => {
+    const previous: PrincipalAuth = {
+      ...auth("alice"),
+      attributes: { action_token: "tok-1", role: "admin" },
+    };
+    const incoming: PrincipalAuth = { ...auth("alice"), attributes: { message_ts: "1.2" } };
+    const run = (startedBetweenTurns: boolean) => {
+      const base = {
+        deliveryAuth: incoming,
+        deliverySteeredBy: undefined,
+        hasDelivery: true,
+        preserveAuthAttributes: ["action_token"],
+        principalPolicy: "match" as const,
+        previousAuth: previous,
+        previousSteeredBy: undefined,
+        sessionStarted: true,
+        startedBetweenTurns,
+      };
+      const pre = resolvePreDeliverPrincipal({
+        ...base,
+        hasMessagePayload: true,
+        hasOpenApproval: false,
+      });
+      const post = resolvePostDeliverPrincipal({
+        ...base,
+        currentAuth: pre.turnAuth,
+        deferCallerSteeredClear: pre.deferCallerSteeredClear,
+        hadInitiator: true,
+        hasAnswers: false,
+        ignoredActiveDelivery: false,
+        resolvedHasMessage: true,
+      });
+      return { post: post.turnAuth, pre: pre.turnAuth };
+    };
+
+    const expectedPreserved = {
+      ...incoming,
+      attributes: { action_token: "tok-1", message_ts: "1.2" },
+    };
+    expect(run(false)).toEqual({ post: expectedPreserved, pre: expectedPreserved });
+    const between = run(true);
+    expect(between.pre).toBe(incoming);
+    expect(between.post).toBe(incoming);
+  });
+
+  it("taints steeredBy when another authenticated user answers a question without changing turnAuth or clearing prior taints", () => {
+    const alice = auth("alice");
+    const bob = auth("bob");
+    const carol = auth("carol");
+
+    expect(taintSteeredBy([], alice, bob)).toEqual([bob]);
+    expect(taintSteeredBy([bob], alice, alice)).toEqual([bob]);
+    expect(taintSteeredBy([bob], alice, carol)).toEqual([bob, carol]);
+    expect(taintSteeredBy([], null, bob)).toEqual([]);
+
+    const questionPost = resolvePostDeliverPrincipal({
+      currentAuth: alice,
+      deferCallerSteeredClear: false,
+      deliveryAuth: bob,
+      deliverySteeredBy: undefined,
+      hadInitiator: true,
+      hasAnswers: true,
+      hasQuestionAnswers: true,
+      hasDelivery: true,
+      ignoredActiveDelivery: false,
+      principalPolicy: "match",
+      previousAuth: alice,
+      previousSteeredBy: [],
+      resolvedHasMessage: false,
+      sessionStarted: true,
+      startedBetweenTurns: false,
+    });
+    expect(questionPost.turnAuth).toBe(alice);
+    expect(questionPost.steeredBy).toEqual([bob]);
+
+    const approvalPost = resolvePostDeliverPrincipal({
+      currentAuth: alice,
+      deferCallerSteeredClear: false,
+      deliveryAuth: bob,
+      deliverySteeredBy: undefined,
+      hadInitiator: true,
+      hasAnswers: true,
+      hasQuestionAnswers: false,
+      hasDelivery: true,
+      ignoredActiveDelivery: false,
+      principalPolicy: "match",
+      previousAuth: alice,
+      previousSteeredBy: [],
+      resolvedHasMessage: false,
+      sessionStarted: true,
+      startedBetweenTurns: false,
+    });
+    expect(approvalPost.turnAuth).toBe(alice);
+    expect(approvalPost.steeredBy).toEqual([]);
   });
 });

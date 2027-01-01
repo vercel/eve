@@ -8,7 +8,7 @@ import type {
 } from "#protocol/session-events/families/call-types.js";
 import { isTaskControlTool } from "#protocol/task-tools.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { SKILL_ENTRY_NAME } from "#protocol/catalog-tools.js";
+import { SKILL_TOOL_NAME } from "#protocol/catalog-tools.js";
 import type { RuntimeActionRequest, RuntimeActionResult } from "#shared/runtime-action-types.js";
 import { callOutcomeOf } from "#harness/call-outcome.js";
 import { defined, fact } from "#harness/facts.js";
@@ -34,7 +34,7 @@ export function announcedKind(
   name: string,
   definition: Pick<HarnessToolDefinition, "behavior"> | undefined,
 ): CapabilityKind {
-  if (name === SKILL_ENTRY_NAME) return "skill";
+  if (name === SKILL_TOOL_NAME) return "skill";
   const handling = definition?.behavior?.handling;
   if (handling?.kind === "dispatch" && handling.target.kind !== "workflow-tool-call")
     return "agent";
@@ -64,9 +64,13 @@ export function callRequested(input: {
 
 export function callStarted(
   callId: string,
-  options: { readonly clearedBy?: ClearedBy } = {},
+  options: { readonly clearedBy?: ClearedBy; readonly taskId?: string } = {},
 ): FactOf<"call.started"> {
-  return fact("call.started", { callId, clearedBy: options.clearedBy });
+  return fact("call.started", {
+    callId,
+    clearedBy: options.clearedBy,
+    taskId: options.taskId,
+  });
 }
 
 export function callSettledFrom(

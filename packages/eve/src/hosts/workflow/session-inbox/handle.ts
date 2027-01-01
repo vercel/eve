@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { HookSchema } from "#compiled/@workflow/world/index.js";
+import { HookSchema } from "@workflow/world";
 import type { Hook } from "#hosts/workflow/runtime/runtime.js";
 
 const DOMAIN = "eve:inbox:v1:";

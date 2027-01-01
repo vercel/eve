@@ -10,7 +10,7 @@ vi.mock("#hosts/workflow/dynamic-workflow/program-step.js", async (importOrigina
   ...(await importOriginal()),
   runWorkflowProgramStep: mocks.runWorkflowProgramStep,
 }));
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
+vi.mock("@workflow/core", async (importOriginal) => ({
   ...(await importOriginal()),
   sleep: mocks.sleep,
 }));

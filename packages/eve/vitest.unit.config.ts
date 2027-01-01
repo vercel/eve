@@ -104,10 +104,6 @@ export default defineConfig({
         replacement: new URL("./src/public/instrumentation/otel.ts", import.meta.url).pathname,
       },
       {
-        find: /^#compiled\/(.+)\.js$/,
-        replacement: new URL("./.generated/compiled/$1.js", import.meta.url).pathname,
-      },
-      {
         find: /^#(.+)\.js$/,
         replacement: new URL("./src/$1.ts", import.meta.url).pathname,
       },

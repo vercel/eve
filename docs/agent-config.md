@@ -26,7 +26,7 @@ For a static AI Gateway model ID, make the same change with
 `eve set model anthropic/claude-opus-5.5` from the project root or
 `/model anthropic/claude-opus-5.5` in the local dev TUI.
 
-Omit the root `agent.ts` to use `openai/gpt-6-luna-fast` with `reasoning: "high"`. When `agent.ts` is present, `model` is required.
+Omit the root `agent.ts` to use `google/gemini-helium` with `reasoning: "medium"`. When `agent.ts` is present, `model` is required.
 
 Every local `agent.ts`, root or subagent, must export the value `defineAgent` returns, and so must a dynamic subagent resolver that selects a local agent. The build rejects a plain object with `Export defineAgent({...}) from "<path>".`
 

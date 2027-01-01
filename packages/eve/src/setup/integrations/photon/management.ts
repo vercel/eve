@@ -1,6 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const PHOTON_DASHBOARD_HOST = "https://app.photon.codes";
 const PHOTON_SPECTRUM_HOST = "https://spectrum.photon.codes";

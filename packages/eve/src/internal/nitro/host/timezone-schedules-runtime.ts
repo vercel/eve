@@ -1,4 +1,4 @@
-import { Cron } from "#compiled/croner/index.js";
+import { Cron } from "croner";
 import { runTask } from "nitro/task";
 
 interface TimezoneSchedule {
@@ -10,17 +10,19 @@ interface TimezoneSchedule {
 export function installTimezoneSchedules(
   app: {
     readonly ready: Promise<unknown>;
-    readonly hooks: { hook(name: "close", handler: () => void): unknown };
+    readonly hooks: { hook(name: "shutdown" | "close", handler: () => void): unknown };
   },
   schedules: readonly TimezoneSchedule[],
 ): void {
   if (process.env.TEST) return;
   const jobs: Cron[] = [];
   let closed = false;
-  app.hooks.hook("close", () => {
+  const stop = () => {
     closed = true;
-    for (const job of jobs) job.stop();
-  });
+    for (const job of jobs.splice(0)) job.stop();
+  };
+  app.hooks.hook("shutdown", stop);
+  app.hooks.hook("close", stop);
   try {
     for (const schedule of schedules) {
       jobs.push(
@@ -36,7 +38,7 @@ export function installTimezoneSchedules(
       );
     }
   } catch (error) {
-    for (const job of jobs) job.stop();
+    stop();
     throw error;
   }
 }

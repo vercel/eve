@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { resolveCompilerArtifactPaths } from "#compiler/artifacts.js";
+import { resolveRuntimeCompilerArtifactPaths as resolveCompilerArtifactPaths } from "#execution/session/runtime-artifacts-source.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
 import { createHostSpec, type HostMode } from "#internal/nitro/host/host-spec.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#internal/nitro/host/vercel-build-output-config.js";
 import { compileFromMemory } from "#testing/compile-from-memory.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph.js";
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { defineChannel, WS } from "#definitions/authoring/channel.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineDynamicSchedules } from "#schedules/subscription.js";
@@ -14,6 +14,7 @@ import { HostSandbox } from "#sandbox/providers/host.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import { defineTool } from "#tools/definition.js";
+import { defineDynamic as defineDynamicTool } from "#tools/dynamic.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 import { attachWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 import { z } from "zod";
@@ -25,7 +26,7 @@ const VERCEL: HostMode = { preset: "vercel" };
 interface AgentVariant {
   readonly externalDependencies?: readonly string[];
   readonly sandbox?: "host" | "just-bash" | "vercel";
-  readonly tool?: "ordinary" | "workflow" | "workflow-program";
+  readonly tool?: "dynamic" | "ordinary" | "workflow" | "workflow-program";
   readonly websocket?: boolean;
   readonly dynamicSchedules?: boolean;
 }
@@ -68,6 +69,9 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
       inputSchema: {},
     });
   }
+  if (variant.tool === "dynamic") {
+    tools.workflow = defineDynamicTool(() => null);
+  }
   if (variant.tool === "workflow" || variant.tool === "workflow-program") {
     const definition = defineWorkflowTool({
       description: "Run a workflow.",
@@ -81,7 +85,7 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
         ? attachWorkflowProgramOptions(definition, { maxSubagents: 4 })
         : definition;
   }
-  const { graph, hostMetadata } = await compileFromMemory({
+  const { agentConfig, hostMetadata } = await compileFromMemory({
     agentRoot,
     appRoot: APP_ROOT,
     agent: {
@@ -97,11 +101,11 @@ async function compileAgent(variant: AgentVariant = {}, name = "weather-agent") 
     ...(schedules !== undefined && { schedules }),
     ...(Object.keys(tools).length > 0 && { tools }),
   });
-  return { graph, hostMetadata };
+  return { agentConfig, hostMetadata };
 }
 
 type CompiledAgentFixture = {
-  readonly graph: ResolvedAgentGraphBundle;
+  readonly agentConfig: RuntimeAgentDefinition;
   readonly hostMetadata: HostBuildMetadata;
 };
 
@@ -109,11 +113,18 @@ function withSubagent(
   root: CompiledAgentFixture,
   child: CompiledAgentFixture,
 ): CompiledAgentFixture {
-  const nodesByNodeId = new Map(root.graph.nodesByNodeId);
-  nodesByNodeId.set("root:subagents/researcher", child.graph.root);
   const childMeta = child.hostMetadata.nodes.__root__!;
   return {
-    graph: { nodesByNodeId, root: root.graph.root },
+    agentConfig: {
+      ...root.agentConfig,
+      subagents: {
+        ...root.agentConfig.subagents,
+        researcher: {
+          ...child.agentConfig,
+          description: child.agentConfig.description ?? "Researches questions.",
+        },
+      },
+    },
     hostMetadata: {
       ...root.hostMetadata,
       externalDependencies: [
@@ -149,7 +160,7 @@ function spec(
   const host: PreparedApplicationHost = {
     appRoot: APP_ROOT,
     compileResult: {
-      graph: compiled.graph,
+      agentConfig: compiled.agentConfig,
       hostMetadata: compiled.hostMetadata,
       paths: resolveCompilerArtifactPaths(APP_ROOT),
     } as PreparedApplicationHost["compileResult"],
@@ -196,6 +207,7 @@ describe("createHostSpec", () => {
     ["an ordinary tool", "ordinary", false],
     ["a workflow tool", "workflow", false],
     ["a generated-program tool", "workflow-program", true],
+    ["a dynamic tool", "dynamic", true],
   ] as const)(
     "installs the workflow sandbox runtime for %s: %s",
     async (_label, tool, expected) => {
@@ -204,11 +216,16 @@ describe("createHostSpec", () => {
     },
   );
 
-  it("installs the workflow sandbox runtime for a subagent's generated-program tool", async () => {
-    const manifest = withSubagent(
-      await compileAgent(),
-      await compileAgent({ tool: "workflow-program" }, "researcher"),
-    );
+  it("keeps the workflow sandbox runtime disabled when only dynamic schedules are declared", async () => {
+    const { runtime } = spec(await compileAgent({ dynamicSchedules: true }), PRODUCTION);
+    expect(runtime.workflowSandbox).toBe(false);
+  });
+
+  it.each([
+    ["a generated-program tool", "workflow-program"],
+    ["a dynamic tool", "dynamic"],
+  ] as const)("installs the workflow sandbox runtime for a subagent's %s", async (_label, tool) => {
+    const manifest = withSubagent(await compileAgent(), await compileAgent({ tool }, "researcher"));
     expect(spec(manifest, PRODUCTION).runtime.workflowSandbox).toBe(true);
   });
 
@@ -243,7 +260,7 @@ describe("createHostSpec", () => {
     );
     const externals = spec(manifest, PRODUCTION).externals;
 
-    expect(externals.traceDeps).toEqual(["fixture-external", "sharp", "subagent-external"]);
+    expect(externals.traceDeps).toEqual(["fixture-external*", "sharp*", "subagent-external*"]);
     expect(externals.checkedExternals).toEqual(
       expect.arrayContaining(["fixture-external", "sharp", "subagent-external"]),
     );
@@ -271,7 +288,7 @@ describe("createHostSpec", () => {
       },
     };
 
-    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp", "zod*", "sharp*"]);
+    expect(spec(withMount, PRODUCTION).externals.traceDeps).toEqual(["sharp*", "zod*"]);
   });
 
   it("enables WebSocket support for production hosts that declare a WebSocket route", async () => {
@@ -296,5 +313,25 @@ describe("createHostSpec", () => {
       maxDuration: "max",
     });
     expect(spec(manifest, PRODUCTION).vercel).toBeUndefined();
+  });
+
+  it("derives collision-free agentId only for workspace or prefixed multi-agent builds, never standalone vercelService", async () => {
+    const manifest = await compileAgent({}, "alpha");
+
+    expect(spec(manifest, PRODUCTION).agentId).toBeUndefined();
+    expect(spec(manifest, PRODUCTION).legacyAgentNames).toBeUndefined();
+    expect(spec(manifest, VERCEL).agentId).toBeUndefined();
+    expect(spec(manifest, { preset: "vercel", vercelService: true }).agentId).toBeUndefined();
+    expect(spec(manifest, { preset: "vercel", workspaceMember: true })).toMatchObject({
+      agentId: "workspace:alpha",
+      legacyAgentNames: ["alpha"],
+    });
+    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/eve/sales" })).toMatchObject({
+      agentId: "route:/eve/sales",
+      legacyAgentNames: ["alpha"],
+    });
+    expect(spec(manifest, { preset: "vercel", publicRoutePrefix: "/sales" }).agentId).toBe(
+      "route:/sales",
+    );
   });
 });

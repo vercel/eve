@@ -1,12 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
-import { access, cp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { access, cp, mkdir, open, readFile, readdir, rm, stat } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-
-import { acquireLock, releaseLock } from "./vendor-compiled/_shared.mjs";
 
 const packageRoot = fileURLToPath(new URL("..", import.meta.url));
 const { eve } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+const LOCK_STALE_MS = 60_000;
+const LOCK_TIMEOUT_MS = 60_000;
+const LOCK_RETRY_MS = 50;
 
 export const builtInExtensions = Object.entries(eve.builtInExtensions ?? {})
   .filter(([, { dist }]) => !dist.startsWith("./dist/src/self-modification/"))
@@ -23,10 +25,7 @@ export const builtInExtensions = Object.entries(eve.builtInExtensions ?? {})
     };
   });
 
-export const buildPrerequisitePaths = [
-  join(packageRoot, ".generated", "compiled"),
-  ...builtInExtensions.map(({ target }) => target),
-];
+export const buildPrerequisitePaths = builtInExtensions.map(({ target }) => target);
 
 export async function hasBuildPrerequisites() {
   try {
@@ -35,6 +34,37 @@ export async function hasBuildPrerequisites() {
   } catch {
     return false;
   }
+}
+
+async function acquireLock(lockPath) {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  for (;;) {
+    try {
+      const handle = await open(lockPath, "wx");
+      await handle.writeFile(`${process.pid}\n`);
+      await handle.close();
+      return;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      try {
+        const info = await stat(lockPath);
+        if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+          await rm(lockPath, { force: true });
+          continue;
+        }
+      } catch {}
+      if (Date.now() >= deadline) {
+        throw new Error(
+          `Timed out after ${LOCK_TIMEOUT_MS}ms acquiring extension lock at ${lockPath}.`,
+        );
+      }
+      await delay(LOCK_RETRY_MS);
+    }
+  }
+}
+
+async function releaseLock(lockPath) {
+  await rm(lockPath, { force: true });
 }
 
 export async function syncExtensions() {

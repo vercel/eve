@@ -1,5 +1,6 @@
 import { BUNDLE_CONTEXT_KEY_NAME, SESSION_AGENT_CONTEXT_KEY_NAME } from "#context/key-names.js";
-import { decodeStoredMessage, fromAiSdkMessages } from "#execution/model-port/message-codec.js";
+import { fromAiSdkMessages, toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { HarnessSession, HarnessStepInput } from "#harness/types.js";
@@ -7,7 +8,8 @@ import { activeStepAdmission } from "#kernel/admission.js";
 import type { PrincipalAuth } from "#kernel/principal.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
-import { openRequests } from "#protocol/session-projection/reader.js";
+import { openInteractions } from "#protocol/session-projection/selectors.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import {
   REACTIONS_STATE_KEY,
@@ -15,6 +17,7 @@ import {
   type SessionEndRequest,
 } from "#shared/continuation.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -55,12 +58,19 @@ export function canAdmitDuringActiveTurn(
   fallbackTurnAuth?: PrincipalAuth | null,
   recordAuth?: SessionAuthRecord,
 ): boolean {
+  if (
+    entry.continuationWakes !== undefined &&
+    entry.continuationWakes.length > 0 &&
+    !hasTurnPayload(entry)
+  ) {
+    return true;
+  }
   const turnAuth = recordAuth === undefined ? fallbackTurnAuth : recordAuth.current;
   return (
     activeStepAdmission(
       entry,
       turnAuth,
-      openRequests(storedProjection(state).view),
+      openInteractions(storedProjection(state).view),
       readClientContext(entry),
     ) !== "queue"
   );
@@ -82,7 +92,9 @@ export function hasAdmittablePendingInput(
 export const cancelMatchesTurn = (
   cancel: boolean | string | undefined,
   turnId: string | undefined,
-): boolean => cancel === true || (turnId !== undefined && cancel === turnId);
+): boolean =>
+  cancel === true ||
+  (turnId !== undefined && typeof cancel === "string" && cancel.length > 0 && cancel === turnId);
 
 export const hasActiveCancel = (
   record: Pick<SessionRecord, "cancelRequested" | "state">,
@@ -146,11 +158,7 @@ export async function syncAlarmIndex(
     await storage.delete(key);
     return true;
   }
-  const payload = JSON.stringify({
-    ...(intentAt !== undefined && { intentAt }),
-    ...(ownerId !== undefined && { ownerId }),
-    wakeAt,
-  });
+  const payload = JSON.stringify(definedFields({ intentAt, ownerId, wakeAt }));
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const existing = attempt === 0 && intentAt !== undefined ? undefined : await storage.get(key);
     if (existing?.value === payload) return true;
@@ -353,55 +361,61 @@ const AUTH_CONTEXT_KEY = "eve.auth";
 const INITIATOR_AUTH_CONTEXT_KEY = "eve.initiatorAuth";
 const STEERED_BY_CONTEXT_KEY = "eve.steeredBy";
 
+const PENDING_DELIVERY_KEYS = [
+  "message",
+  "context",
+  "history",
+  "metadata",
+  "outputSchema",
+  "answers",
+  "authorizationCallbacks",
+  "continuationWakes",
+  "runtimeActionResults",
+  "delegatedUsage",
+  "urlGrants",
+  "deliveries",
+  "auth",
+  "initiator",
+  "steeredBy",
+  "principalPolicy",
+  "turnPolicy",
+] as const;
+
 export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): PendingDelivery {
+  const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
+  if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("channelMeta" in input && input.channelMeta !== undefined)
+    out.channelMeta = input.channelMeta;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
+  if (inputText !== undefined) out.inputText = inputText;
   const clientContext =
     readClientContext(input) ??
     ("clientContext" in input && Array.isArray(input.clientContext)
       ? input.clientContext
       : undefined);
-  const uploadPolicy =
-    input.uploadPolicy === "disabled"
-      ? "disabled"
-      : input.uploadPolicy !== undefined
-        ? {
-            allowedMediaTypes:
-              input.uploadPolicy.allowedMediaTypes === "*"
-                ? ("*" as const)
-                : [...input.uploadPolicy.allowedMediaTypes],
-            maxBytes: input.uploadPolicy.maxBytes,
-          }
-        : undefined;
-  const channelMeta =
-    "channelMeta" in input && input.channelMeta !== undefined ? input.channelMeta : undefined;
-  return {
-    ...(deliveryId !== undefined && { deliveryId }),
-    ...(channelMeta !== undefined && { channelMeta }),
-    ...(input.message !== undefined && { message: input.message }),
-    ...(inputText !== undefined && { inputText }),
-    ...(clientContext !== undefined && { clientContext }),
-    ...(input.context !== undefined && { context: input.context }),
-    ...(input.history !== undefined && { history: input.history }),
-    ...(input.outputSchema !== undefined && { outputSchema: input.outputSchema }),
-    ...(input.answers !== undefined && { answers: input.answers }),
-    ...(input.authorizationCallbacks !== undefined && {
-      authorizationCallbacks: input.authorizationCallbacks,
-    }),
-    ...(input.runtimeActionResults !== undefined && {
-      runtimeActionResults: input.runtimeActionResults,
-    }),
-    ...(input.delegatedUsage !== undefined && { delegatedUsage: input.delegatedUsage }),
-    ...(input.deliveries !== undefined && { deliveries: input.deliveries }),
-    ...(input.auth !== undefined && { auth: input.auth }),
-    ...(input.initiator !== undefined && { initiator: input.initiator }),
-    ...(input.steeredBy !== undefined && { steeredBy: input.steeredBy }),
-    ...(input.principalPolicy !== undefined && { principalPolicy: input.principalPolicy }),
-    ...(input.turnPolicy !== undefined && { turnPolicy: input.turnPolicy }),
-    ...(uploadPolicy !== undefined && { uploadPolicy }),
-  };
+  if (clientContext !== undefined) out.clientContext = clientContext;
+  for (const key of PENDING_DELIVERY_KEYS) {
+    const value = input[key];
+    if (value !== undefined) out[key] = value;
+  }
+  if (input.preserveAuthAttributes?.length) {
+    out.preserveAuthAttributes = [...input.preserveAuthAttributes];
+  }
+  if (input.uploadPolicy === "disabled") {
+    out.uploadPolicy = "disabled";
+  } else if (input.uploadPolicy !== undefined) {
+    out.uploadPolicy = {
+      allowedMediaTypes:
+        input.uploadPolicy.allowedMediaTypes === "*"
+          ? ("*" as const)
+          : [...input.uploadPolicy.allowedMediaTypes],
+      maxBytes: input.uploadPolicy.maxBytes,
+    };
+  }
+  return out as PendingDelivery;
 }
 
 export function fromPendingDelivery(
@@ -456,14 +470,10 @@ export function splitSessionContext(
     if (key === REACTIONS_STATE_KEY && typeof value === "object" && value !== null) {
       const { continuation, sessionEnd, ...restReactions } = value as Record<string, unknown>;
       if (continuation !== undefined || sessionEnd !== undefined) {
-        reactions = {
-          ...(continuation !== undefined && {
-            continuation: continuation as SessionReactionsRecord["continuation"],
-          }),
-          ...(sessionEnd !== undefined && {
-            sessionEnd: sessionEnd as SessionEndRequest,
-          }),
-        };
+        reactions = definedFields({
+          continuation: continuation as SessionReactionsRecord["continuation"],
+          sessionEnd: sessionEnd as SessionEndRequest,
+        });
       }
       if (Object.keys(restReactions).length > 0) {
         harnessState[key] = restReactions;
@@ -477,12 +487,12 @@ export function splitSessionContext(
     }
   }
 
-  return {
-    ...(auth !== undefined && { auth }),
-    ...(reactions !== undefined && { reactions }),
-    ...(Object.keys(harnessState).length > 0 && { harnessState }),
-    ...(Object.keys(userState).length > 0 && { userState }),
-  };
+  return definedFields({
+    auth,
+    harnessState: Object.keys(harnessState).length ? harnessState : undefined,
+    reactions,
+    userState: Object.keys(userState).length ? userState : undefined,
+  });
 }
 
 export function joinSessionContext(
@@ -513,10 +523,8 @@ export function joinSessionContext(
         : {};
     out[REACTIONS_STATE_KEY] = {
       ...existing,
-      ...(slice.reactions.continuation !== undefined && {
+      ...definedFields({
         continuation: slice.reactions.continuation,
-      }),
-      ...(slice.reactions.sessionEnd !== undefined && {
         sessionEnd: slice.reactions.sessionEnd,
       }),
     };
@@ -658,18 +666,18 @@ export function createInitialSessionRecord(
   now: number,
   meta?: { readonly actorName?: string; readonly rootSessionId?: string },
 ): SessionRecord {
-  return {
-    ...(meta?.actorName !== undefined && { actorName: meta.actorName }),
+  return definedFields({
+    actorName: meta?.actorName,
     compaction: {},
     continuationToken: `actor:${sessionId}`,
     fence: 0,
     historyChunkIds: [],
     pendingInputs: [],
-    ...(meta?.rootSessionId !== undefined && { rootSessionId: meta.rootSessionId }),
+    rootSessionId: meta?.rootSessionId,
     schemaVersion: SESSION_RECORD_SCHEMA_VERSION,
     sessionId,
     updatedAt: now,
-  };
+  });
 }
 
 export function assertSessionRecordV1<T extends SessionRecord>(record: T): T {
@@ -688,6 +696,113 @@ export function parseSessionRecord(raw: string): SessionRecord {
   return assertSessionRecordV1(JSON.parse(raw) as SessionRecord);
 }
 
+const HISTORY_CHUNK_CACHE_MAX_ENTRIES = 512;
+const HISTORY_CHUNK_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+
+interface CachedHistoryChunk {
+  readonly bytes: number;
+  readonly messages: readonly HarnessModelMessage[];
+}
+
+const historyChunkStorageIds = new WeakMap<SessionStorage, number>();
+const historyChunkCache = new Map<string, CachedHistoryChunk>();
+let nextHistoryChunkStorageId = 0;
+let historyChunkCacheBytes = 0;
+
+function historyChunkStorageIdOf(storage: SessionStorage): number {
+  let id = historyChunkStorageIds.get(storage);
+  if (id === undefined) {
+    id = nextHistoryChunkStorageId++;
+    historyChunkStorageIds.set(storage, id);
+  }
+  return id;
+}
+
+function historyChunkCacheKey(storageId: number, chunkId: string): string {
+  return `${storageId}:${chunkId}`;
+}
+
+function getCachedHistoryChunk(
+  storageId: number,
+  chunkId: string,
+): readonly HarnessModelMessage[] | undefined {
+  const key = historyChunkCacheKey(storageId, chunkId);
+  const cached = historyChunkCache.get(key);
+  if (cached === undefined) return undefined;
+  historyChunkCache.delete(key);
+  historyChunkCache.set(key, cached);
+  return cached.messages;
+}
+
+function evictCachedHistoryChunk(key: string): void {
+  const cached = historyChunkCache.get(key);
+  if (cached === undefined) return;
+  historyChunkCache.delete(key);
+  historyChunkCacheBytes -= cached.bytes;
+}
+
+function freezePlainHistoryChunk(messages: readonly HarnessModelMessage[]): boolean {
+  const objects: object[] = [messages];
+  for (const value of objects) {
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) {
+      return false;
+    }
+    for (const child of Object.values(value)) {
+      if (child !== null && typeof child === "object") objects.push(child);
+    }
+  }
+  for (const value of objects) Object.freeze(value);
+  return true;
+}
+
+function clonePlainHistoryChunk(messages: readonly HarnessModelMessage[]): HarnessModelMessage[] {
+  const result = [...messages];
+  const pending: { source: object; copy: object }[] = [{ source: messages, copy: result }];
+  while (pending.length > 0) {
+    const { source, copy } = pending.pop()!;
+    for (const [key, value] of Object.entries(source)) {
+      if (value === null || typeof value !== "object") continue;
+      const child = Array.isArray(value) ? value.slice() : { ...value };
+      Reflect.set(copy, key, child);
+      pending.push({ source: value, copy: child });
+    }
+  }
+  return result;
+}
+
+function putCachedHistoryChunk(
+  storageId: number,
+  chunkId: string,
+  messages: readonly HarnessModelMessage[],
+  payload: string,
+): boolean {
+  const bytes = utf8ByteLength(payload);
+  if (bytes > HISTORY_CHUNK_CACHE_MAX_BYTES || !freezePlainHistoryChunk(messages)) return false;
+  const key = historyChunkCacheKey(storageId, chunkId);
+  evictCachedHistoryChunk(key);
+  while (
+    historyChunkCache.size >= HISTORY_CHUNK_CACHE_MAX_ENTRIES ||
+    historyChunkCacheBytes + bytes > HISTORY_CHUNK_CACHE_MAX_BYTES
+  ) {
+    evictCachedHistoryChunk(historyChunkCache.keys().next().value!);
+  }
+  historyChunkCache.set(key, { bytes, messages });
+  historyChunkCacheBytes += bytes;
+  return true;
+}
+
+function sameMessageSlice(
+  a: readonly HarnessModelMessage[],
+  b: readonly HarnessModelMessage[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export async function saveHistoryChunks(
   storage: SessionStorage,
   sessionId: string,
@@ -696,11 +811,25 @@ export async function saveHistoryChunks(
   staged: string[] = [],
 ): Promise<readonly string[]> {
   if (history.length === 0) return [];
+  const storageId = historyChunkStorageIds.get(storage);
   const known = new Map(knownChunkIds.map((chunkId) => [chunkDigestOf(chunkId), chunkId]));
   const writeId = crypto.randomUUID();
   const chunkIds: string[] = [];
-  for (let start = 0; start < history.length; start += HISTORY_CHUNK_SIZE) {
-    const slice = fromAiSdkMessages(history.slice(start, start + HISTORY_CHUNK_SIZE));
+  for (
+    let start = 0, chunkIndex = 0;
+    start < history.length;
+    start += HISTORY_CHUNK_SIZE, chunkIndex += 1
+  ) {
+    const rawSlice = history.slice(start, start + HISTORY_CHUNK_SIZE);
+    const prevId = knownChunkIds[chunkIndex];
+    if (prevId !== undefined && storageId !== undefined) {
+      const prevCached = getCachedHistoryChunk(storageId, prevId);
+      if (prevCached !== undefined && sameMessageSlice(rawSlice, prevCached)) {
+        chunkIds.push(prevId);
+        continue;
+      }
+    }
+    const slice = fromAiSdkMessages(rawSlice);
     const payload = JSON.stringify(slice);
     const digest = (await sha256HexAsync(`${sessionId}\n${payload}`)).slice(0, 32);
     let chunkId = known.get(digest);
@@ -732,24 +861,87 @@ export async function deleteHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
 ): Promise<void> {
+  const storageId = historyChunkStorageIds.get(storage);
+  if (storageId !== undefined) {
+    for (const chunkId of chunkIds)
+      evictCachedHistoryChunk(historyChunkCacheKey(storageId, chunkId));
+  }
   await Promise.all(chunkIds.map((chunkId) => storage.delete(chunkStorageKey(chunkId))));
 }
 
-export async function loadHistoryChunks(
+function decodeHistoryChunkMessage(value: unknown): HarnessModelMessage {
+  if (
+    value !== null &&
+    typeof value === "object" &&
+    ("providerOptions" in value ||
+      (Array.isArray((value as { readonly content?: unknown }).content) &&
+        (value as { readonly content: readonly unknown[] }).content.some(
+          (p) =>
+            p !== null &&
+            typeof p === "object" &&
+            ("providerOptions" in p ||
+              ((p as { readonly type?: unknown }).type === "file" && !("source" in p)) ||
+              (((p as { readonly type?: unknown }).type === "tool-call" ||
+                (p as { readonly type?: unknown }).type === "tool-result") &&
+                typeof (p as { readonly toolCallId?: unknown }).toolCallId === "string" &&
+                !("callId" in p)) ||
+              (p as { readonly type?: unknown }).type === "image" ||
+              (p as { readonly type?: unknown }).type === "custom" ||
+              (p as { readonly type?: unknown }).type === "reasoning-file" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-request" ||
+              (p as { readonly type?: unknown }).type === "tool-approval-response"),
+        )))
+  ) {
+    return value as HarnessModelMessage;
+  }
+  return toAiSdkMessage(value as EveModelMessage) as HarnessModelMessage;
+}
+
+export function loadHistoryChunks(
   storage: SessionStorage,
   chunkIds: readonly string[],
 ): Promise<HarnessModelMessage[]> {
-  const entries = await Promise.all(
-    chunkIds.map((chunkId) => storage.get(chunkStorageKey(chunkId))),
-  );
+  return readHistoryChunks(storage, chunkIds, { copyCached: true });
+}
+
+async function readHistoryChunks(
+  storage: SessionStorage,
+  chunkIds: readonly string[],
+  { copyCached }: { readonly copyCached: boolean },
+): Promise<HarnessModelMessage[]> {
+  if (chunkIds.length === 0) return [];
+  const storageId = historyChunkStorageIdOf(storage);
+  const loaded = Array.from<readonly HarnessModelMessage[] | undefined>({
+    length: chunkIds.length,
+  });
+  const misses: number[] = [];
+  for (let index = 0; index < chunkIds.length; index += 1) {
+    const cached = getCachedHistoryChunk(storageId, chunkIds[index]!);
+    if (cached !== undefined) {
+      loaded[index] = copyCached ? clonePlainHistoryChunk(cached) : cached;
+    } else {
+      misses.push(index);
+    }
+  }
+  if (misses.length > 0) {
+    const entries = await Promise.all(
+      misses.map((index) => storage.get(chunkStorageKey(chunkIds[index]!))),
+    );
+    for (let i = 0; i < misses.length; i += 1) {
+      const index = misses[i]!;
+      const entry = entries[i];
+      if (entry === undefined) {
+        throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
+      }
+      const parsed = JSON.parse(entry.value) as readonly unknown[];
+      const decoded = parsed.map(decodeHistoryChunkMessage);
+      const cached = putCachedHistoryChunk(storageId, chunkIds[index]!, decoded, entry.value);
+      loaded[index] = cached && copyCached ? clonePlainHistoryChunk(decoded) : decoded;
+    }
+  }
   const out: HarnessModelMessage[] = [];
   for (let index = 0; index < chunkIds.length; index += 1) {
-    const entry = entries[index];
-    if (entry === undefined) {
-      throw new Error(`Missing history chunk "${chunkIds[index]}" in session storage.`);
-    }
-    const parsed = JSON.parse(entry.value) as readonly unknown[];
-    out.push(...parsed.map((message) => decodeStoredMessage(message) as HarnessModelMessage));
+    out.push(...loaded[index]!);
   }
   return out;
 }
@@ -759,11 +951,11 @@ export async function hydrateHarnessSession(
   record: SessionRecord,
   tail: readonly HarnessModelMessage[] = [],
 ): Promise<HarnessSession> {
-  const history = [...(await loadHistoryChunks(storage, record.historyChunkIds)), ...tail];
+  const history = await readHistoryChunks(storage, record.historyChunkIds, { copyCached: false });
   return {
     compaction: record.compaction,
     continuationToken: record.continuationToken,
-    history,
+    history: tail.length === 0 ? history : [...history, ...tail],
     ...(record.outputSchema !== undefined && { outputSchema: record.outputSchema }),
     ...(record.rootSessionId !== undefined && { rootSessionId: record.rootSessionId }),
     sessionId: record.sessionId,

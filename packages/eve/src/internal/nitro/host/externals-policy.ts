@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { ExtensionMountMetadata, HostBuildMetadata } from "#shared/host-metadata.js";
 import {
   canonicalizePath,
+  collectExtensionBundleSpecifiers,
   EXTENSION_CHUNK_DIRECTORY,
   parseExtensionMountId,
 } from "#internal/bundler/extension-mount-plugin.js";
@@ -41,34 +42,33 @@ export function createExternalsPolicy(input: {
   const untracedExternals = Object.entries(OPTIONAL_ENGINE_PACKAGES_BY_BACKEND_NAME)
     .filter(([backendName]) => !backendNames.has(backendName))
     .map(([, packageName]) => packageName);
+  const configuredExternals = new Set(hostMetadata.externalDependencies);
+  const traceDeps = collectHostTracedDependencies(hostMetadata).map((dependency) =>
+    configuredExternals.has(dependency) ? `${dependency}*` : dependency,
+  );
 
   return {
     checkedExternals: hostMetadata.externalDependencies,
     pruneSandboxProviders:
       input.preset === "vercel" &&
       ![...backendNames].some((backendName) => LOCAL_SANDBOX_BACKEND_NAMES.has(backendName)),
-    traceDeps: collectHostTracedDependencies(hostMetadata),
+    traceDeps: [...new Set(traceDeps)],
     untracedExternals,
   };
 }
 
-function exactPackageSpecifierRegex(specifier: string): RegExp {
-  return new RegExp(`^${escapeRegex(specifier)}(?:[?#]|$)`);
+function packageOrSubpathSpecifierRegex(specifier: string): RegExp {
+  return new RegExp(`^${escapeRegex(specifier)}(?:[/?#]|$)`);
 }
 
 export function createHostNoExternals(
   stepTargets: readonly string[],
   extensionMounts: readonly ExtensionMountMetadata[] = [],
 ): (string | RegExp)[] {
-  const seenSpecifiers = new Set<string>();
-  const specifierPatterns: RegExp[] = [];
-  const addSpecifier = (specifier: string) => {
-    if (seenSpecifiers.has(specifier)) return;
-    seenSpecifiers.add(specifier);
-    specifierPatterns.push(exactPackageSpecifierRegex(specifier));
-  };
+  const specifierPatterns = [...collectExtensionBundleSpecifiers(extensionMounts)].map(
+    packageOrSubpathSpecifierRegex,
+  );
   const mountPaths = extensionMounts.flatMap((mount) => {
-    addSpecifier(mount.specifier);
     const canonicalRoot = canonicalizePath(mount.sourceRoot);
     const entries = [
       `${mount.sourceRoot}/`,
@@ -77,7 +77,6 @@ export function createHostNoExternals(
       `${join(dirname(canonicalRoot), EXTENSION_CHUNK_DIRECTORY)}/`,
     ];
     if (mount.programmaticImport !== undefined) {
-      addSpecifier(mount.programmaticImport.specifier);
       entries.push(mount.programmaticImport.entryPath);
     }
     return entries;

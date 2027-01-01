@@ -269,7 +269,7 @@ runs:
           echo 'Preparation or benchmark execution failed before a complete result was preserved.' >> "$GITHUB_STEP_SUMMARY"
         fi
     - name: Update bot-owned PR comment
-      if: always() && (github.event_name == 'pull_request' || github.event_name == 'issue_comment')
+      if: always() && (github.event.pull_request != null || github.event_name == 'issue_comment')
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}

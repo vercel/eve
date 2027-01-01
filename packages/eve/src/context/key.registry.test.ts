@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 describe("keyRegistry chunk-isolation (GTMENG-1154 regression)", () => {
   it("a key registered in one module evaluation is resolvable from another", async () => {
@@ -12,11 +13,10 @@ describe("keyRegistry chunk-isolation (GTMENG-1154 regression)", () => {
     expect(moduleB.resolveKey("test.registry.cross-module.alice")).toBe(alice);
   });
 
-  it("the registry is mounted on globalThis under the canonical symbol", async () => {
-    const registryKey = Symbol.for("eve.context-key-registry");
+  it("the registry is mounted on globalThis under the canonical key", async () => {
     const { ContextKey } = await import("#context/key.js");
 
-    const registry = (globalThis as Record<symbol, unknown>)[registryKey];
+    const registry = eveGlobalRegistry().get("eve.context-key-registry");
     expect(registry).toBeInstanceOf(Map);
 
     const canary = new ContextKey<number>("test.registry.global-mount.canary");
@@ -28,13 +28,12 @@ describe("keyRegistry chunk-isolation (GTMENG-1154 regression)", () => {
   it("re-importing `key.js` reuses the same registry instance", async () => {
     vi.resetModules();
     await import("#context/key.js");
-    const registryKey = Symbol.for("eve.context-key-registry");
-    const firstRef = (globalThis as Record<symbol, unknown>)[registryKey];
+    const firstRef = eveGlobalRegistry().get("eve.context-key-registry");
     expect(firstRef).toBeInstanceOf(Map);
 
     vi.resetModules();
     await import("#context/key.js");
-    const secondRef = (globalThis as Record<symbol, unknown>)[registryKey];
+    const secondRef = eveGlobalRegistry().get("eve.context-key-registry");
 
     expect(secondRef).toBe(firstRef);
   });

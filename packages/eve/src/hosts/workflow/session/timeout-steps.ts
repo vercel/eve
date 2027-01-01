@@ -3,7 +3,7 @@ import {
   HookNotFoundError,
   RunExpiredError,
   WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 
 import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { sessionTimeoutWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
@@ -12,14 +12,24 @@ import { resumeSessionInbox } from "#hosts/workflow/session-inbox/resume.js";
 import { endStrandedSession } from "#hosts/workflow/session-inbox/end-stranded-session.js";
 import { StrandedSessionOwnerError } from "#hosts/workflow/session-inbox/owner.js";
 import { cancelRun, getWorld } from "#hosts/workflow/runtime/runtime.js";
+import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
 import { walkCauseChain } from "#shared/errors.js";
 
+export interface StartSessionTimeoutInput extends SessionTimeoutWorkflowInput {
+  readonly retention?: AgentWorkflowRetentionDefinition;
+}
+
 export async function startSessionTimeoutStep(
-  input: SessionTimeoutWorkflowInput,
+  input: StartSessionTimeoutInput,
 ): Promise<{ readonly runId: string }> {
   "use step";
 
-  const run = await startWorkflowOnCurrentDeployment(sessionTimeoutWorkflowReference, [input]);
+  const { retention, ...workflowInput } = input;
+  const run = await startWorkflowOnCurrentDeployment(
+    sessionTimeoutWorkflowReference,
+    [workflowInput],
+    retention === undefined ? undefined : { experimental_retention: retention },
+  );
   return { runId: run.runId };
 }
 

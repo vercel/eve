@@ -1,14 +1,21 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 
 import { runCallStage, stackOf } from "#definitions/harness/stack.js";
-import { defaultEveHarness } from "#execution/core/default-harness.js";
+import { defaultCoreHarness } from "#execution/core/default-harness.js";
 import type { HarnessCallContext, HarnessCallOverrides } from "#shared/harness-definition.js";
 import { sleep } from "#shared/wait-with-signal.js";
-import { EmptyModelResponseError, toModelCallError } from "./errors.js";
+import {
+  EmptyModelResponseError,
+  ModelStreamStalledError,
+  toModelCallError as rawToModelCallError,
+} from "./errors.js";
+import { eveModelErrorsPort } from "./gateway-errors.js";
+
+const toModelCallError = (error: unknown) => rawToModelCallError(error, eveModelErrorsPort);
 
 vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("#shared/wait-with-signal.js")>()),
@@ -17,15 +24,18 @@ vi.mock("#shared/wait-with-signal.js", async (importOriginal) => ({
 
 const session: HarnessCallContext = {
   compact: async () => false,
+  getEstimatedInputTokens: async () => undefined,
+  getTasks: async () => undefined,
   hasEmittedOutput: false,
   model: { id: "test" },
   purpose: "turn",
   request: { instructions: [], messages: [], tools: {} },
   rewriteHistory: () => {},
   sessionId: "session-alice",
+  step: 0,
   turnId: "turn-1",
 };
-const stack = stackOf([{ harness: defaultEveHarness, label: "eve" }]);
+const stack = stackOf([{ harness: defaultCoreHarness, label: "eve" }]);
 const busy = () => Object.assign(new Error("The provider is busy."), { isRetryable: true });
 const inContext = <T>(fn: () => Promise<T>) => contextStorage.run(new ContextContainer(), fn);
 
@@ -62,6 +72,25 @@ describe("default retry call layer", () => {
     expect(call).toHaveBeenCalledTimes(2);
   });
 
+  it("caps ModelStreamStalledError retries at two attempts for raw and wrapped errors", async () => {
+    const rawStall = () => new ModelStreamStalledError({ cause: new Error("first chunk timeout") });
+    const rawCall = vi.fn(async () => {
+      throw rawStall();
+    });
+    await expect(inContext(() => runCallStage(stack, session, rawCall))).rejects.toThrow(
+      "stopped responding",
+    );
+    expect(rawCall).toHaveBeenCalledTimes(2);
+
+    const wrappedCall = vi.fn(async () => {
+      throw toModelCallError(rawStall());
+    });
+    await expect(inContext(() => runCallStage(stack, session, wrappedCall))).rejects.toThrow(
+      "stopped responding",
+    );
+    expect(wrappedCall).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps the full retry budget for other transient failures", async () => {
     const call = vi.fn(async () => {
       throw busy();
@@ -90,7 +119,11 @@ describe("default retry call layer", () => {
       }),
     );
     const tools = {
-      web_search: { deferred: false, description: "Search the web.", name: "web_search" },
+      web_search: {
+        description: "Search the web.",
+        name: "web_search",
+        visibility: "direct" as const,
+      },
     };
     const ctx = { ...session, request: { ...session.request, tools } };
     const menus: HarnessCallOverrides["tools"][] = [];

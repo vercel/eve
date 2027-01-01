@@ -1,1 +1,25 @@
-["WebFetchToolInput", "WebFetchToolOutput", "default", "webFetch"]
+[
+  "SeenUrlsOptions",
+  "WebFetchBatchToolInput",
+  "WebFetchBatchToolOutput",
+  "WebFetchContextMessage",
+  "WebFetchCustomProvider",
+  "WebFetchExaProviderOptions",
+  "WebFetchHttpToolOptions",
+  "WebFetchPageResult",
+  "WebFetchProviderName",
+  "WebFetchProviderOption",
+  "WebFetchProviderPage",
+  "WebFetchProviderRequest",
+  "WebFetchToolInput",
+  "WebFetchToolOptions",
+  "WebFetchToolOutput",
+  "WebFetchUrlPolicy",
+  "WebFetchUrlPolicyDecision",
+  "WebFetchUrlPolicyFn",
+  "WebFetchUrlPolicyRequest",
+  "createWebFetch",
+  "default",
+  "seenUrls",
+  "webFetch"
+]

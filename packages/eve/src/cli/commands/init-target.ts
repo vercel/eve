@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 
 import { classifyAgentRootEntry, getDirectoryEntryType } from "#discover/filesystem.js";
@@ -50,19 +50,56 @@ function isEnvironmentOnly(entries: readonly string[]): boolean {
   return entries.every((entry) => ENVIRONMENT_ONLY_ENTRIES.has(entry));
 }
 
-async function isAgentRoot(directory: string): Promise<boolean> {
+const DEFINITIVE_AGENT_ROOT_KINDS = new Set([
+  "agent-config-module",
+  "instructions-directory",
+  "instructions-markdown",
+  "instructions-module",
+  "system-markdown",
+  "system-module",
+]);
+
+async function isAgentRoot(
+  directory: string,
+  mode: "any" | "flat-package" | "strict" = "any",
+): Promise<boolean> {
   const entries = await readdir(directory, { withFileTypes: true }).catch(() => []);
   return entries.some((entry) => {
     const kind = classifyAgentRootEntry(entry.name, getDirectoryEntryType(entry));
+    if (mode === "strict") return DEFINITIVE_AGENT_ROOT_KINDS.has(kind);
+    if (mode === "flat-package" && kind === "hooks-directory") return false;
     return kind !== "unknown" && kind !== "ignored-directory" && kind !== "lib-directory";
   });
+}
+
+async function hasEvePackageDependency(projectPath: string): Promise<boolean> {
+  const raw = await readFile(resolve(projectPath, "package.json"), "utf8").catch(() => undefined);
+  if (raw === undefined) return false;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return false;
+    const pkg = parsed as Record<string, unknown>;
+    return ["dependencies", "devDependencies", "peerDependencies"].some((field) => {
+      const deps = pkg[field];
+      return typeof deps === "object" && deps !== null && "eve" in deps;
+    });
+  } catch {
+    return false;
+  }
 }
 
 async function isExistingEveProject(
   projectPath: string,
   entries: readonly string[],
 ): Promise<boolean> {
-  if (await isAgentRoot(projectPath)) return true;
+  if (await isAgentRoot(projectPath, "strict")) return true;
+  if (
+    entries.includes("package.json") &&
+    (await hasEvePackageDependency(projectPath)) &&
+    (await isAgentRoot(projectPath, "flat-package"))
+  ) {
+    return true;
+  }
   if (
     (entries.includes("package.json") || entries.includes("vercel.json")) &&
     entries.includes("agent") &&

@@ -4,9 +4,11 @@ import { Card, CardText } from "#channels/slack/cards.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import {
   buildSlackBinding,
+  buildSlackWorkspaceHandle,
   createSlackThreadCache,
   fetchSlackFileInfo,
   fetchSlackThreadWindow,
+  isSlackThreadlessPlaceholderToken,
   callSlackApi,
   resolveSlackBotToken,
   type SlackBotTokenContext,
@@ -1724,5 +1726,44 @@ describe("api transport options", () => {
         operation: "auth.test",
       }),
     ).rejects.toThrow(/api\.apiBaseUrl must be an absolute http or https URL/);
+  });
+
+  it("matches only generated threadless placeholder tokens, never custom keys sharing the channel prefix", () => {
+    expect(
+      isSlackThreadlessPlaceholderToken("C123:550e8400-e29b-41d4-a716-446655440000", "C123"),
+    ).toBe(true);
+    expect(isSlackThreadlessPlaceholderToken(`C123:key-${"a".repeat(32)}`, "C123")).toBe(true);
+    expect(
+      isSlackThreadlessPlaceholderToken(
+        "app:A1:T1:C123:550e8400-e29b-41d4-a716-446655440000",
+        "C123",
+        "app:A1:T1:",
+      ),
+    ).toBe(true);
+    expect(isSlackThreadlessPlaceholderToken("C123:custom:session", "C123")).toBe(false);
+    expect(isSlackThreadlessPlaceholderToken("C123:1700.001", "C123")).toBe(false);
+    expect(
+      isSlackThreadlessPlaceholderToken("C999:550e8400-e29b-41d4-a716-446655440000", "C123"),
+    ).toBe(false);
+  });
+
+  it("exposes installationTeamId on SlackHandle and SlackWorkspaceHandle", () => {
+    const binding = buildSlackBinding({
+      botToken: "xoxb-test",
+      channelId: "C1",
+      installationTeamId: "T_INSTALL",
+      teamId: "T_USER",
+      threadTs: "1700000000.000001",
+    });
+    expect(binding.slack.installationTeamId).toBe("T_INSTALL");
+    expect(binding.slack.teamId).toBe("T_USER");
+
+    const workspace = buildSlackWorkspaceHandle({
+      botToken: "xoxb-test",
+      installationTeamId: "T_INSTALL",
+      teamId: "T_USER",
+    });
+    expect(workspace.installationTeamId).toBe("T_INSTALL");
+    expect(workspace.teamId).toBe("T_USER");
   });
 });

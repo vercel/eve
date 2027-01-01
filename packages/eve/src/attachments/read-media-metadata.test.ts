@@ -1,6 +1,6 @@
 import { deflateSync } from "node:zlib";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { readMediaMetadata } from "#attachments/read-media-metadata.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
@@ -111,5 +111,20 @@ describe("readMediaMetadata", () => {
       mediaType: "image/heic",
       size: 12,
     });
+  });
+
+  it("skips counting pages of a PDF too large to send inline", () => {
+    const bytes = Buffer.alloc(20 * 1024 * 1024 + 1, 0x20);
+    bytes.write("%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n", 0, "latin1");
+    const toString = vi.spyOn(Buffer.prototype, "toString");
+    try {
+      expect(readMediaMetadata(bytes, "application/pdf")).toEqual({
+        mediaType: "application/pdf",
+        size: bytes.byteLength,
+      });
+      expect(toString).not.toHaveBeenCalled();
+    } finally {
+      toString.mockRestore();
+    }
   });
 });

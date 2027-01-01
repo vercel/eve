@@ -1,5 +1,5 @@
-import { context as otelContext, ROOT_CONTEXT } from "#compiled/@opentelemetry/api/index.js";
-import type { World } from "#compiled/@workflow/world/index.js";
+import { context as otelContext, ROOT_CONTEXT } from "@opentelemetry/api";
+import type { World } from "@workflow/world";
 
 export function detachLoopbackQueueTraceContext<TWorld extends World>(world: TWorld): TWorld {
   if (world.queueAuthMode !== "loopback") return world;

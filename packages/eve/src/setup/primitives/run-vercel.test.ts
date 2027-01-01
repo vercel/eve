@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   captureVercel,
+  formatWindowsCmdCommand,
   resolveVercelInvocation,
   runVercel,
   runVercelCaptureStdout,
@@ -103,6 +104,18 @@ describe("resolveVercelInvocation", () => {
       expect(invocation.windowsVerbatimArguments).toBe(true);
     },
   );
+
+  test("quotes spaced Windows shim paths and rejects unsafe shell chars in command targets", () => {
+    expect(formatWindowsCmdCommand("C:\\Program Files\\nodejs\\vercel.cmd", ["whoami"])).toBe(
+      '""C:\\Program Files\\nodejs\\vercel.cmd" ^^^"whoami^^^""',
+    );
+    expect(() => formatWindowsCmdCommand('C:\\bad"path\\vercel.cmd', ["whoami"])).toThrow(
+      "unsafe Windows shell characters",
+    );
+    expect(() => formatWindowsCmdCommand("C:\\%TEMP%\\vercel.cmd", ["whoami"])).toThrow(
+      "unsafe Windows shell characters",
+    );
+  });
 
   test("keeps Unix invocation shell-free", () => {
     const invocation = resolveVercelInvocation("/tmp/eve-agent", ["whoami"], "linux");

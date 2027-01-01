@@ -34,7 +34,7 @@ Moving routes redirect to immutable `/<sha>/<package>.tgz` artifacts. The packag
 
 ## Publishing
 
-Vercel deploys `main` to Production and same-repository pull requests to Preview. The build derives the source SHA and PR number from Vercel system environment variables, builds and packs every package in `packages/` whose `package.json` is not `private`, verifies that the source still represents the current branch or pull-request head, and writes the following objects:
+Vercel deploys `main` to Production. Keep automatic Git previews disabled on `eve-pkg` and `eve-docs`. The [preview workflow](../../.github/workflows/preview-deployments.yml) requests previews for same-repository pull requests at their exact head SHA. RoboEve changes wait for a maintainer to approve that revision on a PR targeting `main`. The build derives the source SHA and PR number from Vercel system environment variables, builds and packs every package in `packages/` whose `package.json` is not `private`, verifies that the source still represents the current branch or pull-request head, and writes the following objects:
 
 ```text
 packages/<sha>/<package>.tgz
@@ -45,11 +45,15 @@ packages/refs/pr/<number>.json
 
 SHA objects are immutable. Main and PR pointer objects are mutable, short-cached, and updated once per build, so all packages of a ref always come from the same commit.
 
+Redeploying a commit whose manifest is already published skips the build and only updates the pointer.
+
 The build requires `VERCEL_OIDC_TOKEN` and `BLOB_STORE_ID` and passes them explicitly to the Blob SDK. It does not accept or use a static Blob write token.
 
 The build also reads an optional `GITHUB_TOKEN`, a read-only token for `vercel/eve`. When set, preview builds send it as a bearer token on their GitHub API requests, so they use the token's rate limit and not GitHub's shared 60 requests per hour limit for unauthenticated addresses.
 
 ## Project setup
+
+The `vercel` team's `eve-approved-previews` Vercel CLI OIDC policy grants `deploy` for `eve-pkg` and `eve-docs`. No static deployment secret is needed. The policy must require the `vercel/eve` repository, the `eve-ci` environment, and `job_workflow_ref` equal to the full `uses` value in `preview-deployments.yml`, including the 40-character commit SHA. Keep the review gate inside the reusable workflow so PR changes can't bypass it. To update the workflow, review the new revision, then update both the caller's pin and the policy claim to the same SHA.
 
 The `eve-pkg` Vercel project must:
 

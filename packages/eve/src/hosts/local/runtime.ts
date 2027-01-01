@@ -7,8 +7,12 @@ import type {
   SessionCommandResult,
 } from "#channel/types.js";
 import { withoutActiveContextScope } from "#context/container.js";
-import { readRemoteChildBinding } from "#execution/child-binding.js";
-import { dispatchCoordinationOn } from "#hosts/workflow/runtime/coordination-dispatch-step.js";
+import { readRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
+import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import {
+  cancelWorkflowWork,
+  retireIdleWorkflowTasks,
+} from "#execution/tools/workflow/cancel-work.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
 import { createMemoryStorage, type SessionStorage } from "#hosts/fenced/storage.js";
 import {
@@ -31,6 +35,7 @@ import {
   inactiveCommandResult,
 } from "#execution/session-commands.js";
 import {
+  readSessionActiveTurn,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -46,10 +51,17 @@ import type { SessionInboxPayload } from "#execution/session-inbox/inbox.js";
 import type { InitialWorkflowEntryInput } from "#execution/session/entry-input.js";
 import { bootInitialOwner } from "#execution/session/owner-boot.js";
 import { runPreparedSession, type SessionHost } from "#execution/session/program.js";
+import { refreshChannelStatus } from "#execution/session/status-keepalive-step.js";
 import { turnStepOn } from "#execution/session/turn-step.js";
 import { applyRunMessagesOn } from "#hosts/workflow/tools/apply-run-messages.js";
 import { buildOutOfBandDataLineBytes } from "#harness/session-machine/data.js";
 import type { WorkflowToolRunMessageBatch } from "#execution/tools/workflow/messages.js";
+import {
+  SESSION_AGENT_ATTRIBUTE,
+  scopeContinuationToken,
+  scopeRuntimeContinuations,
+  unscopeContinuationToken,
+} from "#execution/request-agent.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
 import {
   SESSION_MEMBERS_ATTRIBUTE,
@@ -58,7 +70,7 @@ import {
 } from "#execution/session-members.js";
 import { mcpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import { mcpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 import { isHookNotFound } from "#shared/run-errors.js";
 import { createUlid } from "#shared/ulid.js";
 import { createLocalActor, type DeliveryScheduler } from "./actor.js";
@@ -204,24 +216,30 @@ export function createLocalRuntime(
   });
   const signInCallbacks: SignInCallbacks | undefined =
     callbackBaseUrl === undefined ? undefined : { callbackBaseUrl, deliver: deliverRouted };
+  const recordRemoteBinding =
+    callbackBaseUrl === undefined
+      ? async () => unavailable("A remote agent")
+      : async (parentId: string, b: import("#execution/child-binding.js").RemoteChildBinding) =>
+          registerInProcessRemoteBinding(parentId, b.childSessionId, b);
   const runTurnStep = turnStepOn({
+    agentSessions: runs.agentSessions,
     createRuntime: () => NO_STEP_RUNTIME,
+    recordRemoteBinding,
     setAttributes: async () => {},
+    startWorkflowRun: runs.startRun,
     toolStubs,
     ...signInCallbacks,
   });
   const applyMessages = applyRunMessagesOn({
-    recordRemoteBinding:
-      callbackBaseUrl === undefined
-        ? async () => unavailable("A remote agent")
-        : async (parentId, b) => registerInProcessRemoteBinding(parentId, b.childSessionId, b),
+    recordRemoteBinding,
     stopLate: runs.stopLate,
   });
-  const dispatchRuns = dispatchCoordinationOn(runs.startRun);
   const sessionHost: SessionHost = {
     toolStubs,
     applyRunMessages: (i) => actor.working(() => applyMessages(i)),
-    dispatchRuns: (i) => actor.working(() => dispatchRuns(i)),
+    cancelWork: (i) => actor.working(() => withSessionStateDelta(i, cancelWorkflowWork)),
+    refreshChannelStatus: (i) => actor.working(() => refreshChannelStatus(i)),
+    retireIdleTasks: (i) => actor.working(() => withSessionStateDelta(i, retireIdleWorkflowTasks)),
     runTurnStep: ({ abortSignal, sessionWritable, steeringSignal, ...data }) =>
       actor.working(async () => {
         const { sessionId } = data.sessionState;
@@ -349,12 +367,18 @@ export function createLocalRuntime(
 
   const buildRuntime = (cfg: SessionRuntimeConfig): LocalRuntime => {
     if (cfg.agent?.reference.kind === "runtime") actor.onDispose(holdSessionAgent(cfg.agent));
-    return {
+    const agentId = cfg.compiledArtifactsSource?.agentId;
+    const baseRuntime: LocalRuntime = {
       async createSession(input: RunInput): Promise<RunHandle> {
         const prepared = await prepareInitialEntry(cfg, input);
+        const rawAddress =
+          agentId === undefined || input.continuationToken === undefined
+            ? input.continuationToken
+            : unscopeContinuationToken(input.continuationToken, agentId);
         const started = await bootEntry(prepared.entry, input.continuationToken, {
           [SESSION_MEMBERS_ATTRIBUTE]: sessionMembersAttribute(input),
-          ...(input.parent === undefined ? sessionAddressAttributes(input.continuationToken) : {}),
+          ...(input.parent === undefined ? sessionAddressAttributes(rawAddress) : {}),
+          ...(agentId !== undefined && { [SESSION_AGENT_ATTRIBUTE]: agentId }),
           ...(input.externalInvocation ? buildInvocationAttributes(input.externalInvocation) : {}),
         });
         const delivery = prepared.input.delivery;
@@ -407,6 +431,7 @@ export function createLocalRuntime(
         await readSessionStreamTailIndex(id)
       ),
       getStreamTailInfo: async (id) => (await adoptStored(id), await readSessionStreamTailInfo(id)),
+      getTurnState: async (id) => (await adoptStored(id), await readSessionActiveTurn(id)),
       readChildBinding: readRemoteChildBinding,
       settled: actor.settled,
       holds: (token) => mailbox.holder(token) !== undefined,
@@ -414,6 +439,12 @@ export function createLocalRuntime(
       idle: actor.idle,
       registerWorkflow: runs.registerWorkflow,
       dispose,
+    };
+    if (agentId === undefined) return baseRuntime;
+    return {
+      ...baseRuntime,
+      ...scopeRuntimeContinuations(baseRuntime, agentId),
+      holds: (token) => mailbox.holder(scopeContinuationToken(token, agentId)) !== undefined,
     };
   };
 
@@ -425,6 +456,8 @@ export function createLocalRuntime(
       if (runtime === undefined) agentRuntimes.set(child.agent, (runtime = buildRuntime(child)));
       return runtime;
     }
+    if (child.dynamicSubagentAgentConfig || child.agentSessionRuntimeOverrides)
+      return buildRuntime(child);
     const key = JSON.stringify(child);
     let runtime = runtimes.get(key);
     if (runtime === undefined) runtimes.set(key, (runtime = buildRuntime(child)));

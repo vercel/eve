@@ -1,76 +1,92 @@
-import { readInProcessRemoteBinding } from "#execution/hosts.js";
-import { getRun } from "#hosts/workflow/world.js";
+import type { RemoteChildBinding } from "#channel/types.js";
+import { registerInProcessRemoteBinding } from "#execution/hosts.js";
+import {
+  createEveSessionStreamRoutePath,
+  createEveSubagentStreamRoutePath,
+} from "#protocol/routes.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonValue } from "#shared/json.js";
+import { parseJsonValue } from "#shared/json.js";
 
-export interface RemoteChildBinding {
+export type { RemoteChildBinding };
+
+export const REMOTE_REPLY_SECRET_PREFIX = "eve.remote-reply.";
+
+export interface RemoteReplySecretBinding {
+  readonly active: true;
   readonly callId: string;
-  readonly childSessionId: string;
+  readonly childSessionId?: string;
   readonly name: string;
+}
+
+export function parseRemoteReplySecretBinding(
+  value: unknown,
+): RemoteReplySecretBinding | undefined {
+  if (!isObject(value) || value.active !== true) return undefined;
+  if (typeof value.callId !== "string" || value.callId.length === 0) return undefined;
+  if (typeof value.name !== "string" || value.name.length === 0) return undefined;
+  if (value.childSessionId !== undefined && typeof value.childSessionId !== "string") {
+    return undefined;
+  }
+  return {
+    active: true,
+    callId: value.callId,
+    ...(typeof value.childSessionId === "string" &&
+      value.childSessionId.length > 0 && { childSessionId: value.childSessionId }),
+    name: value.name,
+  };
+}
+
+export function recordInProcessRemoteReplySecret(
+  parentSessionId: string,
+  secret: string,
+  binding: Omit<RemoteReplySecretBinding, "active">,
+): Promise<void> {
+  const key = `${REMOTE_REPLY_SECRET_PREFIX}${secret}`;
+  const stored: RemoteReplySecretBinding = {
+    active: true,
+    callId: binding.callId,
+    ...(binding.childSessionId !== undefined && { childSessionId: binding.childSessionId }),
+    name: binding.name,
+  };
+  registerInProcessRemoteBinding(parentSessionId, key, stored);
+  return Promise.resolve();
+}
+
+export function childStreamPath(input: {
+  readonly callId: string;
+  readonly kind: "local" | "remote";
+  readonly parentSessionId: string;
+  readonly sessionId: string;
+}): string {
+  return input.kind === "remote"
+    ? createEveSubagentStreamRoutePath({
+        callId: input.callId,
+        childSessionId: input.sessionId,
+        parentSessionId: input.parentSessionId,
+      })
+    : createEveSessionStreamRoutePath(input.sessionId);
+}
+
+export function remoteChildBindingFrom(input: {
+  readonly callId: string;
+  readonly dynamicBinding?: unknown;
+  readonly earlierProtocol?: number;
+  readonly name: string;
+  readonly resolverId?: string;
+  readonly sessionId: string;
   readonly streamPath: string;
   readonly url: string;
-  readonly resolverId?: string;
-  readonly dynamicBinding?: JsonValue;
-  readonly earlierProtocol?: number;
-}
-
-function namespaceOf(childSessionId: string): string {
-  return `eve.child.${childSessionId}`;
-}
-
-export async function recordRemoteChildBinding(
-  parentSessionId: string,
-  binding: RemoteChildBinding,
-): Promise<void> {
-  const writer = getRun(parentSessionId)
-    .getWritable<RemoteChildBinding>({ namespace: namespaceOf(binding.childSessionId) })
-    .getWriter();
-  try {
-    await writer.write(binding);
-  } finally {
-    writer.releaseLock();
-  }
-}
-
-export async function readRemoteChildBinding(
-  parentSessionId: string,
-  childSessionId: string,
-): Promise<RemoteChildBinding | undefined> {
-  const inProcess = readInProcessRemoteBinding<RemoteChildBinding>(parentSessionId, childSessionId);
-  if (inProcess !== undefined) return inProcess;
-  const stream = getRun(parentSessionId).getReadable<unknown>({
-    namespace: namespaceOf(childSessionId),
-  });
-  try {
-    if ((await stream.getTailIndex()) < 0) return undefined;
-    const reader = stream.getReader();
-    const first = await reader.read();
-    reader.releaseLock();
-    return first.done ? undefined : parseBinding(first.value, childSessionId);
-  } finally {
-    await stream.cancel().catch(() => {});
-  }
-}
-
-function parseBinding(value: unknown, childSessionId: string): RemoteChildBinding | undefined {
-  if (!isObject(value)) return undefined;
-  const { callId, dynamicBinding, earlierProtocol, name, resolverId, streamPath, url } = value;
-  if (
-    typeof callId !== "string" ||
-    typeof name !== "string" ||
-    typeof streamPath !== "string" ||
-    typeof url !== "string"
-  )
-    return undefined;
-  const binding: { -readonly [K in keyof RemoteChildBinding]: RemoteChildBinding[K] } = {
-    callId,
-    childSessionId,
-    name,
-    streamPath,
-    url,
+}): RemoteChildBinding {
+  return {
+    callId: input.callId,
+    childSessionId: input.sessionId,
+    ...(input.dynamicBinding !== undefined && {
+      dynamicBinding: parseJsonValue(input.dynamicBinding),
+    }),
+    ...(input.earlierProtocol !== undefined && { earlierProtocol: input.earlierProtocol }),
+    name: input.name,
+    ...(input.resolverId !== undefined && { resolverId: input.resolverId }),
+    streamPath: input.streamPath,
+    url: input.url,
   };
-  if (typeof resolverId === "string") binding.resolverId = resolverId;
-  if (dynamicBinding !== undefined) binding.dynamicBinding = dynamicBinding as JsonValue;
-  if (typeof earlierProtocol === "number") binding.earlierProtocol = earlierProtocol;
-  return binding;
 }

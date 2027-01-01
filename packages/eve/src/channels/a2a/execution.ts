@@ -1,17 +1,14 @@
 import { randomUUID } from "node:crypto";
 
 import { isAnonymousPrincipal } from "#shared/principal-identity.js";
-import { answerFromText } from "#shared/resolve-text.js";
+import { allowsPositionalReply, answerFromText } from "#shared/resolve-text.js";
 import type { ChannelResolveSession } from "#channel/channel-operations.js";
 import type { AttachSessionFn } from "#channel/routes.js";
 import type { Session } from "#channel/session.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
-import {
-  invocationContinuationToken,
-  readOwnedInvocationRun,
-} from "#hosts/workflow/invocation/owned-run.js";
+import { invocationContinuationToken, workflowRuns } from "#hosts/runtime/workflow-host.js";
 import type { RouteSessionCreator } from "#channel/route-context.js";
 import {
   collectUploadPolicyViolations,
@@ -177,7 +174,11 @@ export class A2aTaskExecution {
       throw new A2aError(A2A_JSON_RPC_ERRORS.invalidParams, "Invalid pageToken.");
     }
     const empty = { nextPageToken: "", pageSize, tasks: [], totalSize: 0 };
-    const run = await readOwnedInvocationRun(request.contextId, call.auth, this.#options.request);
+    const run = await workflowRuns.readOwnedInvocationRun(
+      request.contextId,
+      call.auth,
+      this.#options.request,
+    );
     if (run === undefined) return empty;
 
     const view = await readSessionView(request.contextId);
@@ -276,7 +277,11 @@ export class A2aTaskExecution {
     call: A2aCallContext,
     delivery: DeliveryKeys,
   ): Promise<SentDelivery> {
-    const run = await readOwnedInvocationRun(contextId, call.auth, this.#options.request);
+    const run = await workflowRuns.readOwnedInvocationRun(
+      contextId,
+      call.auth,
+      this.#options.request,
+    );
     const token = run === undefined ? undefined : invocationContinuationToken(run);
     if (run === undefined || token === undefined) {
       throw new A2aError(A2A_JSON_RPC_ERRORS.invalidParams, "Unknown contextId.");
@@ -381,8 +386,10 @@ export class A2aTaskExecution {
     const text = message.parts.map((part) => part.text).join("\n");
     const answer = answerFromText(text, prompt);
     if (answer === undefined) {
-      const options = (prompt.request.options ?? []).map(
-        (option, index) => `${index + 1}. ${option.label}`,
+      const requestOptions = prompt.request.options ?? [];
+      const numbered = allowsPositionalReply(requestOptions);
+      const options = requestOptions.map((option, index) =>
+        numbered ? `${index + 1}. ${option.label}` : option.label,
       );
       throw new A2aError(
         A2A_JSON_RPC_ERRORS.invalidParams,
@@ -397,7 +404,11 @@ export class A2aTaskExecution {
     if (ref === undefined || messageIdOfDelivery(ref.deliveryId) === undefined) {
       throw A2aError.taskNotFound();
     }
-    const run = await readOwnedInvocationRun(ref.sessionId, auth, this.#options.request);
+    const run = await workflowRuns.readOwnedInvocationRun(
+      ref.sessionId,
+      auth,
+      this.#options.request,
+    );
     const token = run === undefined ? undefined : invocationContinuationToken(run);
     if (run === undefined || token === undefined) throw A2aError.taskNotFound();
     const view = await readSessionView(ref.sessionId);

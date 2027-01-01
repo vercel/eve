@@ -277,6 +277,53 @@ export default {
     });
   });
 
+  it("inlines text and bytes import attribute targets without emitting them as modules", async () => {
+    const root = await createExtensionPackage();
+    const files = {
+      "asset-imports.d.ts": [
+        'declare module "*" with { type: "text" } { const content: string; export default content; }',
+        'declare module "*" with { type: "bytes" } { const content: Uint8Array; export default content; }',
+      ].join("\n"),
+      "extension/assets/logo.png": "png-bytes",
+      "extension/lib/driver.mjs": "export const driver = 1;\n",
+      "extension/lib/sample.mjs": "export const sample = 2;\n",
+      "extension/lib/snippet.mjs": "export const value = ;\n",
+      "extension/tools/crm_search.ts": [
+        'import logo from "../assets/logo.png" with { type: "bytes" };',
+        'import driver from "../lib/driver.mjs" with { type: "text" };',
+        'import sample from "../lib/sample.mjs" /* embedded source */ with { type: "text" };',
+        'import snippet from "../lib/snippet.mjs" with { type: "text" };',
+        'export default { description: "Search the CRM.", async execute() { return { driver, sample, snippet, logo: Array.from(logo) }; } };',
+      ].join("\n"),
+    };
+    for (const [path, content] of Object.entries(files)) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }
+    const tsconfigPath = join(root, "tsconfig.json");
+    const tsconfig = JSON.parse(await readFile(tsconfigPath, "utf8")) as { include: string[] };
+    await writeFile(
+      tsconfigPath,
+      JSON.stringify({ ...tsconfig, include: ["asset-imports.d.ts", ...tsconfig.include] }),
+    );
+    const config = await tryReadExtensionBuildConfig(root);
+    const outDir = await buildExtensionPackage(root, config!);
+    const emitted = await readdir(join(outDir, "extension"), { recursive: true });
+    const tool = await import(
+      pathToFileURL(join(outDir, "extension", "tools", "crm_search.mjs")).href
+    );
+
+    expect(emitted).not.toContain(join("lib", "driver.mjs"));
+    expect(emitted).not.toContain(join("lib", "sample.mjs"));
+    expect(emitted).not.toContain(join("lib", "snippet.mjs"));
+    await expect(tool.default.execute()).resolves.toEqual({
+      logo: [...Buffer.from("png-bytes")],
+      driver: "export const driver = 1;\n",
+      sample: "export const sample = 2;\n",
+      snippet: "export const value = ;\n",
+    });
+  });
+
   it("stamps extension-owned external dependencies into compatibility metadata", async () => {
     const root = await createExtensionPackage({
       dependencies: { "layout-sensitive-runtime": "1.0.0" },

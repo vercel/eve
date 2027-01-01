@@ -1,17 +1,29 @@
-import { coreHost } from "#context/core-host.js";
-import { ensureEveCoreHostRegistered } from "#runtime/register-eve-host.js";
-import { createRuntimeWithInit } from "./create-runtime.js";
+import { mergeCoreHost } from "#context/core-host.js";
+import { createEveCoreHost } from "#hosts/register-eve-host.js";
 import { createActorChannelHost, createRuntimeChannelRegistry } from "./channel-dispatch.js";
+import { createRuntimeWithInit } from "./create-runtime.js";
 import {
-  createRuntimeStepLifecycle,
-  toServerCoreAgentInput,
-} from "#hosts/runtime/inline-agent-layers-loader.js";
-import { getRuntimeBackend, registerRuntimeBackend, type RuntimeBackend } from "./internal.js";
+  getRuntimeBackend,
+  registerRuntimeBackend,
+  unwrapAgent,
+  type RuntimeBackend,
+} from "./internal.js";
+import { toServerCoreAgentInput } from "./lower-agent-config.js";
 import { handleRuntimeOAuthCallback } from "./oauth-callback.js";
-import type { EveRuntime, RuntimeOptions } from "./types.js";
+import { createRuntimeStepLifecycle } from "./step-lifecycle.js";
+import type { AgentOptions, AgentResolver, EveRuntime, RuntimeAgentInput } from "./types.js";
 
-export function createRuntime(options: RuntimeOptions): EveRuntime {
-  ensureEveCoreHostRegistered();
+/**
+ * Creates an embedded eve agent backed by the chosen persistence strategy (`memory()`,
+ * `indexedDb()`, `kv()`, or `vercel()`).
+ *
+ * Automatically threads eve's server core host (OTel tracing, semantic error rules,
+ * `web_search` provider resolution, and approval responder auth).
+ */
+export function createAgent(
+  input: RuntimeAgentInput | AgentResolver,
+  options: AgentOptions = {},
+): EveRuntime {
   let backend!: RuntimeBackend;
   const lifecycle = createRuntimeStepLifecycle({
     callbackBaseUrl: options.callbackBaseUrl,
@@ -22,14 +34,28 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
   const channels =
     options.channels !== undefined ? createRuntimeChannelRegistry(options.channels) : undefined;
   const channelHost = channels !== undefined ? createActorChannelHost(channels) : undefined;
-  const base = createRuntimeWithInit(options, {
+  const base = createRuntimeWithInit(input, options, {
     ...(channelHost !== undefined && { channelHost }),
     ...(channels !== undefined && { channels }),
-    hostPorts: {
-      ...coreHost(),
-      stepLifecycle: lifecycle.port,
+    hostPorts: mergeCoreHost(createEveCoreHost(), {
+      host: { stepLifecycle: lifecycle.port },
+    }),
+    toCoreAgent: (agent, name) => {
+      const resolved = unwrapAgent(agent);
+      if (!("model" in resolved)) {
+        return toServerCoreAgentInput(
+          resolved.config,
+          resolved.name ?? name,
+          lifecycle,
+          undefined,
+          {
+            appRoot: resolved.appRoot,
+            resolveModel: resolved.resolveModel,
+          },
+        );
+      }
+      return toServerCoreAgentInput(resolved, name, lifecycle);
     },
-    toCoreAgent: (agent, name) => toServerCoreAgentInput(agent, name, lifecycle),
   });
   const innerBackend = getRuntimeBackend(base);
   backend = {
@@ -39,6 +65,7 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
     setCallbackBaseUrl: (baseUrl, sessionId) => lifecycle.setCallbackBaseUrl(baseUrl, sessionId),
   };
   const runtime: EveRuntime = {
+    ...base,
     async close() {
       try {
         await base.close();
@@ -46,9 +73,6 @@ export function createRuntime(options: RuntimeOptions): EveRuntime {
         await lifecycle.close();
       }
     },
-    run: (input, runOptions) => base.run(input, runOptions),
-    session: (sessionId) => base.session(sessionId),
-    wakeDueSessions: () => base.wakeDueSessions(),
   };
   registerRuntimeBackend(runtime, backend);
   return runtime;

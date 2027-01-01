@@ -30,6 +30,10 @@ export function createInProcessToolStubs(): ToolStubHost {
       const result = playback.call(call);
       if (result.kind === "stub")
         getInProcessToolStubSession(sessionId)?.matched.add(result.ruleId);
+      else if (result.kind === "error") {
+        const state = getInProcessToolStubSession(sessionId);
+        if (state !== undefined && state.failure === undefined) state.failure = result.error;
+      }
       return result;
     },
     async fail(scope, callId, error) {

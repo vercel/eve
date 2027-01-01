@@ -51,19 +51,45 @@ function createSizeBudgetCheck(metric, options) {
   };
 }
 
+const ALLOWED_RUNTIME_DEPENDENCIES = new Set(["nitro", "rolldown", "zod", "@opentelemetry/api"]);
+
+function dependencyNameFromFormattedEntry(entry) {
+  const withoutSuffix = entry.replace(/\s+\(optional\)$/u, "");
+  const lastAt = withoutSuffix.lastIndexOf("@");
+  return lastAt > 0 ? withoutSuffix.slice(0, lastAt) : withoutSuffix;
+}
+
 function createRuntimeDependencyChecks(packageComparison) {
   if (packageComparison === null) {
     return [];
   }
 
-  return packageComparison.runtimeDependenciesAdded.map((dependency) => ({
-    area: "Package",
-    dependency,
-    failed: true,
-    kind: "runtime-dependency",
-    metric: "Runtime dependency added",
-    summary: `runtime dependency ${dependency} added`,
-  }));
+  const runtimeChecks = packageComparison.runtimeDependenciesAdded
+    .filter(
+      (dependency) =>
+        !ALLOWED_RUNTIME_DEPENDENCIES.has(dependencyNameFromFormattedEntry(dependency)),
+    )
+    .map((dependency) => ({
+      area: "Package",
+      dependency,
+      failed: true,
+      kind: "runtime-dependency",
+      metric: "Runtime dependency added",
+      summary: `runtime dependency ${dependency} added`,
+    }));
+
+  const optionalPeerChecks = (packageComparison.peerDependenciesAdded ?? [])
+    .filter((dependency) => dependency.endsWith(" (optional)"))
+    .map((dependency) => ({
+      area: "Package",
+      dependency,
+      failed: true,
+      kind: "optional-peer-dependency",
+      metric: "Optional peer dependency added",
+      summary: `optional peer dependency ${dependency} added`,
+    }));
+
+  return [...runtimeChecks, ...optionalPeerChecks];
 }
 
 function createInitInstallSizeBudgetChecks(initInstallComparison) {

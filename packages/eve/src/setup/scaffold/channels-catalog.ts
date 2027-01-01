@@ -1,4 +1,4 @@
-import { channelEntries } from "#compiled/@eve/catalog/index.js";
+import { channelEntries } from "@eve/catalog";
 import type { ChannelKind } from "./update/channels.js";
 
 interface ChannelScaffold {

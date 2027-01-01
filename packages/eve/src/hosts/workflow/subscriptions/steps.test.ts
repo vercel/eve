@@ -5,14 +5,14 @@ import { RetryableError } from "#hosts/workflow/retryable-error.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   joinAckNamespace,
   SESSION_KEY_SOURCE,
   subscriptionHookToken,
   subscriptionKeyHookToken,
   type SubscriptionBinding,
-} from "../../../runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const mocks = vi.hoisted(() => ({
   send: vi.fn(async (_message: string, _options: unknown) => ({})),
@@ -33,22 +33,52 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("#channel/session.js", () => ({ createAttachSessionFn: mocks.attachFactory }));
-vi.mock("#runtime/sessions/serialize-context.js", () => ({
-  deserializeContext: async (data: { bundle: unknown; auth: SessionAuthContext | null }) => {
+vi.mock("#execution/session/serialize-context.js", () => ({
+  deserializeContext: async (data: { target: unknown; auth: SessionAuthContext | null }) => {
     const ctx = new ContextContainer();
-    ctx.setVirtualContext(SessionAgentKey, { compiled: data.bundle } as never);
+    const target = data.target as {
+      readonly channels?: readonly unknown[];
+      readonly connections?: readonly unknown[];
+      readonly sessionAgent?: unknown;
+    };
+    if (target?.sessionAgent !== undefined) {
+      ctx.setVirtualContext(SessionAgentKey, target.sessionAgent as never);
+    } else {
+      ctx.setVirtualContext(SessionAgentKey, {
+        channels: () => target?.channels ?? [],
+        connections: () => target?.connections ?? [],
+        id: "test-agent",
+      } as never);
+    }
     ctx.setVirtualContext(AuthKey, data.auth);
     mocks.context.current = ctx;
     return ctx;
   },
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: mocks.loadBundle,
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async (input: {
+    compiledArtifactsSource: { appRoot: string };
+  }) => {
+    const bundle = (await mocks.loadBundle(input)) as {
+      readonly compiledArtifactsSource?: unknown;
+      readonly resolvedAgent?: {
+        readonly channels?: readonly unknown[];
+        readonly connections?: readonly unknown[];
+      };
+    };
+    return {
+      channels: () => bundle?.resolvedAgent?.channels ?? [],
+      connections: () => bundle?.resolvedAgent?.connections ?? [],
+      id: "test-agent",
+      source: bundle?.compiledArtifactsSource ?? input.compiledArtifactsSource,
+    };
+  },
 }));
 vi.mock("./owner.js", async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  bindingContext: async (binding: SubscriptionBinding, bundle: unknown) => ({
-    bundle,
+  bindingContext: async (binding: SubscriptionBinding, target: unknown) => ({
+    target,
     auth: binding.auth,
   }),
 }));
@@ -67,7 +97,7 @@ vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
     mocks.resumeHook(typeof target === "string" ? target : target.token, message),
 }));
 vi.mock("./published-outcome.js", () => ({ readFirstPublished: mocks.readFirstPublished }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "owner-run" }),
   getStepMetadata: () => ({ attempt: 2 }),
   getWritable: ({ namespace }: { namespace: string }) => ({
@@ -80,7 +110,7 @@ vi.mock("#compiled/@workflow/core/index.js", () => ({
   }),
 }));
 
-const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+const { HookNotFoundError } = await import("@workflow/errors");
 const {
   dispatchSubscriptionStep,
   fanOutEventStep,
@@ -251,22 +281,71 @@ it("backs off to two minutes on the second attempt without a retry hint", async 
   }
 });
 
+it("forwards message and normalized metadata when onEvent returns an object decision", async () => {
+  useSubscriptions(() => ({
+    message: "Checks finished",
+    metadata: { event: "check_suite.completed", prNumber: 7, omitted: undefined },
+  }));
+
+  await dispatchSubscriptionStep(delivery("e1"));
+
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  const [message, options] = mocks.send.mock.calls[0]!;
+  expect(message).toBe("Checks finished");
+  expect(options).toMatchObject({
+    auth: subscriberAuth,
+    metadata: { event: "check_suite.completed", prNumber: 7 },
+    turnPolicy: "queue",
+  });
+  expect((options as { metadata: Record<string, unknown> }).metadata).not.toHaveProperty("omitted");
+});
+
+it("omits metadata on send when onEvent returns { message } without metadata", async () => {
+  useSubscriptions(() => ({ message: "Checks finished" }));
+
+  await dispatchSubscriptionStep(delivery("e1"));
+
+  expect(mocks.send).toHaveBeenCalledTimes(1);
+  const [message, options] = mocks.send.mock.calls[0]!;
+  expect(message).toBe("Checks finished");
+  expect(options).not.toHaveProperty("metadata");
+});
+
 it("sends nothing when onEvent returns null", async () => {
   useSubscriptions(() => null);
   await dispatchSubscriptionStep(delivery("e1"));
   expect(mocks.send).not.toHaveBeenCalled();
 });
 
-it.each([undefined, false, true, ""])(
-  "fails the delivery when onEvent returns %j",
-  async (decision) => {
-    useSubscriptions(() => decision);
-    await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
-      'The "github" channel\'s onEvent must return a message or null',
-    );
-    expect(mocks.send).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  undefined,
+  false,
+  "",
+  [],
+  {},
+  new Error("boom"),
+  { message: "" },
+  { message: 123 },
+  { message: "Checks finished", meta: { prNumber: 7 } },
+  { message: "Checks finished", retire: undefined },
+  { retire: true, message: "Checks finished" },
+  { retire: true, message: undefined },
+  { retire: true, metadata: { prNumber: 7 } },
+])("fails the delivery when onEvent returns %j", async (decision) => {
+  useSubscriptions(() => decision);
+  await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
+    'The "github" channel\'s onEvent must return a message, { message, metadata? }, null, or { retire: true }',
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+});
+
+it("fails the delivery when onEvent returns invalid metadata", async () => {
+  useSubscriptions(() => ({ message: "Checks finished", metadata: null }));
+  await expect(dispatchSubscriptionStep(delivery("e1"))).rejects.toThrow(
+    'The "github" channel\'s onEvent returned invalid metadata:',
+  );
+  expect(mocks.send).not.toHaveBeenCalled();
+});
 
 it("lets onEvent filter by event name", async () => {
   useSubscriptions(({ event }: { event: { name: string } }) =>
@@ -389,6 +468,28 @@ it("retires every owner of a session through the session's key run, and nothing 
   mocks.hooks.add(sessionToken);
   await retireSessionSubscriptionsStep({ sessionId: "session-1" });
   expect(mocks.resumeHook).toHaveBeenCalledExactlyOnceWith(sessionToken, { kind: "retire" });
+});
+
+it("retires session subscriptions through registered in-process subscription owners when present", async () => {
+  const { registerInProcessSubscriptions } = await import("#execution/hosts.js");
+  const retired: string[] = [];
+  const restore = registerInProcessSubscriptions({
+    deliver: async () => false,
+    emit: async () => false,
+    find: async () => undefined,
+    retire: async () => false,
+    retireSession: async (sessionId) => {
+      retired.push(sessionId);
+    },
+    start: async () => undefined,
+  });
+  try {
+    await retireSessionSubscriptionsStep({ sessionId: "session-in-process" });
+  } finally {
+    restore();
+  }
+  expect(retired).toEqual(["session-in-process"]);
+  expect(mocks.resumeHook).not.toHaveBeenCalled();
 });
 
 it("tells each member's owner hook to retire and ignores owners that already ended", async () => {

@@ -1,20 +1,40 @@
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, SessionIdKey } from "#context/keys.js";
+import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
 import type { StepCatalog } from "#execution/catalog/step-catalog.js";
-import { withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { withCompiledStaticTools } from "#runtime-stack/tools.js";
 import { sessionHarness } from "#definitions/agent.js";
-import { stepCatalog } from "#definitions/harness/stack.js";
+import { harnessObserverContext } from "#definitions/harness/context.js";
+import {
+  hasStage,
+  runRequestStage,
+  stepCatalog,
+  type HarnessStack,
+} from "#definitions/harness/stack.js";
+import {
+  ensureSessionProjection,
+  enterSessionProjection,
+} from "#harness/session-machine/current.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { ApprovalPolicy } from "#approval/definition.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import { ROOT_RUNTIME_AGENT_NODE_ID } from "#runtime/graph.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { type CompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { activeAlsContext } from "#context/container.js";
+import { assembleAgentPlanLayers } from "#runtime-stack/agent-plan.js";
+import { connectionsLayer } from "#runtime-stack/connections.js";
+import { createCoreAgent } from "#embed/core-agent.js";
+import { subagentLayerFor } from "#execution/subagents/layer.js";
+import {
+  createSubscriptionsHarness,
+  createSubscriptionsSearchSource,
+  readSubscriptionAccessFromContext,
+} from "#execution/subscriptions/harness.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
+import type { Harness } from "#shared/harness-definition.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import {
   type ConnectionClient,
   type ConnectionToolMetadata,
@@ -96,45 +116,86 @@ export interface CatalogSkillSource {
   readonly name: string;
 }
 
-export function catalogBundle(
+export function catalogAgent(
   input: {
     readonly approval?: ApprovalPolicy;
     readonly channels?: readonly unknown[];
     readonly connections?: readonly ResolvedConnectionDefinition[];
     readonly dynamicSubagents?: readonly string[];
+    readonly harness?: Harness;
     readonly skills?: readonly CatalogSkillSource[];
   } = {},
-): CompiledBundle {
+) {
+  const base = sessionAgentFromConfig({
+    ...(input.approval !== undefined && { approval: input.approval }),
+    ...(input.harness !== undefined && { harness: input.harness }),
+    id: "test-agent",
+    model: "openai/gpt-5.4",
+    name: "test-agent",
+  });
+  const hasConnections = (input.connections?.length ?? 0) > 0;
+  const hasChannels = (input.channels?.length ?? 0) > 0;
+  const staticSkills = (input.skills ?? []).map((skill) => ({
+    ...(skill.deferred !== undefined && { deferred: skill.deferred }),
+    content: skill.markdown ?? `# ${skill.name}`,
+    description: skill.description ?? `${skill.name} skill`,
+    name: skill.name,
+  }));
+  const dynamicSubagents = (input.dynamicSubagents ?? []).map((name) =>
+    subagentLayerFor({
+      evaluate: async () => null,
+      exportName: "default",
+      kind: "subagent",
+      logicalPath: `subagents/${name}.ts`,
+      name,
+      nodeId: `subagents/${name}`,
+      sourceId: `inline:test-agent:subagent:${name}`,
+      sourceKind: "module",
+    }),
+  );
+  const subscriptionConfig = {
+    ...(hasChannels && { channels: input.channels as never }),
+  };
+  const readSubscriptions = (overrides?: Parameters<typeof readSubscriptionAccessFromContext>[2]) =>
+    readSubscriptionAccessFromContext(subscriptionConfig, activeAlsContext(), overrides);
+  const { harness, postLayers, preLayers } = assembleAgentPlanLayers({
+    ...(input.approval !== undefined && { agentApproval: input.approval }),
+    capabilityHarnesses: [createSubscriptionsHarness({ access: readSubscriptions })],
+    ...(hasChannels && { channels: input.channels as never }),
+    connections: {
+      dynamic: [],
+      hasAny: hasConnections,
+      ...(hasConnections && { layer: connectionsLayer }),
+    },
+    ...(input.harness !== undefined && { harness: input.harness }),
+    hooks: [],
+    id: "test-agent",
+    instructions: { dynamic: [] },
+    memory: [],
+    model: { layers: [] },
+    nodeId: "__root__",
+    schedules: [],
+    searchSources: [createSubscriptionsSearchSource({ access: readSubscriptions })],
+    skills: {
+      dynamic: [],
+      ...(staticSkills.length > 0 && { static: staticSkills }),
+    },
+    subagents: dynamicSubagents,
+    tools: { dynamic: [] },
+  });
   return {
-    adapterRegistry: undefined as never,
-    compiledArtifactsSource: undefined as never,
-    graph: {
-      nodesByNodeId: new Map([
-        [ROOT_RUNTIME_AGENT_NODE_ID, { agent: { config: { approval: input.approval } } }],
-      ]),
-    } as never,
-    modelMetadata: undefined as never,
-    nodeId: undefined,
-    resolvedAgent: {
-      channels: input.channels ?? [],
-      config: { approval: input.approval, name: "test-agent" },
-      connections: input.connections ?? [],
-      definitions: [],
-      instructions: [],
-      skills: (input.skills ?? []).map((skill) => ({
-        deferred: skill.deferred,
-        description: skill.description ?? `${skill.name} skill`,
-        content: skill.markdown ?? `# ${skill.name}`,
-        name: skill.name,
-      })),
-    } as never,
-    subagentRegistry: {
-      dynamicResolvers: (input.dynamicSubagents ?? []).map((name) => ({ name })),
-      preparedTools: [],
-      subagentsByName: new Map(),
-    } as never,
-    toolRegistry: { toolsByName: new Map() } as never,
-    turnAgent: { tools: [] } as never,
+    ...base,
+    ...(hasChannels && { channels: () => input.channels as never }),
+    ...(hasConnections && { connections: () => input.connections }),
+    harness: async () =>
+      createCoreAgent({
+        harness,
+        id: "test-agent",
+        model: "openai/gpt-5.4",
+        name: "test-agent",
+        postLayers,
+        preLayers,
+      }).harness,
   };
 }
 
@@ -279,25 +340,30 @@ export async function catalogContext(
   } = {},
 ) {
   const ctx = new ContextContainer();
-  ctx.set(AuthKey, {
+  const auth = {
     attributes: {},
     authenticator: "test",
     principalId: "alice",
     principalType: "user",
-  });
+  };
+  ctx.set(AuthKey, auth);
   ctx.set(SessionIdKey, "catalog-session");
+  ctx.setVirtualContext(SessionKey, {
+    auth: { current: auth, initiator: auth },
+    sessionId: "catalog-session",
+    turn: { id: "turn-1", index: 0, mode: "user" },
+  } as never);
+  enterSessionProjection(ctx, undefined);
   ctx.set(CallbackBaseUrlKey, "https://agent.example.com");
   ctx.set(
     SessionAgentKey,
-    fromCompiledBundle(
-      catalogBundle({
-        approval: input.approval,
-        channels: input.channels,
-        connections: input.connections?.map((connection) => connection.definition),
-        dynamicSubagents: input.dynamicSubagents,
-        skills: input.skills,
-      }),
-    ),
+    catalogAgent({
+      approval: input.approval,
+      channels: input.channels,
+      connections: input.connections?.map((connection) => connection.definition),
+      dynamicSubagents: input.dynamicSubagents,
+      skills: input.skills,
+    }),
   );
   if (input.connections !== undefined) {
     ctx.set(ConnectionRegistryKey, connectionRegistry(input.connections));
@@ -331,19 +397,73 @@ export async function nativeCatalog(input: {
   readonly agentTools: HarnessToolMap;
   readonly ctx: ContextContainer;
   readonly endsTurn: boolean;
+  readonly harness?: HarnessStack;
   readonly session: { readonly rootSessionId?: string };
   readonly tasks?: Readonly<Record<string, { readonly status: "running" | "ended" }>>;
 }): Promise<StepCatalog> {
-  return await stepCatalog({
-    config: {
-      harness: withCompiledStaticTools(await sessionHarness(input.ctx), input.agentTools),
-    },
-    ctx: input.ctx,
-    endsTurn: input.endsTurn,
-    finalReplyOnly: false,
-    session: input.session,
-    ...(input.tasks !== undefined && {
-      view: () => ({ projection: { view: { tasks: input.tasks } } }) as never,
-    }),
+  if (!input.ctx.has(SessionIdKey)) input.ctx.set(SessionIdKey, "catalog-session");
+  if (!input.ctx.has(SessionKey)) {
+    const auth = input.ctx.get(AuthKey) ?? null;
+    input.ctx.setVirtualContext(SessionKey, {
+      auth: { current: auth, initiator: auth },
+      sessionId: input.ctx.require(SessionIdKey),
+      turn: { id: "turn-1", index: 0, mode: "user" },
+    } as never);
+  }
+  ensureSessionProjection(input.ctx, undefined);
+  const baseHarness = input.harness ?? (await sessionHarness(input.ctx));
+  const harness = withCompiledStaticTools(baseHarness, input.agentTools);
+  return await contextStorage.run(input.ctx, async () => {
+    const view =
+      input.tasks !== undefined
+        ? ({ projection: { view: { session: { startedAt: 0 }, tasks: input.tasks } } } as never)
+        : undefined;
+    let catalog = await stepCatalog({
+      config: { harness },
+      ctx: input.ctx,
+      endsTurn: input.endsTurn,
+      finalReplyOnly: false,
+      session: input.session,
+      ...(view !== undefined && { view: () => view }),
+    });
+    if (!hasStage(harness, "request")) return catalog;
+    const baseTools = Object.fromEntries(
+      [...catalog.advertised].map(([name, def]) => [
+        name,
+        {
+          description: def.description,
+          name,
+          ...(def.source !== undefined && { source: def.source }),
+          visibility: "direct" as const,
+        },
+      ]),
+    );
+    const shaped = await runRequestStage(
+      harness,
+      () => ({
+        ...harnessObserverContext(input.ctx, { history: [] }),
+        announce: () => {},
+        attempt: 1,
+        getToolDirectory: async () => catalog.directory,
+        model: { id: "catalog-test" },
+        purpose: "turn",
+        step: 0,
+      }),
+      async () => ({ instructions: [], messages: [], tools: baseTools }),
+    );
+    const removed = new Set(
+      [...catalog.advertised.keys()].filter((name) => !Object.hasOwn(shaped.tools, name)),
+    );
+    if (removed.size > 0) catalog = catalog.narrow(removed);
+    for (const [name, tool] of Object.entries(shaped.tools)) {
+      const existing = catalog.advertised.get(name);
+      if (existing !== undefined && existing.description !== tool.description) {
+        (catalog.advertised as Map<string, HarnessToolDefinition>).set(name, {
+          ...existing,
+          description: tool.description,
+        });
+      }
+    }
+    return catalog;
   });
 }

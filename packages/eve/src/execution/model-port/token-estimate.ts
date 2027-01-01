@@ -1,15 +1,12 @@
 import {
   estimateMediaTokens,
   readImageDimensions,
+  readSandboxRefMeta,
   type MediaMetadata,
 } from "#shared/attachments/media-metadata.js";
-import {
-  decodeSandboxRef,
-  inlinesSandboxRefAsBytes,
-  isSandboxRefUrl,
-} from "#shared/attachments/sandbox-refs.js";
-import { isDeeplyFrozenData } from "#shared/value-delta.js";
 import { base64ToBytes, utf8ByteLength } from "#shared/bytes.js";
+import { isObject } from "#shared/guards.js";
+import { isDeeplyFrozenData } from "#shared/value-delta.js";
 
 const HEADER_BASE64_CHARS = 96 * 1024;
 const REMOTE_URL = /^https?:\/\//i;
@@ -45,7 +42,6 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   const prototype = Object.getPrototypeOf(value);
   return (
     (prototype === Object.prototype || prototype === null) &&
-    !isOpaqueProviderPart(value) &&
     estimateFilePartTokens(value) === undefined
   );
 }
@@ -53,7 +49,7 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
 function measureRecord(record: Readonly<Record<string, unknown>>): Measurement {
   const shell: Record<string, unknown> = Object.create(null);
   let bytes = 0;
-  if (record.role === "tool") return measure(record);
+  if (record.role === "tool" || record.role === "user") return measure(record);
   let mediaTokens = 0;
   const denseTools: DenseToolMeasurement[] = [];
   for (const [key, item] of Object.entries(record)) {
@@ -118,10 +114,136 @@ function measureArrayItem(item: unknown): Measurement {
   return measured.bytes === 0 ? NULL_ITEM : measured;
 }
 
+function stringifyIterative(
+  rootValue: unknown,
+  replacer: (key: string, value: unknown) => unknown,
+): string | undefined {
+  type Frame =
+    | {
+        readonly kind: "array";
+        readonly items: readonly unknown[];
+        readonly obj: object;
+        index: number;
+      }
+    | {
+        readonly kind: "object";
+        readonly entries: readonly (readonly [string, unknown])[];
+        readonly obj: object;
+        index: number;
+        wroteAny: boolean;
+      };
+
+  const applyReplacer = (key: string, raw: unknown): unknown => {
+    let val = raw;
+    if (
+      val !== null &&
+      typeof val === "object" &&
+      "toJSON" in val &&
+      typeof (val as { readonly toJSON?: unknown }).toJSON === "function"
+    ) {
+      val = (val as { readonly toJSON: (k: string) => unknown }).toJSON(key);
+    }
+    return replacer(key, val);
+  };
+
+  const parts: string[] = [];
+  const ancestors = new Set<object>();
+  const stack: Frame[] = [];
+
+  const emitOrPush = (val: unknown, inArray: boolean): boolean => {
+    if (val === null) {
+      parts.push("null");
+      return true;
+    }
+    switch (typeof val) {
+      case "string":
+        parts.push(JSON.stringify(val));
+        return true;
+      case "number":
+        parts.push(Number.isFinite(val) ? String(val) : "null");
+        return true;
+      case "boolean":
+        parts.push(val ? "true" : "false");
+        return true;
+      case "undefined":
+      case "function":
+      case "symbol":
+        if (inArray) {
+          parts.push("null");
+          return true;
+        }
+        return false;
+      case "bigint":
+        throw new TypeError("Do not know how to serialize a BigInt");
+      case "object": {
+        if (ancestors.has(val)) {
+          throw new TypeError("Converting circular structure to JSON");
+        }
+        ancestors.add(val);
+        if (Array.isArray(val)) {
+          parts.push("[");
+          stack.push({ index: 0, items: val, kind: "array", obj: val });
+        } else {
+          parts.push("{");
+          stack.push({
+            entries: Object.entries(val),
+            index: 0,
+            kind: "object",
+            obj: val,
+            wroteAny: false,
+          });
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  };
+
+  const rootReplaced = applyReplacer("", rootValue);
+  if (!emitOrPush(rootReplaced, false)) return undefined;
+
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.kind === "array") {
+      if (frame.index >= frame.items.length) {
+        parts.push("]");
+        ancestors.delete(frame.obj);
+        stack.pop();
+        continue;
+      }
+      const idx = frame.index;
+      frame.index += 1;
+      if (idx > 0) parts.push(",");
+      const nextVal = applyReplacer(String(idx), frame.items[idx]);
+      emitOrPush(nextVal, true);
+    } else {
+      if (frame.index >= frame.entries.length) {
+        parts.push("}");
+        ancestors.delete(frame.obj);
+        stack.pop();
+        continue;
+      }
+      const [key, rawChild] = frame.entries[frame.index]!;
+      frame.index += 1;
+      const nextVal = applyReplacer(key, rawChild);
+      if (nextVal === undefined || typeof nextVal === "function" || typeof nextVal === "symbol") {
+        continue;
+      }
+      if (frame.wroteAny) parts.push(",");
+      frame.wroteAny = true;
+      parts.push(`${JSON.stringify(key)}:`);
+      emitOrPush(nextVal, false);
+    }
+  }
+
+  return parts.join("");
+}
+
 function measure(value: unknown): Measurement {
   let mediaTokens = 0;
-  const serialized = JSON.stringify(value, (_key, candidate: unknown) => {
-    if (isOpaqueProviderPart(candidate)) return withoutEncryptedContent(candidate);
+  const target = stripMessageProviderOptions(value);
+  const replacer = (_key: string, candidate: unknown): unknown => {
     const media = estimateFilePartTokens(candidate);
     if (media === undefined) return candidate;
     mediaTokens += media;
@@ -130,12 +252,24 @@ function measure(value: unknown): Measurement {
       readonly type: unknown;
     };
     return { mediaType, type };
-  });
-  const densityTokens =
-    serialized !== undefined && serialized.length >= 1_024 && isToolMessage(value)
-      ? denseTextTokens(serialized)
-      : 0;
+  };
+  let serialized: string | undefined;
+  try {
+    serialized = JSON.stringify(target, replacer);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    mediaTokens = 0;
+    serialized = stringifyIterative(target, replacer);
+  }
   const bytes = utf8ByteLength(serialized ?? "");
+  const densityTokens =
+    serialized !== undefined && serialized.length >= 1_024
+      ? isToolMessage(value)
+        ? denseTextTokens(serialized, 32, true)
+        : isUserMessage(value)
+          ? denseTextTokens(serialized, 64, false)
+          : 0
+      : 0;
   return {
     bytes,
     mediaTokens,
@@ -151,53 +285,104 @@ function isToolMessage(value: unknown): boolean {
   return message.role === "tool" && Array.isArray(message.content);
 }
 
-function denseTextTokens(text: string): number {
-  const spans =
-    /[A-Za-z0-9+/_=-]{20,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
-  let bonus = 0;
-  for (const [span] of text.matchAll(spans)) {
-    const bytes = utf8ByteLength(span);
-    let tokens: number;
-    if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
-    else if (span.length >= 20 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
-      tokens = span.length / 1.35;
-    } else if (/^[{}[\],":\\]/.test(span)) tokens = Math.ceil(span.length / 2);
-    else if (bytes !== span.length) tokens = bytes / 2.7;
-    else continue;
-    bonus += Math.max(0, tokens - bytes / 4);
-  }
-  return bonus >= 32 ? bonus : 0;
-}
-
-interface OpaqueProviderPart {
-  readonly type: "custom";
-  readonly providerOptions: Readonly<Record<string, unknown>>;
-}
-
-function isOpaqueProviderPart(value: unknown): value is OpaqueProviderPart {
+function isUserMessage(value: unknown): boolean {
   if (value === null || typeof value !== "object") return false;
-  const part = value as { readonly type?: unknown; readonly providerOptions?: unknown };
+  const message = value as { readonly role?: unknown; readonly content?: unknown };
   return (
-    part.type === "custom" &&
-    part.providerOptions !== null &&
-    typeof part.providerOptions === "object"
+    message.role === "user" &&
+    (typeof message.content === "string" || Array.isArray(message.content))
   );
 }
 
-function withoutEncryptedContent(part: OpaqueProviderPart): unknown {
-  return {
-    ...part,
-    providerOptions: Object.fromEntries(
-      Object.entries(part.providerOptions).map(([provider, options]) => [
-        provider,
-        options !== null && typeof options === "object"
-          ? Object.fromEntries(
-              Object.entries(options).filter(([key]) => key !== "encryptedContent"),
-            )
-          : options,
-      ]),
-    ),
-  };
+const DENSE_TEXT_CHUNK_CHARS = 65_536;
+
+function denseTextTokens(
+  text: string,
+  minBonus: number,
+  includeSinglePunctuation: boolean,
+): number {
+  const spans =
+    /[A-Za-z0-9+/_=-]{20,}|(?=[A-Za-z0-9]*[A-Za-z])(?=[A-Za-z0-9]*[0-9])[A-Za-z0-9]{8,}|\d+|[{}[\],":]+|\\[nrt]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/gu;
+  let bonus = 0;
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + DENSE_TEXT_CHUNK_CHARS);
+    if (
+      end < text.length &&
+      text.charCodeAt(end - 1) >= 0xd800 &&
+      text.charCodeAt(end - 1) <= 0xdbff
+    ) {
+      end += 1;
+    }
+    const chunk = offset === 0 && end === text.length ? text : text.slice(offset, end);
+    for (const [span] of chunk.matchAll(spans)) {
+      const bytes = utf8ByteLength(span);
+      let tokens: number;
+      if (/^\d+$/.test(span)) tokens = Math.ceil(span.length / 3);
+      else if (span.length >= 8 && /[0-9]/.test(span) && /[A-Za-z]/.test(span)) {
+        tokens = span.length / 1.35;
+      } else if (/^[{}[\],":\\]/.test(span)) {
+        if (!includeSinglePunctuation && (span.length === 1 || span.startsWith("\\"))) continue;
+        tokens = Math.ceil(span.length / 2);
+      } else if (bytes !== span.length) tokens = bytes / 2.7;
+      else continue;
+      bonus += Math.max(0, tokens - bytes / 4);
+    }
+    offset = end;
+  }
+  return bonus >= minBonus ? bonus : 0;
+}
+
+function omitProviderOptions(
+  record: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  if (!Object.hasOwn(record, "providerOptions")) return record;
+  const { providerOptions: _ignored, ...rest } = record;
+  return rest;
+}
+
+function stripToolResultOutputProviderOptions(
+  output: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  let next = omitProviderOptions(output);
+  if (next.type === "content" && Array.isArray(next.value)) {
+    const items = next.value as readonly unknown[];
+    const nextValue = items.map(stripPartProviderOptions);
+    if (nextValue.some((entry, index) => entry !== items[index])) {
+      next = { ...next, value: nextValue };
+    }
+  }
+  return next;
+}
+
+function stripPartProviderOptions(part: unknown): unknown {
+  if (!isObject(part)) return part;
+  let next: Readonly<Record<string, unknown>> = omitProviderOptions(part);
+  if (next.type === "provider-opaque" && isObject(next.payload)) {
+    const cleanedPayload = stripPartProviderOptions(next.payload);
+    if (cleanedPayload !== next.payload) {
+      next = { ...next, payload: cleanedPayload };
+    }
+  }
+  if (next.type === "tool-result" && isObject(next.output)) {
+    const cleanedOutput = stripToolResultOutputProviderOptions(next.output);
+    if (cleanedOutput !== next.output) {
+      next = { ...next, output: cleanedOutput };
+    }
+  }
+  return next;
+}
+
+function stripMessageProviderOptions(value: unknown): unknown {
+  if (!isObject(value)) return value;
+  const cleaned = stripPartProviderOptions(value) as Readonly<Record<string, unknown>>;
+  const { content } = cleaned;
+  if (typeof cleaned.role === "string" && Array.isArray(content)) {
+    const nextContent = content.map(stripPartProviderOptions);
+    if (nextContent.some((part, index) => part !== content[index])) {
+      return { ...cleaned, content: nextContent };
+    }
+  }
+  return cleaned;
 }
 
 function estimateFilePartTokens(value: unknown): number | undefined {
@@ -220,29 +405,26 @@ function estimateFilePartTokens(value: unknown): number | undefined {
   return estimateFileDataTokens(part.data, part.mediaType);
 }
 
+const sandboxRefTokens = (value: unknown) => {
+  const ref = readSandboxRefMeta(value);
+  return ref === undefined
+    ? undefined
+    : { tokens: ref.inlinesAsBytes ? estimateMediaTokens(ref) : undefined };
+};
+
 function estimateFileDataTokens(data: unknown, mediaType: string): number | undefined {
-  if (isSandboxRefUrl(data)) return estimateSandboxRefTokens(data);
+  const directRef = sandboxRefTokens(data);
+  if (directRef !== undefined) return directRef.tokens;
   if (data instanceof URL) return estimateRemoteTokens(mediaType);
   if (isTaggedFileData(data)) {
-    switch (data.type) {
-      case "data":
-        return estimateInlineTokens(data.data, mediaType);
-      case "url":
-        return isSandboxRefUrl(data.url)
-          ? estimateSandboxRefTokens(data.url)
-          : estimateRemoteTokens(mediaType);
-      case "reference":
-        return estimateRemoteTokens(mediaType);
-      default:
-        return undefined;
+    if (data.type === "data") return estimateInlineTokens(data.data, mediaType);
+    if (data.type === "url") {
+      const ref = sandboxRefTokens(data.url);
+      return ref !== undefined ? ref.tokens : estimateRemoteTokens(mediaType);
     }
+    return data.type === "reference" ? estimateRemoteTokens(mediaType) : undefined;
   }
   return estimateInlineTokens(data, mediaType);
-}
-
-function estimateSandboxRefTokens(url: URL): number | undefined {
-  const ref = decodeSandboxRef(url);
-  return inlinesSandboxRefAsBytes(ref) ? estimateMediaTokens(ref) : undefined;
 }
 
 function isTaggedFileData(

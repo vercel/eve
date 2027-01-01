@@ -1,35 +1,57 @@
-import { z } from "#compiled/zod/index.js";
-import { conforming } from "#protocol/session-events/common.js";
 import type { Answer } from "#protocol/session-events/families/response.js";
 
 export type { Answer };
-
-export const answerSchema = conforming<Answer>()(
-  z
-    .object({
-      interactionId: z.string(),
-      optionId: z.string().optional(),
-      text: z.string().optional(),
-    })
-    .strict(),
-);
 
 declare const validatedAnswerBrand: unique symbol;
 
 /** An answer proven to match the strict durable wire schema. */
 export type ValidatedAnswer = Answer & { readonly [validatedAnswerBrand]: true };
 
+const ANSWER_KEYS = new Set(["interactionId", "optionId", "text"]);
+
+function validateAnswer(value: unknown): ValidatedAnswer | string {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return "expected an object.";
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (!ANSWER_KEYS.has(key)) return `unrecognized key "${key}".`;
+  }
+  if (typeof record.interactionId !== "string") return "interactionId must be a string.";
+  if (record.optionId !== undefined && typeof record.optionId !== "string") {
+    return "optionId must be a string.";
+  }
+  if (record.text !== undefined && typeof record.text !== "string") {
+    return "text must be a string.";
+  }
+  const parsed: { interactionId: string; optionId?: string; text?: string } = {
+    interactionId: record.interactionId,
+  };
+  if (record.optionId !== undefined) parsed.optionId = record.optionId;
+  if (record.text !== undefined) parsed.text = record.text;
+  return parsed as ValidatedAnswer;
+}
+
+function parseSingleAnswer(value: unknown, index?: number): ValidatedAnswer {
+  const result = validateAnswer(value);
+  if (typeof result === "string") {
+    const prefix = index === undefined ? "Invalid answer" : `Invalid answer at index ${index}`;
+    throw new TypeError(`${prefix}: ${result}`);
+  }
+  return result;
+}
+
 /** Parses one answer and preserves schema validation in its static type. */
 export function parseAnswer(value: unknown): ValidatedAnswer {
-  return answerSchema.parse(value) as ValidatedAnswer;
+  return parseSingleAnswer(value);
 }
 
 /** Parses answer arrays whose element types were widened before delivery. */
 export function parseAnswers(value: unknown): readonly ValidatedAnswer[] {
-  return answerSchema
-    .array()
-    .parse(value)
-    .map((answer) => answer as ValidatedAnswer);
+  if (!Array.isArray(value)) {
+    throw new TypeError("Invalid answers: expected an array.");
+  }
+  return value.map((item, index) => parseSingleAnswer(item, index));
 }
 
 type IsWidenedAnswer<TAnswer extends Answer> = keyof TAnswer extends keyof Answer
@@ -55,7 +77,7 @@ export type StrictAnswers<TAnswers extends readonly Answer[]> = TAnswers & {
 
 /** Returns true when a value matches the answer contract. */
 export function isAnswer(value: unknown): value is ValidatedAnswer {
-  return z.validate(answerSchema, value);
+  return typeof validateAnswer(value) !== "string";
 }
 
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";

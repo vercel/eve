@@ -6,7 +6,6 @@ import type {
   SessionParent,
 } from "#channel/types.js";
 import type { AlsContext } from "#context/container.js";
-import { contextStorage } from "#context/container.js";
 import {
   AuthKey,
   ChannelInstrumentationKey,
@@ -18,6 +17,7 @@ import type { RuntimeContextResolver } from "#instrumentation/tracing/eve/otel-d
 import { resolveInstrumentationProjection } from "#internal/instrumentation.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
 import { createLogger, formatError } from "#context/logging.js";
+import { snapshotPlainValue } from "#instrumentation/dispatch.js";
 import type {
   InstrumentationRuntimeContext,
   InstrumentationModelStartedInput,
@@ -82,20 +82,28 @@ export function buildTelemetryRuntimeContext(
 function buildInstrumentationModelStartedInput(
   input: Omit<BuildTelemetryRuntimeContextInput, "environment">,
 ): InstrumentationModelStartedInput {
-  const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
+  const context = input.context ?? snapshotInstrumentationRuntimeContext(undefined);
   const projection = context.channel;
+  let cachedModelInput: InstrumentationModelStartedInput["modelInput"] | undefined;
 
   return {
     channel: {
       kind: normalizeInstrumentationChannelKind(projection?.kind),
       metadata: snapshotForInstrumentation(projection?.metadata, "channel.metadata") ?? {},
     } as InstrumentationChannel,
-    modelInput: input.capturesContent
-      ? (snapshotForInstrumentation(input.modelInput, "modelInput") ?? {
-          instructions: undefined,
-          messages: [],
-        })
-      : { instructions: undefined, messages: [] },
+    get modelInput() {
+      if (cachedModelInput === undefined) {
+        cachedModelInput =
+          input.capturesContent && input.modelInput !== undefined
+            ? (snapshotPlainValue(
+                input.modelInput,
+                new WeakMap(),
+                true,
+              ) as InstrumentationModelStartedInput["modelInput"])
+            : { instructions: undefined, messages: [] };
+      }
+      return cachedModelInput;
+    },
     session: {
       auth: projectSessionAuth(context),
       id: input.session.sessionId,

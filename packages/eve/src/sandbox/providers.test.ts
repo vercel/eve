@@ -1,13 +1,11 @@
 import type { DockerSandboxSession } from "#public/sandbox/docker.js";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import {
-  DefaultSandbox,
-  DockerSandbox,
-  HostSandbox,
-  JustBashSandbox,
-  VercelSandbox,
-} from "#sandbox/providers.js";
+import { DefaultSandbox } from "#sandbox/providers/default.js";
+import { DockerSandbox } from "#sandbox/providers/docker.js";
+import { HostSandbox } from "#sandbox/providers/host.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { VercelSandbox } from "#sandbox/providers/vercel.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
 
 describe("sandbox providers", () => {

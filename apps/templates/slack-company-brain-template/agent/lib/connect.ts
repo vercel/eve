@@ -8,9 +8,14 @@ import { defineDynamic, defineInstructions } from "eve/instructions";
  */
 const CONNECTOR_NAME = "company-brain";
 
-/** The UID `vercel connect create <service> --name company-brain` gives a connector. */
+/**
+ * The connector UID for a service: `<SERVICE>_CONNECTOR` from the environment
+ * (set by the Deploy with Vercel button), or `<service>/company-brain` from
+ * `vercel connect create <service> --name company-brain`.
+ */
 export function connectorUid(service: string): string {
-  return `${service}/${CONNECTOR_NAME}`;
+  const envKey = `${service.toUpperCase()}_CONNECTOR`;
+  return process.env[envKey]?.trim() || `${service}/${CONNECTOR_NAME}`;
 }
 
 const ATTACHED_TTL_MS = 5 * 60_000;

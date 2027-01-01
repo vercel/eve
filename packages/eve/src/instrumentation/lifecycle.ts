@@ -13,9 +13,10 @@ import type { ResponseValue } from "#protocol/session-events/families/response.j
 import type { CallOutcome } from "#protocol/session-events/families/call.js";
 import type { SessionOutcome } from "#protocol/session-events/families/session.js";
 import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
-import { createInstrumentationDispatcher } from "#instrumentation/dispatch.js";
+import type { ContextAccessor, ContextReader } from "#context/key.js";
 import type * as memory from "#instrumentation/memory.js";
 import type { InstrumentationStateSlot } from "#instrumentation/state.js";
+import type { InstrumentationPrincipalSummary } from "#instrumentation/principal-types.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { TraceContentCeiling } from "#shared/trace-policy.js";
@@ -52,6 +53,8 @@ export interface InstrumentationModelRef {
 export interface InstrumentationUsage {
   /** Provider-reported cost in US dollars. Absent when the provider omits pricing. */
   readonly costUsd?: number;
+  /** Provider-reported list/market cost in US dollars (e.g. AI Gateway BYOK `marketCost`). */
+  readonly marketCostUsd?: number;
   readonly inputTokenDetails?: {
     readonly cacheReadTokens?: number;
     readonly cacheWriteTokens?: number;
@@ -96,45 +99,22 @@ export type InstrumentationContentPart =
       readonly toolName: string;
     };
 
-export function sessionIdempotencyKey(sessionId: string): string {
-  return `session:${sessionId}`;
-}
-
-export function turnIdempotencyKey(sessionId: string, turnId: string): string {
-  return `turn:${sessionId}:${turnId}`;
-}
-
-export function attemptIdempotencyKey(scope: InstrumentationScope): string {
-  return `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
-}
-
-export function modelCallIdempotencyKey(
-  scope: InstrumentationScope,
-  stepNumber: number,
-  callIndex: number,
-): string {
-  return `model:${scope.sessionId}:${scope.runId}:${scope.attempt}:${String(stepNumber)}:${String(callIndex)}`;
-}
-
-export function toolCallIdempotencyKey(
-  scope: InstrumentationScope,
-  callId: string,
-  stepNumber: number,
-): string {
-  return `tool:${scope.sessionId}:${scope.runId}:${scope.attempt}:${callId}:${String(stepNumber)}`;
-}
-
-export function inputIdempotencyKey(
-  sessionId: string,
-  turnId: string | undefined,
-  interactionId: string,
-): string {
-  return `input:${sessionId}:${turnId}:${interactionId}`;
-}
-
-export function channelDeliveryIdempotencyKey(sessionId: string, deliveryId: string): string {
-  return `channel-delivery:${sessionId}:${deliveryId}`;
-}
+export {
+  actionIdempotencyKey,
+  attemptIdempotencyKey,
+  channelDeliveryIdempotencyKey,
+  inputIdempotencyKey,
+  modelCallIdempotencyKey,
+  sessionIdempotencyKey,
+  toolCallIdempotencyKey,
+  turnIdempotencyKey,
+} from "#instrumentation/idempotency.js";
+export {
+  INSTRUMENTATION_PRINCIPAL_TYPES,
+  isInstrumentationPrincipalType,
+  type InstrumentationPrincipalSummary,
+  type InstrumentationPrincipalType,
+} from "#instrumentation/principal-types.js";
 
 export interface InstrumentationChannelDeliveryRef {
   readonly channelAudience?: ChannelAudience;
@@ -238,14 +218,6 @@ export interface InstrumentationInteractionSettledEvent {
   readonly scope: InstrumentationScope;
 }
 
-export function actionIdempotencyKey(
-  sessionId: string,
-  turnId: string | undefined,
-  callId: string,
-): string {
-  return `action:${sessionId}:${turnId}:${callId}`;
-}
-
 export interface InstrumentationModelStartedEvent {
   readonly type: "model.started";
   readonly idempotencyKey: string;
@@ -274,31 +246,6 @@ export interface InstrumentationSessionStartedEvent {
 export type InstrumentationTraceContext = TraceContext;
 export interface InstrumentationTraceSeed extends InstrumentationTraceContext {
   readonly decision?: InstrumentationDecision;
-}
-
-export const INSTRUMENTATION_PRINCIPAL_TYPES = [
-  "anonymous",
-  "app",
-  "local-dev",
-  "none",
-  "other",
-  "runtime",
-  "service",
-  "unknown",
-  "user",
-] as const;
-
-export type InstrumentationPrincipalType = (typeof INSTRUMENTATION_PRINCIPAL_TYPES)[number];
-
-export function isInstrumentationPrincipalType(
-  value: unknown,
-): value is InstrumentationPrincipalType {
-  return INSTRUMENTATION_PRINCIPAL_TYPES.some((type) => type === value);
-}
-
-export interface InstrumentationPrincipalSummary {
-  readonly id?: string;
-  readonly type: InstrumentationPrincipalType;
 }
 
 /**
@@ -356,7 +303,13 @@ export interface InstrumentationTurnSettledEvent {
   /** The eve error code, when known. Retained even when outputs are not recorded. */
   readonly errorCode?: string;
   readonly idempotencyKey: string;
+  /** The schedule occurrence ID when a root turn ran for a dynamic schedule firing. Metadata: retained even when outputs are not recorded. */
+  readonly scheduleOccurrenceId?: string;
   readonly sessionId: string;
+  /** Number of model steps executed during this turn, when known. */
+  readonly steps?: number;
+  /** Number of tool calls requested during this turn, when known. */
+  readonly toolCalls?: number;
   readonly turnId: string;
 }
 
@@ -436,16 +389,28 @@ export interface InstrumentationModelCallStartedEvent {
   readonly scope: InstrumentationScope;
 }
 
+/** Content-free summary of a provider-executed tool call (such as native `web_search`). */
+export interface InstrumentationProviderToolCall {
+  readonly callId: string;
+  readonly toolName: string;
+}
+
 export interface InstrumentationModelCallCompletedEvent {
   readonly type: "model.call.settled";
   readonly outcome: "completed";
   /**
    * Provider metadata, as reported by the AI SDK. Carries Vercel AI Gateway cost and session
-   * affinity routing data when the request went through the gateway; absent for other providers.
-   * When the trace policy omits outputs, only the gateway's `cost`, `marketCost`, `generationId`,
-   * and `routing` fields remain.
+   * affinity routing data, or OpenRouter usage cost, when reported by the provider.
+   * When the trace policy omits outputs, only non-negative finite USD values for the gateway's
+   * `cost` and `marketCost` and OpenRouter's `openrouter.usage.cost`, plus the gateway's
+   * `generationId` and `routing` fields, remain.
    */
   readonly providerMetadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Content-free summary of provider-executed tool calls (such as native `web_search`) on this
+   * call. Retained even when output content capture is disabled.
+   */
+  readonly providerToolCalls?: readonly InstrumentationProviderToolCall[];
   /** Content. Absent unless this provider's trace policy records this direction. */
   readonly content?: readonly InstrumentationContentPart[];
   readonly finishReason: string;
@@ -453,6 +418,11 @@ export interface InstrumentationModelCallCompletedEvent {
   readonly responseModelId?: string;
   readonly responseId?: string;
   readonly scope: InstrumentationScope;
+  /**
+   * Milliseconds until the first output chunk (`ai.streamText`) or complete response
+   * (`ai.generateText`), when reported by the AI SDK. Retained when outputs are withheld.
+   */
+  readonly timeToFirstResponseMs?: number;
   readonly usage: InstrumentationUsage;
 }
 
@@ -520,6 +490,7 @@ export interface InstrumentationCallSettledEvent {
 
 export interface InstrumentationHandlerContext {
   readonly state: InstrumentationStateSlot;
+  readonly ctx?: ContextReader;
 }
 
 export type InstrumentationEventHandler<TEvent> = (
@@ -532,6 +503,7 @@ export interface InstrumentationProviderDefinition {
   readonly stateNamespace?: string;
   readonly projectEvent?: (
     event: InstrumentationEvent,
+    ctx?: ContextReader,
   ) => InstrumentationEvent | PromiseLike<InstrumentationEvent>;
   readonly tracePolicy?: TraceCapturePolicy;
   readonly receivesTurnScopes?: boolean;
@@ -591,6 +563,7 @@ export type InstrumentationEvent<K extends LifecycleEvent["type"] = LifecycleEve
 export type InstrumentationContextRunner = <T>(
   operation: InstrumentationExecutionOperation,
   execute: () => PromiseLike<T>,
+  context?: ContextReader,
 ) => PromiseLike<T>;
 
 export type InstrumentationExecutionOperation =
@@ -627,15 +600,14 @@ export interface InstrumentationHooks {
 
 export interface InstrumentationTraceBindingOptions {
   readonly ceiling?: TraceContentCeiling;
+  readonly ctx?: ContextAccessor;
 }
 
 export interface CreateInstrumentationHooksOptions {
   readonly handlerTimeoutMs?: number;
 }
 
-export function createInstrumentationHooks(
+export type InstrumentationDispatcherFactory = (
   input: InstrumentationHooksInput,
-  options: CreateInstrumentationHooksOptions = {},
-): InstrumentationHooks {
-  return createInstrumentationDispatcher(input, options);
-}
+  options: CreateInstrumentationHooksOptions,
+) => InstrumentationHooks;

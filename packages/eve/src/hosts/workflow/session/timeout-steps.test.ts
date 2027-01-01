@@ -8,7 +8,7 @@ import {
 import { sessionTimeoutWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 
 const cancelRunMock = vi.fn();
 const getHookByTokenMock = vi.fn();
@@ -16,7 +16,7 @@ const getWorldMock = vi.fn();
 const resumeHookMock = vi.fn();
 const startMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   cancelRun: (...args: unknown[]) => cancelRunMock(...args),
   getHookByToken: (...args: unknown[]) => getHookByTokenMock(...args),
   getWorld: (...args: unknown[]) => getWorldMock(...args),
@@ -76,6 +76,29 @@ describe("session timeout steps", () => {
     });
   });
 
+  it.each([0, "default"] as const)(
+    "forwards retention=%j as experimental_retention without passing it to the timer workflow",
+    async (retention) => {
+      startMock.mockResolvedValue({ runId: "timer-run" });
+      const workflowInput = {
+        deadline: new Date("2026-02-01T00:00:00.000Z"),
+        ownerRunId: "session-1",
+        token: "session-1:session-timeout",
+      };
+
+      await expect(startSessionTimeoutStep({ ...workflowInput, retention })).resolves.toEqual({
+        runId: "timer-run",
+      });
+      expect(startMock).toHaveBeenCalledWith(sessionTimeoutWorkflowReference, [workflowInput], {
+        allowReservedAttributes: true,
+        allowSpeculativeDecisions: true,
+        attributes: { "$eve.version": resolveInstalledPackageInfo().version },
+        deploymentId: "dpl_current",
+        experimental_retention: retention,
+      });
+    },
+  );
+
   it("signals the owning session hook", async () => {
     resumeHookMock.mockResolvedValue({ runId: "session-1" });
 
@@ -101,7 +124,7 @@ describe("session timeout steps", () => {
   });
 
   it("ignores a signal after the owning session is gone", async () => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockRejectedValue(new HookNotFoundError("session-1:session-timeout"));
 
     await expect(
@@ -122,7 +145,7 @@ describe("session timeout steps", () => {
   });
 
   it("ignores a timer that already reached a terminal state", async () => {
-    const { RunExpiredError } = await import("#compiled/@workflow/errors/index.js");
+    const { RunExpiredError } = await import("@workflow/errors");
     getWorldMock.mockResolvedValue({});
     cancelRunMock.mockRejectedValue(
       new Error("Failed to cancel timer", {

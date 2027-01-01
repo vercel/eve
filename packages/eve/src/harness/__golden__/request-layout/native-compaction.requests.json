@@ -93,15 +93,6 @@
       {
         "content": [
           {
-            "text": "<recalled_memory slot=\"team\">\nAlice prefers short answers.\n</recalled_memory>",
-            "type": "text"
-          }
-        ],
-        "role": "user"
-      },
-      {
-        "content": [
-          {
             "kind": "openai.compaction",
             "providerOptions": {
               "openai": {
@@ -114,6 +105,15 @@
           }
         ],
         "role": "assistant"
+      },
+      {
+        "content": [
+          {
+            "text": "<recalled_memory slot=\"team\">\nAlice prefers short answers.\n</recalled_memory>",
+            "type": "text"
+          }
+        ],
+        "role": "user"
       },
       {
         "content": [

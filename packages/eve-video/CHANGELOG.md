@@ -1,5 +1,42 @@
 # @eve/video
 
+## 0.1.4
+
+Released 2026-12-25 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.3...%40eve%2Fvideo%400.1.4)
+
+### Features
+
+- Upgrade vendored runtime dependencies (`@vercel/sandbox` 5.4.1, `@vercel/connect` 3.0.8, `@vercel/oidc` 6.0.8, `@vercel/queue` 0.12.1, `@modelcontextprotocol/server` 2.6.0, `chat` 4.49.0, and `ai` 7.1.20) to shrink duplicate runtime bundles, adopt native `McpServer.registerResource()` registration (including the `skill://{+path}` resource template) and structured MCP SDK logging, support named Vercel Drive snapshot mounts (`VercelSandboxMount`), add `CardText` `color` support, and align `@eve/self-improvement` and `@eve/video` with the updated SDKs. ([#8322](https://github.com/vercel/eve/pull/8322))
+
+### Dependencies
+
+- Updated eve to 1.28.0.
+
+## 0.1.3
+
+Released 2026-12-21 · [Compare with 0.1.2](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.2...%40eve%2Fvideo%400.1.3)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.1` so vendored and bundled Blob SDK builds drop `undici` and other removed runtime dependencies.
+  Also removes the obsolete `undici` replacement rule and `scripts/shims/fetch.mjs` from `eve`'s vendor policy, along with the removed transitive license notices from `@eve/self-improvement`. ([#8138](https://github.com/vercel/eve/pull/8138))
+
+### Dependencies
+
+- Updated eve to 1.22.0.
+
+## 0.1.2
+
+Released 2026-12-19 · [Compare with 0.1.1](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.1...%40eve%2Fvideo%400.1.2)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Dependencies
+
+- Updated eve to 1.21.0.
+
 ## 0.1.1
 
 Released 2026-12-13 · [Compare with 0.1.0](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.0...%40eve%2Fvideo%400.1.1)

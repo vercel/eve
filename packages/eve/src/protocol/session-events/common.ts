@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type {
   Cause,
@@ -100,6 +100,7 @@ export const usage = conforming<Usage>()(
     cacheWriteTokens: count,
     costUsd: z.number().finite().nonnegative().optional(),
     inputTokens: count,
+    marketCostUsd: z.number().finite().nonnegative().optional(),
     outputTokens: count,
   }),
 );

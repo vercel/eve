@@ -1,4 +1,4 @@
-import semver from "#compiled/semver/index.js";
+import semver from "semver";
 
 const { Range, intersects, minVersion, subset, validRange } = semver;
 

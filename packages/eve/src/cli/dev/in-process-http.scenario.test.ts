@@ -22,7 +22,7 @@ import {
   markEveDevHttpServer,
   resolveDevelopmentClientAddress,
 } from "#internal/http/dev-client-address.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
 import { localDev, placeholderAuth, vercelOidc } from "#channels/auth.js";
 import { eveChannel } from "#channels/eve.js";

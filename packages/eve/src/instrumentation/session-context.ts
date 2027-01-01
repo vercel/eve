@@ -1,6 +1,7 @@
 import type { AlsContext } from "#context/container.js";
 import {
   ChannelInstrumentationKey,
+  OccurrenceIdKey,
   ParentSessionKey,
   ParentTraceContextKey,
   AuthKey,
@@ -16,7 +17,7 @@ import {
 import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
 import { resolveParentLineage } from "#instrumentation/parent-lineage.js";
 import { readInstrumentationPrincipals } from "#instrumentation/principal-summary.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { readForwardedTraceAssertion, resolveForwardedTraceSeed } from "#shared/trace-policy.js";
 
 export function readInstrumentationSessionContext(context: AlsContext) {
@@ -54,6 +55,7 @@ export function readInstrumentationSessionContext(context: AlsContext) {
     parentTraceContext: context.get(ParentTraceContextKey),
     principals: readInstrumentationPrincipals(context, conversation, traceSeed?.decision),
     scheduleId: context.get(ScheduleIdKey),
+    scheduleOccurrenceId: context.get(OccurrenceIdKey),
     title: context.get(SessionTitleKey),
     traceSeed,
   };

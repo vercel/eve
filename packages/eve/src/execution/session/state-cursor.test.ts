@@ -1,8 +1,16 @@
 import { createTestSessionState } from "#testing/session-state.js";
 import { describe, expect, it, vi } from "vitest";
 
-import { freeze } from "#compiled/immer/index.js";
 import { ContinuationHookTokensKey } from "#context/keys.js";
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    deepFreeze(child);
+  }
+  return value;
+}
 import type { DurableSessionState } from "#execution/durable-session-store.js";
 import { SessionStateCursor } from "#execution/session/state-cursor.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
@@ -113,14 +121,15 @@ describe("SessionStateCursor", () => {
   });
 
   it("carries deeply frozen values by reference across steps while sharing unchanged subtrees", async () => {
-    const firstMessage = freeze(
-      { content: "Alice asks for the status.", kind: "user" as const, role: "user" as const },
-      true,
-    );
-    const keptContext = freeze({ memos: { a: "cached" } }, true);
-    const initialHistory = freeze([firstMessage], true) as HarnessModelMessage[];
-    const initialContext = freeze({ "eve.reactions": keptContext, turn: 1 }, true);
-    const initialState = freeze(state("channel:initial"), true);
+    const firstMessage = deepFreeze({
+      content: "Alice asks for the status.",
+      kind: "user" as const,
+      role: "user" as const,
+    });
+    const keptContext = deepFreeze({ memos: { a: "cached" } });
+    const initialHistory = deepFreeze([firstMessage]) as HarnessModelMessage[];
+    const initialContext = deepFreeze({ "eve.reactions": keptContext, turn: 1 });
+    const initialState = deepFreeze(state("channel:initial"));
     const cursor = new SessionStateCursor({
       history: initialHistory,
       inbox: { claimSessionHooks: vi.fn(async () => {}) },

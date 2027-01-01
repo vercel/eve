@@ -1,12 +1,17 @@
+import { HookNotFoundError } from "@workflow/errors";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { startWorkflowToolRun } from "#hosts/workflow/host/start-run.js";
-import { startFailureResult } from "./start.js";
-import type { WorkflowToolRunInput } from "./types.js";
-import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
+import { getHookByToken } from "#hosts/workflow/runtime/runtime.js";
 import { startWorkflowOnCurrentDeployment } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workflow-references.js";
+import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
+import { workflowToolRunHookToken } from "./start.js";
+import type { WorkflowToolRunInput } from "./types.js";
 
+vi.mock("#hosts/workflow/runtime/runtime.js", () => ({
+  getHookByToken: vi.fn(),
+}));
 vi.mock("#hosts/workflow/runtime/workflow-runtime.js", () => ({
   startWorkflowOnCurrentDeployment: vi.fn(),
 }));
@@ -33,56 +38,58 @@ const input: Omit<WorkflowToolRunInput, "hookToken"> = {
 describe("startWorkflowToolRun", () => {
   afterEach(() => vi.resetAllMocks());
 
-  it("starts repeated calls independently and returns each run's cancellation address", async () => {
-    const start = vi.mocked(startWorkflowOnCurrentDeployment);
-    start
-      .mockResolvedValueOnce({ runId: "run-1" } as never)
-      .mockResolvedValueOnce({ runId: "run-2" } as never);
-
-    const first = await startWorkflowToolRun(input);
-    const second = await startWorkflowToolRun(input);
-
-    expect(first.runId).toBe("run-1");
-    expect(second.runId).toBe("run-2");
-    expect(first.hookToken).toBeTruthy();
-    expect(second.hookToken).not.toBe(first.hookToken);
-    for (const [index, address] of [first, second].entries()) {
-      expect(start).toHaveBeenNthCalledWith(index + 1, workflowToolRunWorkflowReference, [
-        { ...input, hookToken: address.hookToken },
-      ]);
-    }
-  });
-
-  it("uses a new token after an ambiguous start failure", async () => {
-    const start = vi.mocked(startWorkflowOnCurrentDeployment);
-    const failure = new Error("start response lost");
-    start.mockRejectedValueOnce(failure).mockResolvedValueOnce({ runId: "retry-run" } as never);
-
-    await expect(startWorkflowToolRun(input)).rejects.toBe(failure);
-    const retried = await startWorkflowToolRun(input);
-    const firstInput = start.mock.calls[0]![1][0] as WorkflowToolRunInput;
-
-    expect(retried.runId).toBe("retry-run");
-    expect(retried.hookToken).not.toBe(firstInput.hookToken);
-  });
-});
-
-describe("startFailureResult", () => {
-  it("keeps the name of the error the start threw", () => {
-    const error = Object.assign(new Error("no capacity"), { name: "CapacityError" });
-
+  it("uses deterministic hook tokens for execute and task runs", () => {
+    expect(workflowToolRunHookToken(input)).toBe("eve:wf-call:session-1:turn-1:call-1");
     expect(
-      startFailureResult(
-        { callId: "call-1", toolName: "deploy" } as Parameters<typeof startFailureResult>[0],
-        error,
-      ),
-    ).toEqual({
-      callId: "call-1",
-      errorName: "CapacityError",
-      isError: true,
-      kind: "tool-result",
-      output: "no capacity",
-      toolName: "deploy",
-    });
+      workflowToolRunHookToken({ ...input, entry: { entryPoint: "task", taskId: "deploy-abc" } }),
+    ).toBe("eve:task:session-1:deploy-abc");
   });
+
+  it("starts a workflow run with the deterministic hook token when not already claimed", async () => {
+    vi.mocked(getHookByToken).mockRejectedValueOnce(new HookNotFoundError("not-found"));
+    vi.mocked(startWorkflowOnCurrentDeployment).mockResolvedValueOnce({ runId: "run-1" } as never);
+
+    const started = await startWorkflowToolRun(input);
+
+    expect(started).toEqual({
+      hookToken: "eve:wf-call:session-1:turn-1:call-1",
+      runId: "run-1",
+    });
+    expect(startWorkflowOnCurrentDeployment).toHaveBeenCalledWith(
+      workflowToolRunWorkflowReference,
+      [{ ...input, hookToken: "eve:wf-call:session-1:turn-1:call-1" }],
+    );
+  });
+
+  it("returns the existing runId without starting a duplicate run on step retry", async () => {
+    vi.mocked(getHookByToken).mockResolvedValueOnce({
+      runId: "existing-run-1",
+      token: "eve:wf-call:session-1:turn-1:call-1",
+    } as never);
+
+    const started = await startWorkflowToolRun(input);
+
+    expect(started).toEqual({
+      hookToken: "eve:wf-call:session-1:turn-1:call-1",
+      runId: "existing-run-1",
+    });
+    expect(startWorkflowOnCurrentDeployment).not.toHaveBeenCalled();
+  });
+
+  it.each([0, "default"] as const)(
+    "forwards retention=%j as experimental_retention without altering the workflow payload",
+    async (retention) => {
+      vi.mocked(getHookByToken).mockRejectedValueOnce(new HookNotFoundError("not-found"));
+      const start = vi.mocked(startWorkflowOnCurrentDeployment);
+      start.mockResolvedValueOnce({ runId: "run-retained" } as never);
+
+      const address = await startWorkflowToolRun(input, { retention });
+
+      expect(start).toHaveBeenCalledExactlyOnceWith(
+        workflowToolRunWorkflowReference,
+        [{ ...input, hookToken: address.hookToken }],
+        { experimental_retention: retention },
+      );
+    },
+  );
 });

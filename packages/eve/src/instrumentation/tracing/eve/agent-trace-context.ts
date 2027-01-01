@@ -1,5 +1,5 @@
-import { createContextKey, type Context } from "#compiled/@opentelemetry/api/index.js";
-import { activeTraceOperation } from "#compiled/@vercel/agent-runs/otel.js";
+import { createContextKey, type Context } from "@opentelemetry/api";
+import { activeTraceOperation } from "@vercel/agent-runs/otel";
 
 const AGENT_TRACE_KEY = createContextKey("eve.agent.trace");
 

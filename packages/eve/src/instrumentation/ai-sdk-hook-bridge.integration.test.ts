@@ -1,4 +1,5 @@
 // @linux-only: AI SDK retry telemetry
+import { createInstrumentationHooks as createUnboundInstrumentationHooks } from "#instrumentation/hooks.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { APICallError, generateText } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
@@ -7,11 +8,10 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { ChannelInstrumentationKey } from "#context/keys.js";
 import { bindInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { ConversationContextKey } from "#context/conversation-context.js";
 
 import {
-  createInstrumentationHooks as createUnboundInstrumentationHooks,
   modelCallIdempotencyKey,
   type InstrumentationScope,
   type InstrumentationModelCallStartedEvent,

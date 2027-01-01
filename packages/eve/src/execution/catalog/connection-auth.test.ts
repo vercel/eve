@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionAuthorizationRequiredError } from "#connections/errors.js";
 import { OpenApiConnectionClient } from "#connections/runtime/openapi-client.js";
 import { ListingTimeoutError, listToolMetadata } from "#execution/catalog/connection-auth.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionClient, ConnectionToolMetadata } from "#shared/connection-types.js";
 
 const remote: ConnectionToolMetadata = { name: "search", description: "Search", inputSchema: {} };

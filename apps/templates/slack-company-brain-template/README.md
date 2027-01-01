@@ -6,7 +6,7 @@ answers in a thread. Out of the box it knows nothing about your company: you
 grow it by adding sources (connections and tools), procedures (skills), and
 specialists (subagents).
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?connect=%5B%7B%22type%22%3A%22slack%22%2C%22env%22%3A%22SLACK_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Fslack%22%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D&project-name=slack-company-brain&repository-name=slack-company-brain&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Fslack-company-brain-template)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?connect=%5B%7B%22type%22%3A%22slack%22%2C%22env%22%3A%22SLACK_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Fslack%22%7D%2C%7B%22type%22%3A%22notion%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22NOTION_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22linear%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22LINEAR_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22pagerduty%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22PAGERDUTY_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22github%22%2C%22env%22%3A%22GITHUB_CONNECTOR%22%2C%22optional%22%3Atrue%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D&project-name=slack-company-brain&repository-name=slack-company-brain&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Fslack-company-brain-template)
 
 ## What's included
 
@@ -101,13 +101,14 @@ vercel connect create pagerduty --connection-method mcp --name company-brain --d
   Registration**, then saves its client ID and secret as `pagerduty.json`
   (`{ "clientId": "…", "clientSecret": "…" }`) for the command above.
 
-Keep the name `company-brain`. It gives each connector the UID
-`<service>/company-brain`, which the template looks for
-(`agent/lib/connect.ts`). The agent picks up a new connector within a few
-minutes, without a redeploy. Until then, the matching file in
-`agent/instructions/` tells people who ask how to connect it. Delete a note once
-its source works, and delete the connection or tool file of a source you don't
-want.
+If you set these up with the CLI instead of the deploy button, keep the name
+`company-brain` (or set `<SERVICE>_CONNECTOR` to the connector UID). The
+template checks `<SERVICE>_CONNECTOR` first and falls back to
+`<service>/company-brain` (`agent/lib/connect.ts`). The agent picks up a new
+connector within a few minutes, without a redeploy. Until then, the matching
+file in `agent/instructions/` tells people who ask how to connect it. Delete a
+note once its source works, and delete the connection or tool file of a source
+you don't want.
 
 For other sources, the eve registry has ready-made connections:
 
@@ -209,8 +210,8 @@ carries. The Slack docs cover common next steps:
 
 ## Get started
 
-The easiest way to start is [Deploy with Vercel](https://vercel.com/new/clone?connect=%5B%7B%22type%22%3A%22slack%22%2C%22env%22%3A%22SLACK_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Fslack%22%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D&project-name=slack-company-brain&repository-name=slack-company-brain&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Fslack-company-brain-template). It creates
-the Vercel project, the Slack connector, and the memory Blob store for you. To
+The easiest way to start is [Deploy with Vercel](https://vercel.com/new/clone?connect=%5B%7B%22type%22%3A%22slack%22%2C%22env%22%3A%22SLACK_CONNECTOR%22%2C%22triggers%22%3Atrue%2C%22triggerPath%22%3A%22%2Feve%2Fv1%2Fslack%22%7D%2C%7B%22type%22%3A%22notion%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22NOTION_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22linear%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22LINEAR_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22pagerduty%22%2C%22method%22%3A%22mcp%22%2C%22env%22%3A%22PAGERDUTY_CONNECTOR%22%2C%22optional%22%3Atrue%7D%2C%7B%22type%22%3A%22github%22%2C%22env%22%3A%22GITHUB_CONNECTOR%22%2C%22optional%22%3Atrue%7D%5D&stores=%5B%7B%22type%22%3A%22blob%22%2C%22access%22%3A%22private%22%7D%5D&project-name=slack-company-brain&repository-name=slack-company-brain&repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Feve%2Ftree%2Fmain%2Fapps%2Ftemplates%2Fslack-company-brain-template). It creates
+the Vercel project, the Slack connector, any optional knowledge or GitHub connectors you choose, and the memory Blob store for you. To
 set it up by hand instead:
 
 ```bash
@@ -320,15 +321,17 @@ own database, see the extension's
 
 GitHub is optional. Without it, the agent still runs code in its sandbox but
 has no GitHub credentials, and it tells people who ask how to connect GitHub
-(`agent/instructions/github.ts`). To connect it, create a Vercel Connect GitHub
-connector from the linked project:
+(`agent/instructions/github.ts`). You can add GitHub during **Deploy with
+Vercel** (which sets `GITHUB_CONNECTOR`), or create a Vercel Connect GitHub
+connector from the linked project later:
 
 ```bash
 vercel connect create github --name company-brain
 ```
 
-The name matters: it gives the connector the UID `github/company-brain`, which
-the agent looks for, and the CLI attaches it to the linked project.
+With the CLI, keep the name `company-brain` (or set `GITHUB_CONNECTOR` to the
+connector UID). The agent checks `GITHUB_CONNECTOR` first and falls back to
+`github/company-brain`.
 
 Install its GitHub App on the repositories the agent may use, from the Connect
 dashboard. The agent can reach only those repositories. The agent notices the

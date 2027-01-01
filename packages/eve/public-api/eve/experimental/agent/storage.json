@@ -1,0 +1,19 @@
+[
+  "AgentStorage",
+  "BlobMeta",
+  "BlobRef",
+  "IndexedDbOptions",
+  "KvEncryptionConfig",
+  "KvOptions",
+  "PlatformBlobStore",
+  "SessionPubSub",
+  "SessionStorage",
+  "StoredEntry",
+  "VercelEncryptionConfig",
+  "VercelOptions",
+  "indexedDb",
+  "kv",
+  "memory",
+  "vercel",
+  "verifySessionStorage"
+]

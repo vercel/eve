@@ -1,12 +1,19 @@
 import type { DynamicTurn } from "#dynamic/session-frame.js";
 import type { UserPart } from "#protocol/session-events/envelope.js";
 import type { SessionView, TurnRow } from "#protocol/session-projection/tables.js";
+import type { JsonObject } from "#shared/json.js";
 
-export function latestTurn(view: SessionView): DynamicTurn | null {
+export function latestTurn(view: SessionView, outputSchema?: JsonObject): DynamicTurn | null {
   const id = view.session.latestTurnId;
   const row = id === undefined ? undefined : view.turns[id];
   if (row === undefined) return null;
-  return { id: row.turnId, input: turnInput(view, row), status: row.status };
+  return {
+    id: row.turnId,
+    input: turnInput(view, row),
+    ...(row.metadata !== undefined && { metadata: row.metadata }),
+    ...(outputSchema !== undefined && row.status !== "settled" && { outputSchema }),
+    status: row.status,
+  };
 }
 
 export function turnInput(view: SessionView, row: TurnRow): readonly UserPart[] {

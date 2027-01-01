@@ -90,18 +90,20 @@ describe("defineChannel delivery", () => {
     ).toBeUndefined();
   });
 
-  it("runs a deliver-only channel and preserves private context on a replacement", async () => {
+  it("runs a deliver-only channel and preserves private context and metadata on a replacement", async () => {
     const adapter = adapterOf(
       defineChannel({
         routes: [],
-        deliver: () => ({ message: "Transformed message" }),
+        deliver: () => ({ message: "Transformed message", metadata: undefined }) as never,
       }),
     );
-    const payload = attachClientContext(attachInputText({ message: "Original message" }, "yes"), [
-      "Turn-only context",
-    ]);
+    const payload = attachClientContext(
+      attachInputText({ message: "Original message", metadata: { prNumber: 42 } }, "yes"),
+      ["Turn-only context"],
+    );
     const result = await adapter.deliver!(payload, buildAdapterContext(adapter, sessionContext()));
     expect(result?.message).toBe("Transformed message");
+    expect(result?.metadata).toEqual({ prNumber: 42 });
     expect(readInputText(result ?? undefined)).toBe("yes");
     expect(readClientContext(result ?? undefined)).toEqual(["Turn-only context"]);
   });
@@ -227,6 +229,35 @@ describe("defineChannel events", () => {
       expect.objectContaining({ eventType: "turn.settled" }),
     );
   });
+
+  it.each(["turn.setled", "made.up.name", "*", "toString"])(
+    "rejects unknown event key %s while preserving valid and removed-key handling",
+    (unknownKey) => {
+      const events = {
+        "session.started": () => {},
+        [unknownKey]: () => {},
+      };
+      expect(() => defineChannel({ routes: [], events: events as never })).toThrow(
+        `A channel handles unknown event "${unknownKey}".`,
+      );
+    },
+  );
+
+  it("keeps the removed-key migration message and accepts committed", () => {
+    expect(() =>
+      defineChannel({ routes: [], events: { "message.completed": () => {} } as never }),
+    ).toThrow("Key on `content.completed`");
+
+    expect(() =>
+      defineChannel({
+        routes: [],
+        events: {
+          committed: () => {},
+          "turn.settled": () => {},
+        },
+      }),
+    ).not.toThrow();
+  });
 });
 
 describe("defineChannel subscriptions", () => {
@@ -249,5 +280,28 @@ describe("defineChannel subscriptions", () => {
         experimental: { subscriptions: { onEvent: () => null } as never },
       }),
     ).toThrow("experimental.subscriptions requires `catalog`");
+  });
+});
+
+describe("defineChannel preserveAuthAttributes", () => {
+  it("deduplicates keys on the adapter and omits empty lists", () => {
+    const channel = defineChannel({
+      preserveAuthAttributes: ["action_token", "action_token", "trace_id"],
+      routes: [],
+    });
+    expect(adapterOf(channel).kind).toBe("defineChannel");
+    expect(adapterOf(channel).preserveAuthAttributes).toEqual(["action_token", "trace_id"]);
+
+    const empty = defineChannel({ preserveAuthAttributes: [], routes: [] });
+    expect(adapterOf(empty).preserveAuthAttributes).toBeUndefined();
+  });
+
+  it.each([
+    ["empty string", [""], /nonempty strings/],
+    ["whitespace string", [" "], /nonempty strings/],
+    ["__proto__", ["__proto__"], /cannot include "__proto__"/],
+    ["eve:forwarded-by", ["eve:forwarded-by"], /cannot include "eve:forwarded-by"/],
+  ])("rejects %s", (_label, preserveAuthAttributes, pattern) => {
+    expect(() => defineChannel({ preserveAuthAttributes, routes: [] })).toThrow(pattern);
   });
 });

@@ -6,7 +6,7 @@ const runtime = vi.hoisted(() => ({
 
 vi.mock("#hosts/workflow/runtime/runtime.js", () => ({ resumeWebhook: runtime.resumeWebhook }));
 
-const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+const { HookNotFoundError } = await import("@workflow/errors");
 const { handleWorkflowWebhookRequest, WORKFLOW_WEBHOOK_ROUTE_PATTERN } =
   await import("#hosts/workflow/runtime/workflow-webhook-route.js");
 

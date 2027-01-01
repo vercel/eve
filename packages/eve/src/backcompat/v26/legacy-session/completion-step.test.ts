@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { completeLegacyDriverStep } from "./completion-step.js";
 import { importConversation } from "./snapshot.js";
 const { resume } = vi.hoisted(() => ({ resume: vi.fn() }));

@@ -1,6 +1,6 @@
 import { Readable, Writable } from "node:stream";
 
-import { agent, methods, ndJsonStream } from "#compiled/@agentclientprotocol/sdk/index.js";
+import { agent, methods, ndJsonStream } from "@agentclientprotocol/sdk";
 import { EveAcpAdapter, type EveAcpAdapterOptions } from "#acp/adapter.js";
 import type { ClientOptions } from "#client/types.js";
 import { limitAcpLineBytes } from "#acp/line-limit.js";

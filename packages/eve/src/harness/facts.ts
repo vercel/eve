@@ -24,6 +24,7 @@ export function usageOf(counts: Partial<Usage>): Usage {
     cacheWriteTokens: tokens(counts.cacheWriteTokens),
     costUsd: isUsageReading(counts.costUsd) ? counts.costUsd : undefined,
     inputTokens: tokens(counts.inputTokens),
+    marketCostUsd: isUsageReading(counts.marketCostUsd) ? counts.marketCostUsd : undefined,
     outputTokens: tokens(counts.outputTokens),
   });
 }
@@ -106,6 +107,7 @@ export interface RunSettlement {
   readonly outcome: FactOf<"model.settled">["data"]["outcome"];
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly providerMetadata?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly responseModelId?: string;
   readonly error?: ErrorInfo;
   readonly usage?: Usage;

@@ -11,6 +11,7 @@ import {
   resolvePackageRoot,
   resolveWorkflowModulePath,
 } from "#internal/application/package.js";
+import { matchesExtensionSpecifier } from "#internal/bundler/extension-mount-plugin.js";
 import { prefixRegex } from "#internal/bundler/filters.js";
 import { hasEsmModuleSyntaxWithRolldown } from "#internal/bundler/rolldown.js";
 import { matchesHostTracedDependency } from "#internal/host-traced-dependencies.js";
@@ -96,6 +97,21 @@ function resolveCommonJsExternalProxyEdge(
   return undefined;
 }
 
+const PORTABLE_V1_CONTRACT_EXPORTS: Readonly<Record<string, string>> = {
+  zod: "eve/internal/compiled/zod/index.js",
+  "zod/v3": "eve/internal/compiled/zod/v3.js",
+  "zod/v4": "eve/internal/compiled/zod/index.js",
+  "zod/v4/core": "eve/internal/compiled/zod/v4/core.js",
+  "zod/v4/locales/en.js": "eve/internal/compiled/zod/v4/locales/en.js",
+  "@opentelemetry/api": "eve/internal/compiled/@opentelemetry/api/index.js",
+};
+
+function isFrameworkVendorFilePath(filePath: string): boolean {
+  canonicalFrameworkPackageRoot ??= toCanonicalPath(resolvePackageRoot());
+  const vendorRoot = join(canonicalFrameworkPackageRoot, "dist", "vendor");
+  return isPathInsideOrEqual(toCanonicalPath(filePath), vendorRoot);
+}
+
 export function createGenerationPackageBoundaryPlugin(input: {
   readonly externalDependencies: readonly string[];
   readonly packageRoot: string;
@@ -117,11 +133,49 @@ export function createGenerationPackageBoundaryPlugin(input: {
         return proxyEdge;
       }
 
+      if (isNativeNodeAddonPath(source) && (!input.portable || isPackageImport(source))) {
+        const resolved = await this.resolve(source, importer, {
+          kind: options.kind,
+          skipSelf: true,
+        });
+        const resolvedId =
+          resolved !== null && typeof resolved.id === "string" && !resolved.id.startsWith("\0")
+            ? resolved.id
+            : undefined;
+        if (
+          resolvedId !== undefined &&
+          input.hostBundle !== undefined &&
+          isNodeModulesPath(resolvedId)
+        ) {
+          const packageRoot = installedPackageRoot(resolvedId);
+          if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        }
+        const useResolvedPath =
+          resolvedId !== undefined &&
+          !input.portable &&
+          (!isPackageImport(source) || input.resolveExternalPaths === true);
+        return {
+          external: true,
+          id: useResolvedPath
+            ? toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind)
+            : source,
+        };
+      }
+
       if (!isPackageImport(source)) {
+        if (input.portable && typeof importer === "string" && source.startsWith(".")) {
+          const cleanImporter = stripPathQuery(importer);
+          if (isFrameworkPackagePath(cleanImporter)) {
+            const candidate = resolve(dirname(cleanImporter), source);
+            if (isFrameworkVendorFilePath(candidate) && existsSync(candidate)) {
+              return { id: candidate };
+            }
+          }
+        }
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source)) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -131,17 +185,21 @@ export function createGenerationPackageBoundaryPlugin(input: {
         };
       }
 
+      if (input.portable && typeof importer === "string") {
+        const cleanImporter = stripPathQuery(importer);
+        if (isFrameworkPackagePath(cleanImporter)) {
+          const v1Export = PORTABLE_V1_CONTRACT_EXPORTS[source];
+          if (v1Export !== undefined) {
+            return { external: true, id: v1Export };
+          }
+        }
+      }
+
       if (source.startsWith("#")) {
         const resolvedPackageImport = resolvePackageImport(source, importer, input.packageRoot);
         if (resolvedPackageImport !== undefined) {
           if (!isFrameworkPackagePath(resolvedPackageImport)) return { id: resolvedPackageImport };
           if (input.portable) {
-            if (source.startsWith(COMPILED_IMPORT_PREFIX)) {
-              return {
-                external: true,
-                id: `eve/internal/compiled/${source.slice(COMPILED_IMPORT_PREFIX.length)}`,
-              };
-            }
             assertPortableFrameworkImport(source);
           }
           return {
@@ -185,19 +243,24 @@ export function createGenerationPackageBoundaryPlugin(input: {
         resolved !== null &&
         typeof resolved.id === "string" &&
         !resolved.id.startsWith("\0") &&
-        isNodeModulesPath(resolved.id) &&
-        !isFrameworkPackagePath(resolved.id) &&
-        canHostBundleInstalledPackage(
-          resolved.id,
-          input.hostBundle.tracedDependencies,
-          dependencyClosures,
-        )
+        (isNativeNodeAddonPath(resolved.id) ||
+          (isNodeModulesPath(resolved.id) &&
+            !isFrameworkPackagePath(resolved.id) &&
+            canHostBundleInstalledPackage(
+              resolved.id,
+              input.hostBundle.tracedDependencies,
+              dependencyClosures,
+            )))
       ) {
-        const packageRoot = installedPackageRoot(resolved.id);
-        if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        if (isNodeModulesPath(resolved.id)) {
+          const packageRoot = installedPackageRoot(resolved.id);
+          if (packageRoot !== undefined) input.hostBundle.externalPackageRoots.add(packageRoot);
+        }
         return {
           external: true,
-          id: input.portable ? source : normalizeEsmImportSpecifier(resolved.id),
+          id: input.portable
+            ? source
+            : toExternalModuleId(normalizeEsmImportSpecifier(resolved.id), options.kind),
         };
       }
 
@@ -218,13 +281,11 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
     ...new Set([canonicalPackageRoot, ...(input.ownedPackageRoots ?? []).map(toCanonicalPath)]),
   ];
   const commonJsByFilePath = new Map<string, boolean>();
-  const packageTypeByDirectory = new Map<string, boolean>();
 
   return {
     name: "eve-runtime-loader-package-boundary",
     buildStart() {
       commonJsByFilePath.clear();
-      packageTypeByDirectory.clear();
     },
     async resolveId(source, importer, options) {
       const proxyEdge = resolveCommonJsExternalProxyEdge(source, importer);
@@ -232,11 +293,29 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
         return proxyEdge;
       }
 
+      if (isNativeNodeAddonPath(source)) {
+        const resolved = await this.resolve(source, importer, {
+          kind: options.kind,
+          skipSelf: true,
+        });
+        const resolvedId =
+          resolved !== null && typeof resolved.id === "string" && !resolved.id.startsWith("\0")
+            ? toExistingCanonicalPath(resolved.id)
+            : undefined;
+        return {
+          external: true,
+          id:
+            resolvedId === undefined
+              ? source
+              : toExternalModuleId(normalizeEsmImportSpecifier(resolvedId), options.kind),
+        };
+      }
+
       if (!isPackageImport(source)) {
         return undefined;
       }
 
-      if (input.extensionSpecifiers?.has(source) === true) return undefined;
+      if (matchesExtensionSpecifier(input.extensionSpecifiers, source)) return undefined;
       if (isFrameworkRuntimeImport(source, importer)) {
         return {
           external: true,
@@ -300,6 +379,18 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
           );
         }
 
+        if (isNativeNodeAddonPath(resolved.id)) {
+          return {
+            external: true,
+            id: isNodeModulesPath(resolved.id)
+              ? source
+              : toExternalModuleId(
+                  normalizeEsmImportSpecifier(toExistingCanonicalPath(resolved.id)),
+                  options.kind,
+                ),
+          };
+        }
+
         return isNodeModulesPath(resolved.id)
           ? await resolveExternalWithCommonJsInterop(
               source,
@@ -320,18 +411,31 @@ export function createRuntimeLoaderPackageBoundaryPlugin(input: {
       }
 
       const canonicalResolvedId = toExistingCanonicalPath(resolved.id);
+      if (isNativeNodeAddonPath(canonicalResolvedId)) {
+        return {
+          external: true,
+          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
+        };
+      }
+
       if (
         isNodeModulesPath(canonicalResolvedId) &&
         !isFrameworkPackagePath(canonicalResolvedId) &&
         !canonicalOwnedPackageRoots.some((root) =>
           isOwnedByPackageRoot(canonicalResolvedId, root),
         ) &&
-        isInstalledEsmModule(canonicalResolvedId, packageTypeByDirectory)
+        isInstalledJavaScriptModule(canonicalResolvedId)
       ) {
-        return {
-          external: true,
-          id: toExternalModuleId(normalizeEsmImportSpecifier(canonicalResolvedId), options.kind),
-        };
+        const externalId = toExternalModuleId(
+          normalizeEsmImportSpecifier(canonicalResolvedId),
+          options.kind,
+        );
+        return await resolveExternalWithCommonJsInterop(
+          externalId,
+          canonicalResolvedId,
+          options,
+          commonJsByFilePath,
+        );
       }
 
       return undefined;
@@ -611,19 +715,13 @@ function isOwnedByPackageRoot(canonicalPath: string, canonicalPackageRoot: strin
   );
 }
 
-function isInstalledEsmModule(
-  filePath: string,
-  packageTypeByDirectory: Map<string, boolean>,
-): boolean {
-  if (filePath.endsWith(".mjs")) return true;
-  if (!filePath.endsWith(".js")) return false;
-  const packageScope = nearestPackageRoot(filePath);
-  if (packageScope === undefined) return false;
-  const cached = packageTypeByDirectory.get(packageScope);
-  if (cached !== undefined) return cached;
-  const isModule = readPackageJson(packageScope)?.type === "module";
-  packageTypeByDirectory.set(packageScope, isModule);
-  return isModule;
+function isInstalledJavaScriptModule(filePath: string): boolean {
+  const extension = extname(stripPathQuery(filePath)).toLowerCase();
+  return extension === ".js" || extension === ".mjs" || extension === ".cjs";
+}
+
+export function isNativeNodeAddonPath(filePath: string): boolean {
+  return extname(stripPathQuery(filePath)).toLowerCase() === ".node";
 }
 
 function toExternalModuleId(id: string, kind: string): string {
@@ -680,8 +778,6 @@ function isFrameworkRuntimeImport(source: string, importer: string | undefined):
 
   return false;
 }
-
-const COMPILED_IMPORT_PREFIX = "#compiled/";
 
 function assertPortableFrameworkImport(source: string): never {
   throw new Error(

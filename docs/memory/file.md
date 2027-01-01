@@ -53,8 +53,10 @@ unless the model calls a tool.
 
 - Each saved entry gets a permanent number. The model removes an entry by that
   number.
-- An updated or emptied document replaces the copy the model saw earlier in the
-  session.
+- Under the default `supersede: "hide"` mode, an updated or emptied document
+  replaces the copy the model saw earlier in the session. With
+  `supersede: "append"` on `defineMemory()`, eve appends the updated copy instead
+  and keeps earlier versions in model context until compaction succeeds.
 - Saving text identical to an existing entry does nothing.
 - Saves and removals that run at the same time on one document don't overwrite
   each other.

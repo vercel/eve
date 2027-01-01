@@ -16,10 +16,16 @@ import type {
 import type { SessionInboxHandle, SessionInboxReader } from "#execution/session-inbox/inbox.js";
 import { admitSessionInboxPayload } from "#execution/session/admission.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
+import type {
+  RuntimeActionResultHookPayload,
+  SubagentInteractionHookPayload,
+} from "#channel/types.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 
 export type NextTurnInstruction =
   | { readonly kind: "prewarm"; readonly targetDeploymentId: string }
+  | { readonly kind: "runtime-action-result"; readonly payload: RuntimeActionResultHookPayload }
+  | { readonly kind: "subagent-interaction"; readonly payload: SubagentInteractionHookPayload }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
   | { readonly kind: SessionControl; readonly origin?: ControlOrigin }
   | { readonly kind: "end"; readonly hook: string }
@@ -90,6 +96,12 @@ export async function nextTurnDelivery(input: {
     freshSequence =
       wasIdle && admitted.kind === "delivery" ? admitted.admission.sequence : undefined;
     if (admitted.kind === "workflow") return { kind: "workflow", message: admitted.message };
+    if (admitted.kind === "subagent-interaction") {
+      return { kind: "subagent-interaction", payload: admitted.payload };
+    }
+    if (admitted.kind === "runtime-action-result") {
+      return { kind: "runtime-action-result", payload: admitted.payload };
+    }
     if (admitted.kind === "unsupported") {
       await input.ignore(admitted.settlement);
       continue;

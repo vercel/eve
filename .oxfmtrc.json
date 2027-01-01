@@ -12,6 +12,7 @@
     "apps/docs/registry.json",
     "apps/frameworks/tanstack/src/routeTree.gen.ts",
     "packages/eve/src/setup/scaffold/create/web-template.ts",
-    "packages/eve/src/**/__golden__/**"
+    "packages/eve/src/**/__golden__/**",
+    "apps/eve-bench/datasets/loca-compaction/**/environment/workspace/**"
   ]
 }

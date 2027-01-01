@@ -1,12 +1,11 @@
 import type { Interaction } from "#channel/interaction-prompts.js";
-import { escapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
+import { escapeSlackText } from "@chat-adapter/slack/format";
 import { createLogger, logError } from "#context/logging.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import {
   isFreeformAction,
   isHitlAction,
   renderInteractionPostParts,
-  type SlackHitlRoute,
 } from "#channels/slack/hitl.js";
 import { answeredBlocksFromActionBlock } from "#channels/slack/interaction-cards.js";
 import {
@@ -33,7 +32,7 @@ export interface RenderedRequestCard {
 
 export function defaultInteractionCard(
   card: SlackInteractionCard,
-  route?: SlackHitlRoute,
+  route = card.route,
 ): SlackInteractionCardParts {
   const { interaction } = card;
   const open = renderInteractionPostParts(interaction, route);
@@ -83,13 +82,12 @@ function answeredSection(prompt: string, label: string, userId?: string): BlockK
 export function renderRequestCard(
   chain: SlackInteractionCardChain,
   card: SlackInteractionCard,
-  route?: SlackHitlRoute,
 ): RenderedRequestCard {
-  const fallback = defaultInteractionCard(card, route);
+  const fallback = defaultInteractionCard(card);
   const { interactionId } = card.interaction;
   try {
     const parts = JSON.parse(
-      JSON.stringify(chain(card, (next) => defaultInteractionCard(next, route))),
+      JSON.stringify(chain(card, (next) => defaultInteractionCard(next, card.route))),
     ) as SlackInteractionCardParts;
     const problem = invalidCardReason(parts, fallback);
     if (problem === undefined) return { fallback, parts };

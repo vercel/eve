@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import channel from "../agent/channels/eve.ts";
+import channel, { turnPolicyFor } from "../agent/channels/eve.ts";
 import credentialsHook from "../agent/hooks/credentials.ts";
 import {
   resolveGitHubAccess,
@@ -206,8 +206,11 @@ test("hasRepoWritePermission requires verified write, maintain, or admin permiss
   );
 });
 
-test("eve channel queues follow-up wake-ups instead of steering them into an active turn", () => {
+test("eve channel queues GitHub/default wake-ups and steers Slack wake-ups into an active turn", () => {
   assert.equal((channel as { turnPolicy?: unknown }).turnPolicy, "queue");
+  assert.equal(turnPolicyFor(null), "queue");
+  assert.equal(turnPolicyFor({ board: { thread: "42" } }), "queue");
+  assert.equal(turnPolicyFor({ board: { thread: "42", steer: true } }), "steer");
   assert.equal(typeof credentialsHook.events["turn.started"], "function");
   assert.equal(typeof credentialsHook.events["delivery.consumed"], "function");
 });
@@ -324,12 +327,88 @@ test("syncCredentials caches by triggering message and downgrades immediately wh
   assert.equal(appliedPolicies.length, 2);
   assert.equal(tokenCalls, callsAfterDowngrade);
 
-  // 5. Board identity read fails -> fails closed and revokes all GitHub credentials.
+  // 4b. A Slack/board message arriving mid-turn (force: false) must NEVER escalate an untrusted
+  // turn from read-only to write; only the next turn's turn.started (force: true) can grant write.
+  currentView = {
+    message: writerMsg,
+    replies: [
+      strangerMsg,
+      {
+        id: "msg_3",
+        revision: 1,
+        by: {
+          actor: "vercel:project:prj_1+slack:user:U1",
+          principal: "vercel:project:prj_1",
+          profile: "slack:user:U1",
+        },
+        author: { id: "slack:user:U1", name: "Ada", platform: "slack" },
+        origin: { thread: "slack:C1:1700000000.0001" },
+        channel: "project-factory/web",
+      },
+    ],
+  };
+  await runSync(false, 4_500);
+  assert.equal(appliedPolicies.length, 3);
+  assert.equal(apiHeader(appliedPolicies[2]), "Bearer ghs_read_only");
+  await runSync(true, 4_600);
+  assert.equal(appliedPolicies.length, 4);
+  assert.equal(apiHeader(appliedPolicies[3]), "Bearer ghs_write");
+
+  // 5. Board identity read fails -> fails closed and revokes all GitHub credentials,
+  // but recovering on a subsequent non-forced refresh restores write access for the trusted turn.
   currentMe = null;
   await runSync(false, 5_000);
-  assert.equal(appliedPolicies.length, 3);
-  assert.equal(apiHeader(appliedPolicies[2]), undefined);
+  assert.equal(appliedPolicies.length, 5);
+  assert.equal(apiHeader(appliedPolicies[4]), undefined);
   assert.equal(cache.trigger, null);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 5_100);
+  assert.equal(appliedPolicies.length, 6);
+  assert.equal(apiHeader(appliedPolicies[5]), "Bearer ghs_write");
+
+  // 6a. If turn.started (force: true) blips on a GitHub thread and a Slack reply arrives before
+  // recovery, force: false must stay read-only so an untrusted GitHub turn can never escalate.
+  currentMe = null;
+  await runSync(true, 6_000);
+  assert.equal(appliedPolicies.length, 7);
+  assert.equal(apiHeader(appliedPolicies[6]), undefined);
+  assert.equal(cache.writeAuthorized, undefined);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 6_100);
+  assert.equal(appliedPolicies.length, 8);
+  assert.equal(apiHeader(appliedPolicies[7]), "Bearer ghs_read_only");
+  assert.equal(cache.writeAuthorized, false);
+
+  // 6b. On a pure Slack/Board thread (no GitHub origin or messages), recovering after an initial
+  // turn.started (force: true) lookup blip restores write credentials on force: false.
+  currentView = {
+    message: {
+      id: "msg_slack_1",
+      revision: 1,
+      by: {
+        actor: "vercel:project:prj_1+slack:user:U1",
+        principal: "vercel:project:prj_1",
+        profile: "slack:user:U1",
+      },
+      author: { id: "slack:user:U1", name: "Ada", platform: "slack" },
+      origin: { thread: "slack:C1:1700000000.0002" },
+      channel: "project-factory/web",
+    },
+    replies: [],
+  };
+  currentMe = null;
+  await runSync(true, 6_200);
+  assert.equal(appliedPolicies.length, 9);
+  assert.equal(apiHeader(appliedPolicies[8]), undefined);
+  assert.equal(cache.writeAuthorized, undefined);
+
+  currentMe = { principal: "vercel:project:prj_1" };
+  await runSync(false, 6_300);
+  assert.equal(appliedPolicies.length, 10);
+  assert.equal(apiHeader(appliedPolicies[9]), "Bearer ghs_write");
+  assert.equal(cache.writeAuthorized, true);
 
   // Also verify resolveGitHubAccess fails closed when deployment identity is missing.
   const failedAccess = await resolveGitHubAccess(

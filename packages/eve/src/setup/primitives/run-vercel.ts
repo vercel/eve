@@ -81,12 +81,14 @@ interface VercelCliInvocation {
 
 type Platform = NodeJS.Platform;
 
-const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;, ]/g;
+const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;,= ]/g;
+const WINDOWS_CMD_TARGET_QUOTE_CHARS = /[()%!^"<>&|;,= ]/;
 const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/;
+const WINDOWS_FORBIDDEN_TARGET_CHARS = /["^%!\r\n\0]/;
 
-function assertSafeWindowsArgument(value: string, label: string): void {
+function assertSafeWindowsArgument(value: string, label: string, cliLabel: string): void {
   if (WINDOWS_FORBIDDEN_ARG_CHARS.test(value)) {
-    throw new Error(`Vercel CLI ${label} cannot contain newline or NUL characters.`);
+    throw new Error(`${cliLabel} ${label} cannot contain newline or NUL characters.`);
   }
 }
 
@@ -94,17 +96,24 @@ function escapeWindowsCmdMetaChars(value: string): string {
   return value.replace(WINDOWS_CMD_META_CHARS, "^$&");
 }
 
-function quoteWindowsCmdArgument(arg: string, doubleEscape: boolean): string {
-  assertSafeWindowsArgument(arg, "arguments");
+function quoteWindowsCmdArgument(arg: string, doubleEscape: boolean, cliLabel: string): string {
+  assertSafeWindowsArgument(arg, "arguments", cliLabel);
   const crtQuoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
   const escaped = escapeWindowsCmdMetaChars(crtQuoted);
   return doubleEscape ? escapeWindowsCmdMetaChars(escaped) : escaped;
 }
 
-function formatWindowsCmdCommand(target: string, args: readonly string[]): string {
-  assertSafeWindowsArgument(target, "command");
-  const quotedTarget = escapeWindowsCmdMetaChars(target);
-  const quotedArgs = args.map((arg) => quoteWindowsCmdArgument(arg, true));
+export function formatWindowsCmdCommand(
+  target: string,
+  args: readonly string[],
+  cliLabel = "Vercel CLI",
+): string {
+  assertSafeWindowsArgument(target, "command", cliLabel);
+  if (WINDOWS_FORBIDDEN_TARGET_CHARS.test(target)) {
+    throw new Error(`${cliLabel} command contains unsafe Windows shell characters.`);
+  }
+  const quotedTarget = WINDOWS_CMD_TARGET_QUOTE_CHARS.test(target) ? `"${target}"` : target;
+  const quotedArgs = args.map((arg) => quoteWindowsCmdArgument(arg, true, cliLabel));
   const inner = [quotedTarget, ...quotedArgs].join(" ");
   return `"${inner}"`;
 }

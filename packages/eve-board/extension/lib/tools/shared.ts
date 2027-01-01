@@ -2,6 +2,7 @@ import type { SandboxSession } from "eve/sandbox";
 import type { ToolContext } from "eve/tools";
 import { z } from "zod";
 
+import type { BoardToolScope } from "../authorize.ts";
 import {
   matchesBoard,
   selectBoardAsync,
@@ -88,13 +89,36 @@ export async function targetBoard(
   );
 }
 
+export async function scopedTargetBoard(
+  settings: Settings,
+  board: string | undefined,
+  ctx: Pick<ToolContext, "channel">,
+  scope?: BoardToolScope,
+  options?: { readonly needsMetadata?: boolean },
+): Promise<ResolvedBoardConfig> {
+  if (scope === undefined) return await targetBoard(settings, board, ctx, options);
+  const allowed = await targetBoard(settings, scope.board, ctx, options);
+  if (board !== undefined && board !== scope.board && !matchesBoard(allowed, board)) {
+    throw new Error(`This turn is scoped to board "${allowed.key}", not "${board}".`);
+  }
+  return allowed;
+}
+
 export async function clientFor(
   settings: Settings,
   board: string | undefined,
   ctx: Pick<ToolContext, "channel">,
+  scope?: BoardToolScope,
 ): Promise<{ readonly board: ResolvedBoardConfig; readonly client: BoardClient }> {
-  const resolved = await targetBoard(settings, board, ctx);
+  const resolved = await scopedTargetBoard(settings, board, ctx, scope);
   return { board: resolved, client: boardClients(resolved).model };
+}
+
+export function assertScopedThread(id: string | undefined, scope: BoardToolScope): string {
+  if (id !== undefined && id !== scope.thread) {
+    throw new Error(`This turn is restricted to board thread #${scope.thread}.`);
+  }
+  return scope.thread;
 }
 
 export function threadOrCurrent(
@@ -121,11 +145,16 @@ export async function replyTarget(
   boardKey: string | undefined,
   id: string | undefined,
   ctx: ToolContext,
+  scope?: BoardToolScope,
 ): Promise<{
   readonly board: ResolvedBoardConfig;
   readonly client: BoardClient;
   readonly targetId: string;
 }> {
+  if (scope !== undefined) {
+    const { board, client } = await clientFor(settings, boardKey, ctx, scope);
+    return { board, client, targetId: assertScopedThread(id, scope) };
+  }
   if (id !== undefined) {
     const { board, client } = await clientFor(settings, boardKey, ctx);
     return { board, client, targetId: id };

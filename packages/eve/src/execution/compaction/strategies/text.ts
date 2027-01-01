@@ -2,24 +2,30 @@ import type { ModelMessage } from "ai";
 
 import { createLogger } from "#context/logging.js";
 import { ContentFilteredModelResponseError } from "#execution/model-port/call/errors.js";
-import type { PublicAgentStaticModelDefinition } from "#shared/agent-definition.js";
+import { fromAiSdkMessages, toAiSdkMessages } from "#execution/model-port/message-codec.js";
+import type {
+  AgentReasoningDefinition,
+  PublicAgentStaticModelDefinition,
+} from "#shared/agent-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
+import { DEFAULT_COMPACTION_THRESHOLD } from "#shared/compaction.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import {
-  type CompactionContext,
-  DEFAULT_COMPACTION_THRESHOLD,
-  estimateRatioOf,
-  summaryRatioOf,
-  isRecompacting,
-} from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+  defineHarness,
+  type Harness,
+  type HarnessCompactContext,
+  type HarnessCompactionStrategy,
+} from "#shared/harness-definition.js";
 
 import {
   assertThreshold,
   belowThreshold,
   budgetAgainstWindow,
   budgetAt,
-  type CompactionBudget,
+  type CompactionWindow,
   historyBudget,
+  thresholdTokens,
 } from "./budget.js";
 import { COMPACTION_PROMPT_OVERHEAD_TOKENS } from "./checkpoint-prompt.js";
 import {
@@ -29,9 +35,15 @@ import {
   extractPreviousCheckpoint,
 } from "./default-engine.js";
 
-const log = createLogger("harness.compaction");
+const log = /*#__PURE__*/ createLogger("harness.compaction");
 
 const RECENT_WINDOW_SIZE = 10;
+
+function assertPositiveInteger(name: string, value: number): void {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw new Error(`"${name}" must be a positive finite integer, not ${String(value)}.`);
+  }
+}
 
 function emptySummaryError(finishReason: string): Error {
   const stopped = `The compaction model returned an empty summary (finish reason: ${finishReason}).`;
@@ -42,112 +54,156 @@ function emptySummaryError(finishReason: string): Error {
   );
 }
 
+function incompleteSummaryError(finishReason: string): Error {
+  const stopped = `The compaction model returned an incomplete summary (finish reason: ${finishReason}).`;
+  return new Error(
+    finishReason === "length"
+      ? `${stopped} It reached its output token limit before finishing the summary. Raise \`maxOutputTokens\` or use a compaction model with a larger output limit.`
+      : stopped,
+  );
+}
+
 function thresholdClearingTrigger(threshold: number): number {
   return Math.max(1, threshold - COMPACTION_PROMPT_OVERHEAD_TOKENS);
 }
 
-/** What `textCompaction()` can change. */
+/** Options for {@link textCompaction}. */
 export interface TextCompactionOptions {
-  /** The model that writes the summary, when it isn't the turn's model. */
   readonly model?: PublicAgentStaticModelDefinition;
-  /** Added to eve's checkpoint prompt, such as what the summary must keep word for word. */
   readonly instructions?: string;
-  /** The fraction of the context window at which it compacts. Defaults to 0.9. */
   readonly threshold?: number;
   /**
-   * Where the summary goes. `"top"`, the default, puts it before the messages eve keeps. `"bottom"`
-   * puts it after them, next to the turn the model answers.
+   * Absolute token ceiling for triggering compaction; combines with `threshold` as
+   * `min(thresholdTokens, floor(window * threshold))`, recomputed per model selection.
    */
+  readonly thresholdTokens?: number;
+  /**
+   * Token budget for the verbatim recent tail kept after the checkpoint, built backward in whole
+   * exchanges without splitting tool calls from their results. When set, lifts the 10-message tail
+   * cap and clamps safely to leave room for the summary.
+   */
+  readonly keepRecentTokens?: number;
   readonly placement?: CheckpointPlacement;
+  /** Provider-specific options forwarded to the compaction summary model call. */
+  readonly providerOptions?: Readonly<Record<string, JsonObject>>;
+  /** Reasoning configuration forwarded to the compaction summary model call. */
+  readonly reasoning?: AgentReasoningDefinition;
+  /** Maximum output tokens for the compaction summary model call. */
+  readonly maxOutputTokens?: number | null;
 }
 
-/**
- * eve's text compaction, which writes a summary any model can read: it caps oversized tool results in older history, and
- * summarizes the older history if capping doesn't fit.
- *
- * ```ts
- * experimental: {
- *   compaction: textCompaction({
- *     model: "openai/gpt-5-mini",
- *     instructions: "Keep every ticket ID exactly as written.",
- *   }),
- * },
- * ```
- */
-export function textCompaction(
+export function textCompactionStrategy(
   options: TextCompactionOptions = {},
-): (ctx: CompactionContext) => Promise<readonly StoredHistoryMessage[] | undefined> {
-  const fraction = options.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
-  assertThreshold(fraction);
+): HarnessCompactionStrategy {
+  if (options.threshold !== undefined) assertThreshold(options.threshold);
+  if (options.thresholdTokens !== undefined) {
+    assertPositiveInteger("thresholdTokens", options.thresholdTokens);
+  }
+  if (options.keepRecentTokens !== undefined) {
+    assertPositiveInteger("keepRecentTokens", options.keepRecentTokens);
+  }
   const placement = options.placement ?? "top";
   if (placement !== "top" && placement !== "bottom") {
     throw new Error(`"placement" must be "top" or "bottom", not ${JSON.stringify(placement)}.`);
   }
 
   const compactWithin = async (
-    ctx: CompactionContext,
-    budget: CompactionBudget,
+    ctx: HarnessCompactContext,
+    budget: CompactionWindow,
     nextStepRoom: "optional" | "required",
-  ): Promise<readonly StoredHistoryMessage[] | undefined> => {
+    summaryWindowTokens: number,
+  ): Promise<readonly EveModelMessage[] | undefined> => {
     if (belowThreshold(ctx, budget.threshold, COMPACTION_PROMPT_OVERHEAD_TOKENS)) return undefined;
-    const { history } = ctx;
-    const ratio = estimateRatioOf(ctx);
-    const own = (messages: readonly StoredHistoryMessage[]) => ctx.estimate(messages) / ratio;
+    const history = toAiSdkMessages(await ctx.getHistory());
+    const ratio = ctx.tuning?.estimateRatio ?? 1;
+    const summaryRatio = ctx.tuning?.summaryRatio ?? ratio;
+    const own = (messages: readonly ModelMessage[]) =>
+      ctx.estimate(fromAiSdkMessages(messages)) / ratio;
     const fitted = historyBudget(budget, {
       estimateRatio: ratio,
       fixedTokens: ctx.fixedTokens / ratio,
-      summaryRatio: summaryRatioOf(ctx),
+      summaryRatio,
     });
     const reactive = ctx.overflow && !ctx.requested;
     const forced = ctx.requested || ctx.overflow;
+    const effectiveThreshold = thresholdClearingTrigger(fitted.threshold);
+    const effectiveTarget =
+      effectiveThreshold > 1 ? Math.max(1, Math.min(fitted.target, effectiveThreshold - 1)) : 1;
+    const summaryBudget = Math.max(1, Math.floor(summaryWindowTokens / ratio));
     const { messages } = await compactMessages(
-      history as ModelMessage[],
+      history,
       {
-        estimate: (messages) => own(messages as StoredHistoryMessage[]),
+        estimate: (messages) => own(messages),
+        ...(options.keepRecentTokens !== undefined && {
+          keepRecentTokens: Math.max(1, Math.floor(options.keepRecentTokens / ratio)),
+        }),
         placement,
         lastStage:
-          isRecompacting(ctx) && !ctx.requested ? stageOfPreviousResult(history) : undefined,
+          ctx.tuning?.recompacting === true && !ctx.requested
+            ? stageOfPreviousResult(history)
+            : undefined,
         ...(!forced && { nextStepRoom }),
-        recentWindowSize: RECENT_WINDOW_SIZE,
+        recentWindowSize:
+          options.keepRecentTokens !== undefined ? Number.POSITIVE_INFINITY : RECENT_WINDOW_SIZE,
         target: reactive
-          ? Math.max(1, Math.min(fitted.target, Math.floor(ctx.tokens * 0.5)))
-          : fitted.target,
-        threshold: thresholdClearingTrigger(fitted.threshold),
+          ? Math.max(1, Math.min(effectiveTarget, Math.floor(ctx.tokens * 0.5)))
+          : effectiveTarget,
+        threshold: effectiveThreshold,
       },
       async (prompt) => {
         const { finishReason, text } = await ctx.call({
-          messages: prompt.messages as StoredHistoryMessage[],
-          model: options.model,
-          system:
+          instructions:
             options.instructions === undefined
               ? prompt.system
               : `${prompt.system}\n\n${options.instructions}`,
+          messages: fromAiSdkMessages(prompt.messages),
+          ...(options.maxOutputTokens !== undefined && {
+            maxOutputTokens: options.maxOutputTokens,
+          }),
+          ...(options.model !== undefined && { model: options.model }),
+          ...(options.providerOptions !== undefined && {
+            providerOptions: options.providerOptions,
+          }),
+          ...(options.reasoning !== undefined && { reasoning: options.reasoning }),
         });
         if (finishReason === "content-filter") throw new ContentFilteredModelResponseError();
         if (text.trim().length === 0) throw emptySummaryError(finishReason);
+        if (finishReason !== "stop" && finishReason !== "other") {
+          throw incompleteSummaryError(finishReason);
+        }
         return text;
       },
-      forced,
+      ctx.overflow,
       !ctx.requested,
       reactive
         ? Math.max(
             1,
-            Math.min(thresholdClearingTrigger(fitted.threshold), Math.floor(own(history) * 0.75)),
+            Math.min(
+              summaryBudget,
+              Math.floor(own(history) * 0.75) + COMPACTION_PROMPT_OVERHEAD_TOKENS,
+            ),
           )
-        : undefined,
+        : summaryBudget,
     );
-    return messages as StoredHistoryMessage[];
+    return fromAiSdkMessages(messages);
   };
 
   return async (ctx) => {
+    const fraction = options.threshold ?? ctx.threshold ?? DEFAULT_COMPACTION_THRESHOLD;
+    assertThreshold(fraction);
     const window = ctx.model.contextWindowTokens;
-    const own = budgetAt(window, fraction);
+    const own = budgetAt(window, fraction, options.thresholdTokens);
+    const summaryWindowTokens =
+      options.model === undefined
+        ? Math.max(own.threshold, thresholdTokens(window, fraction))
+        : own.threshold;
     const scope = { sessionId: ctx.session.id };
     try {
       return await compactWithin(
         ctx,
         own,
         window !== undefined && window > own.threshold ? "required" : "optional",
+        summaryWindowTokens,
       );
     } catch (error) {
       if (!(error instanceof CompactionOverLimitError)) throw error;
@@ -165,7 +221,7 @@ export function textCompaction(
           scope,
         );
         try {
-          return await compactWithin(ctx, budgetAgainstWindow(window), "optional");
+          return await compactWithin(ctx, budgetAgainstWindow(window), "optional", window);
         } catch (overWindow) {
           if (!(overWindow instanceof CompactionOverLimitError)) throw overWindow;
         }
@@ -177,10 +233,13 @@ export function textCompaction(
   };
 }
 
-function stageOfPreviousResult(
-  history: readonly StoredHistoryMessage[],
-): CompactionStage | undefined {
-  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history as ModelMessage[]);
+/** Creates a harness that summarizes older conversation turns into a text checkpoint. */
+export function textCompaction(options: TextCompactionOptions = {}): Harness {
+  return defineHarness({ compact: textCompactionStrategy(options) });
+}
+
+function stageOfPreviousResult(history: readonly ModelMessage[]): CompactionStage | undefined {
+  const { conversation, previousCheckpoint } = extractPreviousCheckpoint(history);
   if (previousCheckpoint === undefined) return undefined;
   return conversation.some((message) => message.role === "tool") ? "tail" : "text-tail";
 }

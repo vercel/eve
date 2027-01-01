@@ -6,7 +6,7 @@ import { emptySessionView, foldLine } from "#protocol/session-projection/fold.js
 import { snapshotOf } from "#protocol/session-projection/session-view.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
 import { defaultInteractionEvents } from "#channels/slack/defaults.js";
-import { answerFromSlackAction } from "#channels/slack/hitl.js";
+import { answerFromSlackAction, renderInteractionControls } from "#channels/slack/hitl.js";
 import {
   composeInteractionCards,
   defineSlackRenderer,
@@ -527,6 +527,24 @@ describe("Slack input request cards", () => {
     expect(again?.body.blocks).toEqual(first?.body.blocks);
     expect(notice?.body.text).toBe("Sign in to approve.");
     expect(calls("chat.update")).toEqual([]);
+  });
+
+  it("notifies a refused clicker on a relayed approval card by falling back to parsing Slack principalId", async () => {
+    const { answer, ask, calls, commit } = harness();
+    await ask(approval("a_relayed", "release", { target: "prod" }));
+    await answer("a_relayed", { optionId: "approve" }, "slack:T1:U99999999");
+
+    await commit({
+      data: { outcome: "refused", reason: "Only Alice can approve.", responseId: "r_a_relayed" },
+      type: "response.settled",
+    });
+
+    const notices = calls("chat.postEphemeral");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.body).toMatchObject({
+      text: "Only Alice can approve.",
+      user: "U99999999",
+    });
   });
 
   const invalid: {
@@ -1090,6 +1108,134 @@ describe("Slack input request cards", () => {
       }
     },
   );
+
+  it.each([
+    { input: { name: "release-notes", version: "1.2.0" }, name: "with tool input" },
+    { input: undefined, name: "without tool input" },
+  ])(
+    "renders a custom approval card with renderInteractionControls ($name) without calling next",
+    async ({ input }) => {
+      const custom = defineSlackRenderer({
+        interactionCard(card, next) {
+          if (card.interaction.call?.name !== "publish_skill") return next(card);
+          const actions = renderInteractionControls(card, {
+            options: {
+              approve: { label: "Approve and publish skill now", style: "primary" },
+              deny: { label: "キャンセル", style: "danger" },
+            },
+          });
+          if (actions === null) {
+            return { controls: { blocks: [section("Skill handled")], text: "Skill handled" } };
+          }
+          return {
+            controls: {
+              blocks: [section("Publish skill?"), actions],
+              text: "Publish skill?",
+            },
+          };
+        },
+      });
+      const { answer, ask, blocksOf, calls, settle } = harness({ renderers: [custom] });
+
+      await ask(approval("a_skill", "publish_skill", input));
+
+      const posted = blocksOf(calls("thread.post")[0]);
+      expect(posted).toHaveLength(2);
+      expect(posted[0]).toEqual(section("Publish skill?"));
+      const elements = (posted[1] as { elements: Record<string, unknown>[] }).elements;
+      expect(elements.map((el) => (el.text as { text: string }).text)).toEqual([
+        "Approve and publish skill now",
+        "キャンセル",
+      ]);
+      expect(
+        answerFromSlackAction({
+          actionId: elements[0]!.action_id as string,
+          value: elements[0]!.value as string,
+        }),
+      ).toMatchObject({
+        kind: "tool-approval",
+        response: { interactionId: "a_skill", optionId: "approve" },
+      });
+
+      await answer("a_skill", { optionId: "approve" });
+      await settle("a_skill", "accepted", { optionId: "approve" });
+
+      expect(calls("chat.update")).toHaveLength(1);
+      expect(blocksOf(calls("chat.update")[0])).toEqual([section("Skill handled")]);
+      expect(eveActionIds(calls("chat.update")[0]?.body)).toEqual([]);
+    },
+  );
+
+  it.each([
+    {
+      codeChannel: false,
+      destination: "direct-message" as const,
+      name: "direct-message",
+      route: /^eve_input:route:C1:1\.0:tool-approval:/u,
+    },
+    {
+      codeChannel: false,
+      destination: "ephemeral" as const,
+      name: "ephemeral",
+      route: /^eve_input:route:C1:1\.0:tool-approval:/u,
+    },
+    {
+      codeChannel: true,
+      destination: "thread" as const,
+      name: "code channel",
+      route: /^eve_input:code:C1:tool-approval:/u,
+    },
+  ])(
+    "preserves $name routing through renderInteractionControls on post and reopen after refusal",
+    async ({ codeChannel, destination, route }) => {
+      const custom = defineSlackRenderer({
+        interactionCard(card) {
+          const actions = renderInteractionControls(card, {
+            options: { approve: { label: "Ship", style: "primary" } },
+          });
+          return {
+            controls: {
+              blocks: actions === null ? [section("Answered")] : [section("Custom"), actions],
+              text: "Custom",
+            },
+          };
+        },
+      });
+      const { answer, ask, calls, commit, sent } = harness({
+        approvalChannel: () => destination,
+        codeChannel,
+        renderers: [custom],
+      });
+
+      await ask(approval("a_deploy", "deploy", { env: "prod" }));
+      await answer("a_deploy", { optionId: "approve" }, "p_alice");
+      await commit({
+        data: { outcome: "refused", reason: "Only owners approve.", responseId: "r_a_deploy" },
+        type: "response.settled",
+      });
+
+      const posted = sent.find(
+        (call) =>
+          (call.method === "thread.post" ||
+            call.method === "chat.postMessage" ||
+            call.method === "chat.postEphemeral") &&
+          eveActionIds(call.body).length > 0,
+      );
+      const reopened =
+        destination === "ephemeral"
+          ? calls("chat.postEphemeral")
+              .filter((call) => eveActionIds(call.body).length > 0)
+              .at(-1)
+          : calls("chat.update").at(-1);
+      for (const message of [posted, reopened]) {
+        expect(JSON.stringify(message?.body)).toContain('"Custom"');
+        expect(JSON.stringify(message?.body)).toContain('"Ship"');
+        const ids = eveActionIds(message?.body);
+        expect(ids).toHaveLength(2);
+        for (const id of ids) expect(id).toMatch(route);
+      }
+    },
+  );
 });
 
 function controls(
@@ -1132,6 +1278,43 @@ describe("Slack sign-ins that wait on a card already shown", () => {
 
       await slack.settle("s_shown", "accepted");
       expect(slack.calls("chat.update"), "the shown card's ending").toHaveLength(1);
+    }
+  });
+
+  it("compacts custom continuation tokens based on the full Slack action_id 255-char budget", async () => {
+    const slack = harness();
+    const aliases: string[] = [];
+    (slack.channel as { continuation?: unknown }).continuation = {
+      alias: (token: string) => {
+        aliases.push(token);
+      },
+      token: "t".repeat(155),
+    };
+    const longRemoteApproval: Asked = {
+      call: { name: "run_cmd" },
+      interactionId: `remote:${"r".repeat(36)}:0:sales_agent:${"c".repeat(36)}`,
+      request: {
+        kind: "approval",
+        options: [
+          { id: "allow", label: "Allow" },
+          { id: "deny", label: "Deny" },
+        ],
+        prompt: "Run command?",
+      },
+    };
+
+    await slack.ask(longRemoteApproval);
+
+    expect(aliases).toHaveLength(1);
+    expect(aliases[0]).toMatch(/^k:[0-9a-f]{24}$/u);
+    const posted = slack.calls("thread.post")[0];
+    const actionIds =
+      JSON.stringify(posted?.body.blocks ?? []).match(/"action_id":"([^"]+)"/gu) ?? [];
+    expect(actionIds.length).toBeGreaterThan(0);
+    for (const match of actionIds) {
+      const value = match.slice('"action_id":"'.length, -1);
+      expect(value.length).toBeLessThanOrEqual(255);
+      expect(value).toContain(encodeURIComponent(aliases[0]!));
     }
   });
 });

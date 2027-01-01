@@ -2,7 +2,7 @@ import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { interactionJson } from "#protocol/interaction-json.js";
 import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { MessageContent } from "#shared/message-content.js";
-import { RunExpiredError, WorkflowRunNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { RunExpiredError, WorkflowRunNotFoundError } from "@workflow/errors";
 
 import type { SessionAuthContext } from "#channel/types.js";
 import type { ChannelFrom } from "#channel/channel-operations.js";

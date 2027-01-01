@@ -98,7 +98,7 @@ Every handler receives a `MemoryOperationContext`:
 | `memory.scope.value`     | The resolved scope string or tuple                                                                         |
 | `memory.slot`            | The path-derived slot name                                                                                 |
 | `messages`               | Conversation history for this phase                                                                        |
-| `operationId`            | Stable per session, turn, step, phase, and slot. Use it as an idempotency key.                             |
+| `operationId`            | Stable per session, turn (or compaction change), phase, and slot. Use it as an idempotency key.            |
 | `abortSignal`            | Cancellation for the operation                                                                             |
 | `session`                | Session ID, authentication, and other `SessionContext` fields                                              |
 
@@ -152,7 +152,11 @@ Set `supersede: "append"` on `defineMemory()` to append the changed record witho
 rewriting the earlier prompt, so providers can reuse its cached prefix. eve tells
 the model to use only the latest version of each record. Older versions still count
 toward model context until compaction succeeds. Use `"hide"` when eve must
-remove the old recall block immediately.
+remove the old recall block immediately, except on Anthropic models that return
+signed thinking blocks: removing an earlier recalled block alters the prefix
+before those thinking blocks and causes later turns to fail with
+`400 invalid_request_error` (invalid thinking signature). Set
+`supersede: "append"` for slots used with Anthropic signed-thinking models.
 
 ### Tools
 

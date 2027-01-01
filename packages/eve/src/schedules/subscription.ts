@@ -1,6 +1,6 @@
 import type { SessionSendOptions } from "#channel/session.js";
 import type { InstrumentationChannel } from "#shared/instrumentation-channel.js";
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { SessionSchedule } from "#context/session-schedule.js";
 import type { SessionAuth } from "#context/keys.js";
 import type { SessionAuthContext } from "#channel/types.js";

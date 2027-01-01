@@ -9,6 +9,7 @@ import {
   advance,
   analysisPayload,
   codingComplete,
+  codingPayload,
   fail,
   finish,
 } from "../../../lib/controller.js";
@@ -62,7 +63,7 @@ export default defineTool({
       case "next": {
         const action = nextAction(e);
         if (action === "analyze") return { action, payload: analysisPayload(e) };
-        if (action === "code") return { action, payload: JSON.stringify(e) };
+        if (action === "code") return { action, payload: codingPayload(e) };
         return advance(lease);
       }
     }

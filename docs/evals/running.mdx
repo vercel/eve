@@ -22,10 +22,10 @@ eve eval --max-concurrency 4   # cap concurrent eval executions (default 8)
 eve eval --repeat 5            # run every eval 5 times to measure repeatability
 eve eval --junit .eve/junit.xml  # write JUnit XML
 eve eval --list                # print discovered evals without running
-eve eval --verbose             # stream per-eval logs and workflow run IDs
+eve eval --verbose             # stream per-eval logs and session IDs
 eve eval --json                # machine-readable output
 eve eval --skip-report         # skip config and eval-defined reporters (e.g. Braintrust)
-eve eval --keep-state          # keep the local server's state and Workflow data after the run
+eve eval --keep-state          # keep the local eval server's state under .eve/eval-servers/<runId>
 ```
 
 Positional ids match exactly or by directory prefix: `eve eval weather` runs `evals/weather.eval.ts`, every eval under `evals/weather/`, and every entry of an array-exported `weather.eval.ts`.
@@ -44,7 +44,7 @@ An eval that calls `t.skip(reason)` is reported as skipped, does not count as pa
 
 `eve eval --json` writes the complete report before exiting, including when stdout is piped to another process or redirected to a file.
 
-With `--verbose`, eve prefixes each line with its eval ID and prints `t.log()` lines as they happen. It then prints the `wrun_...` workflow run ID for every session the eval read, so you can find the runs in your workflow provider.
+With `--verbose`, eve prefixes each line with its eval ID and prints `t.log()` lines as they happen. It then prints the session ID for every session the eval read (`session_...` against the local server, or `wrun_...` workflow run IDs on Workflow-backed `--url` targets so you can find the runs in your workflow provider).
 
 ## Repeat evals
 

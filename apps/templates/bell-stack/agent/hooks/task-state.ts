@@ -22,7 +22,7 @@ export default defineHook({
         resumeBrowserAfterHumanInput(ctx.session.id);
       }
     },
-    "run.started": update,
+    "model.started": update,
     "interaction.opened": update,
     "interaction.settled": update,
     "turn.paused": update,

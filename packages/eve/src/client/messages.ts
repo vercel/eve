@@ -3,7 +3,7 @@ import { callState } from "#protocol/session-projection/ui-selectors.js";
 import type { Interaction } from "#protocol/session-projection/ui-selectors.js";
 import { callLabel } from "#protocol/session-projection/ui-selectors.js";
 import type { EveMessage, EveMessagePart, EveToolPart } from "#client/message-types.js";
-import type { UserPart } from "#protocol/session-events/envelope.js";
+import type { JsonObject, UserPart } from "#protocol/session-events/envelope.js";
 import type { ImportedMessage } from "#protocol/session-events/families/delivery.js";
 import { callOutputSource } from "#protocol/session-projection/ui-selectors.js";
 import type {
@@ -215,6 +215,7 @@ export function assistantMessages(
       const metadata: Mutable<NonNullable<EveMessage["metadata"]>> = {
         status: index === last && running ? "streaming" : "complete",
         turnId: turn.turnId,
+        ...(turn.metadata !== undefined && { turnMetadata: turn.metadata }),
       };
       if (index === last && results.has(turn.turnId)) metadata.result = results.get(turn.turnId);
       const opener = index === 0 ? undefined : openers[index - 1]?.deliveryId;
@@ -279,11 +280,15 @@ function sendsMessage(
   return row.parts !== undefined && row.parts.length > 0;
 }
 
-export function userMessage(row: DeliveryRow): EveMessage | undefined {
+export function userMessage(row: DeliveryRow, turnMetadata?: JsonObject): EveMessage | undefined {
   if (row.turnId === undefined || !sendsMessage(row)) return undefined;
   return {
     id: `${row.deliveryId}:user`,
-    metadata: { status: "complete", turnId: row.turnId },
+    metadata: {
+      status: "complete",
+      turnId: row.turnId,
+      ...(turnMetadata !== undefined && { turnMetadata }),
+    },
     parts: receivedParts(row.parts),
     role: "user",
   };

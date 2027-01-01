@@ -16,9 +16,9 @@ import { createStreamChecker, type Violation } from "#protocol/session-events/ch
 import { isStoredLine } from "#protocol/session-events/envelope.js";
 import { schemaViolation } from "#protocol/session-events/schemas.js";
 import { delivery } from "#protocol/session-projection/public-view.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 
 const REPLY = "Bob from support here: your refund went out today.";
 

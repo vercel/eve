@@ -8,16 +8,18 @@ import {
   A2A_JSON_RPC_ERRORS,
   A2A_PROTOCOL_VERSION,
   A2aError,
+  type A2aErrorDetail,
+  type JsonRpcId,
+  type StreamResponse,
+} from "./protocol.js";
+import {
   cancelTaskRequestSchema,
   getTaskRequestSchema,
   jsonRpcRequestSchema,
   listTasksRequestSchema,
   sendMessageRequestSchema,
   subscribeToTaskRequestSchema,
-  type A2aErrorDetail,
-  type JsonRpcId,
-  type StreamResponse,
-} from "./protocol.js";
+} from "./protocol-schemas.js";
 
 const log = createLogger("channel.a2a");
 

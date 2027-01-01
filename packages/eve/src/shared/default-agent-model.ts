@@ -1,7 +1,7 @@
 import type { AgentReasoningDefinition } from "./agent-definition.js";
 
-export const DEFAULT_AGENT_MODEL_ID = "openai/gpt-6-luna-fast";
-export const DEFAULT_AGENT_REASONING = "high";
+export const DEFAULT_AGENT_MODEL_ID = "google/gemini-helium";
+export const DEFAULT_AGENT_REASONING = "medium";
 
 export function resolveInitAgentSettings(options: {
   model?: string;

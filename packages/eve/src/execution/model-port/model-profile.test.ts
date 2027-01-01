@@ -1,11 +1,11 @@
-import "#runtime/register-eve-host.js";
+import "#hosts/register-eve-host.js";
 import { createGateway, type LanguageModel } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
 import { anthropicNativeCompaction } from "#execution/compaction/anthropic.js";
 import { openaiNativeCompaction } from "#execution/compaction/openai.js";
-import { type ModelProfile, resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { type ModelProfile, resolveModelProfile } from "#testing/model-profile.js";
 import type { AgentPromptCacheDefinition } from "#shared/agent-definition.js";
 
 function model(provider: string, modelId = "test-model"): LanguageModel {
@@ -13,6 +13,7 @@ function model(provider: string, modelId = "test-model"): LanguageModel {
 }
 
 const direct = {
+  anthropicAdaptiveThinking: false,
   anthropicCache: undefined,
   filesOutsideToolResults: false,
   gateway: false,
@@ -36,6 +37,7 @@ describe("resolveModelProfile", () => {
       createGateway({ apiKey: "test-key" })("anthropic/claude-opus-5"),
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         gateway: true,
         nativeCompaction: anthropic,
         provider: "anthropic",
@@ -146,6 +148,7 @@ describe("resolveModelProfile", () => {
       "anthropic/claude-opus-5",
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         anthropicCache: { ttl: "1h" },
         gateway: true,
         nativeCompaction: anthropic,
@@ -159,6 +162,7 @@ describe("resolveModelProfile", () => {
       "anthropic/claude-opus-5",
       {
         ...direct,
+        anthropicAdaptiveThinking: true,
         gateway: true,
         nativeCompaction: anthropic,
         provider: "anthropic",

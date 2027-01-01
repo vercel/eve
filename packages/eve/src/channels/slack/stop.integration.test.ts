@@ -11,13 +11,15 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
 
 const SECRET = "slack-stop-integration-secret";
@@ -83,7 +85,7 @@ async function runWithSlackRuntime(
   body: (harness: {
     readonly mention: (text: string, eventId: string, ts?: string) => Promise<void>;
     readonly postedReplies: () => unknown[];
-    readonly runtime: ReturnType<typeof createTestInProcessRuntime>;
+    readonly runtime: ReturnType<typeof createLocalRuntime>;
     readonly sessionStatuses: () => unknown[];
     readonly settledOutcomes: readonly string[];
     readonly stop: (user: string, eventId: string) => Promise<void>;
@@ -132,10 +134,10 @@ async function runWithSlackRuntime(
 
   await app.run(async () => {
     const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+    const runtime = createLocalRuntime({ compiledArtifactsSource });
     try {
-      const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-      const adapter = graph.root.channels.find((entry) => entry.name === "slack")?.adapter;
+      const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+      const adapter = (agent.channels?.() ?? []).find((entry) => entry.name === "slack")?.adapter;
       if (adapter === undefined || !isCompiledChannel(channel)) {
         throw new Error("Expected compiled Slack channel");
       }

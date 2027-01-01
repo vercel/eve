@@ -2,7 +2,6 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { PROGRAM_AGENT_CALL_WORKFLOW_NAME } from "#execution/code-mode/agent-call-reference.js";
-import { BASH_JOB_TASK_WORKFLOW_NAME } from "#sandbox/runtime/bash-job-reference.js";
 import { STABLE_WORKFLOW_NAMES } from "#hosts/workflow/runtime/stable-workflow-names.js";
 import {
   EXTENSION_CHUNK_DIRECTORY,
@@ -10,7 +9,7 @@ import {
 } from "#internal/bundler/extension-mount-plugin.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { preserveFrameworkWorkflowFilename } from "#internal/workflow-build/workflow-file-identity.js";
-import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#runtime/subagents/workflow-reference.js";
+import { AGENT_TOOL_SERVE_WORKFLOW_NAME } from "#subagents/workflow-reference.js";
 import { prepareAuthoredWorkflowDirectives } from "#internal/workflow-build/authored-workflow-directives.js";
 import {
   findWorkflowDirectiveFunctions,
@@ -63,7 +62,6 @@ export async function applyWorkflowTransform(
   stableWorkflowNames: ReadonlySet<string> = new Set([
     ...STABLE_WORKFLOW_NAMES,
     AGENT_TOOL_SERVE_WORKFLOW_NAME,
-    BASH_JOB_TASK_WORKFLOW_NAME,
     PROGRAM_AGENT_CALL_WORKFLOW_NAME,
   ]),
   extensionMount?: WorkflowExtensionMount,

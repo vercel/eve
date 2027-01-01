@@ -6,7 +6,7 @@ import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents, filterEventsByType } from "#testing/events.js";
 import {
@@ -15,7 +15,7 @@ import {
   returnAskAnswerWorkflow,
   waitingForCleanupWorkflow,
 } from "#testing/workflow-tool-fixtures.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
@@ -109,7 +109,7 @@ async function withDynamicRun(
   const continuationToken = `http:${name}`;
 
   await runtime.run(async () => {
-    const run = await startInProcessTestSession(
+    const run = await startInProcessEntry(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

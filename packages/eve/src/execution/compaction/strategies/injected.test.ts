@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
 import { withoutInjected } from "./injected.js";
 
-const user = (content: string): StoredHistoryMessage => ({ content, kind: "user", role: "user" });
-const assistant = (content: string): StoredHistoryMessage => ({ content, role: "assistant" });
+const user = (content: string): EveModelMessage => ({ content, kind: "user", role: "user" });
+const assistant = (content: string): EveModelMessage => ({ content, role: "assistant" });
 
 describe("withoutInjected", () => {
   it("drops eve's injected messages and keeps the conversation", () => {
-    const history: StoredHistoryMessage[] = [
+    const history: EveModelMessage[] = [
       { content: "Remembered.", kind: "memory.load", role: "user" },
       { content: "Be brief.", kind: "context.instruction", role: "user" },
       user("Alice asks for the report."),
@@ -22,7 +22,7 @@ describe("withoutInjected", () => {
   });
 
   it("drops the previous checkpoint's summary with its marker", () => {
-    const history: StoredHistoryMessage[] = [
+    const history: EveModelMessage[] = [
       { content: "Summary of our conversation so far:", kind: "context.compaction", role: "user" },
       assistant("Alice asked for the report."),
       user("Thanks, keep going."),
@@ -36,13 +36,13 @@ describe("withoutInjected", () => {
   });
 
   it("drops a single summary:true checkpoint without dropping a real assistant message after it", () => {
-    const history: StoredHistoryMessage[] = [
+    const history: EveModelMessage[] = [
       {
         content: "Summary of our conversation so far:\n\nAlice asked for the report.",
         kind: "context.compaction",
         role: "user",
         summary: true,
-      } as StoredHistoryMessage,
+      },
       assistant("Here is the next step."),
       user("Thanks."),
     ];
@@ -53,30 +53,27 @@ describe("withoutInjected", () => {
     ]);
   });
 
-  it("drops injected assistant and tool messages that turnContext marked via metadata", () => {
-    const injectedAssistant = {
+  it("drops injected assistant and tool messages that turnContext marked via origin", () => {
+    const injectedAssistant: EveModelMessage = {
       content: "Injected turn instructions.",
-      metadata: { "eve.origin": "injected" },
+      origin: "injected",
       role: "assistant",
-    } as StoredHistoryMessage;
-    const injectedTool = {
+    };
+    const injectedTool: EveModelMessage = {
       content: [
         {
-          output: { type: "text", value: "injected tool output" },
-          toolCallId: "call_1",
+          callId: "call_1",
+          output: "injected tool output",
+          outputKind: "text",
           toolName: "read",
           type: "tool-result",
         },
       ],
-      metadata: { "eve.origin": "injected" },
+      origin: "injected",
       role: "tool",
-    } as StoredHistoryMessage;
+    };
 
-    const history: StoredHistoryMessage[] = [
-      injectedAssistant,
-      injectedTool,
-      assistant("Real reply."),
-    ];
+    const history: EveModelMessage[] = [injectedAssistant, injectedTool, assistant("Real reply.")];
 
     expect(withoutInjected(history)).toEqual([assistant("Real reply.")]);
   });

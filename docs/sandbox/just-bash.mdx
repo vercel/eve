@@ -33,7 +33,7 @@ Both work in `prepare` and in live sessions. Without them, the commands are not 
 
 ## Experimental options
 
-`experimental.customCommands` and `experimental.filesystem` follow just-bash's own command and filesystem contracts, so they have no compatibility promise. Import their types, such as `JustBashCommand` and `JustBashFilesystem`, from `eve/experimental/sandbox/just-bash`. `autoInstall`, `javascript`, `python`, and `prepare` are stable.
+`experimental.customCommands` and `experimental.filesystem` follow just-bash's own command and filesystem contracts, so they have no compatibility promise. Import their types, such as `JustBashCommand`, `JustBashLazyCommand`, and `JustBashFilesystem`, from `eve/experimental/sandbox/just-bash`. `autoInstall`, `javascript`, `python`, and `prepare` are stable.
 
 ### Custom commands
 
@@ -57,7 +57,7 @@ export const environment = JustBashSandbox.environment({
 export default defineSandbox(() => environment.open());
 ```
 
-A `JustBashCommand` receives `cwd`, `env`, `fs`, and `signal` in its context. When a command needs standard input or the rest of just-bash's command context, create it with `defineCommand()` from `just-bash`. `experimental.customCommands` accepts the result.
+A `JustBashCommand` receives `cwd`, `env`, `fs`, and `signal` in its context. Set `trusted: true` to run it with direct access to Node.js globals, matching `defineCommand()` from `just-bash`. Pass a `JustBashLazyCommand` (`{ name, load() }`) to defer loading a command until its first run. When a command needs standard input or the rest of just-bash's command context, create it with `defineCommand()` from `just-bash`. `experimental.customCommands` accepts the result.
 
 Custom commands run as app code in the app runtime process, outside the virtual filesystem. They aren't available while eve prepares the template.
 
@@ -68,6 +68,7 @@ Custom commands run as app code in the app runtime process, outside the virtual 
 - `defaultFilesystem`: the session's saved filesystem that holds `/workspace`.
 - `justBash`: the loaded `just-bash` module.
 - `resolveProjectPath`: resolves a path relative to your app.
+- `storagePath`: stable provider-private storage directory for this sandbox.
 
 Return a `JustBashFilesystem` that keeps `defaultFilesystem` as its base, such as a just-bash `MountableFs`:
 
@@ -99,5 +100,9 @@ export default defineSandbox(() => environment.open());
 ```
 
 eve does not call `experimental.filesystem` while it prepares the template, so files under a mount are not part of the template.
+
+## Running on Vercel Functions
+
+On a read-only deployment filesystem such as Vercel Functions, `JustBashSandbox` falls back to a private temporary directory under `os.tmpdir()` (`/tmp`) for session storage. Because `/tmp` is ephemeral and local to one function instance, session files survive only while turns stay on the same warm instance; a turn on another instance starts a fresh sandbox from the prepared template without earlier files. Use [Vercel Sandbox](/docs/sandbox/vercel) when sessions need durable files across serverless invocations.
 
 See the [sandbox overview](/docs/sandbox) for managed workspace, skills, parent inheritance, and custom providers.

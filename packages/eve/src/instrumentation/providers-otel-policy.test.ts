@@ -8,8 +8,9 @@ import {
 } from "#instrumentation/providers.js";
 import { defineInstrumentation } from "#public/instrumentation/index.js";
 import { otel, type TracePolicyDecision } from "#public/instrumentation/otel.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
-const REGISTRY_GLOBAL_KEY = Symbol.for("eve.harness-instrumentation-providers");
+const REGISTRY_GLOBAL_KEY = "eve.harness-instrumentation-providers";
 vi.mock("#instrumentation/tracing/eve/otel-registration.js", () => ({
   registerOtel: () => ({
     provider: { getTracer: () => ({}) },
@@ -31,7 +32,7 @@ const traceContext = (audience: "public" | "private" | "unknown") => ({
 
 describe("otel and authored provider composition", () => {
   beforeEach(() => {
-    delete (globalThis as Record<symbol, unknown>)[REGISTRY_GLOBAL_KEY];
+    eveGlobalRegistry().delete(REGISTRY_GLOBAL_KEY);
     delete (globalThis as Record<symbol, unknown>)[RUNTIME_GLOBAL_KEY];
   });
 

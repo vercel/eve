@@ -148,6 +148,22 @@ describe("createChannelAddress", () => {
     ]);
   });
 
+  it("carries adapter.preserveAuthAttributes onto send commands", async () => {
+    const runtime = createRuntime();
+    const address = createChannelAddress({
+      adapter: { kind: "slack", preserveAuthAttributes: ["action_token"] },
+      channelName: "slack",
+      continuationToken: "C1:T1",
+      runtime,
+    });
+
+    await address.send("hi", { auth: null });
+    const command = vi.mocked(runtime.dispatchContinuation).mock.calls[0]?.[0].command;
+    expect(command?.kind === "send" ? command.preserveAuthAttributes : undefined).toEqual([
+      "action_token",
+    ]);
+  });
+
   it("mints a distinct delivery identity for each channel operation", async () => {
     const runtime = createRuntime();
     const address = createChannelAddress({

@@ -1,4 +1,4 @@
-import { Command, CommanderError } from "#compiled/commander/index.js";
+import { Command, CommanderError } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { resolveCliApplicationProject } from "#cli/application-root.js";
 import type { EveCliTelemetry } from "#cli/telemetry/index.js";

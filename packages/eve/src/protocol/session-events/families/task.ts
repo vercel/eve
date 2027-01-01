@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, errorInfo, id, known } from "../common.js";
 import type { Envelope, ErrorInfo } from "../envelope.js";
 
 /** The payload of `task.started`: a call started a task, such as a subagent or an authored tool. */
@@ -31,28 +28,3 @@ export type TaskStarted = Envelope<"task.started", TaskStartedData>;
 export type TaskEnded = Envelope<"task.ended", TaskEndedData>;
 /** Any fact in the `task` family. */
 export type TaskFact = TaskStarted | TaskEnded;
-
-export const taskSchemas = {
-  "task.ended": envelopeOf(
-    "task.ended",
-    conforming<TaskEndedData>()(
-      z.object({
-        error: errorInfo.optional(),
-        outcome: known<TaskOutcome>(),
-        reason: z.string().optional(),
-        taskId: id,
-      }),
-    ),
-  ),
-  "task.started": envelopeOf(
-    "task.started",
-    conforming<TaskStartedData>()(
-      z.object({
-        kind: z.string(),
-        name: z.string(),
-        startedBy: z.object({ callId: id }),
-        taskId: id,
-      }),
-    ),
-  ),
-};

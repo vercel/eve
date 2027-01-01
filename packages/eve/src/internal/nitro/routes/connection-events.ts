@@ -1,15 +1,18 @@
-import { traceConnectionEventRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
+import { createLogger, logError } from "#context/logging.js";
+import { installedSubscriptionOwners } from "#execution/hosts.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { connectionEventDestination } from "#execution/subscriptions/path.js";
 import {
   connectionEventAttributes,
   connectionEventError,
+  connectionEventErrorFields,
   connectionEventTraceContext,
 } from "#instrumentation/tracing/eve/connection-events.js";
-import { createLogger, logError } from "#context/logging.js";
-import type { NitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
-import { resolveNitroCompiledArtifactsSource } from "#internal/nitro/routes/runtime-artifacts.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import { connectionEventDestination } from "#runtime/subscriptions/path.js";
-import { installedDurableHost, installedSubscriptionOwners } from "#execution/hosts.js";
+import { traceConnectionEventRequest } from "#internal/nitro/routes/channel-request-instrumentation.js";
+import {
+  type NitroArtifactsConfig,
+  resolveNitroCompiledArtifactsSource,
+} from "#internal/nitro/routes/runtime-artifacts.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue } from "#shared/json.js";
 
@@ -25,16 +28,16 @@ export async function handleConnectionEventRequest(
     let stage = "load";
     let identifiers: Record<string, string> = {};
     try {
-      const inProcessBundle =
+      const inProcessAgent =
         input.artifactsConfig.kind === "development"
-          ? input.artifactsConfig.inProcess?.getAgent().compiled
+          ? input.artifactsConfig.inProcess?.getAgent()
           : undefined;
-      const bundle =
-        inProcessBundle ??
-        (await getCompiledRuntimeAgentBundle({
-          compiledArtifactsSource: resolveNitroCompiledArtifactsSource(input.artifactsConfig),
-        }));
-      const events = bundle.resolvedAgent.connections.find(
+      const source =
+        inProcessAgent?.source ?? resolveNitroCompiledArtifactsSource(input.artifactsConfig);
+      const agent =
+        inProcessAgent ??
+        (await resolveSessionAgentFromSource({ compiledArtifactsSource: source }));
+      const events = (agent.connections() ?? []).find(
         (connection) => connection.connectionName === input.connectionName,
       )?.experimental_events;
       if (events === undefined) return new Response(null, { status: 404 });
@@ -63,11 +66,11 @@ export async function handleConnectionEventRequest(
       for (const [key, value] of Object.entries(identifiers)) span?.setAttribute(key, value);
       stage = "handler";
       const requestTraceContext = connectionEventTraceContext(span?.spanContext());
-      let owners = installedSubscriptionOwners?.() ?? installedDurableHost()?.subscriptions;
+      let owners = installedSubscriptionOwners();
       if (owners === undefined && input.artifactsConfig.kind === "production") {
         const { installWorkflowHost } = await import("#internal/nitro/routes/runtime-stack.js");
         installWorkflowHost();
-        owners = installedDurableHost()?.subscriptions;
+        owners = installedSubscriptionOwners();
       }
       if (owners === undefined) throw new Error("This host keeps no subscriptions.");
       const delivered = await owners.deliver(
@@ -78,18 +81,18 @@ export async function handleConnectionEventRequest(
           data: parseJsonValue(delivery),
           requestTraceContext,
         },
-        bundle.compiledArtifactsSource ??
-          resolveNitroCompiledArtifactsSource(input.artifactsConfig),
+        source,
       );
       return new Response(null, { status: delivered ? 202 : 410 });
     } catch (error) {
       if (isObject(error) && error.code === "invalid_delivery")
         return new Response(null, { status: 401 });
+      const sanitized = connectionEventError(error);
       logError(
         createLogger("connection.events.receiver"),
         "connection event receipt failed",
-        connectionEventError(error),
-        { ...identifiers, stage },
+        sanitized,
+        { ...identifiers, ...connectionEventErrorFields(sanitized), stage },
       );
       return new Response(null, { status: 503, headers: { "Retry-After": "5" } });
     }

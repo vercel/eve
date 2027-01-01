@@ -1,7 +1,8 @@
-import * as core from "#compiled/@workflow/core/index.js";
+import * as core from "@workflow/core";
 import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
+import { lock } from "#hosts/workflow/runtime/lock.js";
 
-export * from "#compiled/@workflow/core/index.js";
+export * from "@workflow/core";
 
 export const createHook = ((...args: Parameters<typeof core.createHook>) => {
   const shim = activeInProcessWorkflowShim();
@@ -12,6 +13,9 @@ export const createWebhook = ((...args: Parameters<typeof core.createWebhook>) =
   const shim = activeInProcessWorkflowShim();
   return shim !== undefined ? shim.createWebhook(...args) : core.createWebhook(...args);
 }) as typeof core.createWebhook;
+
+export const experimental_lock = ((...args: Parameters<typeof core.experimental_lock>) =>
+  lock(...(args as Parameters<typeof lock>))) as typeof core.experimental_lock;
 
 export const getWorkflowMetadata = (() => {
   const shim = activeInProcessWorkflowShim();

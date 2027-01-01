@@ -7,11 +7,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import {
-  createAgentRun,
-  otelTelemetry,
-  type AgentRun,
-} from "#compiled/@vercel/agent-runs/index.js";
+import { createAgentRun, otelTelemetry, type AgentRun } from "@vercel/agent-runs";
 import {
   createAgentMemoryInstrumentation,
   recordMemoryToolStore,
@@ -21,6 +17,8 @@ import type {
   AgentTraceStateStore,
   AgentTraceValues,
 } from "#instrumentation/tracing/eve/agent-trace-state.js";
+import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
+import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
 
 const identity = { conversationId: "alice-conversation", runId: "alice-run", turnId: "turn_0" };
 const capture = { emit: true, recordInputs: false, recordOutputs: false };
@@ -49,11 +47,12 @@ function storeWith(session: Partial<AgentSessionTraceState>): AgentTraceStateSto
 
 let exporter: InMemorySpanExporter;
 let manager: AsyncLocalStorageContextManager;
+let provider: BasicTracerProvider;
 let tracing: AgentRun;
 
 beforeEach(() => {
   exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({
+  provider = new BasicTracerProvider({
     spanProcessors: [new SimpleSpanProcessor(exporter)],
   });
   manager = new AsyncLocalStorageContextManager().enable();
@@ -159,5 +158,67 @@ describe("createAgentMemoryInstrumentation", () => {
     expect(JSON.parse(String(span?.attributes["gen_ai.memory.records"]))).toEqual(
       memoryResult.outputRecords,
     );
+  });
+
+  it("emits vercel.session_id from stored session traceSessionId outside an active operation on Vercel", async () => {
+    const previousVercelEnv = process.env.VERCEL_ENV;
+    process.env.VERCEL_ENV = "production";
+    const vercelTracing = createAgentRun({
+      telemetry: otelTelemetry({ provider, mapping: eveOutputMapping() }),
+    });
+    try {
+      const memory = createAgentMemoryInstrumentation({
+        environment: "production",
+        recordInputs: false,
+        recordOutputs: false,
+        stateStore: storeWith({
+          channelAudience: "public",
+          rootSessionId: "root-session-1",
+          traceSessionId: "trace-session-99",
+          decision: { action: "record", recordInputs: false, recordOutputs: false },
+        }),
+        tracing: vercelTracing,
+      });
+
+      let activeSearchTraceSessionId: string | undefined;
+      let activeWriteTraceSessionId: string | undefined;
+
+      await memory.runInContext(
+        {
+          ...operation,
+          operationName: "search_memory",
+          phase: "recall",
+          traceSessionId: undefined,
+        },
+        async () => {
+          activeSearchTraceSessionId = traceSessionIdFromContext(apiContext.active());
+          return memoryResult;
+        },
+      );
+      await memory.runInContext(
+        {
+          ...operation,
+          idempotencyKey: "mem-op-2",
+          operationName: "upsert_memory",
+          phase: "capture",
+          traceSessionId: undefined,
+        },
+        async () => {
+          activeWriteTraceSessionId = traceSessionIdFromContext(apiContext.active());
+          return memoryResult;
+        },
+      );
+
+      expect(activeSearchTraceSessionId).toBe("trace-session-99");
+      expect(activeWriteTraceSessionId).toBe("trace-session-99");
+      const finished = exporter.getFinishedSpans();
+      const searchSpan = finished.find((next) => next.name.includes("search_memory"));
+      const writeSpan = finished.find((next) => next.name.includes("upsert_memory"));
+      expect(searchSpan?.attributes["vercel.session_id"]).toBe("trace-session-99");
+      expect(writeSpan?.attributes["vercel.session_id"]).toBe("trace-session-99");
+    } finally {
+      if (previousVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousVercelEnv;
+    }
   });
 });

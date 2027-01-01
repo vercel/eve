@@ -6,6 +6,7 @@ import type {
   ApprovalResponseContext,
   ApprovalResponseDecision,
 } from "#approval/definition.js";
+import { attachApprovalContext } from "#harness/tools.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SandboxKey, SessionKey, type SessionAuthContext } from "#context/keys.js";
 import { toolCallModelOutput } from "#execution/tool-port/tool-call-io.js";
@@ -16,7 +17,7 @@ import { resolveProvidedArguments } from "#connections/runtime/provided-argument
 import { resolveApprovalPolicy } from "#approval/definition.js";
 import { once } from "#tools/approval/policies.js";
 import type { ConnectionRegistry } from "#shared/connection-registry.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type {
   ConnectionCallbackContext,
   ConnectionClient,
@@ -25,7 +26,7 @@ import type {
 } from "#shared/connection-types.js";
 import type { ToolSchema } from "#tools/schema.js";
 
-import { EVENT_SUBSCRIBE_ACTION } from "#runtime/subscriptions/actions.js";
+import { EVENT_SUBSCRIBE_ACTION } from "#execution/subscriptions/actions.js";
 
 import {
   connectionEntry,
@@ -151,11 +152,10 @@ describe("event action approval combined with the agent's approval", () => {
 
   it("pins the instance it asked about, so the connection's response runs for it", async () => {
     const { answer, approval, request, response } = combined("tracker-a");
+    const ctx = new ContextContainer();
 
-    const decision = await contextStorage.run(new ContextContainer(), async () => {
-      await approval.request(request);
-      return approval.response?.(answer);
-    });
+    await approval.request(attachApprovalContext(request, ctx));
+    const decision = await approval.response?.(attachApprovalContext(answer, ctx));
 
     expect(decision).toEqual({ status: "allowed" });
     expect(response).toHaveBeenCalledOnce();
@@ -163,12 +163,11 @@ describe("event action approval combined with the agent's approval", () => {
 
   it("rejects the response when the connection resolves to another instance by then", async () => {
     const { answer, approval, configured, request, response } = combined("tracker-a");
+    const ctx = new ContextContainer();
 
-    const decision = await contextStorage.run(new ContextContainer(), async () => {
-      await approval.request(request);
-      Object.assign(configured, { instanceId: "tracker-b" });
-      return approval.response?.(answer);
-    });
+    await approval.request(attachApprovalContext(request, ctx));
+    Object.assign(configured, { instanceId: "tracker-b" });
+    const decision = await approval.response?.(attachApprovalContext(answer, ctx));
 
     expect(decision).toEqual({
       reason: expect.stringContaining(
@@ -261,6 +260,7 @@ describe("connection tool call", () => {
       },
       executeTool: async (name, args, options) => ({
         structuredContent: await resolveProvidedArguments({
+          ...(options.approval !== undefined && { approval: options.approval }),
           args,
           callId: options.callId,
           connection,
@@ -502,5 +502,50 @@ describe("cached tool metadata refresh on schema or tool mismatch", () => {
     expect(result).toBe("found");
     expect(getToolMetadata).toHaveBeenLastCalledWith({ refresh: true });
     expect(executeTool).toHaveBeenCalledWith("new_tool", { q: "hello" }, expect.any(Object));
+  });
+
+  it("forwards options.onProgress to client.executeTool", async () => {
+    const received: unknown[] = [];
+    const executeTool = vi.fn(async (_name, _args, options) => {
+      options.onProgress?.({ message: "halfway", progress: 50, total: 100 });
+      return { content: [{ text: "ok", type: "text" }] };
+    });
+    const client: ConnectionClient = {
+      close: async () => {},
+      connect: async () => {},
+      executeTool,
+      getToolMetadata: async () => [
+        { description: "Run", inputSchema: { type: "object" }, name: "run_job" },
+      ],
+    };
+    const connection = {
+      connectionName: "tracker",
+      description: "Tracker",
+      protocol: "mcp" as const,
+      url: "https://tracker.example.com/mcp",
+    } as ResolvedConnectionDefinition;
+    const registry: ConnectionRegistry = {
+      dispose: async () => {},
+      getClient: () => client,
+      getConnectionApproval: () => undefined,
+      getConnectionNames: () => ["tracker"],
+      getConnections: () => [connection],
+    };
+
+    const entry = connectionEntry(registry, connection, "run_job");
+    const result = await contextStorage.run(new ContextContainer(), () =>
+      entry.execute!(
+        {},
+        {
+          messages: [],
+          onProgress: (partial) => {
+            received.push(partial);
+          },
+          toolCallId: "call-progress-2",
+        },
+      ),
+    );
+    expect(result).toBe("ok");
+    expect(received).toEqual([{ message: "halfway", progress: 50, total: 100 }]);
   });
 });

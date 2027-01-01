@@ -1,8 +1,7 @@
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import type { DiscoverDiagnosticsSummary } from "#discover/diagnostics.js";
-import type { ResolvedAgentGraphBundle } from "#runtime/graph-types.js";
 import type { ChannelRouteMethod } from "#shared/channel-route-method.js";
-import type { ResolvedScheduleCollection, WorkspaceResourceRoot } from "#runtime/types.js";
+import type { WorkspaceResourceRoot } from "#compiler/types.js";
 import type {
   AgentModuleBinding,
   AgentSourceComposition,
@@ -10,7 +9,11 @@ import type {
   AgentSourceOwner,
   CompiledModuleBinding,
 } from "#shared/agent-source.js";
-import type { AgentWorkflowWorldDefinition, ModelRouting } from "#shared/agent-definition.js";
+import type {
+  AgentWorkflowVmDefinition,
+  AgentWorkflowWorldDefinition,
+  ModelRouting,
+} from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import type { JsonObject } from "#shared/json.js";
 import { stripLogicalPathExtension } from "#shared/logical-path.js";
@@ -105,6 +108,7 @@ export interface HostNodeMetadata {
   readonly modelRouting?: ModelRouting;
   readonly remoteAgents: readonly HostRemoteAgentMetadata[];
   readonly sandboxProviderName?: string;
+  readonly sandboxRevisionHash?: string;
   readonly sandboxWorkspaces: readonly SandboxWorkspaceSource[];
   readonly sourceComposition: AgentSourceComposition;
   readonly workspaceResourceRoot: WorkspaceResourceRoot;
@@ -119,18 +123,8 @@ export interface HostBuildMetadata {
   readonly externalDependencies: readonly string[];
   readonly nodes: Readonly<Record<string, HostNodeMetadata>>;
   readonly subagents: readonly HostSubagentMetadata[];
+  readonly workflowVm?: AgentWorkflowVmDefinition;
   readonly workflowWorld?: AgentWorkflowWorldDefinition;
-}
-
-export interface BuildGraphInput {
-  readonly hostScheduleCollections?: ReadonlyMap<string, ResolvedScheduleCollection>;
-}
-
-export interface BundledAgentEntry {
-  readonly agentName: string;
-  readonly buildGraph: (input?: BuildGraphInput) => Promise<ResolvedAgentGraphBundle>;
-  readonly extensionMounts: readonly ExtensionMountMetadata[];
-  readonly hostMetadata: HostBuildMetadata;
 }
 
 export function bindingMountId(binding: AgentModuleBinding): string | undefined {

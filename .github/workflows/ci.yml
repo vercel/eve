@@ -143,17 +143,16 @@ jobs:
             @eve/agent-desktop...
             @eve/video...
 
-      - name: Restore compiled eve assets
-        id: compiled-cache
+      - name: Restore synced eve extensions
+        id: extensions-cache
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Compute shard cache key
         id: shard-key
@@ -209,17 +208,16 @@ jobs:
             Invoke-Turbo test:integration --only --filter=eve '--' --project integration-fast-shared --project integration-fast-isolated
           }
 
-      - name: Save compiled eve assets
-        if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.compiled-cache.outputs.cache-hit != 'true'
+      - name: Save synced eve extensions
+        if: github.ref == 'refs/heads/main' && matrix.shard == 'wf' && steps.extensions-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
+          key: ${{ steps.extensions-cache.outputs.cache-primary-key }}
 
       - name: Save test file timings
         if: always() && github.ref == 'refs/heads/main'
@@ -284,33 +282,31 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
-      - name: Check compiled vendor cache
-        id: compiled-cache
+      - name: Check synced extensions cache
+        id: extensions-cache
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
-      - name: Build compiled vendor artifacts
-        if: steps.compiled-cache.outputs.cache-hit != 'true'
-        run: pnpm build:compiled
+      - name: Sync built-in extensions
+        if: steps.extensions-cache.outputs.cache-hit != 'true'
+        run: pnpm sync:extensions
 
-      - name: Save compiled vendor artifacts
-        if: steps.compiled-cache.outputs.cache-hit != 'true'
+      - name: Save synced extensions
+        if: steps.extensions-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
             packages/eve/src/computer-use/extension
-          key: ${{ steps.compiled-cache.outputs.cache-primary-key }}
+          key: ${{ steps.extensions-cache.outputs.cache-primary-key }}
 
   test-scenario-shard:
     name: test-scenario (${{ matrix.shard }})

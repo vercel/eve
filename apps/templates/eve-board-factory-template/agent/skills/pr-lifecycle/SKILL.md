@@ -11,15 +11,16 @@ the thread you built it for. Each one wakes you when it's posted.
 
 ## Right after `gh pr create`
 
-Schedule its check-ins, each with `--no-sync` so they stay out of Slack. Every one is a whole
-turn of yours, and most find nothing, so they thin out as the PR ages:
+Schedule its check-ins with `board__schedule` (find via `eve__search`); `sync` defaults to
+`false` so they stay out of Slack. Every one is a whole turn of yours, and most find nothing, so
+they thin out as the PR ages:
 
 - While its checks run:
-  `vb schedule <id> "Check on <owner/repo>#<N>" --every 10m --times 6 --no-sync`
+  `{ id: "<thread>", text: "Check on <owner/repo>#<N>", every: "10m", times: 6 }`
 - Its first day:
-  `vb schedule <id> "Check on <owner/repo>#<N>" --in 2h --every 4h --times 6 --no-sync`
+  `{ id: "<thread>", text: "Check on <owner/repo>#<N>", in: "2h", every: "4h", times: 6 }`
 - The week after:
-  `vb schedule <id> "Check on <owner/repo>#<N>" --in 2d --every 1d --times 6 --no-sync`
+  `{ id: "<thread>", text: "Check on <owner/repo>#<N>", in: "2d", every: "1d", times: 6 }`
 
 A reply in the thread still reaches you at once, so nobody waits on a check-in to get your
 attention. The check-ins skill has the rest: one set per open thing, and what to do when one
@@ -48,11 +49,11 @@ Then move it forward:
   who asked wants it merged. Otherwise say it's ready, and who can merge it.
 - **No longer wanted, replaced by another PR, or stuck on a decision nobody's making:** say so,
   and close it once someone agrees.
-- **Merged or closed:** say so in one line, and cancel its check-ins: `vb schedules <id>`, then
-  `vb schedule cancel <schedule>` for each.
+- **Merged or closed:** say so in one line, and cancel its check-ins: `board__schedules({ id: "<thread>" })`,
+  then `board__cancel_schedule({ id: "<schedule id>" })` for each.
   When that settles what the thread asked for, mark the thread resolved: ✅ on its root.
 - **The last check-in, and it's still open:** say once where it stands and who it's waiting on,
   and ask whether to keep it. Schedule more only if someone wants it kept. It's the last when
-  `vb schedules <id>` shows none pending for the PR: the first two sets end long before.
+  `board__schedules({ id: "<thread>" })` shows none pending for the PR: the first two sets end long before.
 
 A check-in that finds nothing new posts nothing.

@@ -1,9 +1,4 @@
-import {
-  createHook,
-  getWorkflowMetadata,
-  sleep,
-  type Hook,
-} from "#compiled/@workflow/core/index.js";
+import { createHook, getWorkflowMetadata, sleep, type Hook } from "@workflow/core";
 import {
   cancelAgentSessionTurnStep,
   createRemoteReplyTokenStep,

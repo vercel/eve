@@ -1,6 +1,6 @@
-import type { JWTPayload } from "#compiled/jose/index.js";
-import { createRemoteJWKSet, decodeJwt, jwtVerify } from "#compiled/jose/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { JWTPayload } from "jose";
+import { createRemoteJWKSet, decodeJwt, jwtVerify } from "jose";
+import { z } from "zod";
 
 import {
   areTokenClaimMatchersSatisfied,

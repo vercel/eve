@@ -2,10 +2,11 @@ import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
 import { afterEach, describe, expect, it } from "vitest";
 
-import type { QueueOptions, World } from "#compiled/@workflow/world/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { QueueOptions, World } from "@workflow/world";
+import { z } from "zod";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { readChildSessionsState } from "#hosts/fenced/child-sessions.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";
 import { createWorldAgentRuntime, type WorldAgentRuntime } from "#hosts/world/world-subagents.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -179,13 +180,12 @@ describe("WorldActor serverless lifecycle on @workflow/world-local", () => {
         modelContextWindowTokens: 128_000,
         name: "napper",
         tools: {
-          nap: defineBuiltinDurableTool({
+          nap: defineResumableTool({
             description: "Nap a second.",
             inputSchema: z.object({}),
-            run: async (_input, ctx) => {
-              await ctx.sleep(1_000);
-              return "rested";
-            },
+            onSteer: "keep",
+            resume: () => ({ done: "rested" }),
+            start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 1_000 } }),
           }),
         },
       },
@@ -433,7 +433,7 @@ describe("World-native subagents", () => {
     createScriptedModel((opts) =>
       said(opts, marker)
         ? final
-        : { toolCall: { id, input: { prompt: "Run dangerous tool", target }, name: "agent" } },
+        : { toolCall: { id, input: { prompt: "Run dangerous tool" }, name: target } },
     ).model;
   const answer = async (
     runtime: WorldAgentRuntime,
@@ -502,11 +502,11 @@ describe("World-native subagents", () => {
       {
         toolCall: {
           id: "bg-1",
-          input: { background: true, prompt: "Count", target: "worker" },
-          name: "agent",
+          input: { background: true, prompt: "Count" },
+          name: "worker",
         },
       },
-      { toolCall: { id: "wait-1", input: { taskId: "bg-1" }, name: "task_wait" } },
+      { toolCall: { id: "wait-1", input: {}, name: "eve__task_wait" } },
       "Parent final: 7.",
     ]);
     const runtime = createWorldAgentRuntime(
@@ -536,7 +536,7 @@ describe("World-native subagents", () => {
     const record = await runtime.getRecord(sessionId);
     expect(JSON.stringify(parent.calls[1]?.prompt)).toContain("Task bg-1 started.");
     expect(JSON.stringify(parent.calls.at(-1)?.prompt)).toContain("Worker report: 7.");
-    expect(record?.harnessState?.["eve.worldTasks"]).toMatchObject({
+    expect(readChildSessionsState(record?.state)).toMatchObject({
       "bg-1": { collected: true, target: "worker" },
     });
     const total = storedProjection(record?.state).view.usage.total;
@@ -553,8 +553,8 @@ describe("World-native subagents", () => {
           {
             toolCall: {
               id: "bg-nap",
-              input: { background: true, prompt: "Nap", target: "napper" },
-              name: "agent",
+              input: { background: true, prompt: "Nap" },
+              name: "napper",
             },
           },
           "Napping in the background.",
@@ -570,13 +570,12 @@ describe("World-native subagents", () => {
             ]).model,
             modelContextWindowTokens: 128_000,
             tools: {
-              nap: defineBuiltinDurableTool({
+              nap: defineResumableTool({
                 description: "Nap.",
                 inputSchema: z.object({}),
-                run: async (_input, ctx) => {
-                  await ctx.sleep(60_000);
-                  return "rested";
-                },
+                onSteer: "keep",
+                resume: () => ({ done: "rested" }),
+                start: (_input, ctx) => ({ state: null, wait: { wakeAt: ctx.now() + 60_000 } }),
               }),
             },
           },

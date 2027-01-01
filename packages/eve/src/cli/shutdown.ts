@@ -10,6 +10,7 @@ export interface CommandLifecycle {
 export function installShutdownSignal(
   input: {
     readonly exitAfterMs?: number;
+    readonly onForceStop?: () => void;
     readonly onStop?: () => void;
   } = {},
 ): CommandLifecycle {
@@ -34,7 +35,10 @@ export function installShutdownSignal(
   };
   const handleSignal = (signal: NodeJS.Signals) => {
     signalCount += 1;
-    if (signalCount > 1) process.exit(signal === "SIGINT" ? 130 : 143);
+    if (signalCount > 1) {
+      input.onForceStop?.();
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    }
     stop(signal);
   };
   const onSigint = () => handleSignal("SIGINT");
@@ -57,9 +61,10 @@ export function installShutdownSignal(
 
 export async function waitForShutdownSignal(input: {
   readonly close: () => Promise<void>;
+  readonly onForceStop?: () => void;
   readonly wait?: () => Promise<void>;
 }): Promise<void> {
-  const lifecycle = installShutdownSignal();
+  const lifecycle = installShutdownSignal({ onForceStop: input.onForceStop });
   try {
     const outcome = await Promise.race([
       lifecycle.stopped.then(() => "signal" as const),

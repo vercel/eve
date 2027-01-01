@@ -132,18 +132,55 @@ test("metrics cover empty sessions, linked tool calls, and refuse malformed coor
   strictEqual(v27Metrics(base.slice(0, -1)), undefined);
 });
 
-test("usage cannot present a partial known total with missing model runs", () => {
-  const spent = (runId: string, inputTokens: number) => ({
-    type: "usage.recorded",
-    data: {
-      kind: "model",
-      owner: { runId },
-      usage: { inputTokens, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
-    },
+test("usage rejects missing completed model runs while preserving completed spend across in-flight or failed runs", () => {
+  const spent = (runId: string, inputTokens: number, costUsd?: number) => {
+    const usage: Record<string, number> = {
+      inputTokens,
+      outputTokens: 1,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    };
+    if (costUsd !== undefined) usage.costUsd = costUsd;
+    return {
+      type: "usage.recorded",
+      data: { kind: "model", owner: { runId }, usage },
+    };
+  };
+  const one = [
+    { type: "model.started", data: { runId: "one" } },
+    { type: "model.settled", data: { runId: "one", outcome: "completed" } },
+    spent("one", 5, 0.02),
+  ];
+  deepStrictEqual(v27Usage(one), {
+    inputTokens: 5,
+    outputTokens: 1,
+    cachedTokens: 0,
+    costUsd: 0.02,
   });
-  const one = [{ type: "model.started", data: { runId: "one" } }, spent("one", 5)];
-  deepStrictEqual(v27Usage(one), { inputTokens: 5, outputTokens: 1, cachedTokens: 0 });
-  strictEqual(v27Usage([...one, { type: "model.started", data: { runId: "two" } }]), undefined);
+  // An in-flight model call interrupted by timeout or a failed attempt without usage must not erase completed spend.
+  deepStrictEqual(v27Usage([...one, { type: "model.started", data: { runId: "two" } }]), {
+    inputTokens: 5,
+    outputTokens: 1,
+    cachedTokens: 0,
+    costUsd: 0.02,
+  });
+  deepStrictEqual(
+    v27Usage([
+      ...one,
+      { type: "model.started", data: { runId: "failed" } },
+      { type: "model.settled", data: { runId: "failed", outcome: "failed" } },
+    ]),
+    { inputTokens: 5, outputTokens: 1, cachedTokens: 0, costUsd: 0.02 },
+  );
+  // A completed model run missing usage.recorded still fails closed.
+  strictEqual(
+    v27Usage([
+      ...one,
+      { type: "model.started", data: { runId: "two" } },
+      { type: "model.settled", data: { runId: "two", outcome: "completed" } },
+    ]),
+    undefined,
+  );
   strictEqual(v27Usage([...one, spent("two", -1)]), undefined);
   strictEqual(
     v27Usage([{ type: "model.started", data: { runId: "" } }, spent("one", 5)]),

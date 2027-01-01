@@ -1,3 +1,4 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { commitOf } from "#harness/session-machine/commit.js";
 import type { DeliverHookPayload } from "#channel/types.js";
 import {
@@ -10,7 +11,7 @@ import { APICallError, generateText } from "ai";
 import { MockLanguageModelV3 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator, otelTelemetry } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { eventsOf } from "#harness/publication.js";
 import { cascade } from "#harness/session-machine/cascade.js";
@@ -25,7 +26,6 @@ import { ModelStreamStalledError } from "#execution/model-port/call/errors.js";
 import { TurnCancelledError } from "#harness/turn-cancellation.js";
 import { createAiSdkHookBridge } from "#instrumentation/ai-sdk-hook-bridge.js";
 import {
-  createInstrumentationHooks,
   type InstrumentationProviderDefinition,
   type InstrumentationScope,
 } from "#instrumentation/lifecycle.js";
@@ -80,17 +80,21 @@ function session(
     }),
     tracePolicy,
   });
-  const hooks = createInstrumentationHooks([otel.hook, ...authored]).forTrace!({
-    agentName: "weather",
-    audience,
-    channel: { kind: "http" },
-    environment,
-    principalType: "anonymous",
-  });
   const ctx = new ContextContainer();
   enterSessionProjectionAt(ctx, undefined);
+  const conversation = {
+    audience,
+    channel: { kind: "http" as const },
+    environment,
+    principalType: "anonymous" as const,
+  };
+  const hooks = createInstrumentationHooks([otel.hook, ...authored]).forTrace!(
+    { agentName: "weather", ...conversation },
+    { ctx },
+  );
   const handleFor = (relayed: boolean) =>
     createInstrumentationHandleEvent({
+      ctx,
       deliveryInput,
       agentName: "weather",
       channelAudience: audience,
@@ -938,9 +942,43 @@ describe("a session's spans, from its committed lines", () => {
     expect(invocation?.attributes).toMatchObject({
       "agent.turn.outcome": "failed",
       "error.type": failure.code,
+      "eve.turn.steps": 1,
+      "eve.turn.tool_calls": 0,
     });
     expect(invocation?.status).toMatchObject({ code: 2 });
     expect(JSON.stringify([invocation?.status, invocation?.events])).not.toContain(failure.message);
+  });
+
+  it("preserves turn step and tool-call counters when turn.settled defers to a failed session.ended", async () => {
+    const { commit, spans } = session(metadataOnly);
+    await commit(...opening, {
+      data: {
+        callId: "call_0",
+        capability: { kind: "tool", name: "weather" },
+        input: { city: "NYC" },
+        owner: run,
+      },
+      scope: run,
+      type: "call.requested",
+    });
+    await commit(
+      {
+        data: { error: failure, outcome: "failed", turnId: "turn_0" },
+        type: "turn.settled",
+      },
+      {
+        data: { cause: turn, error: failure, outcome: "failed" },
+        type: "session.ended",
+      },
+    );
+
+    const invocation = (await spans()).find((span) => span.name === "invoke_agent weather");
+    expect(invocation?.attributes).toMatchObject({
+      "agent.turn.outcome": "failed",
+      "error.type": failure.code,
+      "eve.turn.steps": 1,
+      "eve.turn.tool_calls": 1,
+    });
   });
 
   it.each([

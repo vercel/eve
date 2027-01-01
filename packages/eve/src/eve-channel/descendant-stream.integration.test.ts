@@ -1,7 +1,7 @@
 // @linux-only: descendant stream auth proxies
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Client } from "#client/client.js";
-import { StreamExpiredError } from "#compiled/@workflow/errors/index.js";
+import { StreamExpiredError } from "@workflow/errors";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { InternalSession } from "#channel/session.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
@@ -20,9 +20,9 @@ import { EVE_MESSAGE_STREAM_CONTENT_TYPE } from "#protocol/session-http.js";
 import { EVE_OBSERVATION_KEY_HEADER } from "#protocol/descendant-observation.js";
 import { eventsOfLine, linesOf } from "#protocol/session-lines.js";
 import { convertLegacyEvents } from "#backcompat/v26/history.js";
-import { KITCHEN_SINK } from "#backcompat/v26/history.fixtures.js";
+import { KITCHEN_SINK } from "#testing/v26-history.fixtures.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding } from "#channel/types.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import type { RemoteAgentBinding } from "#eve-channel/support.js";
 

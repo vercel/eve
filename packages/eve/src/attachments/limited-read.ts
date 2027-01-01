@@ -5,33 +5,68 @@ export function maxBytesOf(policy: UploadPolicy): number {
   return policy === "disabled" ? 0 : policy.maxBytes;
 }
 
+export interface ReadBoundedBytesOptions {
+  readonly preallocate?: boolean;
+}
+
 export async function readBoundedBytes(
   source: Pick<Response, "body" | "headers">,
   maxBytes: number,
   createOverLimitError: (maxBytes: number) => Error,
+  options?: ReadBoundedBytesOptions,
 ): Promise<Buffer> {
   const header = source.headers.get("content-length");
   const declared = header !== null && header.trim() !== "" ? Number(header) : Number.NaN;
   if (Number.isFinite(declared) && declared > maxBytes) {
-    await source.body?.cancel();
+    await source.body?.cancel().catch(() => undefined);
     throw createOverLimitError(maxBytes);
   }
   if (source.body === null) return Buffer.alloc(0);
 
+  let preallocateSize =
+    options?.preallocate === true && Number.isSafeInteger(declared) && declared > 0 ? declared : 0;
+  let filled: Buffer | undefined;
   const reader = source.body.getReader();
   const chunks: Uint8Array[] = [];
   let received = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    received += value.byteLength;
-    if (received > maxBytes) {
-      await reader.cancel();
-      throw createOverLimitError(maxBytes);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      if (received + value.byteLength > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw createOverLimitError(maxBytes);
+      }
+      if (preallocateSize > 0 && filled === undefined) {
+        if (value.byteLength <= preallocateSize) {
+          filled = Buffer.alloc(preallocateSize);
+        } else {
+          preallocateSize = 0;
+        }
+      }
+      if (filled !== undefined && received + value.byteLength <= filled.byteLength) {
+        filled.set(value, received);
+      } else {
+        if (filled !== undefined) {
+          chunks.push(filled.subarray(0, received));
+          filled = undefined;
+          preallocateSize = 0;
+        }
+        chunks.push(value);
+      }
+      received += value.byteLength;
     }
-    chunks.push(value);
+  } finally {
+    reader.releaseLock();
   }
-  return Buffer.concat(chunks);
+  if (filled !== undefined) {
+    if (received === filled.byteLength) return filled;
+    const trimmed = Buffer.alloc(received);
+    filled.copy(trimmed, 0, 0, received);
+    return trimmed;
+  }
+  return Buffer.concat(chunks, received);
 }
 
 export async function readLimitedBytes(
@@ -39,7 +74,9 @@ export async function readLimitedBytes(
   maxBytes: number,
   adapterKind: string,
 ): Promise<Buffer> {
-  return readBoundedBytes(response, maxBytes, (limit) => overLimit(limit, adapterKind));
+  return readBoundedBytes(response, maxBytes, (limit) => overLimit(limit, adapterKind), {
+    preallocate: true,
+  });
 }
 
 export function limitedFetch(

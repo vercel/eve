@@ -1,4 +1,4 @@
-import { formatSlackLink } from "#compiled/@chat-adapter/slack/format.js";
+import { formatSlackLink } from "@chat-adapter/slack/format";
 import { isObject } from "#shared/guards.js";
 
 export function resolveSlackInboundMrkdwn(text: string, raw: Record<string, unknown>): string {

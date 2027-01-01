@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { declaredFailure } from "./failure.js";
 import { hmacSecret, type Config } from "./config.js";
 import type {
   Observation,
@@ -28,15 +29,26 @@ function printable(text: string): string {
   return result;
 }
 
-export function errorIdentity(error: { name?: unknown; code?: unknown }): {
+export function errorIdentity(
+  error: { name?: unknown; code?: unknown },
+  output?: unknown,
+): {
   name?: string;
   code: string;
 } {
   const valid = (value: unknown): value is string =>
     typeof value === "string" && errorIdentifier.test(value);
+  const serialized = typeof output === "string" ? diagnosticText(output) : undefined;
+  const result = record(output) ?? decodedOutput(serialized);
+  const truncated = serialized?.startsWith("{") && serialized.length === MAX_ERROR_TEXT;
+  const alias = (value: string) =>
+    (truncated || result?.code === value || record(result?.error)?.code === value) &&
+    !codeCategories.has(value) &&
+    !genericCodes.has(value) &&
+    value !== "TOOL_EXECUTION_DENIED";
   return {
-    ...(valid(error.name) && { name: error.name }),
-    code: valid(error.code) ? error.code : "unrecognized",
+    ...(valid(error.name) && !alias(error.name) && { name: error.name }),
+    code: valid(error.code) && !alias(error.code) ? error.code : "unrecognized",
   };
 }
 
@@ -112,7 +124,7 @@ const exitCategories: ReadonlyMap<number, string> = new Map([
   [137, "killed"],
 ]);
 
-const statusCategories: ReadonlyMap<number, string> = new Map([
+export const statusCategories: ReadonlyMap<number, string> = new Map([
   [400, "invalid_request"],
   [401, "auth"],
   [403, "permission"],
@@ -295,6 +307,10 @@ function decodedOutput(text?: string): Record<string, unknown> | undefined {
   }
 }
 
+function httpError(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 400 && value <= 599;
+}
+
 function diagnosis(facts: FailureInput, attributes: ObservationAttributes, original?: string) {
   const envelope = decodedOutput(original);
   const output = record(facts.output) ?? envelope;
@@ -308,17 +324,12 @@ function diagnosis(facts: FailureInput, attributes: ObservationAttributes, origi
     diagnosticText(output?.message) ??
     (envelope ? undefined : original) ??
     reason;
-  const status = [
-    attributes.httpStatus,
-    facts.error?.status,
-    facts.error?.statusCode,
-    output?.httpStatus,
-    output?.statusCode,
-    output?.status,
-    error?.httpStatus,
-    error?.statusCode,
-    error?.status,
-  ].find((v): v is number => typeof v === "number" && Number.isInteger(v) && v >= 400 && v <= 599);
+  const outer = [output?.httpStatus, output?.statusCode, output?.status].filter(httpError);
+  const inner = [error?.httpStatus, error?.statusCode, error?.status].filter(httpError);
+  const status =
+    [attributes.httpStatus, facts.error?.status, facts.error?.statusCode].find(httpError) ??
+    outer[0] ??
+    inner[0];
   const diagnostic = toolDiagnostic(facts.name, attributes.program, stderr, text);
   const httpStatus = status ?? (diagnostic ? undefined : (textStatus(text) ?? textStatus(reason)));
   const code = [
@@ -336,7 +347,33 @@ function diagnosis(facts: FailureInput, attributes: ObservationAttributes, origi
     diagnostic ??
     fallback(text, httpStatus) ??
     reasonCategory(reason);
-  return { category, httpStatus, text };
+  const source = declaredFailure(facts.error);
+  const field = typeof error?.code === "string" ? ("error.code" as const) : ("code" as const);
+  const value = field === "error.code" ? error?.code : output?.code;
+  const reported = field === "error.code" ? inner : outer;
+  const mixed =
+    error?.code !== undefined && output?.code !== undefined && output.code !== error.code;
+  const machine =
+    output &&
+    output !== envelope &&
+    typeof value === "string" &&
+    errorIdentifier.test(value) &&
+    !genericCodes.has(value) &&
+    !/^(?:error|other|unknown|failed|failure)$/iu.test(value)
+      ? {
+          field,
+          value,
+          status: reported[0],
+          conflicting: mixed || [...outer, ...inner].some((item) => item !== reported[0]),
+        }
+      : undefined;
+  return {
+    category: source ? (source.kind === "outcome_unknown" ? undefined : source.kind) : category,
+    httpStatus,
+    text,
+    machine,
+    source,
+  };
 }
 
 function reasonCategory(reason?: string): string | undefined {
@@ -388,7 +425,15 @@ export function failureAttributes(
   const previous = preferred ?? fallback(original, hostStatus ?? textStatus(original));
   const diagnostic = diagnosis(facts, attributes, original);
   const category = preferred ?? diagnostic.category;
-  const comparison = compareCategories(previous, category, facts.error?.code);
+  if (diagnostic.source && (!preferred || preferred === diagnostic.source.kind)) {
+    added.stage = diagnostic.source.stage;
+    added.recovery = diagnostic.source.recovery;
+  }
+  const comparison = compareCategories(
+    previous,
+    category,
+    facts.error && errorIdentity(facts.error, facts.output).code,
+  );
   if (diagnostic.httpStatus !== undefined && hostStatus === undefined)
     added.httpStatus = diagnostic.httpStatus;
   if (category !== undefined && attributes.errorCategory !== category)
@@ -406,13 +451,33 @@ export function failureAttributes(
       ? commandSignature(failureCommand(facts.name, attributes), category ?? "other")
       : refineFailureSignature(facts.name, attributes, category);
   if (signature !== undefined) added.failure = signature;
-  return { attributes: added, comparison };
+  const machine = diagnostic.machine;
+  const signal = machine && {
+    field: machine.field,
+    key: createHmac("sha256", secret)
+      .update(JSON.stringify(["failure-code", facts.name, machine.field, machine.value]))
+      .digest("hex")
+      .slice(0, 32),
+    ...(machine.status !== undefined && { status: machine.status }),
+    ...(machine.conflicting && { conflicting: true as const }),
+  };
+  return {
+    attributes: added,
+    comparison,
+    signal,
+    blocked: diagnostic.source?.kind === "repeat_blocked",
+  };
 }
 
 export function classifyCall(
   c: Config,
   facts: ToolCallFacts,
-): ToolCallClassification & { classification?: Observation["classification"]; failed: boolean } {
+): ToolCallClassification & {
+  classification?: Observation["classification"];
+  diagnostic?: Observation["diagnostic"];
+  repeatBlocked?: true;
+  failed: boolean;
+} {
   const base = defaultClassification(facts);
   let host: ToolCallClassification | undefined;
   let failed = false;
@@ -444,6 +509,8 @@ export function classifyCall(
   return {
     ...(attributes && { attributes }),
     ...(result && { classification: result.comparison }),
+    ...(result?.signal && { diagnostic: result.signal }),
+    ...(result?.blocked && { repeatBlocked: true }),
     ...(degraded !== undefined && { degraded }),
     failed,
   };

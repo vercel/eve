@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer } from "#context/container.js";
 import { SandboxKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { cancelBashJobOnSandbox, pollBashJobOnSandbox } from "#sandbox/runtime/bash.js";
-import { ensureSandboxAccess } from "#runtime/sandbox/ensure.js";
+import { ensureSandboxAccess } from "#sandbox/ensure.js";
 import {
   spawnBoundedCommand,
   withConnectionFastPaths,
@@ -15,13 +15,14 @@ import { decodeSandboxRef, isSandboxRefUrl } from "#shared/attachments/sandbox-r
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 import { type MockSandbox, mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { withBundledCompiledArtifacts } from "#runtime/loaders/bundled-artifacts.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { withBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineSandboxProvider } from "#sandbox/provider.js";
 import type { SandboxState } from "#sandbox/state.js";
 import { createSandboxPreparedArtifactsManifest } from "#shared/sandbox-prepared-artifacts.js";
 import { SandboxSessionGoneError } from "#shared/sandbox-session-gone-error.js";
+import { renderDefaultAttachment } from "./harness.js";
 import {
   hydrateSandboxAttachments,
   stageAttachmentsToSandbox,
@@ -449,7 +450,7 @@ describe("hydrateSandboxAttachments", () => {
   }
 
   function hydrate(ctx: ContextContainer, content: UserContent): Promise<ModelMessage[]> {
-    return hydrateSandboxAttachments([{ content, role: "user" }], ctx);
+    return hydrateSandboxAttachments([{ content, role: "user" }], ctx, renderDefaultAttachment);
   }
 
   async function stageElsewhere(sandbox: MockSandbox, file: FilePart): Promise<FilePart> {

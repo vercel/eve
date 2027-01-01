@@ -1,20 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { HookConflictError } from "#compiled/@workflow/errors/index.js";
+import { HookConflictError } from "@workflow/errors";
 import {
   createHook,
   createWebhook,
+  lock,
   rateLimit,
   sleep,
 } from "#internal/workflow-build/workflow-core-shim.js";
 
+const WORKFLOW_LOCK = Symbol.for("WORKFLOW_LOCK");
 const WORKFLOW_RATE_LIMIT = Symbol.for("WORKFLOW_RATE_LIMIT");
 const WORKFLOW_SLEEP = Symbol.for("WORKFLOW_SLEEP");
 const workflowGlobal = globalThis as typeof globalThis & Record<symbol, unknown>;
+const originalLock = workflowGlobal[WORKFLOW_LOCK];
 const originalRateLimit = workflowGlobal[WORKFLOW_RATE_LIMIT];
 const originalSleep = workflowGlobal[WORKFLOW_SLEEP];
 
 afterEach(() => {
+  if (originalLock === undefined) {
+    delete workflowGlobal[WORKFLOW_LOCK];
+  } else {
+    workflowGlobal[WORKFLOW_LOCK] = originalLock;
+  }
   if (originalRateLimit === undefined) {
     delete workflowGlobal[WORKFLOW_RATE_LIMIT];
   } else {
@@ -25,6 +33,36 @@ afterEach(() => {
   } else {
     workflowGlobal[WORKFLOW_SLEEP] = originalSleep;
   }
+});
+
+describe("workflow core shim lock", () => {
+  it("forwards lock key and options to the workflow VM implementation", async () => {
+    const slot = { key: "exporter", concurrency: 1, fencingToken: 7 };
+    const lockImpl = vi.fn(async () => slot);
+    workflowGlobal[WORKFLOW_LOCK] = lockImpl;
+    const options = { concurrency: 1, lease: "10m" };
+
+    await expect(lock("exporter", options)).resolves.toBe(slot);
+    expect(lockImpl).toHaveBeenCalledExactlyOnceWith("exporter", options);
+  });
+
+  it("rejects use outside a workflow body with a rejected promise even when options are invalid", async () => {
+    delete workflowGlobal[WORKFLOW_LOCK];
+
+    await expect(lock("exporter", { allowReservedKey: true })).rejects.toThrow(
+      "`lock()` can only be called inside a workflow function",
+    );
+  });
+
+  it("rejects allowReservedKey and unknown options with a rejected promise before reaching the workflow VM", async () => {
+    const lockImpl = vi.fn(async () => ({}));
+    workflowGlobal[WORKFLOW_LOCK] = lockImpl;
+
+    await expect(lock("$reserved", { allowReservedKey: true })).rejects.toThrow(
+      "lock(): unknown option. The options are concurrency and lease.",
+    );
+    expect(lockImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe("workflow core shim rateLimit", () => {

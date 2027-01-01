@@ -6,7 +6,7 @@ import {
   type RunVercelOptions,
 } from "#setup/primitives/run-vercel.js";
 import type { VercelProjectReference } from "#setup/project-resolution.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 export const CONNECT_MUTATION_TIMEOUT_MS = 2 * 60_000;
 

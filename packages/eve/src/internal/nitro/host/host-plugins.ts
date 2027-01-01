@@ -1,4 +1,6 @@
-import { posix, win32 } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { dirname, join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -21,6 +23,10 @@ import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
 import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
+import {
+  WORKFLOW_FLOW_ASSETS_DIR,
+  WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER,
+} from "#internal/workflow-build/builder-support.js";
 import type { NitroBuildPlugin } from "nitro/types";
 import { workflowTransformFilename } from "#internal/workflow-build/workflow-file-identity.js";
 import { applyWorkflowTransform } from "#internal/workflow-build/workflow-builders.js";
@@ -39,11 +45,15 @@ export interface HostPluginsInput {
 }
 
 export function createHostPlugins(input: HostPluginsInput): NitroBuildPlugin[] {
-  const { stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
+  const { quickjsAssetsDir, stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
   const plugins: (NitroBuildPlugin | null)[] = [
     stepTargets.length === 0
       ? null
       : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
+    quickjsAssetsDir === undefined
+      ? createWorkflowQuickJSStubPlugin()
+      : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
+    createWorkflowWorldFactoryStubPlugin(),
     createSideEffectModulesPlugin(input.appRoot, [
       ...stepTargets,
       stepsPath,
@@ -218,6 +228,117 @@ function createStepTransformPlugin(
         );
         return result.code === code ? null : { code: result.code, map: null };
       },
+    },
+  };
+}
+
+const WORKFLOW_QUICKJS_STUB_ID = "#eve/workflow-quickjs-stub.mjs";
+
+const WORKFLOW_QUICKJS_STUB_SOURCE = [
+  "const message =",
+  "  'QuickJS workflow VM is not bundled in this build. Set experimental.workflow.vm: \"quickjs\" in agent.ts or WORKFLOW_VM=quickjs at build time and rebuild.';",
+  'export const quickjsWasiVersion = "";',
+  "export async function resolveBaselineDictionary() {",
+  "  throw new Error(message);",
+  "}",
+  "export async function runWorkflowWithQuickJS() {",
+  "  throw new Error(message);",
+  "}",
+].join("\n");
+
+function createWorkflowQuickJSStubPlugin(): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-quickjs-stub",
+    resolveId: {
+      filter: { id: /quickjs-entrypoint/ },
+      handler(_id: string, importer?: string) {
+        if (
+          importer !== undefined &&
+          /\/(?:vendor\/(?:workflow-core|_chunks)|node_modules\/.*@workflow\/core)\//.test(
+            normalizePath(importer),
+          )
+        ) {
+          return WORKFLOW_QUICKJS_STUB_ID;
+        }
+        return null;
+      },
+    },
+    load: {
+      filter: { id: exactRegex(WORKFLOW_QUICKJS_STUB_ID) },
+      handler() {
+        return WORKFLOW_QUICKJS_STUB_SOURCE;
+      },
+    },
+  };
+}
+
+const WORKFLOW_WORLD_FACTORY_STUB_ID = "#eve/workflow-world-factory-stub.mjs";
+
+const WORKFLOW_WORLD_FACTORY_STUB_SOURCE = [
+  'export function createWorld() { throw new Error("Unsupported in eve: @workflow/core createWorld()"); }',
+].join("\n");
+
+function createWorkflowWorldFactoryStubPlugin(): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-world-factory-stub",
+    resolveId: {
+      filter: { id: /^@workflow\/world-(?:local|vercel)$/ },
+      handler(_id: string, importer?: string) {
+        if (
+          importer !== undefined &&
+          /\/node_modules\/.*@workflow\/core\//.test(normalizePath(importer))
+        ) {
+          return WORKFLOW_WORLD_FACTORY_STUB_ID;
+        }
+        return null;
+      },
+    },
+    load: {
+      filter: { id: exactRegex(WORKFLOW_WORLD_FACTORY_STUB_ID) },
+      handler() {
+        return WORKFLOW_WORLD_FACTORY_STUB_SOURCE;
+      },
+    },
+    transform: {
+      filter: { id: /@workflow[\\/]world-local[\\/]dist[\\/]init\.js$/ },
+      handler(code: string, id: string) {
+        if (!code.includes("version: 'bundled'")) return null;
+        const manifestPath = join(dirname(id), "..", "package.json");
+        if (!existsSync(manifestPath)) return null;
+        const { version } = JSON.parse(readFileSync(manifestPath, "utf8")) as { version?: string };
+        if (typeof version !== "string" || version.length === 0) return null;
+        return {
+          code: code.replace("version: 'bundled'", `version: ${JSON.stringify(version)}`),
+          map: null,
+        };
+      },
+    },
+  };
+}
+
+function createWorkflowFlowAssetsPlugin(quickjsAssetsDir: string): NitroBuildPlugin {
+  return {
+    name: "eve:workflow-flow-assets",
+    renderChunk: {
+      filter: { code: WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER },
+      handler(code: string, chunk: { fileName: string }) {
+        if (!code.includes(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER)) return null;
+        const rel = posix.relative(
+          posix.dirname(chunk.fileName.replaceAll("\\", "/")),
+          WORKFLOW_FLOW_ASSETS_DIR,
+        );
+        const replacement = rel.startsWith(".") ? rel : `./${rel}`;
+        return {
+          code: code.replaceAll(WORKFLOW_FLOW_ASSETS_DIR_PLACEHOLDER, replacement),
+          map: null,
+        };
+      },
+    },
+    async writeBundle(options: { dir?: string }) {
+      if (options.dir === undefined || !existsSync(quickjsAssetsDir)) return;
+      await cp(quickjsAssetsDir, join(options.dir, WORKFLOW_FLOW_ASSETS_DIR), {
+        recursive: true,
+      });
     },
   };
 }

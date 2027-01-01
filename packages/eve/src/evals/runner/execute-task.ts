@@ -1,3 +1,4 @@
+import { createLogger } from "#context/logging.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { runUntilAborted } from "#evals/abort.js";
 import type { Client } from "#client/client.js";
@@ -24,6 +25,7 @@ import { AssertionCollector } from "#evals/assertions/collector.js";
 import { EvalRequirementFailed, EvalSkipped } from "#evals/control-flow.js";
 
 const EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS = 5_000;
+const log = createLogger("eve.evals");
 
 interface ExecuteTaskOptions {
   readonly client: Client;
@@ -84,9 +86,11 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     }
   }
 
-  if (timeoutMs !== undefined && signal.aborted) {
+  const timedOut = timeoutMs !== undefined && signal.aborted;
+  if (timedOut) {
     const cleanupResults = await manager.cleanup(
       AbortSignal.timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS),
+      { reason: "Eval timed out", scope: "all" },
     );
     const cleanupErrors = cleanupResults.flatMap((result) =>
       result.status === "rejected" ? [toErrorMessage(result.reason)] : [],
@@ -103,6 +107,19 @@ export async function executeTask(options: ExecuteTaskOptions): Promise<ExecuteT
     turn: manager.lastTurnSession()?.lastTurn,
   });
   const assertions = await collector.finalize(result);
+
+  if (!timedOut) {
+    const cleanupResults = await manager.cleanup(
+      AbortSignal.timeout(EVAL_TIMEOUT_CLEANUP_TIMEOUT_MS),
+      { reason: "Eval finished", scope: "created" },
+    );
+    const cleanupErrors = cleanupResults.flatMap((entry) =>
+      entry.status === "rejected" ? [toErrorMessage(entry.reason)] : [],
+    );
+    if (cleanupErrors.length > 0) {
+      log.warn("eval session cleanup failed", { errors: cleanupErrors });
+    }
+  }
 
   return { result, assertions, error, skipReason };
 }

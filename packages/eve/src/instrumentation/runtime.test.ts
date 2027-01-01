@@ -1,3 +1,4 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -6,6 +7,7 @@ import {
   ChannelInstrumentationKey,
   ConversationIdKey,
   InitiatorAuthKey,
+  OccurrenceIdKey,
   OtelTraceEnabledKey,
   ParentTraceContextKey,
   ParentSessionKey,
@@ -15,10 +17,9 @@ import {
   TraceRootKey,
 } from "#context/keys.js";
 import { setChannelContext } from "#execution/channel-context.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationHooks,
-} from "#instrumentation/lifecycle.js";
+import { commitOf } from "#harness/session-machine/commit.js";
+import { enterSessionProjectionAt } from "#harness/session-machine/current.js";
+import { type InstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { instrumentMemoryOperation } from "#instrumentation/memory.js";
 import type { StepInstrumentation, StepInstrumentationAttempt } from "#harness/types.js";
 import {
@@ -29,7 +30,7 @@ import {
   type ExecutionInstrumentation,
   type InstrumentationRuntime,
 } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import type { TraceCapturePolicy } from "#instrumentation/tracing/eve/otel-declaration.js";
 import { readForwardedAudienceBaggage, writeForwardedAudienceBaggage } from "#protocol/baggage.js";
@@ -537,7 +538,7 @@ describe("bindInstrumentationRuntime", () => {
         environment: "production",
         principalType: "anonymous",
       },
-      { ceiling: undefined },
+      { ceiling: undefined, ctx },
     );
   });
 
@@ -642,10 +643,53 @@ describe("bindInstrumentationRuntime", () => {
         scheduleId: "daily-report",
         title: "Prepare the daily report",
       }),
+      ctx,
     );
     expect(prepareSessionTrace.mock.invocationCallOrder[0]).toBeLessThan(
       prepareTurnTrace.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("propagates scheduleOccurrenceId from session context onto turn.settled", async () => {
+    const publish = vi.fn();
+    const ctx = createContext("private");
+    enterSessionProjectionAt(ctx, undefined);
+    ctx.set(ScheduleIdKey, "daily-report");
+    ctx.set(OccurrenceIdKey, "exec-42");
+    const instrumentation = bindInstrumentationRuntime(
+      createRuntime({ capturesContent: false, publish }),
+      ctx,
+      boundSession,
+    );
+    const settled = commitOf([
+      { data: { outcome: "completed", turnId: "turn_0" }, type: "turn.settled" },
+    ]);
+
+    const direct = instrumentation?.createHandleEvent({ handleEvent: async () => undefined });
+    await contextStorage.run(ctx, () => direct!(settled));
+
+    await instrumentation?.prepareExecution().runStep(
+      {
+        environment: "test",
+        eveVersion: "0.0.0",
+        hasInput: false,
+        session: { sessionId: "session-1" },
+      },
+      async (scope) => {
+        const handle = scope.createHandleEvent({ handleEvent: async () => undefined });
+        await contextStorage.run(ctx, () => handle!(settled));
+      },
+    );
+
+    expect(publish).toHaveBeenCalledTimes(2);
+    for (const [event] of publish.mock.calls) {
+      expect(event).toMatchObject({
+        outcome: "completed",
+        scheduleOccurrenceId: "exec-42",
+        turnId: "turn_0",
+        type: "turn.settled",
+      });
+    }
   });
 
   it("keeps the step-entry audience for the rest of the step", async () => {
@@ -1170,13 +1214,11 @@ describe("bindSessionInstrumentation", () => {
       createRuntime({ capturesContent: true, publish: vi.fn() }, policy),
     );
     const ctx = createContext();
-    contextStorage.run(ctx, () => {
-      new ContextAgentTraceStateStore().set("session", "session-1", {
-        context: { spanId: "1".repeat(16), traceFlags: 1, traceId: "2".repeat(32) },
-        decision: { action: "record", recordInputs: false, recordOutputs: true },
-        rootSessionId: "session-1",
-        traceSessionId: "session-1",
-      });
+    new ContextAgentTraceStateStore(ctx).set("session", "session-1", {
+      context: { spanId: "1".repeat(16), traceFlags: 1, traceId: "2".repeat(32) },
+      decision: { action: "record", recordInputs: false, recordOutputs: true },
+      rootSessionId: "session-1",
+      traceSessionId: "session-1",
     });
 
     const instrumentation = bindSessionInstrumentation({

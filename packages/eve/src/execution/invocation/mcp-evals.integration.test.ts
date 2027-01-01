@@ -1,7 +1,7 @@
 // @linux-only: in-process MCP loopback, annotations, approval, input-limits, skill-files, and tool-session evals
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { mcpChannel } from "#channels/mcp/index.js";
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";

@@ -1,4 +1,4 @@
-import { BlobPreconditionFailedError, get, put } from "#compiled/@vercel/blob/index.js";
+import { BlobPreconditionFailedError, get, put } from "@vercel/blob";
 import {
   MemoryDocumentConflictError,
   type MemoryDocument,

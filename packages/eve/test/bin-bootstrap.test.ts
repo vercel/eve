@@ -3,38 +3,29 @@ import { describe, expect, it, vi } from "vitest";
 import { ensureBuiltCli, runEveCli } from "../bin/eve.js";
 
 const bootstrapOptions = {
+  buildRuntimeScriptPath: "/workspace/packages/eve/scripts/build-runtime.mjs",
   cliEntrypointPath: "/workspace/packages/eve/dist/src/cli/run.js",
   packageRoot: "/workspace/packages/eve",
   postBuildScriptPaths: [
-    "/workspace/packages/eve/scripts/copy-compiled-assets.mjs",
+    "/workspace/packages/eve/scripts/copy-runtime-assets.mjs",
     "/workspace/packages/eve/scripts/copy-docs.mjs",
     "/workspace/packages/eve/scripts/stamp-version-tokens.mjs",
   ],
-  tscCliPath: "/workspace/node_modules/typescript/bin/tsc",
+  vendorManifestPath: "/workspace/packages/eve/dist/vendor/sbom.cdx.json",
 };
 const workspaceBuildInputPaths = new Set([
   ...bootstrapOptions.postBuildScriptPaths,
+  bootstrapOptions.buildRuntimeScriptPath,
   `${bootstrapOptions.packageRoot}/bin`,
   `${bootstrapOptions.packageRoot}/src`,
-  `${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`,
-  `${bootstrapOptions.packageRoot}/tsconfig.json`,
+  `${bootstrapOptions.packageRoot}/vendor.policy.mjs`,
 ]);
 const workspaceBuildCommands = [
   [
     process.execPath,
-    [`${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`],
+    [bootstrapOptions.buildRuntimeScriptPath],
     { cwd: bootstrapOptions.packageRoot },
   ],
-  [
-    process.execPath,
-    [bootstrapOptions.tscCliPath, "-p", "tsconfig.json"],
-    { cwd: bootstrapOptions.packageRoot },
-  ],
-  ...bootstrapOptions.postBuildScriptPaths.map((scriptPath) => [
-    process.execPath,
-    [scriptPath],
-    { cwd: bootstrapOptions.packageRoot },
-  ]),
 ];
 
 describe("eve CLI bootstrap", () => {
@@ -105,26 +96,39 @@ describe("eve CLI bootstrap", () => {
     expect(importModule).not.toHaveBeenCalled();
   });
 
-  it("fails before bootstrapping when Bun runs the CLI", async () => {
+  it("fails before bootstrapping when Bun runs dev, but allows build and start on Bun", async () => {
     const exists = vi.fn(async () => true);
-    const importModule = vi.fn(async () => ({
-      runCli: vi.fn(async () => {}),
-    }));
+    const runCli = vi.fn(async () => {});
+    const importModule = vi.fn(async () => ({ runCli }));
 
-    await expect(
-      runEveCli(["dev"], bootstrapOptions, {
-        bunVersion: "1.4.5",
-        exists,
-        importModule,
-        nodeVersion: "v24.3.0",
-      }),
-    ).rejects.toThrow(
-      "eve requires Node.js >=24. You are running Bun 1.4.5. " +
-        "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
-    );
+    for (const blocked of [["dev"], [], ["init"]]) {
+      await expect(
+        runEveCli(blocked, bootstrapOptions, {
+          bunVersion: "1.4.5",
+          exists,
+          importModule,
+          nodeVersion: "v24.3.0",
+        }),
+      ).rejects.toThrow(
+        "eve requires Node.js >=24. You are running Bun 1.4.5. " +
+          "Run the app without `--bun`, or make sure `node` on PATH is Node.js.",
+      );
+    }
 
     expect(exists).not.toHaveBeenCalled();
     expect(importModule).not.toHaveBeenCalled();
+
+    for (const cmd of ["build", "start"]) {
+      await runEveCli([cmd], bootstrapOptions, {
+        bunVersion: "1.4.5",
+        exists,
+        getLatestBuildInputMtimeMs: async () => 100,
+        getPathMtimeMs: async () => 200,
+        importModule,
+        nodeVersion: "v24.3.0",
+      });
+      expect(runCli).toHaveBeenCalledWith([cmd]);
+    }
   });
 
   it("imports the compiled CLI when build output already exists", async () => {
@@ -152,10 +156,13 @@ describe("eve CLI bootstrap", () => {
 
   it("builds the CLI before importing when output is missing", async () => {
     const runCli = vi.fn(async () => {});
-    let cliEntrypointExists = false;
+    let cliBuilt = false;
     const exists = vi.fn(async (path: string) => {
-      if (path === bootstrapOptions.cliEntrypointPath) {
-        return cliEntrypointExists;
+      if (
+        path === bootstrapOptions.cliEntrypointPath ||
+        path === bootstrapOptions.vendorManifestPath
+      ) {
+        return cliBuilt;
       }
 
       return workspaceBuildInputPaths.has(path);
@@ -164,7 +171,7 @@ describe("eve CLI bootstrap", () => {
       runCli,
     }));
     const runCommand = vi.fn(async () => {
-      cliEntrypointExists = true;
+      cliBuilt = true;
     });
 
     await runEveCli(["build"], bootstrapOptions, {
@@ -176,6 +183,47 @@ describe("eve CLI bootstrap", () => {
     expect(runCommand.mock.calls).toEqual(workspaceBuildCommands);
     expect(importModule).toHaveBeenCalledWith("file:///workspace/packages/eve/dist/src/cli/run.js");
     expect(runCli).toHaveBeenCalledWith(["build"]);
+  });
+
+  it("rebuilds when the CLI entrypoint is fresh but the vendor manifest is missing or stale", async () => {
+    const runCli = vi.fn(async () => {});
+    let vendorFresh = false;
+    const exists = vi.fn(async (path: string) => {
+      if (path === bootstrapOptions.vendorManifestPath) return vendorFresh;
+      return path === bootstrapOptions.cliEntrypointPath || workspaceBuildInputPaths.has(path);
+    });
+    const getLatestBuildInputMtimeMs = vi.fn(async () => 200);
+    const getPathMtimeMs = vi.fn(async (path: string) =>
+      path === bootstrapOptions.vendorManifestPath ? (vendorFresh ? 250 : 100) : 250,
+    );
+    const importModule = vi.fn(async () => ({ runCli }));
+    const runCommand = vi.fn(async () => {
+      vendorFresh = true;
+    });
+
+    await runEveCli(["info"], bootstrapOptions, {
+      exists,
+      getLatestBuildInputMtimeMs,
+      getPathMtimeMs,
+      importModule,
+      runCommand,
+    });
+
+    expect(runCommand.mock.calls).toEqual(workspaceBuildCommands);
+    expect(runCli).toHaveBeenCalledWith(["info"]);
+
+    runCommand.mockClear();
+    vendorFresh = false;
+    const existsAlways = vi.fn(async () => true);
+    await runEveCli(["info"], bootstrapOptions, {
+      exists: existsAlways,
+      getLatestBuildInputMtimeMs,
+      getPathMtimeMs,
+      importModule,
+      runCommand,
+    });
+
+    expect(runCommand.mock.calls).toEqual(workspaceBuildCommands);
   });
 
   it("rebuilds the CLI when the compiled output is stale", async () => {
@@ -226,9 +274,9 @@ describe("eve CLI bootstrap", () => {
     expect(runCli).toHaveBeenCalledWith(["info"]);
   });
 
-  it("does not attempt a workspace build without the vendor script", async () => {
+  it("does not attempt a workspace build without vendor.policy.mjs", async () => {
     const availablePaths = new Set(workspaceBuildInputPaths);
-    availablePaths.delete(`${bootstrapOptions.packageRoot}/scripts/vendor-compiled.mjs`);
+    availablePaths.delete(`${bootstrapOptions.packageRoot}/vendor.policy.mjs`);
     const exists = vi.fn(async (path: string) => availablePaths.has(path));
     const runCommand = vi.fn(async () => {});
 

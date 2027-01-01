@@ -11,13 +11,14 @@ import {
   SessionIdKey,
   SessionKey,
 } from "#context/keys.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { runStep } from "#execution/session/step-scope/run-step.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { sessionProvider } from "#execution/session/step-scope/providers/session.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import { positionState } from "#testing/session-machine.js";
 import type { HarnessSession } from "#harness/types.js";
 
-vi.mock("../runtime/sandbox/ensure.js", () => ({
+vi.mock("#sandbox/ensure.js", () => ({
   ensureSandboxAccess: vi.fn().mockResolvedValue({
     captureState: vi.fn().mockResolvedValue({ initialized: false, session: null }),
     get: vi.fn().mockResolvedValue(null),
@@ -190,6 +191,31 @@ describe("runStep with sessionProvider", () => {
       { id: "turn_2", sequence: 2 },
       { id: "turn_3", sequence: 3 },
     ]);
+  });
+
+  it("preserves explicit null initiator, omits unset lineage keys, and applies between-turns delivery metadata", () => {
+    const auth: SessionAuthContext = {
+      attributes: {},
+      authenticator: "jwt-hmac",
+      principalId: "user-123",
+      principalType: "user",
+    };
+    const ctx = createSeedContext({ auth, initiatorAuth: null, sessionId: "sess-parity" });
+
+    const between = sessionProvider.create(ctx, createStubSession(), { requestId: "req-1" }).value;
+    expect(between.auth).toEqual({ current: auth, initiator: null });
+    expect("parent" in between).toBe(false);
+    expect("predecessor" in between).toBe(false);
+    expect(between.turn.metadata).toEqual({ requestId: "req-1" });
+
+    const active = sessionProvider.create(
+      ctx,
+      createSessionWithEmissionState({
+        state: { sequence: 1, stepIndex: 0, turnId: "turn_1" },
+      }),
+      { requestId: "should-not-override" },
+    ).value;
+    expect(active.turn.metadata).toBeUndefined();
   });
 });
 

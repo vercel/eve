@@ -2,21 +2,25 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
-import { createAgentEntryData } from "#compiler/agent-entry.js";
-import type { CompileAgentResult } from "#compiler/compile-agent.js";
+import type { BuildManifestResult } from "#compiler/build-manifest.js";
+import { createStaticAgentEntryData } from "#compiler/static-agent-entry.js";
 import {
   stringifyEsmImportSpecifier,
   stringifyNitroDataImportSpecifier,
 } from "#internal/application/import-specifier.js";
-import { modelMetadataSchema } from "#internal/model-catalog.js";
+import { modelMetadataSchema } from "#internal/model-catalog-schemas.js";
 import {
   resolveInstalledPackageInfo,
-  resolvePackageCompiledFilePath,
   resolvePackageSourceFilePath,
+  resolvePackageVendorFilePath,
 } from "#internal/application/package.js";
-import type { AgentWorkflowWorldDefinition } from "#shared/agent-definition.js";
+import type {
+  AgentWorkflowVmDefinition,
+  AgentWorkflowWorldDefinition,
+} from "#shared/agent-definition.js";
+import { resolveEffectiveWorkflowVm } from "#shared/workflow-vm.js";
 import { WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
-import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts.js";
+import { sandboxPreparedArtifactsManifestSchema } from "#shared/sandbox-prepared-artifacts-schemas.js";
 import {
   COMPILED_AGENT_ENTRY_FILE_NAME,
   COMPILED_CHANNELS_ENTRY_FILE_NAME,
@@ -47,7 +51,7 @@ export interface GeneratedCompiledArtifactsFiles {
 }
 
 export async function writeCompiledArtifactsFiles(input: {
-  compileResult: CompileAgentResult;
+  compileResult: BuildManifestResult;
   defaultWorkflowWorld: BuiltInWorkflowWorldTarget;
   outDir: string;
 }): Promise<GeneratedCompiledArtifactsFiles> {
@@ -58,8 +62,9 @@ export async function writeCompiledArtifactsFiles(input: {
   const prepared = await prepareAuthoredRuntimeModules({
     agentEntryPath: input.compileResult.paths.agentEntryPath,
     appRoot: input.compileResult.project.appRoot,
-    graph: input.compileResult.graph,
     hostMetadata: input.compileResult.hostMetadata,
+    nodeSlots: input.compileResult.nodeSlots,
+    staticResources: input.compileResult.staticResources,
   });
 
   await Promise.all(
@@ -75,13 +80,19 @@ export async function writeCompiledArtifactsFiles(input: {
       agentEntryImportPath: agentEntryPath,
       channelsEntryImportPath: channelsEntryPath,
       dataPath,
-      installModulePath: resolvePackageSourceFilePath("src/runtime/loaders/bundled-artifacts.ts"),
+      installModulePath: resolvePackageSourceFilePath(
+        "src/execution/session/runtime-artifacts-source.ts",
+      ),
     }),
   );
   await writeFile(
     workflowWorldPluginPath,
     createWorkflowWorldPluginSource({
       compiledArtifactsBootstrapPath: bootstrapPath,
+      configuredVm:
+        input.compileResult.hostMetadata.workflowVm === "quickjs"
+          ? resolveEffectiveWorkflowVm("quickjs")
+          : input.compileResult.hostMetadata.workflowVm,
       configuredWorld: input.compileResult.hostMetadata.workflowWorld,
       defaultWorld: input.defaultWorkflowWorld,
     }),
@@ -114,7 +125,9 @@ export async function writeCompiledArtifactsFiles(input: {
 }
 
 export async function writeCompiledArtifactsData(input: {
-  compileResult: CompileAgentResult;
+  compileResult: BuildManifestResult;
+  hostedAgentId?: string;
+  hostedLegacyAgentNames?: readonly string[];
   outDir: string;
 }): Promise<string> {
   const dataPath = join(input.outDir, "compiled-artifacts-data.json");
@@ -129,7 +142,12 @@ export async function writeCompiledArtifactsData(input: {
   await writeFile(
     dataPath,
     JSON.stringify({
-      agentEntryData: createAgentEntryData(input.compileResult),
+      agentEntryData: createStaticAgentEntryData(input.compileResult),
+      ...(input.hostedAgentId !== undefined && { hostedAgentId: input.hostedAgentId }),
+      ...(input.hostedLegacyAgentNames !== undefined &&
+        input.hostedLegacyAgentNames.length > 0 && {
+          hostedLegacyAgentNames: input.hostedLegacyAgentNames,
+        }),
       metadata: input.compileResult.metadata,
       modelMetadata,
       sandboxPreparedArtifacts,
@@ -209,8 +227,9 @@ function resolveWorkflowWorldWiring(packageName: string): WorkflowWorldWiring {
     const queueAuthImportSpecifier = stringifyEsmImportSpecifier(
       resolvePackageSourceFilePath("src/hosts/workflow/runtime/local-world-queue-auth.ts"),
     );
-    const moduleImportSpecifier = resolvePackageCompiledFilePath(
-      `src/compiled/${packageName}/index.js`,
+    const moduleImportSpecifier = resolvePackageVendorFilePath(
+      "workflow-world-local.js",
+      "@workflow/world-local",
     );
     const importLines = `
 import { applyLocalWorkflowWorldDeliveryTimeoutDefaults } from ${deliveryTimeoutsImportSpecifier};
@@ -231,8 +250,9 @@ const workflowWorld = await workflowWorldModule.createWorld({
   }
 
   if (packageName === "@workflow/world-vercel") {
-    const moduleImportSpecifier = resolvePackageCompiledFilePath(
-      `src/compiled/${packageName}/index.js`,
+    const moduleImportSpecifier = resolvePackageVendorFilePath(
+      "workflow-world-vercel.js",
+      "@workflow/world-vercel",
     );
     const { name, version } = resolveInstalledPackageInfo();
     const createWorldSource = `
@@ -247,7 +267,7 @@ const workflowWorld = await workflowWorldModule.createWorld({
   }
 
   const workflowRuntimeImportSpecifier = stringifyEsmImportSpecifier(
-    resolvePackageCompiledFilePath("src/compiled/@workflow/core/runtime.js"),
+    resolvePackageVendorFilePath("workflow-core-runtime.js", "@workflow/core/runtime"),
   );
   return {
     moduleImportSpecifier: packageName,
@@ -258,6 +278,7 @@ const workflowWorld = await workflowWorldModule.createWorld({
 
 export function createWorkflowWorldPluginSource(input: {
   compiledArtifactsBootstrapPath: string;
+  configuredVm?: AgentWorkflowVmDefinition;
   configuredWorld: AgentWorkflowWorldDefinition | undefined;
   defaultWorld: BuiltInWorkflowWorldTarget;
 }): string {
@@ -271,24 +292,38 @@ export function createWorkflowWorldPluginSource(input: {
     .map((line) => `    ${line}`)
     .join("\n");
 
-  return [
+  const lines = [
     "// Generated by eve. Do not edit by hand.",
     `import ${stringifyEsmImportSpecifier(input.compiledArtifactsBootstrapPath)};`,
     `import * as workflowWorldModule from ${stringifyEsmImportSpecifier(wiring.moduleImportSpecifier)};`,
     ...wiring.extraImportLines,
     `import { installWorkflowWorld } from ${stringifyEsmImportSpecifier(resolveInstallWorldImportSpecifier())};`,
     `import { installWorkflowDeploymentId } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/deployment-id.ts"))};`,
-    ...(checksWorkflowRole
-      ? [
-          `import { resolveWorkflowRole } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/shared/postgres-chart.ts"))};`,
-        ]
-      : []),
+  ];
+  if (input.configuredVm !== undefined) {
+    lines.push(
+      `import { installWorkflowVm } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/vm-mode.ts"))};`,
+    );
+  }
+  if (checksWorkflowRole) {
+    lines.push(
+      `import { resolveWorkflowRole } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/shared/postgres-chart.ts"))};`,
+    );
+  }
+  lines.push(
     "",
     "let installPromise;",
     "export function installWorkflowWorldPlugin() {",
     "  return (installPromise ??= (async () => {",
     `    installWorkflowDeploymentId(${JSON.stringify(BUILD_DEPLOYMENT_ID_PLACEHOLDER)});`,
-    ...(checksWorkflowRole ? ["    resolveWorkflowRole();"] : []),
+  );
+  if (input.configuredVm !== undefined) {
+    lines.push(`    installWorkflowVm(${JSON.stringify(input.configuredVm)});`);
+  }
+  if (checksWorkflowRole) {
+    lines.push("    resolveWorkflowRole();");
+  }
+  lines.push(
     indentedCreateWorld,
     `    await installWorkflowWorld({ packageName: ${JSON.stringify(input.configuredWorld)}, world: workflowWorld });`,
     "  })().catch((error) => {",
@@ -297,7 +332,8 @@ export function createWorkflowWorldPluginSource(input: {
     "  }));",
     "}",
     "",
-  ].join("\n");
+  );
+  return lines.join("\n");
 }
 
 function createInstrumentationPluginSource(input: {

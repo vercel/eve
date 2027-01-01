@@ -14,7 +14,7 @@ describe("mockChannelContext", () => {
         [{ kind: "tool-approval", optionId: "approve", requestId: "approval-1" }] as never,
         { auth: null },
       ),
-    ).rejects.toThrow(/unrecognized_keys/);
+    ).rejects.toThrow(/unrecognized key/);
     expect(observeDelivery).not.toHaveBeenCalled();
   });
 });

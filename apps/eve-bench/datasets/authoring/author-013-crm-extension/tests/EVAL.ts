@@ -347,12 +347,11 @@ async function runTool(tool: any, input: unknown, session = new SessionState()):
  */
 async function sessionStorage(): Promise<AsyncLocalStorage<{ context: SessionState }>> {
   await importProjectEve("./context");
-  const key = Symbol.for("eve.context-storage");
-  const global = globalThis as Record<
-    symbol,
-    AsyncLocalStorage<{ context: SessionState }> | undefined
-  >;
-  const storage = global[key];
+  const globals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
+  const storage = (globals?.get("eve.context-storage") ??
+    (globalThis as Record<symbol, unknown>)[Symbol.for("eve.context-storage")]) as
+    | AsyncLocalStorage<{ context: SessionState }>
+    | undefined;
   if (!storage) throw new Error("eve context storage is missing after loading eve/context.");
   return storage;
 }

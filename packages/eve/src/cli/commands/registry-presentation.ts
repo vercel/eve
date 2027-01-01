@@ -1,4 +1,4 @@
-import type { RegistrySearchItem } from "#compiled/shadcn-registry/index.js";
+import type { RegistrySearchItem } from "./registry-client.js";
 import { createCliTheme, sanitizeForTerminal } from "#cli/ui/output.js";
 import { clipVisible, wrapVisibleLine } from "#shared/terminal-text.js";
 

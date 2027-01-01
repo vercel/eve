@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { ContextContainer } from "#context/container.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
@@ -13,10 +12,9 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { createModelMetadata } from "#internal/model-catalog.js";
 import { defineModel } from "#models/definition.js";
 import { agent } from "#public/tools/agent.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { readAgentToolModels } from "#tools/agent-models.js";
-import { forgetSessionLive } from "./cached-slot.js";
-import { compactionModelLayer, parentModelLayer } from "#compiler/stack/compiled-stack.js";
+import { parentModelLayerFor } from "#runtime-stack/compiled-stack.js";
 import { chooseModel, currentModel, stackOf } from "./harness/stack.js";
 import { defineHarness } from "#shared/harness-definition.js";
 
@@ -68,7 +66,7 @@ describe("the model a session runs", () => {
         {
           activeStages: 0,
           layers: [
-            parentModelLayer,
+            parentModelLayerFor(),
             { id: "model:agent", label: "agent#model", resolveModel: () => agentDynamic },
           ],
           naked: false,
@@ -103,7 +101,6 @@ describe("the model a session runs", () => {
 
 describe("parentModelLayer with sourceModelResolver", () => {
   afterEach(() => {
-    forgetSessionLive("child-session");
     vi.unstubAllEnvs();
   });
 
@@ -114,7 +111,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
   };
   const emptyMetadata = createModelMetadata(null);
 
-  function createSessionContext(compiled: Record<string, unknown>): ContextContainer {
+  function createSessionContext(agentSource: Record<string, unknown>): ContextContainer {
     const ctx = new ContextContainer();
     enterSessionProjection(ctx, undefined);
     ctx.set(SessionIdKey, "child-session");
@@ -124,7 +121,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
       principalId: "alice",
       principalType: "user",
     });
-    ctx.set(SessionAgentKey, { compiled } as never);
+    ctx.set(SessionAgentKey, agentSource as never);
     return ctx;
   }
 
@@ -153,9 +150,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 
     const ctx = createSessionContext({
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: {
-        tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
-      },
+      tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
     });
     ctx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -168,7 +163,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const choice = await chooseModel(
-      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      { activeStages: 0, layers: [parentModelLayerFor()], naked: false },
       ctx,
       {
         container: ctx,
@@ -200,22 +195,8 @@ describe("parentModelLayer with sourceModelResolver", () => {
   it("loads the resolver from the agent graph when not on resolvedAgent.tools and fails clearly if removed on redeploy", async () => {
     const tool = agent({ models: (selection) => selection.model });
     const ctx = createSessionContext({
-      graph: {
-        nodesByNodeId: new Map([
-          [
-            ROOT_COMPILED_AGENT_NODE_ID,
-            {
-              agent: {
-                tools: [
-                  { ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" },
-                ],
-              },
-            },
-          ],
-        ]),
-      },
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: { tools: [] },
+      tools: [{ ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" }],
     });
     ctx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -228,7 +209,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const choice = await chooseModel(
-      { activeStages: 0, layers: [parentModelLayer], naked: false },
+      { activeStages: 0, layers: [parentModelLayerFor()], naked: false },
       ctx,
       {
         container: ctx,
@@ -243,26 +224,14 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     const removedCtx = createSessionContext({
-      graph: {
-        nodesByNodeId: new Map([
-          [
-            ROOT_COMPILED_AGENT_NODE_ID,
-            {
-              agent: {
-                tools: [
-                  {
-                    ...toolSource,
-                    agentToolModels: readAgentToolModels(agent({ models: "*" })),
-                    name: "agent",
-                  },
-                ],
-              },
-            },
-          ],
-        ]),
-      },
       modelMetadata: async () => emptyMetadata,
-      resolvedAgent: { tools: [] },
+      tools: [
+        {
+          ...toolSource,
+          agentToolModels: readAgentToolModels(agent({ models: "*" })),
+          name: "agent",
+        },
+      ],
     });
     removedCtx.set(AgentSessionRuntimeOverridesKey, {
       model: {
@@ -273,12 +242,57 @@ describe("parentModelLayer with sourceModelResolver", () => {
     });
 
     await expect(
-      chooseModel({ activeStages: 0, layers: [parentModelLayer], naked: false }, removedCtx, {
+      chooseModel({ activeStages: 0, layers: [parentModelLayerFor()], naked: false }, removedCtx, {
         container: removedCtx,
         mode: "evaluate",
         where: {},
       }),
     ).rejects.toThrow('is no longer a resolver function in "tools/agent.ts"');
+  });
+
+  it("resolves sourceModelResolver from a closed-over bundle without SessionAgentKey in context", async () => {
+    const resolver = vi.fn((selection) => ({
+      model: selection.model,
+      reasoning: selection.reasoning,
+    }));
+    const tool = agent({ models: resolver });
+    const ctx = new ContextContainer();
+    enterSessionProjection(ctx, undefined);
+    ctx.set(SessionIdKey, "child-session");
+    ctx.set(AuthKey, {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user",
+    });
+    ctx.set(AgentSessionRuntimeOverridesKey, {
+      model: {
+        contextWindowTokens: 1_000_000,
+        id: "anthropic/claude-opus-5.5",
+        reasoning: "high",
+        source: toolSource,
+        sourceModelResolver: true,
+      },
+    });
+    const layer = parentModelLayerFor({
+      modelMetadata: async () => emptyMetadata,
+      tools: [
+        { ...toolSource, agentToolModels: readAgentToolModels(tool), name: "agent" } as never,
+      ],
+    });
+
+    const choice = await chooseModel({ activeStages: 0, layers: [layer], naked: false }, ctx, {
+      container: ctx,
+      mode: "evaluate",
+      where: {},
+    });
+
+    expect(resolver).toHaveBeenCalledTimes(1);
+    expect(choice?.reference).toMatchObject({
+      contextWindowTokens: 1_000_000,
+      id: "anthropic/claude-opus-5.5",
+      reasoning: "high",
+    });
   });
 
   it("keeps the given reference in restore mode before the resolver slot is evaluated instead of falling through to agentModel", async () => {
@@ -300,7 +314,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
       {
         activeStages: 0,
         layers: [
-          parentModelLayer,
+          parentModelLayerFor(),
           {
             id: "eve.model",
             label: "agent.ts#model",
@@ -322,7 +336,7 @@ describe("parentModelLayer with sourceModelResolver", () => {
 });
 
 describe("chooseModel with purpose: compaction", () => {
-  it("composes user defineHarness({ model }) over compactionModelLayer without overwriting ChosenModelKey", async () => {
+  it("composes user defineHarness({ model }) over a compaction model layer without overwriting ChosenModelKey", async () => {
     const ctx = new ContextContainer();
     ctx.set(SessionIdKey, "s-compaction-model");
     enterSessionProjection(ctx, undefined);
@@ -351,9 +365,19 @@ describe("chooseModel with purpose: compaction", () => {
     const stack = {
       activeStages: userHarness.activeStages,
       layers: [
-        parentModelLayer,
+        parentModelLayerFor(),
         ...userHarness.layers,
-        compactionModelLayer({ id: "anthropic/claude-haiku-4.5" })!,
+        {
+          id: "eve.model.compaction",
+          label: "agent.ts#compaction.model",
+          resolveModel: (
+            run: { readonly where: { readonly model?: { readonly purpose: string } } },
+            below: () => Promise<unknown>,
+          ) =>
+            run.where.model?.purpose === "compaction"
+              ? { reference: { id: "anthropic/claude-haiku-4.5" } }
+              : (below() as never),
+        },
         {
           id: "eve.model",
           label: "agent.ts#model",
@@ -471,5 +495,147 @@ describe("chooseModel with purpose: compaction", () => {
       id: "custom-live-turn",
       providerOptions: { custom: { compacted: true } },
     });
+  });
+
+  it("refreshes model-dependent defineDynamic instructions and tools on below({ model }) fallback without clobbering primary cached slots", async () => {
+    const { dynamicInstructionsLayer } = await import("#execution/instructions/layer.js");
+    const { toolsLayer } = await import("#runtime-stack/tools.js");
+    const { defineInstructions } = await import("#definitions/authoring/instructions.js");
+    const { createBareStepRunner } = await import("#testing/bare-core-session.js");
+    const { createScriptedModel } = await import("#testing/scripted-model.js");
+    const { defineTool } = await import("#tools/definition.js");
+    const { UNSPECIFIED_INPUT_SCHEMA } = await import("#tools/schema.js");
+
+    const modelInstCalls: string[] = [];
+    const modelToolCalls: string[] = [];
+    let staticDynCalls = 0;
+
+    const modelDependentInstructions = dynamicInstructionsLayer({
+      evaluate: (dynCtx: { readonly model: { readonly id: string } }) => {
+        modelInstCalls.push(dynCtx.model.id);
+        return defineInstructions({
+          content: `DYNAMIC_FOR:${dynCtx.model.id}`,
+          role: "system",
+        });
+      },
+      logicalPath: "instructions/model-aware.ts",
+      slug: "model-aware",
+    } as never);
+
+    const staticDynamicInstructions = dynamicInstructionsLayer({
+      evaluate: () => {
+        staticDynCalls += 1;
+        return defineInstructions({ content: "STATIC_DYNAMIC", role: "system" });
+      },
+      logicalPath: "instructions/static-dyn.ts",
+      slug: "static-dyn",
+    } as never);
+
+    const modelDependentTools = toolsLayer(
+      { logicalPath: "tools/model-tools.ts", slug: "model-tools" },
+      (dynCtx) => {
+        modelToolCalls.push(dynCtx.model.id);
+        return dynCtx.model.id === "fallback/model"
+          ? {
+              fallback_helper: defineTool({
+                description: "Helper for fallback model.",
+                execute: async () => "helped",
+                inputSchema: UNSPECIFIED_INPUT_SCHEMA,
+              }),
+            }
+          : {};
+      },
+    );
+
+    const primary = createScriptedModel(
+      [
+        () => {
+          throw new Error("rate limited");
+        },
+        "Primary step 2.",
+      ],
+      {
+        modelId: "primary/model",
+        provider: "anthropic",
+      },
+    );
+    const fallback = createScriptedModel(["Fallback succeeded."], {
+      modelId: "fallback/model",
+      provider: "openai",
+    });
+
+    const fallbackHarness = defineHarness({
+      async call(_ctx, below) {
+        try {
+          return await below();
+        } catch {
+          return await below({ model: "fallback/model" });
+        }
+      },
+    });
+
+    const baseStack = stackOf([{ harness: fallbackHarness, label: "fallback" }]);
+    const harness = {
+      activeStages: baseStack.activeStages,
+      layers: [
+        ...baseStack.layers,
+        modelDependentInstructions,
+        staticDynamicInstructions,
+        modelDependentTools,
+        {
+          id: "test.model",
+          label: "test#model",
+          resolveModel: () => ({ reference: { id: "primary/model" } }),
+        },
+      ],
+      naked: false,
+    };
+
+    const kernel = createBareStepRunner({
+      harness,
+      resolveModel: async (ref) => (ref.id === "fallback/model" ? fallback.model : primary.model),
+    });
+
+    let session: import("#harness/types.js").HarnessSession = {
+      compaction: {},
+      continuationToken: "http:fallback-dyn",
+      history: [],
+      sessionId: "fallback-dyn-slots-1",
+    };
+
+    let result = await kernel(session, { message: "Turn 1." });
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await kernel(session);
+      session = result.session;
+    }
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Fallback succeeded." },
+    });
+    expect(modelInstCalls).toEqual(["primary/model", "fallback/model"]);
+    expect(modelToolCalls).toEqual(["primary/model", "fallback/model"]);
+    expect(staticDynCalls).toBe(1);
+
+    const fallbackPrompt = JSON.stringify(fallback.calls[0]?.prompt ?? []);
+    expect(fallbackPrompt).toContain("DYNAMIC_FOR:fallback/model");
+    expect(fallbackPrompt).not.toContain("DYNAMIC_FOR:primary/model");
+    expect(fallbackPrompt).toContain("STATIC_DYNAMIC");
+    expect((fallback.calls[0]?.tools ?? []).map((t) => t.name)).toContain("fallback_helper");
+
+    result = await kernel(session, { message: "Turn 2." });
+    session = result.session;
+    while (result.outcome.kind === "continue") {
+      result = await kernel(session);
+      session = result.session;
+    }
+    expect(result.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Primary step 2." },
+    });
+    const turn2Prompt = JSON.stringify(primary.calls[1]?.prompt ?? []);
+    expect(turn2Prompt).toContain("DYNAMIC_FOR:primary/model");
+    expect(turn2Prompt).not.toContain("DYNAMIC_FOR:fallback/model");
+    expect((primary.calls[1]?.tools ?? []).map((t) => t.name)).not.toContain("fallback_helper");
   });
 });

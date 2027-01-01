@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 const RegistrySetupSchema = z.object({
   package: z.string().min(1),

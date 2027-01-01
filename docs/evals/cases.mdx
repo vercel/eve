@@ -226,7 +226,7 @@ To seed a user's stored conversation in a production application, resolve the hi
 
 ## In-flight turns
 
-Use `start()` when the eval must watch or change a turn before it finishes. The returned live turn has `.view`, `.events`, `.session`, `.sessionId`, `.waitForEvent(...)`, `.cancel()`, and `.result()`. Read `live.view` for a new session snapshot after its reader observes more events; a saved snapshot does not advance. `waitForEvent()` resolves with the first matching event, including one that arrived before the call. `result()` waits for the turn to end and returns it. Event data matchers use the same partial matching as `t.event(...)`.
+Use `start()` when the eval must watch or change a turn before it finishes. The returned live turn has `.view`, `.events`, `.session`, `.sessionId`, `.waitForEvent(...)`, `.waitForToolCall(name, options?)`, `.cancel()`, and `.result()`. Read `live.view` for a new session snapshot after its reader observes more events; a saved snapshot does not advance. `waitForEvent()` resolves with the first matching event, including one that arrived before the call; `waitForToolCall(name, options?)` waits for a matching call to `name` to settle (matching any settled status when `status` is omitted). `result()` waits for the turn to end and returns it. Event data matchers use the same partial matching as `t.event(...)`.
 
 ```ts title="evals/cancel-running-tool.eval.ts"
 import { defineEval } from "eve/evals";
@@ -253,7 +253,7 @@ Use `expectOk()` only when the next step depends on an earlier turn succeeding; 
 
 To omit an eval for the current target, call `t.skip(reason)` before creating sessions, sending messages, or recording assertions. Skipped evals are reported separately and don't affect the exit code.
 
-`t.log(message)` writes debug lines to the eval artifact, and `--verbose` also streams them to stdout. `t.abortSignal` fires on timeout.
+`t.log(message)` writes debug lines to the eval artifact, and `--verbose` also streams them to stdout. `t.sleep(ms?)` pauses the eval (defaulting to 1,000 ms) while respecting `t.abortSignal`, which fires on timeout.
 
 For driving sessions created outside the eval, by a channel webhook or a schedule, see [Targets](./targets).
 

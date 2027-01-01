@@ -1,18 +1,16 @@
 import {
   runMessageBatchBudget,
-  type WorkflowToolRunMessage,
   type WorkflowToolRunRequestMessage,
   type WorkflowToolRelay,
 } from "#execution/tools/workflow/messages.js";
+import type {
+  WorkflowToolRunBodyMessage,
+  WorkflowToolRunInbox,
+} from "#execution/tools/workflow/run-context.js";
 import { createChannelReader, type ChannelReader } from "#hosts/workflow/tools/owner-channels.js";
 import { resumeHookStep } from "#hosts/workflow/tools/resume-hook-step.js";
 
-export interface WorkflowToolRunInbox {
-  readonly sent: number;
-  send(message: WorkflowToolRunBodyMessage): Promise<void>;
-}
-
-type WorkflowToolRunBodyMessage = Exclude<WorkflowToolRunMessage, { readonly kind: "outcome" }>;
+export type { WorkflowToolRunInbox };
 
 export interface WorkflowToolRunOwnerInbox {
   readonly owner: WorkflowToolRunInbox;

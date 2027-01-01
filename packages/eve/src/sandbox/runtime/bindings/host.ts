@@ -1,13 +1,27 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 
 import { resolveLocalProviderSessionRootPath } from "#sandbox/runtime/bindings/local-provider-utils.js";
-import { withConnectionFastPaths } from "#sandbox/runtime/internal-shell.js";
+import {
+  type CanonicalWorkspaceFileResolution,
+  withConnectionFastPaths,
+} from "#sandbox/runtime/internal-shell.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { streamToBuffer } from "#sandbox/runtime/stream-utils.js";
 import type {
@@ -434,6 +448,7 @@ function createHostConnection(input: {
   if (bashShell || loginShell) {
     return withConnectionFastPaths(connection, {
       jobsRoot: jobsDir,
+      resolveCanonicalWorkspaceFile: resolveHostCanonicalWorkspaceFile,
       skillsRoot: skillsDir,
       async runFast(cmdOptions): Promise<SandboxCommandResult> {
         const proc = await spawnWithArgs(fastArgs, cmdOptions);
@@ -461,7 +476,49 @@ function createHostConnection(input: {
       },
     });
   }
-  return withConnectionFastPaths(connection, { jobsRoot: jobsDir, skillsRoot: skillsDir });
+  return withConnectionFastPaths(connection, {
+    jobsRoot: jobsDir,
+    resolveCanonicalWorkspaceFile: resolveHostCanonicalWorkspaceFile,
+    skillsRoot: skillsDir,
+  });
+}
+
+async function resolveHostCanonicalWorkspaceFile(options: {
+  readonly path: string;
+  readonly root: string;
+  readonly signal?: AbortSignal;
+}): Promise<CanonicalWorkspaceFileResolution> {
+  options.signal?.throwIfAborted();
+  let canonicalRoot: string;
+  try {
+    canonicalRoot = await realpath(options.root);
+  } catch {
+    return { status: "outside_workspace" };
+  }
+  const rootStat = await lstat(canonicalRoot).catch(() => null);
+  if (!rootStat?.isDirectory() || canonicalRoot === "/") {
+    return { status: "outside_workspace" };
+  }
+  options.signal?.throwIfAborted();
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = await realpath(options.path);
+  } catch (error) {
+    if (
+      isErrnoCode(error, "ENOENT") ||
+      isErrnoCode(error, "ENOTDIR") ||
+      isErrnoCode(error, "ELOOP")
+    ) {
+      return { status: "missing" };
+    }
+    return { status: "outside_workspace" };
+  }
+  const targetStat = await lstat(canonicalTarget).catch(() => null);
+  if (targetStat === null) return { status: "missing" };
+  if (!targetStat.isFile() || targetStat.isSymbolicLink()) {
+    return { status: "not_regular_file" };
+  }
+  return { status: "ok", canonicalRoot, canonicalTarget };
 }
 
 function trackHostChildProcess(

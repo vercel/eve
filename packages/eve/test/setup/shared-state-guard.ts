@@ -7,6 +7,12 @@ const GUARDED_RESOURCES = ["FSEventWrap", "TCPServerWrap"] as const;
 const IGNORED_GLOBAL_NAMES = new Set([
   "AI_SDK_LOG_WARNINGS",
   "AI_SDK_TELEMETRY_INTEGRATIONS",
+  "__clearDevState",
+  "__eve_globals__",
+  "__filePathToConsumerGroup",
+  "__filePathToUrlPath",
+  "__matchesFunctionsPattern",
+  "__stripSrcPrefix",
   "__zod_globalConfig",
   "__zod_globalRegistry",
 ]);
@@ -14,10 +20,13 @@ const IGNORED_GLOBAL_NAMES = new Set([
 const MUST_DRAIN_REGISTRIES = [
   "eve.harness-instrumentation-providers",
   "eve.held-session-agents",
+  "eve.in-process-locks",
   "eve.in-process-webhooks",
   "eve.local-world-slots",
   "eve.local-worlds",
 ] as const;
+
+const WORKFLOW_VM_KEY = "eve.workflow-vm";
 
 const SHARED_SINGLETONS = [
   "console.error",
@@ -36,6 +45,7 @@ interface Snapshot {
   readonly registries: ReadonlyMap<string, number>;
   readonly resources: ReadonlyMap<string, number>;
   readonly singletons: ReadonlyMap<string, unknown>;
+  readonly workflowVm: unknown;
 }
 
 let startingState: Snapshot;
@@ -55,6 +65,7 @@ afterAll(async () => {
   restoreEnvironment(startingState.environment);
   restoreFetch(startingState.fetch);
   restoreSingletons(startingState.singletons);
+  restoreWorkflowVm(startingState.workflowVm);
   deleteAddedGlobals(startingState, endingState);
 
   changed.push(...(await leakedResources(startingState.resources)));
@@ -81,6 +92,7 @@ function snapshot(): Snapshot {
     singletons: new Map(
       SHARED_SINGLETONS.map((name): [string, unknown] => [name, readSingleton(name)]),
     ),
+    workflowVm: readWorkflowVm(),
   };
 }
 
@@ -88,6 +100,7 @@ function describeChanges(before: Snapshot, after: Snapshot): string[] {
   const changed: string[] = [];
 
   if (after.fetch !== before.fetch) changed.push("globalThis.fetch (replaced)");
+  if (after.workflowVm !== before.workflowVm) changed.push("eve.workflow-vm (left installed)");
 
   for (const name of after.globalNames) {
     if (!before.globalNames.has(name) && !IGNORED_GLOBAL_NAMES.has(name)) {
@@ -116,9 +129,35 @@ function describeChanges(before: Snapshot, after: Snapshot): string[] {
   return changed;
 }
 
+function readEveGlobalSlot(key: string): unknown {
+  const globals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
+  return globals?.get(key) ?? (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
+}
+
 function registrySize(key: string): number {
-  const value = (globalThis as Record<symbol, unknown>)[Symbol.for(key)];
-  return value instanceof Map ? value.size : 0;
+  const value = readEveGlobalSlot(key);
+  if (value instanceof Map) return value.size;
+  if (typeof value === "object" && value !== null) {
+    const record = value as { readonly keys?: unknown; readonly leasesByRun?: unknown };
+    if (record.keys instanceof Map && record.leasesByRun instanceof Map) {
+      return record.keys.size + record.leasesByRun.size;
+    }
+  }
+  return 0;
+}
+
+function readWorkflowVm(): unknown {
+  const holder = readEveGlobalSlot(WORKFLOW_VM_KEY);
+  return typeof holder === "object" && holder !== null && "vm" in holder
+    ? (holder as { readonly vm: unknown }).vm
+    : undefined;
+}
+
+function restoreWorkflowVm(value: unknown): void {
+  const holder = readEveGlobalSlot(WORKFLOW_VM_KEY);
+  if (typeof holder === "object" && holder !== null && "vm" in holder) {
+    (holder as { vm: unknown }).vm = value;
+  }
 }
 
 function resourceCounts(): Map<string, number> {

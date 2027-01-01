@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
 import { createSession } from "#hosts/local/dev-session.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
@@ -223,7 +223,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       name: "ext-subagents-agent",
       sandbox: JustBashSandbox.environment(),
     });
-    const names = [...agent.compiled!.graph.root.subagentRegistry.subagentsByName.keys()].sort();
+    const names = [...(agent.roster({}).remote?.subagentsByName.keys() ?? [])].sort();
     expect(names).toEqual(["ops__ext", "ops__rev"]);
   });
 });

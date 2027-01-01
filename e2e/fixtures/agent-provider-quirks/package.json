@@ -1,0 +1,56 @@
+{
+  "name": "agent-provider-quirks",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "eve build",
+    "dev": "eve dev",
+    "start": "eve start",
+    "typecheck": "tsc",
+    "test:e2e": "eve eval --strict"
+  },
+  "dependencies": {
+    "@eve-e2e/config": "workspace:*",
+    "@workflow/world-postgres": "catalog:",
+    "eve": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:"
+  },
+  "engines": {
+    "node": "26.x"
+  },
+  "e2e": {
+    "modelMatrix": "full",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      },
+      {
+        "name": "gemini-4-neon",
+        "id": "google/gemini-4-neon"
+      }
+    ],
+    "optionalModels": [
+      "gemini-4-neon"
+    ],
+    "paths": [
+      "packages/eve/src/execution/compaction/",
+      "packages/eve/src/execution/core/",
+      "packages/eve/src/execution/model-port/",
+      "packages/eve/src/definitions/harness/",
+      "packages/eve/src/hosts/runtime/lower-agent-config.ts",
+      "packages/eve/src/internal/model-catalog.ts",
+      "packages/eve/src/models/",
+      "e2e/fixtures/e2e-config/",
+      "e2e/fixtures/agent-provider-quirks/",
+      ".github/scripts/discover-e2e-fixtures.mjs",
+      ".github/workflows/e2e-local.yml"
+    ],
+    "worlds": []
+  }
+}

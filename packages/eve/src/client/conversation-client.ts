@@ -155,6 +155,14 @@ export class ConversationClient {
     this.#conversation.discardUncommitted();
   }
 
+  advancePosition(position: number): void {
+    this.#conversation.advancePosition(position);
+  }
+
+  discardUnacceptedAnswers(): void {
+    this.#conversation.discardUnacceptedAnswers();
+  }
+
   stop(): void {
     this.#follower?.abortAll();
     this.closeStream();

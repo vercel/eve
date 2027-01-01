@@ -1,7 +1,8 @@
 name: Mirror Stress Artifacts
 
-# Copies e2e-vercel's release-PR `workflow-stress-performance` artifacts to the
-# benchmark Blob store before GitHub's 30-day retention deletes them
+# Copies e2e-vercel's release-PR `workflow-stress-performance` and
+# `production-stress-performance` artifacts to the benchmark Blob store before
+# GitHub's 30-day retention deletes them
 # (scripts/eval-benchmark/mirror-stress-artifacts.mjs), then derives a
 # benchmark run from each release build
 # (scripts/eval-benchmark/import-stress-artifacts.mjs). Both skip what they

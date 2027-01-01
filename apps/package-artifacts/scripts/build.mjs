@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { BlobNotFoundError, BlobPreconditionFailedError, get, head, put } from "@vercel/blob";
+import { put } from "@vercel/blob";
 
 import { resolveDeploymentTarget, vercelOidcCredentials } from "../lib/deployment-target.mjs";
 import {
@@ -18,6 +18,7 @@ import {
 } from "../lib/package.mjs";
 import { packPackage } from "../lib/pack.mjs";
 import { assertCurrentPublicationTarget } from "../lib/publication-current.mjs";
+import { readPublished, updatePointer } from "../lib/publication-store.mjs";
 
 const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = resolve(appRoot, "../..");
@@ -33,6 +34,13 @@ if (target === undefined) {
 
 async function publishPackages({ sourceSha, ref, origin }) {
   const credentials = vercelOidcCredentials(process.env);
+  // Rebuilt tarballs are not byte-identical, so a rerun must reuse what the commit already published.
+  const published = await readPublished(packageManifestPath(sourceSha), credentials);
+  if (published !== undefined) {
+    await finishPublication(JSON.parse(published.bytes.toString("utf8")), ref, credentials);
+    return;
+  }
+
   const packages = (await readPublishablePackages()).map((pkg) => ({
     ...pkg,
     version: packageVersion(pkg.version, sourceSha, "git"),
@@ -61,10 +69,7 @@ async function publishPackages({ sourceSha, ref, origin }) {
       await putImmutableArtifact(packageArtifactPath(sourceSha, slug), bytes, sha256, credentials);
     }
     await putImmutableManifest(packageManifestPath(sourceSha), manifest, credentials);
-    await updatePointer(packagePointerPath(ref), manifest, ref, sourceSha, credentials);
-
-    await writeLandingPage();
-    process.stdout.write(`${JSON.stringify(manifest)}\n`);
+    await finishPublication(manifest, ref, credentials);
   } finally {
     await writeFile(evePackageJsonPath, originalEvePackageJson);
   }
@@ -107,35 +112,12 @@ async function assertTargetIsCurrent(ref, sourceSha) {
   });
 }
 
-async function updatePointer(pathname, manifest, ref, sourceSha, credentials) {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const etag = await head(pathname, credentials).then(
-      (blob) => blob.etag,
-      (error) => {
-        if (error instanceof BlobNotFoundError) return undefined;
-        throw error;
-      },
-    );
-    await assertTargetIsCurrent(ref, sourceSha);
-
-    try {
-      await put(pathname, JSON.stringify(manifest), {
-        ...credentials,
-        access: "private",
-        addRandomSuffix: false,
-        allowOverwrite: etag !== undefined,
-        cacheControlMaxAge: 60,
-        contentType: "application/json",
-        ...(etag === undefined ? {} : { ifMatch: etag }),
-      });
-      return;
-    } catch (error) {
-      const retryable =
-        error instanceof BlobPreconditionFailedError ||
-        (error instanceof Error && error.message.includes("already exists"));
-      if (!retryable || attempt === 2) throw error;
-    }
-  }
+async function finishPublication(manifest, ref, credentials) {
+  await updatePointer(packagePointerPath(ref), manifest, credentials, () =>
+    assertTargetIsCurrent(ref, manifest.sourceSha),
+  );
+  await writeLandingPage();
+  process.stdout.write(`${JSON.stringify(manifest)}\n`);
 }
 
 async function putImmutableArtifact(pathname, bytes, expectedHash, credentials) {
@@ -143,15 +125,9 @@ async function putImmutableArtifact(pathname, bytes, expectedHash, credentials) 
     await put(pathname, bytes, immutableOptions("application/gzip", credentials));
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("already exists")) throw error;
-    const published = await get(pathname, {
-      ...credentials,
-      access: "private",
-      useCache: false,
-    });
-    if (published === null) throw new Error("Published package artifact could not be read.");
-    const publishedHash = createHash("sha256")
-      .update(Buffer.from(await new Response(published.stream).arrayBuffer()))
-      .digest("hex");
+    const published = await readPublished(pathname, credentials);
+    if (published === undefined) throw new Error("Published package artifact could not be read.");
+    const publishedHash = createHash("sha256").update(published.bytes).digest("hex");
     if (publishedHash !== expectedHash) {
       throw new Error(
         `Commit ${process.env.VERCEL_GIT_COMMIT_SHA} was already published with different package contents.`,
@@ -165,13 +141,9 @@ async function putImmutableManifest(pathname, value, credentials) {
     await put(pathname, JSON.stringify(value), immutableOptions("application/json", credentials));
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes("already exists")) throw error;
-    const published = await get(pathname, {
-      ...credentials,
-      access: "private",
-      useCache: false,
-    });
-    if (published === null) throw new Error("Published package manifest could not be read.");
-    if ((await new Response(published.stream).text()) !== JSON.stringify(value)) {
+    const published = await readPublished(pathname, credentials);
+    if (published === undefined) throw new Error("Published package manifest could not be read.");
+    if (published.bytes.toString("utf8") !== JSON.stringify(value)) {
       throw new Error(
         `Commit ${process.env.VERCEL_GIT_COMMIT_SHA} was already published with different package contents.`,
       );

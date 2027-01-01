@@ -1,9 +1,12 @@
-import { contextStorage } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { SessionTraceSeedKey } from "#context/keys.js";
 import { withoutInstrumentationContent } from "#instrumentation/content-policy.js";
 import { instrumentationEventForTraceDecision } from "#instrumentation/content-policy.js";
 import type { InstrumentationEvent, InstrumentationScope } from "#instrumentation/lifecycle.js";
-import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";
+import {
+  bindTraceStateStore,
+  type AgentTraceStateStore,
+} from "#instrumentation/tracing/eve/agent-trace-state.js";
 import { isSampledTrace, resolveTracePolicyDecision } from "#shared/trace-policy.js";
 import {
   applyLiveDeliveryAudienceCeiling,
@@ -21,13 +24,16 @@ export function createEveCapturePolicy(input: {
   readonly recordOutputs: boolean;
 }) {
   return {
-    async projectEvent(event: InstrumentationEvent): Promise<InstrumentationEvent> {
+    async projectEvent(
+      event: InstrumentationEvent,
+      ctx?: ContextReader,
+    ): Promise<InstrumentationEvent> {
+      const store = bindTraceStateStore(input.stateStore, ctx);
       const sessionId = "scope" in event ? event.scope.sessionId : event.sessionId;
-      const session =
-        sessionId === undefined ? undefined : await input.stateStore.get("session", sessionId);
+      const session = sessionId === undefined ? undefined : await store.get("session", sessionId);
       const audience = audienceForEvent(event, session?.channelAudience);
       const eventSeed = "traceSeed" in event ? event.traceSeed : undefined;
-      const contextSeed = contextStorage.getStore()?.get(SessionTraceSeedKey);
+      const contextSeed = ctx?.get(SessionTraceSeedKey);
       const contextTraceState = resolveForwardedTraceSeed(contextSeed);
       const eventTraceState = resolveForwardedTraceSeed(
         eventSeed,
@@ -77,9 +83,14 @@ export function createEveCapturePolicy(input: {
         { applyAudienceCeiling: false },
       );
     },
-    async forOperation(scope: Pick<InstrumentationScope, "sessionId" | "channelAudience">) {
-      const session = await input.stateStore.get("session", scope.sessionId);
-      const context = contextStorage.getStore();
+    async forOperation(
+      scope: Pick<InstrumentationScope, "sessionId" | "channelAudience">,
+      context?: ContextReader,
+    ) {
+      const session = await bindTraceStateStore(input.stateStore, context).get(
+        "session",
+        scope.sessionId,
+      );
       const seed = resolveForwardedTraceSeed(context?.get(SessionTraceSeedKey));
       const decision = seed?.decision ?? session?.decision;
       const effective =

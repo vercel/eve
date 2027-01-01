@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
 import { defineTool } from "#tools/definition.js";

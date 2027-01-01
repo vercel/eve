@@ -6,7 +6,7 @@
         "openai": {
           "dataset": {
             "name": "deepswe-lean",
-            "version": "v1",
+            "version": "v2",
             "commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
           },
           "family": "openai",
@@ -16,56 +16,56 @@
             "knowledge": "2026-06-01"
           },
           "attempts": 3,
-          "tasks": 12,
+          "tasks": 35,
           "reasoning": "high",
-          "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
+          "runUrl": "https://github.com/vercel/eve/actions/runs/52044073610",
           "harnesses": [
             {
               "harness": "eve",
-              "version": "87718dc",
-              "resolved": 34,
-              "attempts": 36,
+              "version": "78e26cd",
+              "resolved": 81,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.9444444444444444,
-                "low": 0.8611111111111112,
-                "high": 1
+                "estimate": 0.7714285714285715,
+                "low": 0.6511105367492439,
+                "high": 0.8917466061078992
               },
-              "passAnyTasks": 12,
-              "passAnyRate": 1,
-              "passAllTasks": 10,
-              "passAllRate": 0.8333333333333334,
+              "passAnyTasks": 30,
+              "passAnyRate": 0.8571428571428571,
+              "passAllTasks": 21,
+              "passAllRate": 0.6,
               "pooledRuns": 1,
-              "costUsd": 27.333948800000005,
-              "costPerResolvedUsd": 0.8039396705882355,
-              "inputTokens": 73431985,
-              "outputTokens": 927961,
-              "cachedShare": 0.9392112034013516,
-              "latencyP50Ms": 434938,
-              "latencyP90Ms": 669453,
+              "costUsd": 85.42339900000002,
+              "costPerResolvedUsd": 1.054609864197531,
+              "inputTokens": 269667221,
+              "outputTokens": 3183632,
+              "cachedShare": 0.958856360224812,
+              "latencyP50Ms": 415794.5,
+              "latencyP90Ms": 730784.7000000001,
               "overhead": {
-                "firstStepInputTokens": 1514.5,
-                "modelStepsMedian": 34,
-                "toolCallsMedian": 64,
+                "firstStepInputTokens": 1689,
+                "modelStepsMedian": 32,
+                "toolCallsMedian": 65,
                 "topTools": [
                   {
                     "name": "read_file",
-                    "count": 934
+                    "count": 2623
                   },
                   {
                     "name": "bash",
-                    "count": 856
+                    "count": 2586
                   },
                   {
                     "name": "edit_file",
-                    "count": 601
+                    "count": 1817
                   },
                   {
                     "name": "write_file",
-                    "count": 90
+                    "count": 302
                   },
                   {
                     "name": "agent",
-                    "count": 14
+                    "count": 93
                   },
                   {
                     "name": "eve__task_wait",
@@ -74,271 +74,279 @@
                 ]
               },
               "effectsVsEve": null,
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T06:27:58.910Z"
+              "source": "78e26cdbfae4b2e8aff97011f955e5b3b4978208",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/52044073610",
+              "measuredAt": "2026-12-27T04:39:24.933Z"
             },
             {
               "harness": "opencode",
               "version": "2.4.2",
-              "resolved": 29,
-              "attempts": 36,
+              "resolved": 78,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.8055555555555556,
-                "low": 0.5833333333333334,
-                "high": 1
+                "estimate": 0.7428571428571429,
+                "low": 0.612348945341084,
+                "high": 0.8733653403732016
               },
-              "passAnyTasks": 11,
-              "passAnyRate": 0.9166666666666666,
-              "passAllTasks": 9,
-              "passAllRate": 0.75,
+              "passAnyTasks": 30,
+              "passAnyRate": 0.8571428571428571,
+              "passAllTasks": 22,
+              "passAllRate": 0.6285714285714286,
               "pooledRuns": 1,
-              "costUsd": 25.765755250000005,
-              "costPerResolvedUsd": 0.8884743189655174,
-              "inputTokens": 73573211,
-              "outputTokens": 851624,
-              "cachedShare": 0.9435334825878403,
-              "latencyP50Ms": 410347.5,
-              "latencyP90Ms": 598787,
+              "costUsd": 76.33270814999999,
+              "costPerResolvedUsd": 0.9786244634615383,
+              "inputTokens": 269949272,
+              "outputTokens": 2603887,
+              "cachedShare": 0.9636507595397404,
+              "latencyP50Ms": 395053,
+              "latencyP90Ms": 720649.0000000001,
               "overhead": {
-                "firstStepInputTokens": 7137.5,
-                "modelStepsMedian": 32.5,
-                "toolCallsMedian": 72,
+                "firstStepInputTokens": 7344,
+                "modelStepsMedian": 32,
+                "toolCallsMedian": 71,
                 "topTools": [
                   {
                     "name": "read",
-                    "count": 1039
+                    "count": 2967
                   },
                   {
                     "name": "shell",
-                    "count": 946
+                    "count": 2686
                   },
                   {
                     "name": "grep",
-                    "count": 322
+                    "count": 1134
                   },
                   {
                     "name": "patch",
-                    "count": 290
+                    "count": 1003
                   },
                   {
                     "name": "glob",
-                    "count": 94
+                    "count": 274
                   },
                   {
                     "name": "webfetch",
-                    "count": 3
+                    "count": 8
                   }
                 ]
               },
               "effectsVsEve": {
                 "resolveRate": {
-                  "better": 1,
-                  "worse": 3,
+                  "better": 7,
+                  "worse": 7,
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 8,
-                  "worse": 4,
+                  "better": 24,
+                  "worse": 11,
                   "verdict": "inconclusive"
                 },
                 "inputTokens": {
-                  "better": 6,
-                  "worse": 6,
+                  "better": 19,
+                  "worse": 16,
                   "verdict": "inconclusive"
                 },
                 "latencyMs": {
-                  "better": 8,
-                  "worse": 4,
-                  "verdict": "inconclusive"
+                  "better": 23,
+                  "worse": 12,
+                  "verdict": "better"
                 }
               },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T06:28:36.528Z"
+              "source": "78e26cdbfae4b2e8aff97011f955e5b3b4978208",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/52044073610",
+              "measuredAt": "2026-12-27T04:40:43.191Z"
             },
             {
               "harness": "pi",
               "version": "1.7.0",
-              "resolved": 27,
-              "attempts": 36,
+              "resolved": 74,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.75,
-                "low": 0.5555555555555555,
-                "high": 0.9166666666666666
+                "estimate": 0.7047619047619048,
+                "low": 0.5812806335428297,
+                "high": 0.82824317598098
               },
-              "passAnyTasks": 11,
-              "passAnyRate": 0.9166666666666666,
-              "passAllTasks": 7,
-              "passAllRate": 0.5833333333333334,
+              "passAnyTasks": 30,
+              "passAnyRate": 0.8571428571428571,
+              "passAllTasks": 17,
+              "passAllRate": 0.4857142857142857,
               "pooledRuns": 1,
-              "costUsd": 31.450104000000003,
-              "costPerResolvedUsd": 1.164818666666667,
-              "inputTokens": 100201586,
-              "outputTokens": 1542582,
-              "cachedShare": 0.9684629143494795,
-              "latencyP50Ms": 737245,
-              "latencyP90Ms": 1046833,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": 372151450,
+              "outputTokens": 4959206,
+              "cachedShare": 0.9774103956870247,
+              "latencyP50Ms": 707927,
+              "latencyP90Ms": 1089763.2000000004,
               "overhead": {
-                "firstStepInputTokens": 1535.5,
-                "modelStepsMedian": 51,
-                "toolCallsMedian": 75.5,
+                "firstStepInputTokens": 1742,
+                "modelStepsMedian": 58,
+                "toolCallsMedian": 85,
                 "topTools": [
                   {
                     "name": "read",
-                    "count": 1097
+                    "count": 3406
                   },
                   {
                     "name": "bash",
-                    "count": 908
+                    "count": 3111
                   },
                   {
                     "name": "edit",
-                    "count": 842
+                    "count": 2903
                   },
                   {
                     "name": "write",
-                    "count": 90
+                    "count": 358
                   }
                 ]
               },
               "effectsVsEve": {
                 "resolveRate": {
-                  "better": 0,
-                  "worse": 5,
-                  "verdict": "inconclusive"
-                },
-                "costUsd": {
-                  "better": 3,
+                  "better": 4,
                   "worse": 9,
                   "verdict": "inconclusive"
                 },
+                "costUsd": {
+                  "better": 0,
+                  "worse": 0,
+                  "verdict": "inconclusive"
+                },
                 "inputTokens": {
-                  "better": 1,
-                  "worse": 11,
+                  "better": 4,
+                  "worse": 31,
                   "verdict": "worse"
                 },
                 "latencyMs": {
                   "better": 0,
-                  "worse": 12,
+                  "worse": 35,
                   "verdict": "worse"
                 }
               },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T06:45:56.171Z"
+              "source": "78e26cdbfae4b2e8aff97011f955e5b3b4978208",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/52044073610",
+              "measuredAt": "2026-12-27T05:00:16.202Z"
             },
             {
               "harness": "fx",
               "version": "0.0.18",
-              "resolved": 30,
-              "attempts": 36,
+              "resolved": 72,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.8333333333333334,
-                "low": 0.6944444444444445,
-                "high": 0.9444444444444445
+                "estimate": 0.6857142857142857,
+                "low": 0.5586276064359448,
+                "high": 0.8128009649926264
               },
-              "passAnyTasks": 12,
-              "passAnyRate": 1,
-              "passAllTasks": 7,
-              "passAllRate": 0.5833333333333334,
+              "passAnyTasks": 31,
+              "passAnyRate": 0.8857142857142857,
+              "passAllTasks": 18,
+              "passAllRate": 0.5142857142857142,
               "pooledRuns": 1,
-              "costUsd": 23.833067099999994,
-              "costPerResolvedUsd": 0.7944355699999998,
-              "inputTokens": 78926148,
-              "outputTokens": 810717,
-              "cachedShare": 0.9586354195316867,
-              "latencyP50Ms": 348299.5,
-              "latencyP90Ms": 522872.5,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": null,
+              "outputTokens": null,
+              "cachedShare": null,
+              "latencyP50Ms": 328819,
+              "latencyP90Ms": 527770.8000000002,
               "overhead": {
                 "firstStepInputTokens": null,
                 "modelStepsMedian": null,
-                "toolCallsMedian": 109.5,
-                "topTools": [
-                  {
-                    "name": "shell",
-                    "count": 1209
-                  },
-                  {
-                    "name": "read_file",
-                    "count": 1041
-                  },
-                  {
-                    "name": "edit_file",
-                    "count": 762
-                  },
-                  {
-                    "name": "grep_files",
-                    "count": 624
-                  },
-                  {
-                    "name": "glob_files",
-                    "count": 170
-                  },
-                  {
-                    "name": "write_file",
-                    "count": 96
-                  }
-                ]
+                "toolCallsMedian": null,
+                "topTools": []
               },
               "effectsVsEve": {
                 "resolveRate": {
-                  "better": 0,
-                  "worse": 4,
+                  "better": 6,
+                  "worse": 12,
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 10,
-                  "worse": 2,
-                  "verdict": "better"
+                  "better": 0,
+                  "worse": 0,
+                  "verdict": "inconclusive"
                 },
                 "inputTokens": {
-                  "better": 5,
-                  "worse": 7,
+                  "better": 12,
+                  "worse": 22,
                   "verdict": "inconclusive"
                 },
                 "latencyMs": {
-                  "better": 11,
+                  "better": 34,
                   "worse": 1,
                   "verdict": "better"
                 }
               },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T06:22:46.603Z"
+              "source": "78e26cdbfae4b2e8aff97011f955e5b3b4978208",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/52044073610",
+              "measuredAt": "2026-12-27T04:21:19.023Z"
             }
           ],
           "taskMatrix": [
             {
-              "task": "anko-typed-variable-bindings",
+              "task": "arktype-json-schema-refs-dependencies",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 578303,
+                  "inputTokens": 3547652,
+                  "outputTokens": 29279
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 577404,
+                  "inputTokens": 3742699,
+                  "outputTokens": 28923
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 838961,
+                  "inputTokens": 6773743,
+                  "outputTokens": 50703
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 406750,
+                  "inputTokens": 4198130,
+                  "outputTokens": 26672
+                }
+              }
+            },
+            {
+              "task": "awilix-async-container-initialization",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 360063,
-                  "inputTokens": 1791908,
-                  "outputTokens": 18575
+                  "latencyMs": 277766,
+                  "inputTokens": 1328456,
+                  "outputTokens": 22864
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 345605,
-                  "inputTokens": 2303579,
-                  "outputTokens": 20154
+                  "latencyMs": 316914,
+                  "inputTokens": 1280979,
+                  "outputTokens": 23479
                 },
                 "pi": {
-                  "resolved": 2,
-                  "attempts": 3,
-                  "latencyMs": 742485,
-                  "inputTokens": 2915643,
-                  "outputTokens": 38896
-                },
-                "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 267666,
-                  "inputTokens": 1759591,
-                  "outputTokens": 18649
+                  "latencyMs": 544366,
+                  "inputTokens": 2537336,
+                  "outputTokens": 43035
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 252671,
+                  "inputTokens": 1515956,
+                  "outputTokens": 13734
                 }
               }
             },
@@ -348,30 +356,30 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 383510,
-                  "inputTokens": 1885569,
-                  "outputTokens": 25514
+                  "latencyMs": 424764,
+                  "inputTokens": 3274931,
+                  "outputTokens": 33447
                 },
                 "opencode": {
                   "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 448390,
-                  "inputTokens": 2178039,
-                  "outputTokens": 29808
+                  "latencyMs": 372916,
+                  "inputTokens": 2200918,
+                  "outputTokens": 24246
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 568829,
-                  "inputTokens": 2726500,
-                  "outputTokens": 35187
+                  "latencyMs": 460732,
+                  "inputTokens": 3570558,
+                  "outputTokens": 32909
                 },
                 "fx": {
-                  "resolved": 2,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 325107,
-                  "inputTokens": 2032590,
-                  "outputTokens": 24123
+                  "latencyMs": 360072,
+                  "inputTokens": 2690363,
+                  "outputTokens": 25940
                 }
               }
             },
@@ -379,32 +387,65 @@
               "task": "cliffy-config-file-parsing",
               "cells": {
                 "eve": {
-                  "resolved": 2,
+                  "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 422121,
-                  "inputTokens": 2538030,
-                  "outputTokens": 26313
+                  "latencyMs": 376036,
+                  "inputTokens": 2453940,
+                  "outputTokens": 23998
                 },
                 "opencode": {
-                  "resolved": 1,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 407480,
-                  "inputTokens": 2484190,
-                  "outputTokens": 26830
+                  "latencyMs": 281276,
+                  "inputTokens": 1983407,
+                  "outputTokens": 21237
                 },
                 "pi": {
-                  "resolved": 1,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 1083665,
-                  "inputTokens": 5226803,
-                  "outputTokens": 66980
+                  "latencyMs": 920407,
+                  "inputTokens": 5475625,
+                  "outputTokens": 69577
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 344677,
+                  "inputTokens": 2952028,
+                  "outputTokens": 21038
+                }
+              }
+            },
+            {
+              "task": "csstree-shorthand-expansion-compression",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 244699,
+                  "inputTokens": 1299335,
+                  "outputTokens": 21821
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 252850,
+                  "inputTokens": 1546120,
+                  "outputTokens": 21777
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 438476,
+                  "inputTokens": 2293052,
+                  "outputTokens": 38171
                 },
                 "fx": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 349796,
-                  "inputTokens": 2423890,
-                  "outputTokens": 21374
+                  "latencyMs": 233584,
+                  "inputTokens": 827218,
+                  "outputTokens": 14149
                 }
               }
             },
@@ -414,63 +455,459 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 572898,
-                  "inputTokens": 2693704,
-                  "outputTokens": 38171
+                  "latencyMs": 474174,
+                  "inputTokens": 3057084,
+                  "outputTokens": 43616
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 455326,
-                  "inputTokens": 1868414,
-                  "outputTokens": 27695
+                  "latencyMs": 427391,
+                  "inputTokens": 1926105,
+                  "outputTokens": 28558
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 747793,
-                  "inputTokens": 3125429,
-                  "outputTokens": 47090
+                  "latencyMs": 735410,
+                  "inputTokens": 3564795,
+                  "outputTokens": 56245
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 439103,
-                  "inputTokens": 3326036,
-                  "outputTokens": 29832
+                  "latencyMs": 14209,
+                  "inputTokens": 1161735,
+                  "outputTokens": 10155
                 }
               }
             },
             {
-              "task": "go-genai-streamed-function-args",
+              "task": "effect-sse-httpapi-streaming",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 1079262,
+                  "inputTokens": 5709253,
+                  "outputTokens": 47416
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 947659,
+                  "inputTokens": 4556656,
+                  "outputTokens": 23520
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 1170257,
+                  "inputTokens": 4978320,
+                  "outputTokens": 48032
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 846261,
+                  "inputTokens": null,
+                  "outputTokens": null
+                }
+              }
+            },
+            {
+              "task": "fd-deterministic-multi-key-sorting",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 642163,
-                  "inputTokens": 1496572,
-                  "outputTokens": 27752
+                  "latencyMs": 285923,
+                  "inputTokens": 1510491,
+                  "outputTokens": 22296
                 },
                 "opencode": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 461202,
-                  "inputTokens": 1872149,
-                  "outputTokens": 24106
+                  "latencyMs": 243740,
+                  "inputTokens": 1504426,
+                  "outputTokens": 17991
                 },
                 "pi": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 823910,
-                  "inputTokens": 1773606,
-                  "outputTokens": 38424
+                  "latencyMs": 360174,
+                  "inputTokens": 1968538,
+                  "outputTokens": 29277
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 436193,
-                  "inputTokens": 2219085,
-                  "outputTokens": 22427
+                  "latencyMs": 226325,
+                  "inputTokens": 1731763,
+                  "outputTokens": 18197
+                }
+              }
+            },
+            {
+              "task": "go-critic-doc-link-checker",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 333951,
+                  "inputTokens": 738268,
+                  "outputTokens": 13102
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 280577,
+                  "inputTokens": 983392,
+                  "outputTokens": 11780
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 576214,
+                  "inputTokens": 1830448,
+                  "outputTokens": 28713
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 271273,
+                  "inputTokens": 2004068,
+                  "outputTokens": 15719
+                }
+              }
+            },
+            {
+              "task": "go-git-worktree-merge-conflicts",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 585680,
+                  "inputTokens": 2948259,
+                  "outputTokens": 43114
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 458660,
+                  "inputTokens": 3719471,
+                  "outputTokens": 29082
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 874907,
+                  "inputTokens": 4799232,
+                  "outputTokens": 48540
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 449350,
+                  "inputTokens": 4258737,
+                  "outputTokens": 32152
+                }
+              }
+            },
+            {
+              "task": "goreleaser-retry-publish-auditing",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 857512,
+                  "inputTokens": 4343233,
+                  "outputTokens": 33891
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 658663,
+                  "inputTokens": 4256566,
+                  "outputTokens": 27373
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 932612,
+                  "inputTokens": 6330457,
+                  "outputTokens": 48941
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 587713,
+                  "inputTokens": 5106056,
+                  "outputTokens": 31826
+                }
+              }
+            },
+            {
+              "task": "helm-array-merge-strategies",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 902808,
+                  "inputTokens": 6333962,
+                  "outputTokens": 61340
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 935124,
+                  "inputTokens": 7102491,
+                  "outputTokens": 47478
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 1170289,
+                  "inputTokens": 8372666,
+                  "outputTokens": 74551
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 507711,
+                  "inputTokens": 3354241,
+                  "outputTokens": 35441
+                }
+              }
+            },
+            {
+              "task": "httpx-streaming-json-iteration",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 301484,
+                  "inputTokens": 1881706,
+                  "outputTokens": 23843
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 302385,
+                  "inputTokens": 1387094,
+                  "outputTokens": 19941
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 523738,
+                  "inputTokens": 2090224,
+                  "outputTokens": 31864
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 292825,
+                  "inputTokens": 2319076,
+                  "outputTokens": 20549
+                }
+              }
+            },
+            {
+              "task": "ipython-session-bundle-replay",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 540283,
+                  "inputTokens": 1222874,
+                  "outputTokens": 26033
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 397282,
+                  "inputTokens": 1169430,
+                  "outputTokens": 21830
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 797640,
+                  "inputTokens": 1964969,
+                  "outputTokens": 44302
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 429163,
+                  "inputTokens": 3718760,
+                  "outputTokens": 26737
+                }
+              }
+            },
+            {
+              "task": "kcp-go-multiplexed-kcp-streams",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 402931,
+                  "inputTokens": 988708,
+                  "outputTokens": 28546
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 584890,
+                  "inputTokens": 1042660,
+                  "outputTokens": 22645
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 553497,
+                  "inputTokens": 787172,
+                  "outputTokens": 32044
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 383658,
+                  "inputTokens": 866302,
+                  "outputTokens": 16069
+                }
+              }
+            },
+            {
+              "task": "kea-atomic-signal-selectors",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 487406,
+                  "inputTokens": 3616519,
+                  "outputTokens": 55247
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 589470,
+                  "inputTokens": 3158052,
+                  "outputTokens": 39797
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 1170167,
+                  "inputTokens": 5096333,
+                  "outputTokens": 87131
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 446174,
+                  "inputTokens": 3520256,
+                  "outputTokens": 35196
+                }
+              }
+            },
+            {
+              "task": "kombu-virtual-queue-dead-lettering",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 333555,
+                  "inputTokens": 1492012,
+                  "outputTokens": 20044
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 406154,
+                  "inputTokens": 2349587,
+                  "outputTokens": 23930
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 668057,
+                  "inputTokens": 3940716,
+                  "outputTokens": 46842
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 343241,
+                  "inputTokens": 2432856,
+                  "outputTokens": 25011
+                }
+              }
+            },
+            {
+              "task": "koota-composite-trait-aspects",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 722692,
+                  "inputTokens": 8697637,
+                  "outputTokens": 61250
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 517648,
+                  "inputTokens": 3782467,
+                  "outputTokens": 36373
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 1065537,
+                  "inputTokens": 7400491,
+                  "outputTokens": 74701
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 460405,
+                  "inputTokens": 4839744,
+                  "outputTokens": 35075
+                }
+              }
+            },
+            {
+              "task": "langchain-request-coalescing",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 386046,
+                  "inputTokens": 2428299,
+                  "outputTokens": 38949
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 422933,
+                  "inputTokens": 2219400,
+                  "outputTokens": 31289
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 896145,
+                  "inputTokens": 3364489,
+                  "outputTokens": 64887
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 374860,
+                  "inputTokens": 1715436,
+                  "outputTokens": 20372
                 }
               }
             },
@@ -480,30 +917,228 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 404659,
-                  "inputTokens": 1511007,
-                  "outputTokens": 31342
+                  "latencyMs": 320222,
+                  "inputTokens": 1282793,
+                  "outputTokens": 25916
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 338107,
-                  "inputTokens": 985050,
-                  "outputTokens": 24875
+                  "latencyMs": 275030,
+                  "inputTokens": 932747,
+                  "outputTokens": 22958
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 649949,
-                  "inputTokens": 1627668,
-                  "outputTokens": 53127
+                  "latencyMs": 543869,
+                  "inputTokens": 1472997,
+                  "outputTokens": 43694
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 321068,
-                  "inputTokens": 1409798,
-                  "outputTokens": 23688
+                  "latencyMs": 279528,
+                  "inputTokens": 1570950,
+                  "outputTokens": 22420
+                }
+              }
+            },
+            {
+              "task": "mobly-grouped-test-barriers",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 271847,
+                  "inputTokens": 1615886,
+                  "outputTokens": 24545
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 246661,
+                  "inputTokens": 1148901,
+                  "outputTokens": 19085
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 671146,
+                  "inputTokens": 2497916,
+                  "outputTokens": 49725
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 210050,
+                  "inputTokens": 1193336,
+                  "outputTokens": 13182
+                }
+              }
+            },
+            {
+              "task": "obsidian-linter-link-format-conversion",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 354571,
+                  "inputTokens": 2591984,
+                  "outputTokens": 26214
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 306969,
+                  "inputTokens": 2304461,
+                  "outputTokens": 21930
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 913151,
+                  "inputTokens": 4355037,
+                  "outputTokens": 74545
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 270649,
+                  "inputTokens": 1827014,
+                  "outputTokens": 19826
+                }
+              }
+            },
+            {
+              "task": "onedump-dump-encryption-pipeline",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 380206,
+                  "inputTokens": 602236,
+                  "outputTokens": 18437
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 347662,
+                  "inputTokens": 839150,
+                  "outputTokens": 15881
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 447710,
+                  "inputTokens": 711255,
+                  "outputTokens": 25623
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 341110,
+                  "inputTokens": 1409511,
+                  "outputTokens": 20515
+                }
+              }
+            },
+            {
+              "task": "opa-rego-rule-profiling",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 567399,
+                  "inputTokens": 1240631,
+                  "outputTokens": 21468
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 735994,
+                  "inputTokens": 2770450,
+                  "outputTokens": 18693
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 906953,
+                  "inputTokens": 1427260,
+                  "outputTokens": 25060
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 436349,
+                  "inputTokens": 2294821,
+                  "outputTokens": 19628
+                }
+              }
+            },
+            {
+              "task": "optique-conditional-option-dependencies",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 621401,
+                  "inputTokens": 3288964,
+                  "outputTokens": 25688
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 557952,
+                  "inputTokens": 6573370,
+                  "outputTokens": 29183
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 1045270,
+                  "inputTokens": 6249177,
+                  "outputTokens": 60381
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 503317,
+                  "inputTokens": 6734207,
+                  "outputTokens": 26968
+                }
+              }
+            },
+            {
+              "task": "participle-grammar-conflict-analysis",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 315254,
+                  "inputTokens": 1328280,
+                  "outputTokens": 26120
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 305803,
+                  "inputTokens": 963325,
+                  "outputTokens": 19520
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 612007,
+                  "inputTokens": 1869707,
+                  "outputTokens": 45136
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 259159,
+                  "inputTokens": 1233599,
+                  "outputTokens": 21668
                 }
               }
             },
@@ -513,96 +1148,96 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 490966,
-                  "inputTokens": 1035567,
-                  "outputTokens": 22858
+                  "latencyMs": 534004,
+                  "inputTokens": 858063,
+                  "outputTokens": 19762
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 392621,
-                  "inputTokens": 1400358,
-                  "outputTokens": 20181
+                  "latencyMs": 335774,
+                  "inputTokens": 876515,
+                  "outputTokens": 17321
                 },
                 "pi": {
-                  "resolved": 2,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 812538,
-                  "inputTokens": 1116495,
-                  "outputTokens": 38433
+                  "latencyMs": 687512,
+                  "inputTokens": 1251058,
+                  "outputTokens": 36386
                 },
                 "fx": {
-                  "resolved": 2,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 319776,
-                  "inputTokens": 1430682,
-                  "outputTokens": 19671
+                  "latencyMs": 306384,
+                  "inputTokens": 1639721,
+                  "outputTokens": 19177
                 }
               }
             },
             {
-              "task": "returns-validated-error-accumulation",
+              "task": "python-statemachine-state-data-scoping",
               "cells": {
                 "eve": {
-                  "resolved": 2,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 761881,
-                  "inputTokens": 2713348,
-                  "outputTokens": 25784
+                  "latencyMs": 565560,
+                  "inputTokens": 7588054,
+                  "outputTokens": 52445
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 727981,
-                  "inputTokens": 2603447,
-                  "outputTokens": 21731
+                  "latencyMs": 569246,
+                  "inputTokens": 6201728,
+                  "outputTokens": 34223
                 },
                 "pi": {
-                  "resolved": 1,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 837227,
-                  "inputTokens": 2843296,
-                  "outputTokens": 28682
+                  "latencyMs": 803050,
+                  "inputTokens": 6205768,
+                  "outputTokens": 54401
                 },
                 "fx": {
                   "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 522582,
-                  "inputTokens": 2502851,
-                  "outputTokens": 24555
+                  "latencyMs": 15053,
+                  "inputTokens": 1419843,
+                  "outputTokens": 8507
                 }
               }
             },
             {
-              "task": "sql-formatter-bigquery-pipe-formatting",
+              "task": "query-persist-restored-query-state",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 243768,
-                  "inputTokens": 933750,
-                  "outputTokens": 13866
+                  "latencyMs": 458418,
+                  "inputTokens": 2784401,
+                  "outputTokens": 28577
                 },
                 "opencode": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 330301,
-                  "inputTokens": 1289576,
-                  "outputTokens": 15731
+                  "latencyMs": 477465,
+                  "inputTokens": 4125054,
+                  "outputTokens": 25554
                 },
                 "pi": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 492827,
-                  "inputTokens": 1296652,
-                  "outputTokens": 27442
+                  "latencyMs": 554590,
+                  "inputTokens": 3709851,
+                  "outputTokens": 35440
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 223158,
-                  "inputTokens": 1241009,
-                  "outputTokens": 13010
+                  "latencyMs": 364343,
+                  "inputTokens": 3619088,
+                  "outputTokens": 22086
                 }
               }
             },
@@ -612,106 +1247,205 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 460742,
-                  "inputTokens": 3662435,
-                  "outputTokens": 35347
+                  "latencyMs": 443568,
+                  "inputTokens": 3359534,
+                  "outputTokens": 33020
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 472385,
-                  "inputTokens": 2943266,
-                  "outputTokens": 31187
+                  "latencyMs": 381507,
+                  "inputTokens": 3220113,
+                  "outputTokens": 27740
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 650044,
-                  "inputTokens": 3341556,
-                  "outputTokens": 48682
+                  "latencyMs": 531336,
+                  "inputTokens": 3610459,
+                  "outputTokens": 41796
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 523163,
-                  "inputTokens": 4164128,
-                  "outputTokens": 32323
+                  "latencyMs": 328819,
+                  "inputTokens": 3469821,
+                  "outputTokens": 26040
                 }
               }
             },
             {
-              "task": "tengo-destructuring-bindings",
+              "task": "superjson-error-stack-serialization",
               "cells": {
                 "eve": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 318233,
-                  "inputTokens": 2293615,
-                  "outputTokens": 20298
-                },
-                "opencode": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 322868,
-                  "inputTokens": 1927819,
-                  "outputTokens": 18005
-                },
-                "pi": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 695619,
-                  "inputTokens": 3652305,
-                  "outputTokens": 49024
-                },
-                "fx": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 277380,
-                  "inputTokens": 1477002,
-                  "outputTokens": 18958
-                }
-              }
-            },
-            {
-              "task": "testem-per-launcher-reports",
-              "cells": {
-                "eve": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 564221,
-                  "inputTokens": 1921822,
-                  "outputTokens": 23501
+                  "latencyMs": 343299,
+                  "inputTokens": 965631,
+                  "outputTokens": 26880
                 },
                 "opencode": {
                   "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 341580,
-                  "inputTokens": 2668515,
-                  "outputTokens": 23572
+                  "latencyMs": 279055,
+                  "inputTokens": 806009,
+                  "outputTokens": 24402
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 426658,
+                  "inputTokens": 1927925,
+                  "outputTokens": 45213
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 283156,
+                  "inputTokens": 1160288,
+                  "outputTokens": 22787
+                }
+              }
+            },
+            {
+              "task": "tengo-callable-instance-isolation",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 366022,
+                  "inputTokens": 1802776,
+                  "outputTokens": 26703
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 365773,
+                  "inputTokens": 2051722,
+                  "outputTokens": 24970
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 732138,
+                  "inputTokens": 3984462,
+                  "outputTokens": 53047
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 261653,
+                  "inputTokens": 1900866,
+                  "outputTokens": 21007
+                }
+              }
+            },
+            {
+              "task": "textual-kitty-key-phases",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 463794,
+                  "inputTokens": 1203824,
+                  "outputTokens": 19205
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 434824,
+                  "inputTokens": 3288221,
+                  "outputTokens": 26042
                 },
                 "pi": {
                   "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 740418,
-                  "inputTokens": 3754576,
-                  "outputTokens": 42227
+                  "latencyMs": 691901,
+                  "inputTokens": 3350504,
+                  "outputTokens": 41596
                 },
                 "fx": {
-                  "resolved": 2,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 347069,
-                  "inputTokens": 2322055,
-                  "outputTokens": 21630
+                  "latencyMs": 316191,
+                  "inputTokens": 3172528,
+                  "outputTokens": 21616
+                }
+              }
+            },
+            {
+              "task": "ts-pattern-match-each",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 259207,
+                  "inputTokens": 825147,
+                  "outputTokens": 14282
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 296536,
+                  "inputTokens": 913500,
+                  "outputTokens": 16118
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 476629,
+                  "inputTokens": 1427217,
+                  "outputTokens": 32587
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 212654,
+                  "inputTokens": 1119143,
+                  "outputTokens": 14658
+                }
+              }
+            },
+            {
+              "task": "yaegi-go-embed-directives",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 606541,
+                  "inputTokens": 1678251,
+                  "outputTokens": 21855
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 571260,
+                  "inputTokens": 3055904,
+                  "outputTokens": 23092
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 800242,
+                  "inputTokens": 2860727,
+                  "outputTokens": 37972
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 534652,
+                  "inputTokens": 3358016,
+                  "outputTokens": 22390
                 }
               }
             }
           ],
-          "generatedAt": "2026-11-28T09:31:58.811Z"
+          "generatedAt": "2026-12-27T05:05:05.407Z"
         },
         "anthropic": {
           "dataset": {
             "name": "deepswe-lean",
-            "version": "v1",
+            "version": "v2",
             "commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
           },
           "family": "anthropic",
@@ -721,309 +1455,350 @@
             "knowledge": "2026-06"
           },
           "attempts": 3,
-          "tasks": 12,
+          "tasks": 35,
           "reasoning": "high",
-          "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
+          "runUrl": "https://github.com/vercel/eve/actions/runs/51814773712",
           "harnesses": [
             {
               "harness": "eve",
-              "version": "87718dc",
-              "resolved": 27,
-              "attempts": 36,
+              "version": "753f061",
+              "resolved": 67,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.75,
-                "low": 0.5277777777777778,
-                "high": 0.9444444444444443
+                "estimate": 0.638095238095238,
+                "low": 0.5038420225512625,
+                "high": 0.7723484536392138
               },
-              "passAnyTasks": 10,
-              "passAnyRate": 0.8333333333333334,
-              "passAllTasks": 7,
-              "passAllRate": 0.5833333333333334,
+              "passAnyTasks": 28,
+              "passAnyRate": 0.8,
+              "passAllTasks": 15,
+              "passAllRate": 0.42857142857142855,
               "pooledRuns": 1,
-              "costUsd": 16.701644800000004,
-              "costPerResolvedUsd": 0.6185794370370372,
-              "inputTokens": 28666416,
-              "outputTokens": 921423,
-              "cachedShare": 0.932825994013343,
-              "latencyP50Ms": 253336,
-              "latencyP90Ms": 359943.5,
+              "costUsd": 55.87461589999999,
+              "costPerResolvedUsd": 0.8339494910447759,
+              "inputTokens": 97135753,
+              "outputTokens": 3138118,
+              "cachedShare": 0.9365915864161778,
+              "latencyP50Ms": 261032,
+              "latencyP90Ms": 536935,
               "overhead": {
-                "firstStepInputTokens": 3129.5,
+                "firstStepInputTokens": 3380,
+                "modelStepsMedian": 20,
+                "toolCallsMedian": 20,
+                "topTools": [
+                  {
+                    "name": "bash",
+                    "count": 2125
+                  },
+                  {
+                    "name": "eve__task_wait",
+                    "count": 11
+                  },
+                  {
+                    "name": "write_file",
+                    "count": 11
+                  },
+                  {
+                    "name": "eve__task_cancel",
+                    "count": 3
+                  }
+                ]
+              },
+              "effectsVsEve": null,
+              "source": "753f0613e896c2a738cc45e50fdcce87f490e92c",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51814773712",
+              "measuredAt": "2026-12-25T18:11:35.197Z"
+            },
+            {
+              "harness": "opencode",
+              "version": "2.4.2",
+              "resolved": 66,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.6285714285714286,
+                "low": 0.4822253205803313,
+                "high": 0.7749175365625256
+              },
+              "passAnyTasks": 27,
+              "passAnyRate": 0.7714285714285715,
+              "passAllTasks": 18,
+              "passAllRate": 0.5142857142857142,
+              "pooledRuns": 1,
+              "costUsd": 72.88876910999996,
+              "costPerResolvedUsd": 1.104375289545454,
+              "inputTokens": 160514412,
+              "outputTokens": 3884019,
+              "cachedShare": 0.9526096884060479,
+              "latencyP50Ms": 328683,
+              "latencyP90Ms": 644417.2000000001,
+              "overhead": {
+                "firstStepInputTokens": 10300,
+                "modelStepsMedian": 22,
+                "toolCallsMedian": 22,
+                "topTools": [
+                  {
+                    "name": "shell",
+                    "count": 2329
+                  },
+                  {
+                    "name": "bash",
+                    "count": 92
+                  },
+                  {
+                    "name": "write",
+                    "count": 73
+                  },
+                  {
+                    "name": "read",
+                    "count": 19
+                  },
+                  {
+                    "name": "edit",
+                    "count": 8
+                  },
+                  {
+                    "name": "grep",
+                    "count": 8
+                  }
+                ]
+              },
+              "effectsVsEve": {
+                "resolveRate": {
+                  "better": 7,
+                  "worse": 6,
+                  "verdict": "inconclusive"
+                },
+                "costUsd": {
+                  "better": 2,
+                  "worse": 33,
+                  "verdict": "worse"
+                },
+                "inputTokens": {
+                  "better": 3,
+                  "worse": 32,
+                  "verdict": "worse"
+                },
+                "latencyMs": {
+                  "better": 6,
+                  "worse": 29,
+                  "verdict": "worse"
+                }
+              },
+              "source": "753f0613e896c2a738cc45e50fdcce87f490e92c",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51814773712",
+              "measuredAt": "2026-12-25T18:18:38.917Z"
+            },
+            {
+              "harness": "pi",
+              "version": "1.7.0",
+              "resolved": 73,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.6952380952380952,
+                "low": 0.5730122943907878,
+                "high": 0.8174638960854026
+              },
+              "passAnyTasks": 31,
+              "passAnyRate": 0.8857142857142857,
+              "passAllTasks": 17,
+              "passAllRate": 0.4857142857142857,
+              "pooledRuns": 1,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": 94708699,
+              "outputTokens": 3123230,
+              "cachedShare": 0.9301316344763642,
+              "latencyP50Ms": 260048,
+              "latencyP90Ms": 553728.6000000001,
+              "overhead": {
+                "firstStepInputTokens": 3261,
                 "modelStepsMedian": 19,
                 "toolCallsMedian": 19,
                 "topTools": [
                   {
                     "name": "bash",
-                    "count": 708
-                  },
-                  {
-                    "name": "eve__task_wait",
-                    "count": 3
-                  },
-                  {
-                    "name": "write_file",
-                    "count": 1
-                  }
-                ]
-              },
-              "effectsVsEve": null,
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T05:52:06.624Z"
-            },
-            {
-              "harness": "opencode",
-              "version": "2.4.2",
-              "resolved": 26,
-              "attempts": 36,
-              "resolveRate": {
-                "estimate": 0.7222222222222222,
-                "low": 0.5277777777777778,
-                "high": 0.8888888888888888
-              },
-              "passAnyTasks": 11,
-              "passAnyRate": 0.9166666666666666,
-              "passAllTasks": 6,
-              "passAllRate": 0.5,
-              "pooledRuns": 1,
-              "costUsd": 21.443070815000002,
-              "costPerResolvedUsd": 0.8247334928846155,
-              "inputTokens": 45811037,
-              "outputTokens": 1140395,
-              "cachedShare": 0.9500636931663433,
-              "latencyP50Ms": 330321,
-              "latencyP90Ms": 508246,
-              "overhead": {
-                "firstStepInputTokens": 9996.5,
-                "modelStepsMedian": 22.5,
-                "toolCallsMedian": 22.5,
-                "topTools": [
-                  {
-                    "name": "shell",
-                    "count": 748
-                  },
-                  {
-                    "name": "bash",
-                    "count": 38
+                    "count": 2126
                   },
                   {
                     "name": "write",
-                    "count": 21
+                    "count": 19
                   },
                   {
                     "name": "read",
-                    "count": 8
-                  },
-                  {
-                    "name": "edit",
-                    "count": 7
-                  },
-                  {
-                    "name": "grep",
-                    "count": 4
+                    "count": 2
                   }
                 ]
               },
               "effectsVsEve": {
                 "resolveRate": {
-                  "better": 3,
-                  "worse": 3,
+                  "better": 10,
+                  "worse": 5,
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 2,
-                  "worse": 10,
-                  "verdict": "worse"
-                },
-                "inputTokens": {
-                  "better": 2,
-                  "worse": 10,
-                  "verdict": "worse"
-                },
-                "latencyMs": {
-                  "better": 1,
-                  "worse": 11,
-                  "verdict": "worse"
-                }
-              },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T05:56:37.979Z"
-            },
-            {
-              "harness": "pi",
-              "version": "1.7.0",
-              "resolved": 24,
-              "attempts": 36,
-              "resolveRate": {
-                "estimate": 0.6666666666666666,
-                "low": 0.4444444444444444,
-                "high": 0.861111111111111
-              },
-              "passAnyTasks": 10,
-              "passAnyRate": 0.8333333333333334,
-              "passAllTasks": 5,
-              "passAllRate": 0.4166666666666667,
-              "pooledRuns": 1,
-              "costUsd": 16.156217500000004,
-              "costPerResolvedUsd": 0.6731757291666668,
-              "inputTokens": 25656417,
-              "outputTokens": 904082,
-              "cachedShare": 0.9260996966178091,
-              "latencyP50Ms": 245697,
-              "latencyP90Ms": 418798,
-              "overhead": {
-                "firstStepInputTokens": 2957.5,
-                "modelStepsMedian": 15.5,
-                "toolCallsMedian": 16,
-                "topTools": [
-                  {
-                    "name": "bash",
-                    "count": 654
-                  },
-                  {
-                    "name": "write",
-                    "count": 1
-                  }
-                ]
-              },
-              "effectsVsEve": {
-                "resolveRate": {
-                  "better": 3,
-                  "worse": 4,
-                  "verdict": "inconclusive"
-                },
-                "costUsd": {
-                  "better": 5,
-                  "worse": 7,
+                  "better": 0,
+                  "worse": 0,
                   "verdict": "inconclusive"
                 },
                 "inputTokens": {
-                  "better": 8,
-                  "worse": 4,
+                  "better": 20,
+                  "worse": 15,
                   "verdict": "inconclusive"
                 },
                 "latencyMs": {
-                  "better": 5,
-                  "worse": 7,
+                  "better": 16,
+                  "worse": 19,
                   "verdict": "inconclusive"
                 }
               },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T05:54:49.539Z"
+              "source": "753f0613e896c2a738cc45e50fdcce87f490e92c",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51814773712",
+              "measuredAt": "2026-12-25T18:12:52.500Z"
             },
             {
               "harness": "fx",
               "version": "0.0.18",
-              "resolved": 28,
-              "attempts": 36,
+              "resolved": 66,
+              "attempts": 105,
               "resolveRate": {
-                "estimate": 0.7777777777777778,
-                "low": 0.5555555555555555,
-                "high": 0.9722222222222222
+                "estimate": 0.6285714285714286,
+                "low": 0.4903556599131701,
+                "high": 0.766787197229687
               },
-              "passAnyTasks": 10,
-              "passAnyRate": 0.8333333333333334,
-              "passAllTasks": 8,
-              "passAllRate": 0.6666666666666666,
+              "passAnyTasks": 28,
+              "passAnyRate": 0.8,
+              "passAllTasks": 16,
+              "passAllRate": 0.45714285714285713,
               "pooledRuns": 1,
-              "costUsd": 23.542735699999998,
-              "costPerResolvedUsd": 0.8408119892857142,
-              "inputTokens": 48055211,
-              "outputTokens": 1245005,
-              "cachedShare": 0.9454788784508719,
-              "latencyP50Ms": 328277.5,
-              "latencyP90Ms": 470438,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": 187280727,
+              "outputTokens": 4439177,
+              "cachedShare": 0.9536987914405095,
+              "latencyP50Ms": 353169,
+              "latencyP90Ms": 709151.8,
               "overhead": {
                 "firstStepInputTokens": null,
                 "modelStepsMedian": null,
-                "toolCallsMedian": 26,
+                "toolCallsMedian": 23,
                 "topTools": [
                   {
                     "name": "shell",
-                    "count": 758
+                    "count": 2485
                   },
                   {
                     "name": "read_file",
-                    "count": 123
-                  },
-                  {
-                    "name": "grep_files",
-                    "count": 38
+                    "count": 216
                   },
                   {
                     "name": "write_file",
-                    "count": 29
+                    "count": 113
+                  },
+                  {
+                    "name": "grep_files",
+                    "count": 45
                   },
                   {
                     "name": "edit_file",
-                    "count": 13
+                    "count": 21
                   },
                   {
                     "name": "glob_files",
-                    "count": 5
+                    "count": 6
                   }
                 ]
               },
               "effectsVsEve": {
                 "resolveRate": {
-                  "better": 2,
-                  "worse": 1,
+                  "better": 8,
+                  "worse": 8,
                   "verdict": "inconclusive"
                 },
                 "costUsd": {
-                  "better": 1,
-                  "worse": 11,
-                  "verdict": "worse"
+                  "better": 0,
+                  "worse": 0,
+                  "verdict": "inconclusive"
                 },
                 "inputTokens": {
-                  "better": 0,
-                  "worse": 12,
+                  "better": 1,
+                  "worse": 34,
                   "verdict": "worse"
                 },
                 "latencyMs": {
-                  "better": 2,
-                  "worse": 10,
+                  "better": 3,
+                  "worse": 32,
                   "verdict": "worse"
                 }
               },
-              "source": "87718dc33a232563d3a5705b3dbd6030740a44fe",
-              "runUrl": "https://github.com/vercel/eve/actions/runs/46112773927",
-              "measuredAt": "2026-11-28T05:59:54.635Z"
+              "source": "753f0613e896c2a738cc45e50fdcce87f490e92c",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51814773712",
+              "measuredAt": "2026-12-25T18:17:04.802Z"
             }
           ],
           "taskMatrix": [
             {
-              "task": "anko-typed-variable-bindings",
+              "task": "arktype-json-schema-refs-dependencies",
               "cells": {
                 "eve": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 122761,
-                  "inputTokens": 480902,
-                  "outputTokens": 13561
+                  "latencyMs": 401709,
+                  "inputTokens": 1247496,
+                  "outputTokens": 29904
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 142392,
-                  "inputTokens": 604167,
-                  "outputTokens": 15897
+                  "latencyMs": 390295,
+                  "inputTokens": 1490504,
+                  "outputTokens": 35211
                 },
                 "pi": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 132109,
-                  "inputTokens": 425369,
-                  "outputTokens": 13662
+                  "latencyMs": 310360,
+                  "inputTokens": 1102776,
+                  "outputTokens": 29967
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 186939,
-                  "inputTokens": 1080601,
-                  "outputTokens": 22176
+                  "latencyMs": 368286,
+                  "inputTokens": 1689900,
+                  "outputTokens": 38517
+                }
+              }
+            },
+            {
+              "task": "awilix-async-container-initialization",
+              "cells": {
+                "eve": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 201395,
+                  "inputTokens": 450637,
+                  "outputTokens": 26613
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 219449,
+                  "inputTokens": 690760,
+                  "outputTokens": 29926
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 204761,
+                  "inputTokens": 505036,
+                  "outputTokens": 26230
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 258689,
+                  "inputTokens": 735612,
+                  "outputTokens": 33120
                 }
               }
             },
@@ -1031,32 +1806,32 @@
               "task": "bandit-incremental-cache-control",
               "cells": {
                 "eve": {
-                  "resolved": 0,
-                  "attempts": 3,
-                  "latencyMs": 240107,
-                  "inputTokens": 1002823,
-                  "outputTokens": 30349
-                },
-                "opencode": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 311579,
-                  "inputTokens": 1888353,
-                  "outputTokens": 43567
+                  "latencyMs": 239867,
+                  "inputTokens": 990608,
+                  "outputTokens": 30359
                 },
-                "pi": {
+                "opencode": {
                   "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 236885,
-                  "inputTokens": 1066602,
-                  "outputTokens": 31117
+                  "latencyMs": 347795,
+                  "inputTokens": 2553628,
+                  "outputTokens": 46659
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 274343,
+                  "inputTokens": 1058547,
+                  "outputTokens": 30958
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 318132,
-                  "inputTokens": 1624197,
-                  "outputTokens": 40023
+                  "latencyMs": 383979,
+                  "inputTokens": 2475886,
+                  "outputTokens": 49146
                 }
               }
             },
@@ -1066,30 +1841,63 @@
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 306833,
-                  "inputTokens": 1052184,
-                  "outputTokens": 34896
+                  "latencyMs": 279622,
+                  "inputTokens": 1046201,
+                  "outputTokens": 32373
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 321897,
-                  "inputTokens": 1150604,
-                  "outputTokens": 35408
+                  "latencyMs": 326370,
+                  "inputTokens": 1435778,
+                  "outputTokens": 39161
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 313754,
-                  "inputTokens": 1086282,
-                  "outputTokens": 35192
+                  "latencyMs": 286303,
+                  "inputTokens": 940341,
+                  "outputTokens": 32337
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 345064,
-                  "inputTokens": 1709691,
-                  "outputTokens": 44232
+                  "latencyMs": 389229,
+                  "inputTokens": 1836599,
+                  "outputTokens": 43714
+                }
+              }
+            },
+            {
+              "task": "csstree-shorthand-expansion-compression",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 251978,
+                  "inputTokens": 633433,
+                  "outputTokens": 37553
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 287674,
+                  "inputTokens": 733836,
+                  "outputTokens": 41698
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 238464,
+                  "inputTokens": 429534,
+                  "outputTokens": 32905
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 293720,
+                  "inputTokens": 578093,
+                  "outputTokens": 42103
                 }
               }
             },
@@ -1097,65 +1905,461 @@
               "task": "dateutil-rfc5545-timezone-interop",
               "cells": {
                 "eve": {
-                  "resolved": 2,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 217885,
-                  "inputTokens": 779578,
-                  "outputTokens": 29666
+                  "latencyMs": 208714,
+                  "inputTokens": 603809,
+                  "outputTokens": 30208
                 },
                 "opencode": {
                   "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 239015,
-                  "inputTokens": 806937,
-                  "outputTokens": 32027
+                  "latencyMs": 274428,
+                  "inputTokens": 1010673,
+                  "outputTokens": 36219
                 },
                 "pi": {
-                  "resolved": 2,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 214016,
-                  "inputTokens": 631843,
-                  "outputTokens": 30414
+                  "latencyMs": 255297,
+                  "inputTokens": 568616,
+                  "outputTokens": 35751
                 },
                 "fx": {
-                  "resolved": 2,
+                  "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 330768,
-                  "inputTokens": 1262874,
-                  "outputTokens": 48285
+                  "latencyMs": 297591,
+                  "inputTokens": 1303392,
+                  "outputTokens": 53354
                 }
               }
             },
             {
-              "task": "go-genai-streamed-function-args",
+              "task": "effect-sse-httpapi-streaming",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 532395,
+                  "inputTokens": 3232622,
+                  "outputTokens": 40976
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 689508,
+                  "inputTokens": 3100889,
+                  "outputTokens": 45003
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 1073885,
+                  "inputTokens": 3267601,
+                  "outputTokens": 40883
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 993631,
+                  "inputTokens": 5756023,
+                  "outputTokens": 54223
+                }
+              }
+            },
+            {
+              "task": "fd-deterministic-multi-key-sorting",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 350611,
-                  "inputTokens": 466454,
-                  "outputTokens": 18078
+                  "latencyMs": 149863,
+                  "inputTokens": 609645,
+                  "outputTokens": 19712
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 362771,
-                  "inputTokens": 432418,
-                  "outputTokens": 15839
+                  "latencyMs": 173575,
+                  "inputTokens": 914357,
+                  "outputTokens": 23824
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 158271,
+                  "inputTokens": 667248,
+                  "outputTokens": 19518
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 202510,
+                  "inputTokens": 1092239,
+                  "outputTokens": 28919
+                }
+              }
+            },
+            {
+              "task": "go-critic-doc-link-checker",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 286543,
+                  "inputTokens": 615982,
+                  "outputTokens": 23223
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 341674,
+                  "inputTokens": 766722,
+                  "outputTokens": 24280
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 374560,
-                  "inputTokens": 355457,
-                  "outputTokens": 17646
+                  "latencyMs": 270508,
+                  "inputTokens": 647703,
+                  "outputTokens": 23401
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 320296,
+                  "inputTokens": 1018873,
+                  "outputTokens": 27940
+                }
+              }
+            },
+            {
+              "task": "go-git-worktree-merge-conflicts",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 354680,
+                  "inputTokens": 913627,
+                  "outputTokens": 36110
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 417743,
+                  "inputTokens": 1261619,
+                  "outputTokens": 42978
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 324282,
+                  "inputTokens": 928733,
+                  "outputTokens": 37647
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 299222,
-                  "inputTokens": 816782,
-                  "outputTokens": 23748
+                  "latencyMs": 584283,
+                  "inputTokens": 2058239,
+                  "outputTokens": 57644
+                }
+              }
+            },
+            {
+              "task": "goreleaser-retry-publish-auditing",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 446191,
+                  "inputTokens": 1032439,
+                  "outputTokens": 24968
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 490208,
+                  "inputTokens": 1635692,
+                  "outputTokens": 29558
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 432785,
+                  "inputTokens": 1162485,
+                  "outputTokens": 25584
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 639665,
+                  "inputTokens": 2282549,
+                  "outputTokens": 35486
+                }
+              }
+            },
+            {
+              "task": "helm-array-merge-strategies",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 616426,
+                  "inputTokens": 1215365,
+                  "outputTokens": 37170
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 600605,
+                  "inputTokens": 1956365,
+                  "outputTokens": 47128
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 483904,
+                  "inputTokens": 1022976,
+                  "outputTokens": 31468
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 630705,
+                  "inputTokens": 2410079,
+                  "outputTokens": 49639
+                }
+              }
+            },
+            {
+              "task": "httpx-streaming-json-iteration",
+              "cells": {
+                "eve": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 221395,
+                  "inputTokens": 549686,
+                  "outputTokens": 22251
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 180448,
+                  "inputTokens": 535647,
+                  "outputTokens": 20801
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 195745,
+                  "inputTokens": 400104,
+                  "outputTokens": 20643
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 371903,
+                  "inputTokens": 1053833,
+                  "outputTokens": 36024
+                }
+              }
+            },
+            {
+              "task": "ipython-session-bundle-replay",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 186545,
+                  "inputTokens": 354554,
+                  "outputTokens": 23985
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 267470,
+                  "inputTokens": 755202,
+                  "outputTokens": 32268
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 198026,
+                  "inputTokens": 299741,
+                  "outputTokens": 25441
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 277189,
+                  "inputTokens": 787607,
+                  "outputTokens": 36752
+                }
+              }
+            },
+            {
+              "task": "kcp-go-multiplexed-kcp-streams",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 252727,
+                  "inputTokens": 303614,
+                  "outputTokens": 31681
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 518619,
+                  "inputTokens": 650461,
+                  "outputTokens": 40316
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 434886,
+                  "inputTokens": 276345,
+                  "outputTokens": 32143
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 595578,
+                  "inputTokens": 769451,
+                  "outputTokens": 49975
+                }
+              }
+            },
+            {
+              "task": "kea-atomic-signal-selectors",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 535144,
+                  "inputTokens": 1652951,
+                  "outputTokens": 65558
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 577438,
+                  "inputTokens": 1752408,
+                  "outputTokens": 71883
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 135255,
+                  "inputTokens": 327908,
+                  "outputTokens": 28566
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 580284,
+                  "inputTokens": 1840054,
+                  "outputTokens": 72643
+                }
+              }
+            },
+            {
+              "task": "kombu-virtual-queue-dead-lettering",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 424070,
+                  "inputTokens": 1318834,
+                  "outputTokens": 34372
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 355883,
+                  "inputTokens": 1195517,
+                  "outputTokens": 31211
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 367376,
+                  "inputTokens": 829636,
+                  "outputTokens": 31139
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 389673,
+                  "inputTokens": 1585526,
+                  "outputTokens": 46052
+                }
+              }
+            },
+            {
+              "task": "koota-composite-trait-aspects",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 473444,
+                  "inputTokens": 3111683,
+                  "outputTokens": 62291
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 610129,
+                  "inputTokens": 5310292,
+                  "outputTokens": 75119
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 542165,
+                  "inputTokens": 3044795,
+                  "outputTokens": 67800
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 730877,
+                  "inputTokens": 7475867,
+                  "outputTokens": 96144
+                }
+              }
+            },
+            {
+              "task": "langchain-request-coalescing",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 380590,
+                  "inputTokens": 807099,
+                  "outputTokens": 39589
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 567082,
+                  "inputTokens": 1924104,
+                  "outputTokens": 64981
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 430006,
+                  "inputTokens": 1386321,
+                  "outputTokens": 50126
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 530700,
+                  "inputTokens": 2210198,
+                  "outputTokens": 70301
                 }
               }
             },
@@ -1163,32 +2367,230 @@
               "task": "mnamer-daemon-watch-lifecycle",
               "cells": {
                 "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 203328,
+                  "inputTokens": 421541,
+                  "outputTokens": 21498
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 241599,
+                  "inputTokens": 960486,
+                  "outputTokens": 30751
+                },
+                "pi": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 238797,
-                  "inputTokens": 629877,
-                  "outputTokens": 26474
+                  "latencyMs": 224719,
+                  "inputTokens": 467481,
+                  "outputTokens": 23313
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 289429,
+                  "inputTokens": 857978,
+                  "outputTokens": 31511
+                }
+              }
+            },
+            {
+              "task": "mobly-grouped-test-barriers",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 234450,
+                  "inputTokens": 673930,
+                  "outputTokens": 30168
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 368956,
-                  "inputTokens": 1429323,
-                  "outputTokens": 40282
+                  "latencyMs": 253235,
+                  "inputTokens": 822151,
+                  "outputTokens": 33225
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 222316,
+                  "inputTokens": 610227,
+                  "outputTokens": 30074
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 303925,
+                  "inputTokens": 1190832,
+                  "outputTokens": 41474
+                }
+              }
+            },
+            {
+              "task": "obsidian-linter-link-format-conversion",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 197930,
+                  "inputTokens": 722063,
+                  "outputTokens": 21471
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 230623,
+                  "inputTokens": 1144796,
+                  "outputTokens": 25831
                 },
                 "pi": {
                   "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 212106,
-                  "inputTokens": 386966,
-                  "outputTokens": 22283
+                  "latencyMs": 222094,
+                  "inputTokens": 997981,
+                  "outputTokens": 25150
                 },
                 "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 233182,
+                  "inputTokens": 1226962,
+                  "outputTokens": 29224
+                }
+              }
+            },
+            {
+              "task": "onedump-dump-encryption-pipeline",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 193320,
+                  "inputTokens": 273805,
+                  "outputTokens": 19086
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 264770,
+                  "inputTokens": 442137,
+                  "outputTokens": 21651
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 176903,
+                  "inputTokens": 210193,
+                  "outputTokens": 17741
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 308199,
+                  "inputTokens": 475195,
+                  "outputTokens": 24829
+                }
+              }
+            },
+            {
+              "task": "opa-rego-rule-profiling",
+              "cells": {
+                "eve": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 208901,
-                  "inputTokens": 632896,
-                  "outputTokens": 27297
+                  "latencyMs": 243231,
+                  "inputTokens": 529158,
+                  "outputTokens": 18911
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 258334,
+                  "inputTokens": 643838,
+                  "outputTokens": 22293
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 242166,
+                  "inputTokens": 465070,
+                  "outputTokens": 19906
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 271286,
+                  "inputTokens": 720577,
+                  "outputTokens": 23914
+                }
+              }
+            },
+            {
+              "task": "optique-conditional-option-dependencies",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 237811,
+                  "inputTokens": 1273590,
+                  "outputTokens": 30803
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 322970,
+                  "inputTokens": 3319526,
+                  "outputTokens": 42339
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 277528,
+                  "inputTokens": 1518644,
+                  "outputTokens": 34532
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 324016,
+                  "inputTokens": 2800676,
+                  "outputTokens": 43799
+                }
+              }
+            },
+            {
+              "task": "participle-grammar-conflict-analysis",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 201529,
+                  "inputTokens": 451705,
+                  "outputTokens": 24683
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 285799,
+                  "inputTokens": 1054317,
+                  "outputTokens": 34141
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 167578,
+                  "inputTokens": 492326,
+                  "outputTokens": 22901
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 249347,
+                  "inputTokens": 758494,
+                  "outputTokens": 31431
                 }
               }
             },
@@ -1198,96 +2600,96 @@
                 "eve": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 231084,
-                  "inputTokens": 297862,
-                  "outputTokens": 19622
+                  "latencyMs": 277082,
+                  "inputTokens": 241435,
+                  "outputTokens": 19073
                 },
                 "opencode": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 554796,
-                  "inputTokens": 391922,
-                  "outputTokens": 19632
+                  "latencyMs": 521083,
+                  "inputTokens": 444782,
+                  "outputTokens": 21876
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 512126,
-                  "inputTokens": 212481,
-                  "outputTokens": 19927
+                  "latencyMs": 517997,
+                  "inputTokens": 183167,
+                  "outputTokens": 20031
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 642340,
-                  "inputTokens": 616803,
-                  "outputTokens": 31108
+                  "latencyMs": 673318,
+                  "inputTokens": 550245,
+                  "outputTokens": 26905
                 }
               }
             },
             {
-              "task": "returns-validated-error-accumulation",
+              "task": "python-statemachine-state-data-scoping",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 254233,
-                  "inputTokens": 844894,
-                  "outputTokens": 23392
+                  "latencyMs": 381523,
+                  "inputTokens": 2409358,
+                  "outputTokens": 37513
                 },
                 "opencode": {
-                  "resolved": 2,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 310980,
-                  "inputTokens": 1304518,
-                  "outputTokens": 29081
+                  "latencyMs": 791477,
+                  "inputTokens": 6797946,
+                  "outputTokens": 70144
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 254602,
-                  "inputTokens": 609894,
-                  "outputTokens": 23124
+                  "latencyMs": 578727,
+                  "inputTokens": 3334120,
+                  "outputTokens": 53605
                 },
                 "fx": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 326044,
-                  "inputTokens": 1638404,
-                  "outputTokens": 32008
+                  "latencyMs": 708781,
+                  "inputTokens": 6434351,
+                  "outputTokens": 74377
                 }
               }
             },
             {
-              "task": "sql-formatter-bigquery-pipe-formatting",
+              "task": "query-persist-restored-query-state",
               "cells": {
                 "eve": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 236727,
-                  "inputTokens": 843981,
-                  "outputTokens": 26535
-                },
-                "opencode": {
-                  "resolved": 3,
-                  "attempts": 3,
-                  "latencyMs": 206197,
-                  "inputTokens": 805611,
-                  "outputTokens": 22724
-                },
-                "pi": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 158027,
-                  "inputTokens": 496306,
-                  "outputTokens": 18230
+                  "latencyMs": 331554,
+                  "inputTokens": 730412,
+                  "outputTokens": 16135
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 229583,
+                  "inputTokens": 952364,
+                  "outputTokens": 18422
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 182954,
+                  "inputTokens": 697483,
+                  "outputTokens": 14849
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 242949,
-                  "inputTokens": 921258,
-                  "outputTokens": 24255
+                  "latencyMs": 289523,
+                  "inputTokens": 1242138,
+                  "outputTokens": 20807
                 }
               }
             },
@@ -1297,101 +2699,1667 @@
                 "eve": {
                   "resolved": 0,
                   "attempts": 3,
-                  "latencyMs": 317690,
-                  "inputTokens": 1430451,
-                  "outputTokens": 41243
+                  "latencyMs": 309304,
+                  "inputTokens": 1023393,
+                  "outputTokens": 39762
                 },
                 "opencode": {
                   "resolved": 1,
                   "attempts": 3,
-                  "latencyMs": 497102,
-                  "inputTokens": 2966151,
-                  "outputTokens": 63735
+                  "latencyMs": 606792,
+                  "inputTokens": 2970924,
+                  "outputTokens": 63176
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 331152,
+                  "inputTokens": 1398604,
+                  "outputTokens": 40268
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 402517,
+                  "inputTokens": 2285545,
+                  "outputTokens": 55889
+                }
+              }
+            },
+            {
+              "task": "superjson-error-stack-serialization",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 147485,
+                  "inputTokens": 259653,
+                  "outputTokens": 21936
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 189176,
+                  "inputTokens": 410521,
+                  "outputTokens": 26264
                 },
                 "pi": {
                   "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 346404,
-                  "inputTokens": 1419022,
-                  "outputTokens": 41660
+                  "latencyMs": 159312,
+                  "inputTokens": 253045,
+                  "outputTokens": 23746
                 },
                 "fx": {
-                  "resolved": 0,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 442685,
-                  "inputTokens": 2447887,
-                  "outputTokens": 57255
+                  "latencyMs": 228214,
+                  "inputTokens": 459308,
+                  "outputTokens": 31421
                 }
               }
             },
             {
-              "task": "tengo-destructuring-bindings",
+              "task": "tengo-callable-instance-isolation",
               "cells": {
                 "eve": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 221089,
-                  "inputTokens": 1305198,
-                  "outputTokens": 27178
+                  "latencyMs": 229892,
+                  "inputTokens": 578873,
+                  "outputTokens": 27598
                 },
                 "opencode": {
-                  "resolved": 0,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 340854,
-                  "inputTokens": 2631706,
-                  "outputTokens": 41113
+                  "latencyMs": 278321,
+                  "inputTokens": 848760,
+                  "outputTokens": 32633
                 },
                 "pi": {
-                  "resolved": 0,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 240928,
-                  "inputTokens": 1423604,
-                  "outputTokens": 31700
+                  "latencyMs": 234549,
+                  "inputTokens": 442745,
+                  "outputTokens": 28449
                 },
                 "fx": {
-                  "resolved": 0,
+                  "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 314354,
-                  "inputTokens": 2366991,
-                  "outputTokens": 40495
+                  "latencyMs": 283595,
+                  "inputTokens": 1042309,
+                  "outputTokens": 35168
                 }
               }
             },
             {
-              "task": "testem-per-launcher-reports",
+              "task": "textual-kitty-key-phases",
               "cells": {
                 "eve": {
-                  "resolved": 3,
+                  "resolved": 2,
                   "attempts": 3,
-                  "latencyMs": 414654,
-                  "inputTokens": 421267,
-                  "outputTokens": 16147
+                  "latencyMs": 526425,
+                  "inputTokens": 736626,
+                  "outputTokens": 24716
                 },
                 "opencode": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 458777,
-                  "inputTokens": 858636,
-                  "outputTokens": 20828
+                  "latencyMs": 461973,
+                  "inputTokens": 1083358,
+                  "outputTokens": 29514
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 558041,
+                  "inputTokens": 618455,
+                  "outputTokens": 25111
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 543767,
+                  "inputTokens": 1277564,
+                  "outputTokens": 32963
+                }
+              }
+            },
+            {
+              "task": "ts-pattern-match-each",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 132235,
+                  "inputTokens": 188039,
+                  "outputTokens": 13617
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 155547,
+                  "inputTokens": 263226,
+                  "outputTokens": 14703
                 },
                 "pi": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 412663,
-                  "inputTokens": 438314,
-                  "outputTokens": 16405
+                  "latencyMs": 130051,
+                  "inputTokens": 189224,
+                  "outputTokens": 13294
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 140238,
+                  "inputTokens": 311232,
+                  "outputTokens": 16104
+                }
+              }
+            },
+            {
+              "task": "yaegi-go-embed-directives",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 563132,
+                  "inputTokens": 1174718,
+                  "outputTokens": 30171
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 704296,
+                  "inputTokens": 1671216,
+                  "outputTokens": 29486
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 547260,
+                  "inputTokens": 824356,
+                  "outputTokens": 25600
                 },
                 "fx": {
                   "resolved": 3,
                   "attempts": 3,
-                  "latencyMs": 457926,
-                  "inputTokens": 900021,
-                  "outputTokens": 24118
+                  "latencyMs": 799152,
+                  "inputTokens": 1833480,
+                  "outputTokens": 38213
                 }
               }
             }
           ],
-          "generatedAt": "2026-11-28T09:31:58.811Z"
+          "generatedAt": "2026-12-26T00:55:19.418Z"
+        },
+        "google": {
+          "dataset": {
+            "name": "deepswe-lean",
+            "version": "v2",
+            "commit": "0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea"
+          },
+          "family": "google",
+          "model": {
+            "id": "google/gemini-helium",
+            "released": "2026-12-18"
+          },
+          "attempts": 3,
+          "tasks": 35,
+          "reasoning": "high",
+          "runUrl": "https://github.com/vercel/eve/actions/runs/51914454428",
+          "harnesses": [
+            {
+              "harness": "eve",
+              "version": "e1c9a81",
+              "resolved": 83,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.7904761904761904,
+                "low": 0.6790974654781314,
+                "high": 0.9018549154742499
+              },
+              "passAnyTasks": 31,
+              "passAnyRate": 0.8857142857142857,
+              "passAllTasks": 21,
+              "passAllRate": 0.6,
+              "pooledRuns": 1,
+              "costUsd": 95.98644157499997,
+              "costPerResolvedUsd": 1.1564631515060237,
+              "inputTokens": 302592703,
+              "outputTokens": 6232067,
+              "cachedShare": 0.9384234258947084,
+              "latencyP50Ms": 431681,
+              "latencyP90Ms": 666770.6000000001,
+              "overhead": {
+                "firstStepInputTokens": 2054,
+                "modelStepsMedian": 36,
+                "toolCallsMedian": 52,
+                "topTools": [
+                  {
+                    "name": "read_file",
+                    "count": 2329
+                  },
+                  {
+                    "name": "bash",
+                    "count": 2231
+                  },
+                  {
+                    "name": "edit_file",
+                    "count": 901
+                  },
+                  {
+                    "name": "write_file",
+                    "count": 271
+                  },
+                  {
+                    "name": "eve__task_cancel",
+                    "count": 12
+                  },
+                  {
+                    "name": "eve__task_wait",
+                    "count": 5
+                  }
+                ]
+              },
+              "effectsVsEve": null,
+              "source": "e1c9a81b00217ebe58977bbe844a782ce23f9b12",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51914454428",
+              "measuredAt": "2026-12-26T09:22:58.923Z"
+            },
+            {
+              "harness": "opencode",
+              "version": "2.4.2",
+              "resolved": 85,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.8095238095238095,
+                "low": 0.7045615800734778,
+                "high": 0.9144860389741413
+              },
+              "passAnyTasks": 33,
+              "passAnyRate": 0.9428571428571428,
+              "passAllTasks": 23,
+              "passAllRate": 0.6571428571428571,
+              "pooledRuns": 1,
+              "costUsd": 98.249796425,
+              "costPerResolvedUsd": 1.1558799579411765,
+              "inputTokens": 344364887,
+              "outputTokens": 6067402,
+              "cachedShare": 0.9448646981246959,
+              "latencyP50Ms": 419382,
+              "latencyP90Ms": 657267.4000000001,
+              "overhead": {
+                "firstStepInputTokens": 6887,
+                "modelStepsMedian": 35,
+                "toolCallsMedian": 65,
+                "topTools": [
+                  {
+                    "name": "read",
+                    "count": 2461
+                  },
+                  {
+                    "name": "edit",
+                    "count": 2019
+                  },
+                  {
+                    "name": "shell",
+                    "count": 1416
+                  },
+                  {
+                    "name": "grep",
+                    "count": 718
+                  },
+                  {
+                    "name": "write",
+                    "count": 274
+                  },
+                  {
+                    "name": "glob",
+                    "count": 261
+                  }
+                ]
+              },
+              "effectsVsEve": {
+                "resolveRate": {
+                  "better": 6,
+                  "worse": 6,
+                  "verdict": "inconclusive"
+                },
+                "costUsd": {
+                  "better": 19,
+                  "worse": 16,
+                  "verdict": "inconclusive"
+                },
+                "inputTokens": {
+                  "better": 9,
+                  "worse": 26,
+                  "verdict": "worse"
+                },
+                "latencyMs": {
+                  "better": 21,
+                  "worse": 14,
+                  "verdict": "inconclusive"
+                }
+              },
+              "source": "e1c9a81b00217ebe58977bbe844a782ce23f9b12",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51914454428",
+              "measuredAt": "2026-12-26T09:17:33.170Z"
+            },
+            {
+              "harness": "pi",
+              "version": "1.7.0",
+              "resolved": 63,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.6,
+                "low": 0.4673981783705448,
+                "high": 0.732601821629455
+              },
+              "passAnyTasks": 28,
+              "passAnyRate": 0.8,
+              "passAllTasks": 13,
+              "passAllRate": 0.37142857142857144,
+              "pooledRuns": 1,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": 202433671,
+              "outputTokens": 4811441,
+              "cachedShare": 0.917463523150751,
+              "latencyP50Ms": 359532,
+              "latencyP90Ms": 724709.0000000002,
+              "overhead": {
+                "firstStepInputTokens": 2095,
+                "modelStepsMedian": 38,
+                "toolCallsMedian": 40,
+                "topTools": [
+                  {
+                    "name": "read",
+                    "count": 2227
+                  },
+                  {
+                    "name": "bash",
+                    "count": 1953
+                  },
+                  {
+                    "name": "edit",
+                    "count": 704
+                  },
+                  {
+                    "name": "write",
+                    "count": 196
+                  },
+                  {
+                    "name": "grep",
+                    "count": 1
+                  }
+                ]
+              },
+              "effectsVsEve": {
+                "resolveRate": {
+                  "better": 4,
+                  "worse": 16,
+                  "verdict": "worse"
+                },
+                "costUsd": {
+                  "better": 0,
+                  "worse": 0,
+                  "verdict": "inconclusive"
+                },
+                "inputTokens": {
+                  "better": 31,
+                  "worse": 4,
+                  "verdict": "better"
+                },
+                "latencyMs": {
+                  "better": 19,
+                  "worse": 16,
+                  "verdict": "inconclusive"
+                }
+              },
+              "source": "e1c9a81b00217ebe58977bbe844a782ce23f9b12",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51914454428",
+              "measuredAt": "2026-12-26T09:24:37.029Z"
+            },
+            {
+              "harness": "fx",
+              "version": "0.0.18",
+              "resolved": 77,
+              "attempts": 105,
+              "resolveRate": {
+                "estimate": 0.7333333333333333,
+                "low": 0.6161699058675265,
+                "high": 0.8504967607991403
+              },
+              "passAnyTasks": 31,
+              "passAnyRate": 0.8857142857142857,
+              "passAllTasks": 18,
+              "passAllRate": 0.5142857142857142,
+              "pooledRuns": 1,
+              "costUsd": null,
+              "costPerResolvedUsd": null,
+              "inputTokens": 289610108,
+              "outputTokens": 6026976,
+              "cachedShare": 0.9422049523216227,
+              "latencyP50Ms": 402756,
+              "latencyP90Ms": 653223.2000000001,
+              "overhead": {
+                "firstStepInputTokens": null,
+                "modelStepsMedian": null,
+                "toolCallsMedian": 74,
+                "topTools": [
+                  {
+                    "name": "read_file",
+                    "count": 2761
+                  },
+                  {
+                    "name": "edit_file",
+                    "count": 1904
+                  },
+                  {
+                    "name": "shell",
+                    "count": 1301
+                  },
+                  {
+                    "name": "grep_files",
+                    "count": 1171
+                  },
+                  {
+                    "name": "glob_files",
+                    "count": 307
+                  },
+                  {
+                    "name": "write_file",
+                    "count": 273
+                  }
+                ]
+              },
+              "effectsVsEve": {
+                "resolveRate": {
+                  "better": 5,
+                  "worse": 11,
+                  "verdict": "inconclusive"
+                },
+                "costUsd": {
+                  "better": 0,
+                  "worse": 0,
+                  "verdict": "inconclusive"
+                },
+                "inputTokens": {
+                  "better": 21,
+                  "worse": 14,
+                  "verdict": "inconclusive"
+                },
+                "latencyMs": {
+                  "better": 20,
+                  "worse": 15,
+                  "verdict": "inconclusive"
+                }
+              },
+              "source": "e1c9a81b00217ebe58977bbe844a782ce23f9b12",
+              "runUrl": "https://github.com/vercel/eve/actions/runs/51914454428",
+              "measuredAt": "2026-12-26T09:17:54.922Z"
+            }
+          ],
+          "taskMatrix": [
+            {
+              "task": "arktype-json-schema-refs-dependencies",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 657467,
+                  "inputTokens": 6455086,
+                  "outputTokens": 82251
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 567639,
+                  "inputTokens": 4303162,
+                  "outputTokens": 73892
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 590380,
+                  "inputTokens": 4606511,
+                  "outputTokens": 80535
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 565518,
+                  "inputTokens": 3693634,
+                  "outputTokens": 76727
+                }
+              }
+            },
+            {
+              "task": "awilix-async-container-initialization",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 371096,
+                  "inputTokens": 1552802,
+                  "outputTokens": 57624
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 360479,
+                  "inputTokens": 1586241,
+                  "outputTokens": 56384
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 139595,
+                  "inputTokens": 551685,
+                  "outputTokens": 30092
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 354500,
+                  "inputTokens": 1159083,
+                  "outputTokens": 54014
+                }
+              }
+            },
+            {
+              "task": "bandit-incremental-cache-control",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 330198,
+                  "inputTokens": 1806481,
+                  "outputTokens": 50952
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 336300,
+                  "inputTokens": 2072071,
+                  "outputTokens": 49701
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 362343,
+                  "inputTokens": 1609372,
+                  "outputTokens": 50645
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 339529,
+                  "inputTokens": 1588476,
+                  "outputTokens": 50619
+                }
+              }
+            },
+            {
+              "task": "cliffy-config-file-parsing",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 319985,
+                  "inputTokens": 2887493,
+                  "outputTokens": 49017
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 319743,
+                  "inputTokens": 3225302,
+                  "outputTokens": 48333
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 326881,
+                  "inputTokens": 1831026,
+                  "outputTokens": 47161
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 326707,
+                  "inputTokens": 2398177,
+                  "outputTokens": 49100
+                }
+              }
+            },
+            {
+              "task": "csstree-shorthand-expansion-compression",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 299769,
+                  "inputTokens": 1282379,
+                  "outputTokens": 48164
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 309324,
+                  "inputTokens": 1485923,
+                  "outputTokens": 47519
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 311743,
+                  "inputTokens": 1494013,
+                  "outputTokens": 45673
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 279957,
+                  "inputTokens": 1357273,
+                  "outputTokens": 45104
+                }
+              }
+            },
+            {
+              "task": "dateutil-rfc5545-timezone-interop",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 389911,
+                  "inputTokens": 2592019,
+                  "outputTokens": 59186
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 327233,
+                  "inputTokens": 2547215,
+                  "outputTokens": 50366
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 324613,
+                  "inputTokens": 1992755,
+                  "outputTokens": 50041
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 309224,
+                  "inputTokens": 1620632,
+                  "outputTokens": 48923
+                }
+              }
+            },
+            {
+              "task": "effect-sse-httpapi-streaming",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 683833,
+                  "inputTokens": 5845122,
+                  "outputTokens": 73834
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 746884,
+                  "inputTokens": 7344682,
+                  "outputTokens": 73414
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 755360,
+                  "inputTokens": 5280234,
+                  "outputTokens": 66744
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 659368,
+                  "inputTokens": 6966001,
+                  "outputTokens": 71660
+                }
+              }
+            },
+            {
+              "task": "fd-deterministic-multi-key-sorting",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 327785,
+                  "inputTokens": 1971607,
+                  "outputTokens": 47158
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 288075,
+                  "inputTokens": 1653297,
+                  "outputTokens": 43956
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 278569,
+                  "inputTokens": 1973127,
+                  "outputTokens": 42848
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 295349,
+                  "inputTokens": 1748086,
+                  "outputTokens": 45774
+                }
+              }
+            },
+            {
+              "task": "go-critic-doc-link-checker",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 432551,
+                  "inputTokens": 2268399,
+                  "outputTokens": 43398
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 424356,
+                  "inputTokens": 2272982,
+                  "outputTokens": 46842
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 435849,
+                  "inputTokens": 2446257,
+                  "outputTokens": 45674
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 491325,
+                  "inputTokens": 2764701,
+                  "outputTokens": 46660
+                }
+              }
+            },
+            {
+              "task": "go-git-worktree-merge-conflicts",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 395081,
+                  "inputTokens": 2967098,
+                  "outputTokens": 58322
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 419991,
+                  "inputTokens": 3095691,
+                  "outputTokens": 60776
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 437159,
+                  "inputTokens": 2884979,
+                  "outputTokens": 59597
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 441460,
+                  "inputTokens": 2879256,
+                  "outputTokens": 61037
+                }
+              }
+            },
+            {
+              "task": "goreleaser-retry-publish-auditing",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 680515,
+                  "inputTokens": 4155971,
+                  "outputTokens": 63392
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 661893,
+                  "inputTokens": 4321738,
+                  "outputTokens": 58887
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 826955,
+                  "inputTokens": 3243534,
+                  "outputTokens": 58177
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 720147,
+                  "inputTokens": 3991645,
+                  "outputTokens": 63340
+                }
+              }
+            },
+            {
+              "task": "helm-array-merge-strategies",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 681481,
+                  "inputTokens": 3901971,
+                  "outputTokens": 69000
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 675341,
+                  "inputTokens": 4071209,
+                  "outputTokens": 72562
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 640647,
+                  "inputTokens": 2903995,
+                  "outputTokens": 50847
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 767742,
+                  "inputTokens": 3941494,
+                  "outputTokens": 74114
+                }
+              }
+            },
+            {
+              "task": "httpx-streaming-json-iteration",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 393363,
+                  "inputTokens": 2024645,
+                  "outputTokens": 60272
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 381606,
+                  "inputTokens": 1985415,
+                  "outputTokens": 59192
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 372852,
+                  "inputTokens": 1718227,
+                  "outputTokens": 54288
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 406315,
+                  "inputTokens": 1747539,
+                  "outputTokens": 60072
+                }
+              }
+            },
+            {
+              "task": "ipython-session-bundle-replay",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 299485,
+                  "inputTokens": 1730904,
+                  "outputTokens": 42783
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 310096,
+                  "inputTokens": 2109966,
+                  "outputTokens": 42902
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 356016,
+                  "inputTokens": 1835176,
+                  "outputTokens": 47152
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 321925,
+                  "inputTokens": 2259454,
+                  "outputTokens": 48242
+                }
+              }
+            },
+            {
+              "task": "kcp-go-multiplexed-kcp-streams",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 627806,
+                  "inputTokens": 1504272,
+                  "outputTokens": 53606
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 508537,
+                  "inputTokens": 1232129,
+                  "outputTokens": 52837
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 489533,
+                  "inputTokens": 896025,
+                  "outputTokens": 49142
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 380265,
+                  "inputTokens": 910302,
+                  "outputTokens": 52629
+                }
+              }
+            },
+            {
+              "task": "kea-atomic-signal-selectors",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 628437,
+                  "inputTokens": 2758595,
+                  "outputTokens": 88374
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 577898,
+                  "inputTokens": 4814644,
+                  "outputTokens": 85596
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 129235,
+                  "inputTokens": 323135,
+                  "outputTokens": 17486
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 503709,
+                  "inputTokens": 2813279,
+                  "outputTokens": 78070
+                }
+              }
+            },
+            {
+              "task": "kombu-virtual-queue-dead-lettering",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 364235,
+                  "inputTokens": 2332161,
+                  "outputTokens": 58235
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 360139,
+                  "inputTokens": 2422577,
+                  "outputTokens": 54938
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 401394,
+                  "inputTokens": 2255610,
+                  "outputTokens": 54628
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 342306,
+                  "inputTokens": 2403045,
+                  "outputTokens": 53993
+                }
+              }
+            },
+            {
+              "task": "koota-composite-trait-aspects",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 607736,
+                  "inputTokens": 4610026,
+                  "outputTokens": 90547
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 618117,
+                  "inputTokens": 5214108,
+                  "outputTokens": 94166
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 675375,
+                  "inputTokens": 3763629,
+                  "outputTokens": 96135
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 608658,
+                  "inputTokens": 4117305,
+                  "outputTokens": 93978
+                }
+              }
+            },
+            {
+              "task": "langchain-request-coalescing",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 598465,
+                  "inputTokens": 3348401,
+                  "outputTokens": 75757
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 650329,
+                  "inputTokens": 4455262,
+                  "outputTokens": 78688
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 163827,
+                  "inputTokens": 1620641,
+                  "outputTokens": 37993
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 424748,
+                  "inputTokens": 2254645,
+                  "outputTokens": 61449
+                }
+              }
+            },
+            {
+              "task": "mnamer-daemon-watch-lifecycle",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 280546,
+                  "inputTokens": 1187449,
+                  "outputTokens": 41738
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 259744,
+                  "inputTokens": 970924,
+                  "outputTokens": 39067
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 284916,
+                  "inputTokens": 914191,
+                  "outputTokens": 38295
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 278801,
+                  "inputTokens": 1094747,
+                  "outputTokens": 39942
+                }
+              }
+            },
+            {
+              "task": "mobly-grouped-test-barriers",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 340982,
+                  "inputTokens": 2042192,
+                  "outputTokens": 58286
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 382228,
+                  "inputTokens": 2558416,
+                  "outputTokens": 57878
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 359257,
+                  "inputTokens": 1133896,
+                  "outputTokens": 44093
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 393481,
+                  "inputTokens": 2586613,
+                  "outputTokens": 59364
+                }
+              }
+            },
+            {
+              "task": "obsidian-linter-link-format-conversion",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 422842,
+                  "inputTokens": 3410183,
+                  "outputTokens": 56507
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 401018,
+                  "inputTokens": 3111139,
+                  "outputTokens": 57080
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 187773,
+                  "inputTokens": 1377614,
+                  "outputTokens": 35781
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 341339,
+                  "inputTokens": 2223235,
+                  "outputTokens": 47767
+                }
+              }
+            },
+            {
+              "task": "onedump-dump-encryption-pipeline",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 356685,
+                  "inputTokens": 540634,
+                  "outputTokens": 33554
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 318167,
+                  "inputTokens": 637056,
+                  "outputTokens": 30303
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 334566,
+                  "inputTokens": 500214,
+                  "outputTokens": 30820
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 356989,
+                  "inputTokens": 713310,
+                  "outputTokens": 31589
+                }
+              }
+            },
+            {
+              "task": "opa-rego-rule-profiling",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 402809,
+                  "inputTokens": 2945168,
+                  "outputTokens": 41324
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 408598,
+                  "inputTokens": 2204661,
+                  "outputTokens": 37165
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 364619,
+                  "inputTokens": 2227928,
+                  "outputTokens": 36818
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 394555,
+                  "inputTokens": 2345284,
+                  "outputTokens": 40101
+                }
+              }
+            },
+            {
+              "task": "optique-conditional-option-dependencies",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 487280,
+                  "inputTokens": 5429853,
+                  "outputTokens": 71239
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 539143,
+                  "inputTokens": 10739180,
+                  "outputTokens": 70512
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 579884,
+                  "inputTokens": 4223217,
+                  "outputTokens": 76232
+                },
+                "fx": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 445808,
+                  "inputTokens": 6089106,
+                  "outputTokens": 69341
+                }
+              }
+            },
+            {
+              "task": "participle-grammar-conflict-analysis",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 292763,
+                  "inputTokens": 1028268,
+                  "outputTokens": 41698
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 301028,
+                  "inputTokens": 1068517,
+                  "outputTokens": 39943
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 138847,
+                  "inputTokens": 410747,
+                  "outputTokens": 25912
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 279988,
+                  "inputTokens": 954564,
+                  "outputTokens": 42219
+                }
+              }
+            },
+            {
+              "task": "prometheus-typed-label-sorting",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 511870,
+                  "inputTokens": 2760853,
+                  "outputTokens": 69177
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 523104,
+                  "inputTokens": 3271418,
+                  "outputTokens": 66718
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 172297,
+                  "inputTokens": 378169,
+                  "outputTokens": 27065
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 519657,
+                  "inputTokens": 2427363,
+                  "outputTokens": 61438
+                }
+              }
+            },
+            {
+              "task": "python-statemachine-state-data-scoping",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 502052,
+                  "inputTokens": 4931767,
+                  "outputTokens": 60416
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 525092,
+                  "inputTokens": 7248187,
+                  "outputTokens": 63974
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 579958,
+                  "inputTokens": 3381521,
+                  "outputTokens": 55454
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 492378,
+                  "inputTokens": 5936676,
+                  "outputTokens": 63098
+                }
+              }
+            },
+            {
+              "task": "query-persist-restored-query-state",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 693987,
+                  "inputTokens": 6197884,
+                  "outputTokens": 73178
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 621428,
+                  "inputTokens": 6555756,
+                  "outputTokens": 70918
+                },
+                "pi": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 672550,
+                  "inputTokens": 3283539,
+                  "outputTokens": 53382
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 871067,
+                  "inputTokens": 7711791,
+                  "outputTokens": 77736
+                }
+              }
+            },
+            {
+              "task": "sqlite-utils-safe-import-checkpoints",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 480204,
+                  "inputTokens": 2330888,
+                  "outputTokens": 54748
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 508521,
+                  "inputTokens": 2978922,
+                  "outputTokens": 57167
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 1170152,
+                  "inputTokens": 309809,
+                  "outputTokens": 6495
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 383184,
+                  "inputTokens": 2453213,
+                  "outputTokens": 57185
+                }
+              }
+            },
+            {
+              "task": "superjson-error-stack-serialization",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 331478,
+                  "inputTokens": 722712,
+                  "outputTokens": 58990
+                },
+                "opencode": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 308554,
+                  "inputTokens": 755046,
+                  "outputTokens": 49888
+                },
+                "pi": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 106738,
+                  "inputTokens": 72843,
+                  "outputTokens": 17957
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 307438,
+                  "inputTokens": 523670,
+                  "outputTokens": 44576
+                }
+              }
+            },
+            {
+              "task": "tengo-callable-instance-isolation",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 531047,
+                  "inputTokens": 3957974,
+                  "outputTokens": 79803
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 494861,
+                  "inputTokens": 4476281,
+                  "outputTokens": 76004
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 231971,
+                  "inputTokens": 1131963,
+                  "outputTokens": 42148
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 556009,
+                  "inputTokens": 3584513,
+                  "outputTokens": 77765
+                }
+              }
+            },
+            {
+              "task": "textual-kitty-key-phases",
+              "cells": {
+                "eve": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 488772,
+                  "inputTokens": 2470300,
+                  "outputTokens": 68551
+                },
+                "opencode": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 474288,
+                  "inputTokens": 2631542,
+                  "outputTokens": 62592
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 418955,
+                  "inputTokens": 1877603,
+                  "outputTokens": 47480
+                },
+                "fx": {
+                  "resolved": 2,
+                  "attempts": 3,
+                  "latencyMs": 498940,
+                  "inputTokens": 2940544,
+                  "outputTokens": 70744
+                }
+              }
+            },
+            {
+              "task": "ts-pattern-match-each",
+              "cells": {
+                "eve": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 323062,
+                  "inputTokens": 1063248,
+                  "outputTokens": 40401
+                },
+                "opencode": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 285674,
+                  "inputTokens": 1060843,
+                  "outputTokens": 38387
+                },
+                "pi": {
+                  "resolved": 1,
+                  "attempts": 3,
+                  "latencyMs": 264260,
+                  "inputTokens": 606241,
+                  "outputTokens": 28711
+                },
+                "fx": {
+                  "resolved": 0,
+                  "attempts": 3,
+                  "latencyMs": 280707,
+                  "inputTokens": 843688,
+                  "outputTokens": 35217
+                }
+              }
+            },
+            {
+              "task": "yaegi-go-embed-directives",
+              "cells": {
+                "eve": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 587934,
+                  "inputTokens": 3849430,
+                  "outputTokens": 55873
+                },
+                "opencode": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 540955,
+                  "inputTokens": 4306789,
+                  "outputTokens": 53921
+                },
+                "pi": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 593985,
+                  "inputTokens": 2418465,
+                  "outputTokens": 52313
+                },
+                "fx": {
+                  "resolved": 3,
+                  "attempts": 3,
+                  "latencyMs": 478000,
+                  "inputTokens": 3494356,
+                  "outputTokens": 55405
+                }
+              }
+            }
+          ],
+          "generatedAt": "2026-12-26T09:28:22.634Z"
         }
       }
     }

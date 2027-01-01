@@ -1,6 +1,6 @@
 import type { DeliverHookPayload } from "#channel/types.js";
 import type { Telemetry, TelemetryOptions } from "ai";
-import { context as otelContext, trace } from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, trace } from "@opentelemetry/api";
 
 import type {
   InstrumentationContextRunner,
@@ -33,15 +33,16 @@ import type {
   OtelHarnessSettings,
   RuntimeContextResolver,
 } from "#instrumentation/tracing/eve/otel-declaration.js";
-import type { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import { contextStorage, type ContextContainer } from "#context/container.js";
+import type { AgentSpanIdGenerator } from "@vercel/agent-runs";
+import type { ContextReader } from "#context/key.js";
+import type { ContextContainer } from "#context/container.js";
 import {
   createMemoryInstrumentation,
   type MemoryInstrumentation,
 } from "#instrumentation/memory.js";
 import { ConversationIdKey, ParentSessionKey } from "#context/keys.js";
-import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
-import type { AgentRun } from "#compiled/@vercel/agent-runs/index.js";
+import { withCapture } from "@vercel/agent-runs/otel";
+import type { AgentRun } from "@vercel/agent-runs";
 import type { SamplingOperation as AgentSamplingOperation } from "#instrumentation/tracing/eve/otel-registration.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { readSessionTraceDecision } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
@@ -83,13 +84,16 @@ export interface InstrumentationRuntime {
   readonly ownsAgentSpans?: boolean;
   readonly prepareSessionTrace?: (
     event: InstrumentationSessionStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly prepareTurnTrace?: (
     event: InstrumentationTurnStartedEvent,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceSeed>;
   readonly readTurnTraceContext?: (
     sessionId: string,
     turnId: string,
+    ctx?: ContextReader,
   ) => Promise<InstrumentationTraceContext | undefined>;
   readonly decision?: AgentRun["decision"];
   otelSettings: OtelHarnessSettings | undefined;
@@ -131,21 +135,20 @@ export function bindInstrumentationRuntime(
   const baseHooks = runtime.hooks;
   const traceSessionId = boundSession.traceSessionId;
   const readSessionContext = () => {
-    const sessionContext = readInstrumentationSessionContext(contextStorage.getStore() ?? ctx);
+    const sessionContext = readInstrumentationSessionContext(ctx);
     return {
       ...sessionContext,
       rootSessionId: sessionContext.parent?.rootSessionId ?? boundSession.rootSessionId,
       traceSessionId,
     };
   };
-  const bindHooks = (sessionContext: ReturnType<typeof readSessionContext>) => {
-    return (
-      baseHooks.forTrace?.(
-        { agentName: boundSession.agentName, ...sessionContext.conversation },
-        { ceiling: sessionContext.forwardedTracePolicy?.ceiling },
-      ) ?? baseHooks
-    );
-  };
+  const boundRunInContext: InstrumentationContextRunner = (operation, execute, runCtx) =>
+    runtime.runInContext(operation, execute, runCtx ?? ctx);
+  const bindHooks = (sessionContext: ReturnType<typeof readSessionContext>) =>
+    baseHooks.forTrace?.(
+      { agentName: boundSession.agentName, ...sessionContext.conversation },
+      { ceiling: sessionContext.forwardedTracePolicy?.ceiling, ctx: sessionContext.context },
+    ) ?? baseHooks;
   const captureExecutionRuntime = () => {
     const otelSettings = runtime.otelSettings;
     const ownsAgentSpans = runtime.ownsAgentSpans === true;
@@ -162,6 +165,7 @@ export function bindInstrumentationRuntime(
   ) => {
     return prepareTurnTraceContext({
       ...input,
+      ctx: sessionContext.context,
       instrumentation: runtime,
       principals: sessionContext.principals,
       session: {
@@ -191,7 +195,7 @@ export function bindInstrumentationRuntime(
               traceSessionId: sessionContext.traceSessionId,
             };
           },
-          runInContext: runtime.runInContext,
+          runInContext: boundRunInContext,
           sessionId: boundSession.sessionId,
         })
       : undefined;
@@ -341,6 +345,7 @@ export function bindInstrumentationRuntime(
               createInstrumentationHandleEvent({
                 ...eventInput,
                 ...attemptSession,
+                ctx: sessionContext.context,
                 deliveryInput,
                 agentName: boundSession.agentName,
                 channelKind: conversation.channel.kind,
@@ -349,6 +354,7 @@ export function bindInstrumentationRuntime(
                 parentLineage: sessionContext.parentLineage,
                 parentTraceContext: sessionContext.parentTraceContext,
                 scheduleId: sessionContext.scheduleId,
+                scheduleOccurrenceId: sessionContext.scheduleOccurrenceId,
                 title: sessionContext.title,
               }),
             prepareAttempt: (attemptInput) => {
@@ -358,7 +364,7 @@ export function bindInstrumentationRuntime(
               const bridgeIntegration = createAiSdkHookBridge(
                 scope,
                 hooks,
-                runtime.runInContext,
+                boundRunInContext,
                 attemptInput.runtimeContext,
                 attemptInput.isFrameworkTool,
                 {
@@ -448,6 +454,7 @@ export function bindInstrumentationRuntime(
         agentName: boundSession.agentName,
         channelAudience: sessionContext.conversation.audience,
         channelKind: sessionContext.conversation.channel.kind,
+        ctx: sessionContext.context,
         environment: sessionContext.conversation.environment,
         functionId: captureExecutionRuntime().otelSettings?.functionId ?? boundSession.agentName,
         handleEvent: input.handleEvent,
@@ -459,6 +466,7 @@ export function bindInstrumentationRuntime(
         parentLineage: sessionContext.parentLineage,
         parentTraceContext: sessionContext.parentTraceContext,
         scheduleId: sessionContext.scheduleId,
+        scheduleOccurrenceId: sessionContext.scheduleOccurrenceId,
         sessionId: boundSession.sessionId,
         title: sessionContext.title,
       });

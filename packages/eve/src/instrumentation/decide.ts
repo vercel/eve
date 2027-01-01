@@ -7,11 +7,11 @@ import type { DecisionPurpose } from "#ai/decide.js";
 import type { DecisionModel, DecisionOptions, DecisionQuestion } from "#ai/decision-types.js";
 import { mergeGatewayTranscriptSuppression } from "#execution/model-port/provider-safety.js";
 import { decisionResults } from "#instrumentation/decision-results.js";
-import { Experimental_DecisionRefusalError as DecisionRefusalError } from "#compiled/@ai-sdk/provider/index.js";
-import { context } from "#compiled/@opentelemetry/api/index.js";
-import { currentCapture, type DecisionOperation } from "#compiled/@vercel/agent-runs/index.js";
+import { Experimental_DecisionRefusalError as DecisionRefusalError } from "@ai-sdk/provider";
+import { context } from "@opentelemetry/api";
+import { currentCapture, type DecisionOperation } from "@vercel/agent-runs";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionIdKey, SessionKey } from "#context/keys.js";
+import { AgentIdentityKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { getRegisteredTelemetryIntegrations } from "#instrumentation/ai-sdk-telemetry.js";
 import type { InstrumentationDecisionCall } from "#instrumentation/lifecycle.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
@@ -22,7 +22,7 @@ import {
   resolveDefaultContentCapture,
   resolveInstrumentationTraceDecision,
 } from "#instrumentation/content-policy.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   applyLiveDeliveryAudienceCeiling,
   shouldSuppressGatewayTranscripts,
@@ -79,7 +79,7 @@ export async function decideWithTracing<
       telemetry === undefined ? undefined : { telemetry },
     );
   }
-  const agentName = ctx.get(SessionAgentKey)?.name ?? "eve";
+  const agentName = ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve";
   const sessionId = ctx.get(SessionIdKey);
   const call: InstrumentationDecisionCall = {
     idempotencyKey: `decision:${crypto.randomUUID()}`,
@@ -98,7 +98,7 @@ export async function decideWithTracing<
       ? undefined
       : (runtime.hooks.forTrace?.(
           { agentName, ...session.conversation },
-          { ceiling: session.forwardedTracePolicy?.ceiling },
+          { ceiling: session.forwardedTracePolicy?.ceiling, ctx },
         ) ?? runtime.hooks);
   const run = async () => {
     await hooks?.publish({
@@ -136,7 +136,11 @@ export async function decideWithTracing<
         type: "decision.settled",
         outcome: "completed",
         output,
-        usage: { ...usage, costUsd: cost?.cost },
+        usage: {
+          ...usage,
+          ...(cost?.cost !== undefined && { costUsd: cost.cost }),
+          ...(cost?.marketCost !== undefined && { marketCostUsd: cost.marketCost }),
+        },
         responseId: result.response.id,
         responseModelId: result.response.modelId,
       });
@@ -174,7 +178,7 @@ async function startDecisionSpan(
   const turnContext =
     sessionId === undefined || turnId === undefined
       ? undefined
-      : await runtime.readTurnTraceContext?.(sessionId, turnId);
+      : await runtime.readTurnTraceContext?.(sessionId, turnId, session.context);
   const decision = resolveInstrumentationTraceDecision(
     settings,
     agentName,

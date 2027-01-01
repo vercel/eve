@@ -21,11 +21,11 @@ eve shows short work, such as reasoning and tool calls, in the thread status. It
 - Each status stays up at least three seconds and is cut to 50 characters at a word boundary.
 - Action labels skip `eve__task_wait` and `eve__task_cancel`. They can include part of the call's input, such as a search query or `bash` command.
 
-Slack clears a thread status after two minutes without a message from the app. A tool that runs longer than two minutes without reporting progress loses its status. Report progress with [`label.delta`](/docs/tools#label-tool-activity), or run the work as a [task](/docs/tools/tasks).
+Slack clears a thread status after two minutes without an update from the app, so eve automatically refreshes an active thread status every 75 seconds to stay ahead of that timeout. For richer progress during long work, report updates with [`label.delta`](/docs/tools#label-tool-activity) or run the work as a [task](/docs/tools/tasks).
 
 For Slack apps with Agents enabled, eve also updates the thread's Agent Session status (`processing` while working, `suspended` while waiting on input, and `active` when the turn ends or fails). When the app subscribes to the `agent_session_stopped` bot event (included in the generated app manifest, requiring only `chat:write`), Slack displays a native Stop button while the session is `processing`. Clicking Stop cancels the active turn and clears the status; authorize or reject clicks with [`onStop`](#restrict-who-can-invoke-the-agent). Plain Slack apps without Agents enabled keep showing the thread status without Agent Sessions.
 
-Replies up to 12,000 characters post inline. A longer reply uploads as an `eve-response.md` snippet, with a short note in the thread. eve also uploads a reply that Slack refuses as too large or malformed: `msg_too_long`, `msg_blocks_too_long`, `msg_blocks_too_many`, `invalid_blocks`, or `invalid_blocks_format`. Snippets need the `files:write` scope and keep any change a [renderer](#customize-rendering) made, such as a redaction. eve logs each fallback in a `Slack refused the final reply` warning, without the reply text.
+Replies up to 12,000 characters post inline. A longer reply uploads as an `eve-response.md` snippet, with a short note in the thread. eve also uploads a reply that Slack refuses as too large or malformed: `msg_too_long`, `msg_blocks_too_long`, `msg_blocks_too_many`, `invalid_blocks`, or `invalid_blocks_format` (a custom renderer that posts Block Kit `blocks` via `postCompletedSlackReply` also falls back to inline Markdown on `fatal_error`; see [Customize rendering](#customize-rendering)). Snippets need the `files:write` scope and keep any change a [renderer](#customize-rendering) made, such as a redaction. eve logs each fallback in a `Slack refused the final reply` warning, without the reply text.
 
 The final reply can still fail: the upload fails, Slack returns another error, or a renderer throws. eve then posts this notice in the thread: `I finished, but couldn't deliver my answer in Slack (error id ...). Please ask me to resend it.`
 
@@ -36,7 +36,7 @@ The final reply can still fail: the upload fails, Slack returns another error, o
 
 Text the model writes while its tasks keep working posts as its own message, and the reply after the results posts as another. A schedule's session posts only the final reply.
 
-Outbound `@name` text stays literal. To mention a user, write `<@USER_ID>`, or call `ctx.channel.thread.mentionUser(userId)` in a renderer.
+Outbound `@name` display handles stay literal. In inline replies and `markdown` blocks up to 12,000 characters, eve automatically converts bare Slack user IDs (`@U…`, `@W…`) and channel IDs (`#C…`, `#G…`) to `<@USER_ID>` and `<#CHANNEL_ID>` outside fenced code blocks, inline code, existing `<…>` spans, Markdown links, and URLs. To format a mention explicitly, write `<@USER_ID>` or call `ctx.channel.thread.mentionUser(userId)` in a renderer.
 
 Approval and question cards show their prompt, tool input, and answer as literal text, so `<!channel>` or `<url|label>` in a model-written prompt shows as typed instead of notifying the channel or hiding a link. `Card(...)` text, fields, and subtitles are Slack mrkdwn, so mentions and links you write there render. Escape untrusted values you put in a card yourself: `&` as `&amp;`, `<` as `&lt;`, and `>` as `&gt;`.
 

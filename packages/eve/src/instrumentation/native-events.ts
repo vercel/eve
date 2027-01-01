@@ -1,7 +1,7 @@
 import type { DeliverHookPayload } from "#channel/types.js";
 import { instrumentationScope, turnScope } from "#instrumentation/scope.js";
 import type { SessionEvent } from "#protocol/session-event.js";
-import { contextStorage } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { deliveryEvent } from "#instrumentation/channel-delivery.js";
 import type {
   InstrumentationScope,
@@ -24,7 +24,7 @@ import { currentView, enteredView } from "#harness/session-machine/current.js";
 import { isTerminalType } from "#protocol/session-events/catalog.js";
 import { askedCall } from "#protocol/session-projection/reader.js";
 import { decidingAnswer, responderOf } from "#protocol/session-projection/ui-selectors.js";
-import { callRun, runTurn } from "#protocol/session-projection/selectors.js";
+import { callRun, callTurn, runTurn } from "#protocol/session-projection/selectors.js";
 import { copyView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { InteractionRow, SessionView } from "#protocol/session-projection/tables.js";
 import type { Cause } from "#protocol/session-events/envelope.js";
@@ -37,6 +37,7 @@ import { shouldCaptureInstrumentationContent } from "#shared/trace-policy.js";
 import { authorizationReasonCode } from "#instrumentation/tracing/eve/connection-authorization.js";
 
 export interface CreateInstrumentationHandleEventInput {
+  readonly ctx?: ContextReader;
   readonly deliveryInput?: DeliverHookPayload;
   readonly isFrameworkTool?: (name: string) => boolean;
   readonly functionId?: string;
@@ -51,6 +52,7 @@ export interface CreateInstrumentationHandleEventInput {
   readonly parentTraceContext?: InstrumentationTraceContext;
   readonly rootSessionId?: string;
   readonly scheduleId?: string;
+  readonly scheduleOccurrenceId?: string;
   readonly sessionId: string;
   readonly title?: string;
   readonly relayed?: boolean;
@@ -99,7 +101,7 @@ export function createInstrumentationHandleEvent(
   const { handleEvent, hooks } = input;
   return async (publication, messages) => {
     const startedAtMs = Date.now();
-    const ctx = contextStorage.getStore();
+    const ctx = input.ctx;
     const before = ctx === undefined ? undefined : enteredView(ctx);
     let cancellation: { readonly error: unknown } | undefined;
     try {
@@ -222,6 +224,17 @@ function instrumentationEventsOf(
       ];
     case "turn.settled": {
       const { outcome, turnId } = event.data;
+      const steps =
+        line.view === undefined
+          ? undefined
+          : Object.values(line.view.runs).filter(
+              (run) => "turnId" in run.owner && run.owner.turnId === turnId,
+            ).length;
+      const toolCalls =
+        line.view === undefined
+          ? undefined
+          : Object.values(line.view.calls).filter((row) => callTurn(line.view!, row) === turnId)
+              .length;
       return [
         {
           error:
@@ -231,7 +244,13 @@ function instrumentationEventsOf(
           errorCode: outcome === "failed" ? event.data.error?.code : undefined,
           idempotencyKey: turnIdempotencyKey(sessionId, turnId),
           outcome,
+          ...(input.parentLineage === undefined &&
+            input.scheduleOccurrenceId !== undefined && {
+              scheduleOccurrenceId: input.scheduleOccurrenceId,
+            }),
           sessionId,
+          ...(steps !== undefined && { steps }),
+          ...(toolCalls !== undefined && { toolCalls }),
           turnId,
           type: "turn.settled",
         },

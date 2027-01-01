@@ -3,12 +3,15 @@ import { NonRetryableError } from "#shared/run-errors.js";
 import type { RunInput, SessionCommand } from "#channel/types.js";
 import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
-import type { AgentSessionRuntimeOverrides } from "#execution/agent-sessions/runtime-overrides.js";
+import type {
+  AgentReasoningDefinition,
+  AgentSessionRuntimeOverrides,
+  RuntimeModelReference,
+} from "#shared/agent-definition.js";
 import { loadAgentRoster, type AgentRoster } from "#execution/agent-sessions/roster.js";
 import type { SubagentStartTarget } from "#execution/agent-sessions/target.js";
 import type { SessionRuntimeConfig } from "#execution/initial-entry.js";
 import type { AgentSessionModelSelection } from "#tools/workflow-definition.js";
-import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SubagentParentContext } from "#subagents/invocation.js";
 import type { DynamicRemoteBinding } from "#definitions/remote.js";
@@ -16,6 +19,7 @@ import { buildSubagentRunInput } from "#subagents/tool.js";
 import { resolveConversationId } from "#context/conversation-identity.js";
 import { scopeContinuationToken } from "#execution/request-agent.js";
 import { stubToolPath } from "#tool-stubs/target.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export type AgentSessionAddress =
   | {
@@ -56,12 +60,13 @@ export interface AgentSessionMessage {
   readonly outputSchema?: JsonObject;
   readonly replyId?: string;
   readonly replyTo: string;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export type AgentSessionOpenInput = AgentSessionMessage & {
   readonly context: AgentSessionContext;
   readonly key: string;
-  readonly model?: AgentSessionModelSelection;
+  readonly model?: AgentSessionModelSelection | RuntimeModelReference;
   readonly name: string;
   readonly reasoning?: AgentReasoningDefinition;
   readonly toolName?: string;
@@ -102,6 +107,8 @@ export function localAgentSendCommand(
     payload: { message: input.message, outputSchema: input.outputSchema },
     ...(input.auth.steeredBy !== undefined &&
       input.auth.steeredBy.length > 0 && { steeredBy: input.auth.steeredBy }),
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   } as const satisfies SessionCommand;
 }
 
@@ -125,6 +132,7 @@ export interface SessionStart<Target extends SubagentStartTarget> {
   readonly replyTo: string;
   readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly target: Target;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export type LocalStartTarget = Extract<SubagentStartTarget, { readonly kind: "local" }>;
@@ -164,6 +172,8 @@ export function prepareLocalAgentSession(
     },
     source: target.source,
     steeredBy: auth.steeredBy,
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   });
   let childToolStubs = context.toolStubs;
   if (childToolStubs !== undefined) {
@@ -245,6 +255,8 @@ export async function resolveAgentSessionStart(
     roster,
     runtimeOverrides,
     target,
+    ...(input.urlGrants !== undefined &&
+      input.urlGrants.length > 0 && { urlGrants: input.urlGrants }),
   };
 }
 

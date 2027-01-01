@@ -1,4 +1,4 @@
-import { sleep } from "#compiled/@workflow/core/index.js";
+import { sleep } from "@workflow/core";
 
 import { signalSessionTimeoutStep } from "#hosts/workflow/session/timeout-steps.js";
 

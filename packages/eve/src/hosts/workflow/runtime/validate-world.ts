@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import { resolveExpectedWorkflowVersion } from "#internal/application/package.js";
 import {
   assertWorkflowWorldCompatibility,

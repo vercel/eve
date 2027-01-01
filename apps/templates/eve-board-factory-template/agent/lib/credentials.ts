@@ -18,10 +18,10 @@ import {
   repoChannels,
   serviceChannels,
 } from "../../app/api/board/[[...path]]/factory.ts";
-import { byAgent, NAME, WATCHER } from "./identity.ts";
+import { isAgentOrWatcher, NAME } from "./identity.ts";
 import { policy } from "./policy.ts";
 import { threadServices } from "./services.ts";
-import { agentBoard } from "./vb-tool.ts";
+import { agentBoard } from "./board.ts";
 import { stale } from "./tokens.ts";
 
 const GITHUB_MS = 30 * 60_000;
@@ -33,14 +33,9 @@ type SandboxLike = {
   run(input: { command: string }): PromiseLike<{ exitCode: number; stderr: string }>;
 };
 
-export type CredentialCache = { until: number; trigger: string | null };
+export type CredentialCache = { until: number; trigger: string | null; writeAuthorized?: boolean };
 
-const isAgentOrWatcher =
-  (principal: string) => (message: { by: { principal: string; profile: string | null } }) =>
-    byAgent(message.by, principal) ||
-    (message.by.principal === principal && message.by.profile === WATCHER);
-
-async function mintReadOnlyGitHubToken(
+export async function mintReadOnlyGitHubToken(
   getToken: typeof import("@vercel/connect").getToken,
   repos: string[],
 ): Promise<string | null> {
@@ -55,6 +50,33 @@ async function mintReadOnlyGitHubToken(
     if (token) return token;
   }
   return null;
+}
+
+async function checkGitHubWriter(
+  getToken: typeof import("@vercel/connect").getToken,
+  sender: NonNullable<ReturnType<typeof githubSender>>,
+  repos: string[],
+  checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+): Promise<{ readToken: string | null; verified: boolean }> {
+  const readToken = await mintReadOnlyGitHubToken(getToken, repos);
+  const verified =
+    repos.length === 1 &&
+    readToken !== null &&
+    (await checkWritePermission(repos[0]!, sender, readToken));
+  return { readToken, verified };
+}
+
+/** Verifies live GitHub collaborator write/maintain/admin permission for `sender` on `root`'s repo. */
+export async function verifyGitHubWriter(
+  sender: NonNullable<ReturnType<typeof githubSender>>,
+  root: Parameters<typeof threadRepos>[0],
+  configuredRepos: readonly string[] = Object.keys(repoChannels),
+  checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+): Promise<boolean> {
+  const repos = threadRepos(root, [...configuredRepos]);
+  if (repos.length !== 1) return false;
+  const { getToken } = await import("@vercel/connect");
+  return (await checkGitHubWriter(getToken, sender, repos, checkWritePermission)).verified;
 }
 
 /**
@@ -73,6 +95,7 @@ export async function resolveGitHubAccess(
   principal: string | null,
   configuredRepos: readonly string[] = Object.keys(repoChannels),
   checkWritePermission: typeof hasRepoWritePermission = hasRepoWritePermission,
+  allowWrite = true,
 ): Promise<{ github: string | null; writeAuthorized: boolean }> {
   if (!view || principal === null) {
     console.warn(
@@ -89,18 +112,21 @@ export async function resolveGitHubAccess(
     return { github: null, writeAuthorized: false };
   }
 
+  if (!allowWrite) {
+    return { github: await mintReadOnlyGitHubToken(getToken, repos), writeAuthorized: false };
+  }
+
   const trigger = latestTrigger(view, isAgentOrWatcher(principal));
   const sender = githubSender(trigger);
 
   if (sender !== null) {
-    const readToken = await mintReadOnlyGitHubToken(getToken, repos);
-    const verifiedWriter =
-      repos.length === 1 &&
-      readToken !== null &&
-      (await checkWritePermission(repos[0]!, sender, readToken));
-    if (!verifiedWriter) {
-      return { github: readToken, writeAuthorized: false };
-    }
+    const { readToken, verified } = await checkGitHubWriter(
+      getToken,
+      sender,
+      repos,
+      checkWritePermission,
+    );
+    if (!verified) return { github: readToken, writeAuthorized: false };
   }
 
   const github = await getToken(connectors.github, {
@@ -170,6 +196,17 @@ export async function syncCredentials(deps: {
     return;
   }
   const sandbox = await getSandbox();
+  // Never escalate a verified-untrusted turn (writeAuthorized === false) mid-turn on force: false.
+  // If turn.started (force: true) hit a transient read failure (writeAuthorized === undefined),
+  // only allow recovery to write on force: false when the thread has no GitHub origin or messages
+  // (pure Slack/Board), so a queued Slack reply on a GitHub thread can never escalate an untrusted
+  // turn whose initial lookup blipped.
+  const unverifiedTrustedOnly =
+    cached.writeAuthorized === undefined &&
+    view !== null &&
+    !view.message.origin?.thread?.startsWith("github:") &&
+    [view.message, ...view.replies].every((m) => githubSender(m) === null);
+  const allowWrite = force || cached.writeAuthorized === true || unverifiedTrustedOnly;
   const { github, writeAuthorized } = await resolveGitHubAccess(
     getToken,
     thread,
@@ -177,6 +214,7 @@ export async function syncCredentials(deps: {
     principal,
     configuredRepos,
     checkWritePermission,
+    allowWrite,
   );
   // Other services' keys: only in the channels channels.ts gives them, and only for authorized turns.
   const services = writeAuthorized ? threadServices(view?.message.channel, configuredServices) : [];
@@ -189,6 +227,8 @@ export async function syncCredentials(deps: {
   cache.set({
     until: trigger === null ? 0 : github ? now + GITHUB_MS : Infinity,
     trigger,
+    writeAuthorized:
+      trigger === null ? (force ? undefined : cached.writeAuthorized) : writeAuthorized,
   });
 }
 

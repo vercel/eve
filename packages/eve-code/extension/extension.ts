@@ -1,6 +1,26 @@
-import { defineExtension } from "eve/extension";
+import { defineExtension, type StandardSchemaV1 } from "eve/extension";
 import type { SandboxSession } from "eve/sandbox";
 import { z } from "zod";
+
+interface CodeExtensionConfigInput {
+  readonly vercel?:
+    | {
+        readonly connector: string;
+        readonly delivery?: "firewall" | "command" | undefined;
+      }
+    | undefined;
+  readonly broker?: CredentialPolicyBroker | undefined;
+}
+
+interface CodeExtensionConfigOutput {
+  readonly vercel?:
+    | {
+        readonly connector: string;
+        readonly delivery: "firewall" | "command";
+      }
+    | undefined;
+  readonly broker?: CredentialPolicyBroker | undefined;
+}
 
 /**
  * Callback that merges credential header rules, keyed by host, into the consumer's own sandbox network policy.
@@ -24,12 +44,8 @@ function removedWorkerMessage(keys: readonly string[]): string | undefined {
   return `eve-code no longer ships a worker subagent; delegate with the built-in \`agent\` tool and remove the \`worker\` option.${also}`;
 }
 
-/**
- * Adds coding support to an agent: coding instructions for eve's file tools, the workspace's `AGENTS.md` or `CLAUDE.md` as project instructions, investigation and review skills, and sandbox tooling.
- * Set `vercel` to broker Connect-backed Vercel credentials into the sandbox before each turn.
- */
-export default defineExtension({
-  config: z.strictObject(
+const codeConfigSchema: StandardSchemaV1<CodeExtensionConfigInput, CodeExtensionConfigOutput> =
+  z.strictObject(
     {
       vercel: z
         .object({
@@ -43,5 +59,12 @@ export default defineExtension({
       error: (issue) =>
         issue.code === "unrecognized_keys" ? removedWorkerMessage(issue.keys) : undefined,
     },
-  ),
+  );
+
+/**
+ * Adds coding support to an agent: coding instructions for eve's file tools, the workspace's `AGENTS.md` or `CLAUDE.md` as project instructions, investigation and review skills, and sandbox tooling.
+ * Set `vercel` to broker Connect-backed Vercel credentials into the sandbox before each turn.
+ */
+export default defineExtension({
+  config: codeConfigSchema,
 });

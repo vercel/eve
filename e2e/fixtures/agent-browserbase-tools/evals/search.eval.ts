@@ -2,11 +2,16 @@ import { defineEval } from "eve/evals";
 
 function referenceUrl(value: string): string | undefined {
   const url = URL.parse(value.replace(/[.,;:!?]+$/u, ""));
-  if (url?.origin !== "https://developer.mozilla.org") return undefined;
+  if (
+    url?.origin !== "https://developer.mozilla.org" &&
+    url?.origin !== "http://developer.mozilla.org"
+  ) {
+    return undefined;
+  }
 
   const path = url.pathname.replace(/\/$/u, "");
   if (path === "/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/flatMap") {
-    return `${url.origin}${path}`;
+    return `https://developer.mozilla.org${path}`;
   }
   return undefined;
 }
@@ -25,7 +30,7 @@ export default defineEval({
 
     turn.expectOk();
     const citedUrls = new Set(
-      (turn.reply?.match(/https:\/\/[^\s<>"'`)\]]+/gu) ?? [])
+      (turn.reply?.match(/https?:\/\/[^\s<>"'`)\]]+/gu) ?? [])
         .map(referenceUrl)
         .filter((url) => url !== undefined),
     );

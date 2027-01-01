@@ -34,7 +34,12 @@ export {
   type ProgressLine,
 } from "#protocol/session-events/envelope.js";
 
-export { isTerminal, isCompleted } from "#protocol/session-events/guards.js";
+export {
+  isTerminal,
+  isCompleted,
+  isSubscriptionDelivery,
+  isConnectionEventDelivery,
+} from "#protocol/session-events/guards.js";
 
 export { createStreamChecker } from "#protocol/stream-checker.js";
 
@@ -270,3 +275,22 @@ export { signInEnding, type Interaction } from "#protocol/session-projection/ui-
 export { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
 export type { JsonObject, JsonArray, JsonPrimitive } from "#shared/json.js";
+
+export {
+  createTranscriptBlockState,
+  reduceTranscriptBlockEvents,
+  reduceTranscriptBlocks,
+  selectPendingApprovals,
+  selectTurnTranscriptBlocks,
+  type ContextActivityBlock,
+  type PendingApprovalBlock,
+  type ReasoningBlock,
+  type TextBlock,
+  type ToolGroupBlock,
+  type TranscriptBlock,
+  type TranscriptBlockState,
+  type TranscriptSessionEvent,
+  type TranscriptToolCall,
+  type TranscriptToolStatus,
+  type TranscriptTurnMeta,
+} from "#protocol/session-projection/transcript-blocks.js";

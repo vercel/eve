@@ -15,11 +15,10 @@ import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
-import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
+import { startInProcessEntry, type StepFaults } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
@@ -119,7 +118,7 @@ async function withSession(
     sandboxIdle: options.sandboxIdle,
   });
   await runtime.run(async () => {
-    const run = await startInProcessTestSession(
+    const run = await startInProcessEntry(
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",

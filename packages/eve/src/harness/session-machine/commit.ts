@@ -67,7 +67,7 @@ export function sessionView(
 ): SessionView {
   const hitl = readHitlState(state);
   const turn = readTurnState(state);
-  const continuations = batchContinuations(turn.batches);
+  const continuations = [...(turn.detached ?? []), ...batchContinuations(turn.batches)];
   return {
     projection,
     relayedRequestIds: new Set(hitl.relays.keys()),

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { RunConcurrencyError, RunCpuTimeoutError, RunError } from "#compiled/run/index.js";
+import { RunConcurrencyError, RunCpuTimeoutError, RunError } from "run";
 
 const run = vi.fn();
 vi.mock("#shared/workflow-sandbox.js", () => ({

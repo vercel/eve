@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { cp, mkdir, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -29,7 +29,6 @@ const ROOT_TYPE_DEFINITIONS = fileURLToPath(
 const TSC_BIN_PATH = fileURLToPath(
   new URL("../../../../node_modules/typescript/bin/tsc", import.meta.url),
 );
-const COMPILED_VENDOR_TYPES = join(EVE_PACKAGE_ROOT, ".generated", "compiled");
 const PORTABILITY_TEST_TIMEOUT_MS = 30_000;
 const DECLARATION_EMIT_TIMEOUT_MS = 120_000;
 
@@ -358,8 +357,17 @@ async function emitPublicDeclarations(
     cwd: REPO_ROOT,
   });
 
-  await copyCompiledVendorTypes(join(distRoot, "compiled"));
   return distRoot;
+}
+
+async function linkDeclaredDependency(
+  emittedPackageRoot: string,
+  packageName: string,
+): Promise<void> {
+  const source = join(EVE_PACKAGE_ROOT, "node_modules", ...packageName.split("/"));
+  const target = join(emittedPackageRoot, "node_modules", ...packageName.split("/"));
+  await mkdir(dirname(target), { recursive: true });
+  await symlink(source, target, "junction");
 }
 
 async function expectPortableFixtureToTypecheck(
@@ -379,7 +387,6 @@ async function expectPortableFixtureToTypecheck(
         name: "eve",
         type: "module",
         imports: {
-          "#compiled/*": "./dist/compiled/*",
           "#*.js": "./dist/src/*.js",
         },
         exports: testCase.packageExports,
@@ -389,6 +396,11 @@ async function expectPortableFixtureToTypecheck(
     )}\n`,
   );
   await cp(emittedDistRoot, join(emittedPackageRoot, "dist"), { recursive: true });
+  await Promise.all([
+    linkDeclaredDependency(emittedPackageRoot, "zod"),
+    linkDeclaredDependency(emittedPackageRoot, "@opentelemetry/api"),
+    linkDeclaredDependency(emittedPackageRoot, "ai"),
+  ]);
 
   await mkdir(appRoot, { recursive: true });
   await writeDescriptorAppFiles({
@@ -459,23 +471,5 @@ async function writeDescriptorAppFiles(input: {
       recursive: true,
     });
     await writeFile(destinationPath, contents, "utf8");
-  }
-}
-
-async function copyCompiledVendorTypes(destRoot: string): Promise<void> {
-  await copyDtsRecursive(COMPILED_VENDOR_TYPES, destRoot);
-}
-
-async function copyDtsRecursive(src: string, dest: string): Promise<void> {
-  await mkdir(dest, { recursive: true });
-  const entries = await readdir(src, { withFileTypes: true });
-  for (const entry of entries) {
-    const srcPath = join(src, entry.name);
-    const destPath = join(dest, entry.name);
-    if (entry.isDirectory()) {
-      await copyDtsRecursive(srcPath, destPath);
-    } else if (entry.name.endsWith(".d.ts")) {
-      await cp(srcPath, destPath);
-    }
   }
 }

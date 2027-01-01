@@ -63,17 +63,15 @@ async function runBrowserProof() {
   let shipRuns = 0;
   let quoteCalls = 0;
 
-  const sleepTool = core.defineBuiltinDurableTool({
+  const sleepTool = core.defineResumableTool({
     description: "Sleep briefly.",
     inputSchema: { type: "object", properties: { ms: { type: "number" } }, required: ["ms"] },
-    run: async (input, ctx) => {
-      const token = await ctx.step("prep", async () => {
-        stepRuns += 1;
-        return "ready";
-      });
-      await ctx.sleep(input.ms);
-      return { token };
+    onSteer: "keep",
+    start: (input, ctx) => {
+      stepRuns += 1;
+      return { state: { token: "ready" }, wait: { wakeAt: ctx.now() + input.ms } };
     },
+    resume: ({ token }) => ({ done: { token } }),
   });
 
   const workerModel = makeModel(() => ({ text: "worker-ok" }));

@@ -4,6 +4,8 @@ run-name: "${{ github.event_name == 'pull_request' && format('PR #{0} [base:{1}]
 on:
   workflow_dispatch:
   pull_request:
+  pull_request_review:
+    types: [submitted]
 
 permissions:
   contents: read
@@ -18,6 +20,15 @@ jobs:
     with:
       workflow-file: e2e-vercel.yml
 
+  route:
+    uses: ./.github/workflows/check-bot-pr.yml
+    with:
+      workflow-file: e2e-vercel.yml
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+
   # The e2e matrix jobs are required status checks, so they must report on
   # every PR. An `on.pull_request.paths` filter would leave them permanently
   # "expected" on PRs that don't touch e2e-relevant paths, blocking merge.
@@ -26,8 +37,8 @@ jobs:
   # count as satisfied.
   changes:
     name: changes
-    needs: [gate]
-    if: ${{ !cancelled() && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
+    needs: [gate, route]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' && (needs.gate.result == 'success' || needs.gate.result == 'skipped') && needs.gate.outputs.duplicate != 'true' }}
     runs-on: ubuntu-latest
     outputs:
       relevant: ${{ steps.filter.outputs.relevant }}
@@ -54,11 +65,11 @@ jobs:
         id: plan
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" != "pull_request" || "${GITHUB_HEAD_REF:-}" == "changeset-release/main" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "${GITHUB_HEAD_REF:-}" == "changeset-release/main" ]]; then
             echo "stress_required=true" >> "$GITHUB_OUTPUT"
           else
             changed="$(git diff --name-only HEAD^1 HEAD)"
-            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|scripts/workflow-stress-report)' <<< "$changed"; then
+            if grep -qE '^(e2e/fixtures/agent-workflow-stress/|e2e/fixtures/agent-production-stress/|scripts/workflow-stress-report)' <<< "$changed"; then
               echo "stress_required=true" >> "$GITHUB_OUTPUT"
             else
               echo "stress_required=false" >> "$GITHUB_OUTPUT"
@@ -84,6 +95,7 @@ jobs:
     name: e2e-vercel (${{ matrix.label }})
     runs-on: ubuntu-latest
     needs: [changes]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     environment:
       name: eve-ci
       deployment: false
@@ -140,18 +152,16 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
-      - name: Restore compiled eve cache
+      - name: Restore synced eve extensions cache
         if: needs.changes.outputs.relevant == 'true'
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
-            packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         if: needs.changes.outputs.relevant == 'true'
@@ -268,23 +278,56 @@ jobs:
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
+        id: stress_report
         if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
+        env:
+          STRESS_FIXTURE: ${{ matrix.label }}
         run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
-            --json .artifacts/workflow-stress-report.json \
-            --markdown .artifacts/workflow-stress-report.md
-          cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          case "$STRESS_FIXTURE" in
+            agent-workflow-stress)
+              artifact_name="workflow-stress-performance"
+              report_json=".artifacts/workflow-stress-report.json"
+              report_md=".artifacts/workflow-stress-report.md"
+              evals_dir="e2e/fixtures/agent-workflow-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            agent-production-stress)
+              artifact_name="production-stress-performance"
+              report_json=".artifacts/production-stress-report.json"
+              report_md=".artifacts/production-stress-report.md"
+              evals_dir="e2e/fixtures/agent-production-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --fixture agent-production-stress \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            *)
+              echo "Unknown stress fixture: $STRESS_FIXTURE" >&2
+              exit 1
+              ;;
+          esac
+          cat "$report_md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "artifact_name=$artifact_name"
+            echo "report_json=$report_json"
+            echo "report_md=$report_md"
+            echo "evals_dir=$evals_dir"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Workflow stress performance
         if: success() && needs.changes.outputs.relevant == 'true' && matrix.is_stress
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-stress-performance
+          name: ${{ steps.stress_report.outputs.artifact_name }}
           path: |
-            .artifacts/workflow-stress-report.json
-            .artifacts/workflow-stress-report.md
-            e2e/fixtures/agent-workflow-stress/.eve/evals
+            ${{ steps.stress_report.outputs.report_json }}
+            ${{ steps.stress_report.outputs.report_md }}
+            ${{ steps.stress_report.outputs.evals_dir }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
@@ -306,14 +349,18 @@ jobs:
   # outside `e2e-required` with `continue-on-error: true` so PRs still publish
   # the step-summary table and artifact without delaying or blocking `e2e-vercel`.
   e2e-stress:
-    name: e2e-vercel (agent-workflow-stress, non-blocking)
+    name: e2e-vercel (${{ matrix.label }}, non-blocking)
     runs-on: ubuntu-latest
     needs: [changes]
-    if: needs.changes.outputs.relevant == 'true' && needs.changes.outputs.stress_required != 'true' && needs.changes.outputs.stress_shards != '[]'
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.relevant == 'true' && needs.changes.outputs.stress_required != 'true' && needs.changes.outputs.stress_shards != '[]' }}
     environment:
       name: eve-ci
       deployment: false
     continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.stress_shards) }}
 
     env:
       EVE_E2E_EVAL_CONCURRENCY: "8"
@@ -348,17 +395,15 @@ jobs:
             {./apps/fixtures/*}...
             {./e2e/fixtures/*}...
 
-      - name: Restore compiled eve cache
+      - name: Restore synced eve extensions cache
         uses: actions/cache/restore@v6
         with:
           path: |
-            packages/eve/.generated/compiled
             packages/eve/src/extensions/code/extension
             packages/eve/src/extensions/git/extension
             packages/eve/src/extensions/custom-skills/extension
-            packages/eve/src/extensions/computer-use/extension
             packages/eve/src/computer-use/extension
-          key: eve-compiled-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'packages/eve/scripts/vendor-compiled*', 'packages/eve/scripts/vendor-compiled/**', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
+          key: eve-extensions-${{ runner.os }}-${{ hashFiles('packages/eve/scripts/sync-extensions.mjs', 'packages/eve-code/extension/**', 'packages/eve-git/extension/**', 'packages/eve-custom-skills/extension/**', 'packages/eve-computer-use/extension/**') }}
 
       - name: Build fixture dependencies
         run: pnpm exec turbo run build:runtime --filter=eve
@@ -368,31 +413,64 @@ jobs:
 
       - name: Deploy fixtures and run evals
         env:
-          SHARD_FIXTURES_JSON: ${{ toJSON(fromJSON(needs.changes.outputs.stress_shards)[0].fixtures) }}
-          SHARD_JOB_INDEX: "stress"
+          SHARD_FIXTURES_JSON: ${{ toJSON(matrix.fixtures) }}
+          SHARD_JOB_INDEX: stress-${{ strategy.job-index }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: bash .github/scripts/run-e2e-vercel-shard.sh
 
       - name: Report Workflow stress performance
+        id: stress_report
         if: success()
+        env:
+          STRESS_FIXTURE: ${{ matrix.label }}
         run: |
-          node ./scripts/workflow-stress-report.mjs \
-            --artifacts e2e/fixtures/agent-workflow-stress/.eve/evals \
-            --json .artifacts/workflow-stress-report.json \
-            --markdown .artifacts/workflow-stress-report.md
-          cat .artifacts/workflow-stress-report.md >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          case "$STRESS_FIXTURE" in
+            agent-workflow-stress)
+              artifact_name="workflow-stress-performance"
+              report_json=".artifacts/workflow-stress-report.json"
+              report_md=".artifacts/workflow-stress-report.md"
+              evals_dir="e2e/fixtures/agent-workflow-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            agent-production-stress)
+              artifact_name="production-stress-performance"
+              report_json=".artifacts/production-stress-report.json"
+              report_md=".artifacts/production-stress-report.md"
+              evals_dir="e2e/fixtures/agent-production-stress/.eve/evals"
+              node ./scripts/workflow-stress-report.mjs \
+                --fixture agent-production-stress \
+                --artifacts "$evals_dir" \
+                --json "$report_json" \
+                --markdown "$report_md"
+              ;;
+            *)
+              echo "Unknown stress fixture: $STRESS_FIXTURE" >&2
+              exit 1
+              ;;
+          esac
+          cat "$report_md" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "artifact_name=$artifact_name"
+            echo "report_json=$report_json"
+            echo "report_md=$report_md"
+            echo "evals_dir=$evals_dir"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload Workflow stress performance
         if: success()
         uses: actions/upload-artifact@v7
         with:
-          name: workflow-stress-performance
+          name: ${{ steps.stress_report.outputs.artifact_name }}
           path: |
-            .artifacts/workflow-stress-report.json
-            .artifacts/workflow-stress-report.md
-            e2e/fixtures/agent-workflow-stress/.eve/evals
+            ${{ steps.stress_report.outputs.report_json }}
+            ${{ steps.stress_report.outputs.report_md }}
+            ${{ steps.stress_report.outputs.evals_dir }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
@@ -401,7 +479,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: eval-artifacts-vercel-fixture-agent-workflow-stress
+          name: eval-artifacts-vercel-${{ matrix.shard_id }}
           path: |
             .junit
             e2e/fixtures/*/.eve/evals
@@ -411,10 +489,11 @@ jobs:
           retention-days: 7
 
   e2e-required:
-    name: e2e-vercel
+    # A skipped job with the required name would satisfy branch protection.
+    name: ${{ needs.route.outputs.run == 'true' && 'e2e-vercel' || 'Vercel E2E deferred' }}
     runs-on: ubuntu-latest
-    needs: [gate, e2e]
-    if: ${{ !cancelled() }}
+    needs: [route, gate, e2e]
+    if: ${{ !cancelled() && needs.route.outputs.run == 'true' }}
     steps:
       - name: Require successful e2e matrix
         env:

@@ -1,6 +1,6 @@
 import type { Approval } from "#approval/definition.js";
 import { assertNotConnectionOwned } from "#shared/connection-ownership.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { McpConnectionClient } from "#connections/runtime/mcp-client.js";
 import type { McpClientPool } from "#connections/runtime/mcp-client-pool.js";
 import type { McpToolCatalogCache } from "#connections/runtime/mcp-tool-catalog-cache.js";
@@ -209,6 +209,7 @@ function dynamicPoolKeyFor(
       staticHeadersSummary(connection.headers),
       connection.forwardPrincipal === true,
       connection.protocolVersionDiscovery ?? null,
+      connection.skills === true,
       providedArgs,
     ]),
   ).slice(0, 22);

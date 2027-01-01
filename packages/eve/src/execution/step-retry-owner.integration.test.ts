@@ -8,7 +8,7 @@ import {
   textStreamResult,
   toolCallStreamResult,
   toolCallsStreamResult,
-} from "#testing/approval-resume.js";
+} from "#testing/scripted-model.js";
 import { withInterruptedSession } from "#testing/interrupted-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
@@ -91,7 +91,7 @@ async function converse(lost: number | undefined) {
   return completions;
 }
 
-const TURN_STEPS = 4;
+const TURN_STEPS = 6;
 
 it("runs the conversation in its turn steps when none loses its completion", async () => {
   expect(await converse(undefined)).toBe(TURN_STEPS);
@@ -236,10 +236,9 @@ it("retries a step whose stream write failed, and each model attempt settles onc
     }),
   });
   await finalizeInstrumentationProviders({ serviceName: name });
-  onTestFinished(() => {
-    delete (globalThis as Record<symbol, unknown>)[
-      Symbol.for("eve.harness-instrumentation-providers")
-    ];
+  onTestFinished(async () => {
+    const { eveGlobalRegistry } = await import("#shared/eve-global.js");
+    eveGlobalRegistry().delete("eve.harness-instrumentation-providers");
     delete (globalThis as Record<symbol, unknown>)[Symbol.for("eve.instrumentation-runtime")];
   });
 

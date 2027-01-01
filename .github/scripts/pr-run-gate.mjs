@@ -68,6 +68,19 @@ export function classifyPrRuns({ runs, currentRunId, prNumber, headSha, baseSha 
   for (const run of runs) {
     if (!run || !Number.isSafeInteger(run.id) || run.id <= 0) continue;
     if (run.id >= currentRunId) continue;
+    // Review runs can be superseded, but never stand in for a PR run.
+    // Their pull_requests entry tracks the live head, not the reviewed SHA.
+    if (run.event === "pull_request_review") {
+      if (
+        ACTIVE_STATUSES.has(run.status) &&
+        run.pull_requests?.some((pr) => pr.number === prNumber) &&
+        run.head_sha &&
+        run.head_sha.toLowerCase() !== normalizedHead
+      ) {
+        supersededRunIds.push(run.id);
+      }
+      continue;
+    }
     if (run.event && run.event !== "pull_request") continue;
 
     const match = matchRunToPr(run, prNumber);
@@ -121,7 +134,11 @@ export function isVerifiedCanonicalSuccess(jobs) {
       hasCanonicalMarker = true;
     }
     const isGateJob =
-      job.name === "gate" || job.name.endsWith(" / decide") || job.name.endsWith(" / wait");
+      job.name === "gate" ||
+      job.name === "clear-acknowledgement" ||
+      job.name.startsWith("route / ") ||
+      job.name.endsWith(" / decide") ||
+      job.name.endsWith(" / wait");
     if (!isGateJob && job.conclusion === "success") {
       hasSucceededWorkJob = true;
     }
@@ -225,7 +242,6 @@ export async function evaluatePrRunGate({
   try {
     for (let page = 1; page <= DEFAULT_MAX_PAGES; page += 1) {
       const params = new URLSearchParams({
-        event: "pull_request",
         per_page: String(perPage),
         page: String(page),
       });

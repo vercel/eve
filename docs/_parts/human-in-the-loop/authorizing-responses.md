@@ -78,7 +78,7 @@ When the policy refuses an answer, `response.settled` reports `outcome: "refused
 
 #### Act as the approver
 
-A `defineTool` tool can act for the approver explicitly. While an approved `defineTool` call runs, `ctx.approval.responder` is the approver, and `ctx.session.auth.current` stays the requester. `ctx.approval.responder.getToken(provider)` returns the approver's token for an inline provider. `ctx.approval` is absent in workflow tools and for calls that needed no approval.
+A `defineTool` tool can act for the approver explicitly. While an approved `defineTool` call runs, `ctx.approval.responder` is the approver, and `ctx.session.auth.current` stays the requester. `ctx.approval.responder.getToken(provider)` returns the approver's token for an inline provider. `ctx.approval` is absent in workflow tools, for calls that needed no approval, and when an unauthenticated session approves its own call, since there is no approver identity to report.
 
 `ctx.approval.responder.getToken(provider)` never starts a sign-in. When the approver has no token, it throws a `ConnectionAuthorizationFailedError` with `reason: "approver_authorization_required"`.
 
@@ -93,7 +93,7 @@ export default defineTool({
     response: ({ response }) =>
       itAdmins.includes(response.principal.principalId)
         ? { status: "allowed" }
-        : { status: "rejected" },
+        : { status: "rejected", reason: "Only an IT admin can approve repository access." },
   },
   async execute({ repo }, ctx) {
     const admin = await ctx.approval?.responder.getToken(github);

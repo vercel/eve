@@ -13,10 +13,12 @@ import type { ChannelAudienceProjector } from "#channel/audience.js";
 import type { ChannelSpaceProjector } from "#channel/space.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
+import type { JsonObject } from "#shared/json.js";
 import type { ChannelDelivery } from "#shared/channel-delivery.js";
 export type { ChannelDelivery } from "#shared/channel-delivery.js";
 import { defaultDeliverResult } from "#channel/adapter.js";
 import { createBackgroundWork } from "#channel/background-work.js";
+import { FORWARDED_BY_ATTRIBUTE } from "#channel/forwarded-principal.js";
 import { mergeUploadPolicy } from "#channel/upload-policy.js";
 import {
   CHANNEL_SENTINEL,
@@ -47,7 +49,7 @@ import type { SessionContext } from "#definitions/authoring/callback-context.js"
 import type { FactPosition } from "#protocol/session-events/envelope.js";
 import { snapshotOf, type SessionView } from "#protocol/session-projection/session-view.js";
 import { currentView } from "#harness/session-machine/current.js";
-import { removedEventKeyMessage } from "#definitions/authoring/removed-event-keys.js";
+import { assertKnownEventKey } from "#definitions/authoring/removed-event-keys.js";
 import type { GenericChannelDefinition, GenericReceiveInput } from "#shared/channel-definition.js";
 
 declare const CHANNEL_METADATA_TYPE: unique symbol;
@@ -64,6 +66,11 @@ export type {
 } from "#channel/types.js";
 export { SessionStrandedError } from "#shared/session-stranded-error.js";
 export type { Session } from "#channel/session.js";
+export type {
+  ActiveTurnSnapshot,
+  ActiveTurnTaskSummary,
+  ActiveTurnWaitKind,
+} from "#shared/active-turn.js";
 export type { ChannelAudience } from "#shared/channel-audience.js";
 export type {
   AudienceCaller,
@@ -317,17 +324,35 @@ export function defineChannel<
 }
 
 const eventTypes = [...authoringEventTypes, "committed"] as const;
+const CHANNEL_EVENT_KEYS: ReadonlySet<string> = new Set(eventTypes);
+
+function normalizePreserveAuthAttributes(
+  keys: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (!keys?.length) return undefined;
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== "string" || key.trim().length === 0) {
+      throw new Error("defineChannel(): preserveAuthAttributes entries must be nonempty strings.");
+    }
+    if (key === "__proto__" || key === FORWARDED_BY_ATTRIBUTE) {
+      throw new Error(`defineChannel(): preserveAuthAttributes cannot include "${key}".`);
+    }
+    seen.add(key);
+  }
+  return [...seen];
+}
 
 function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<string, unknown>>(
   definition: ChannelDefinition<TState, TCtx, TReceiveTarget, TMetadata>,
 ): ChannelAdapter<any> {
   const { audience, context, deliver, events, fetchFile, metadata, space, state } = definition;
+  const preserveAuthAttributes = normalizePreserveAuthAttributes(definition.preserveAuthAttributes);
   const uploadPolicy =
     definition.uploadPolicy === undefined ? undefined : mergeUploadPolicy(definition.uploadPolicy);
 
   for (const key of Object.keys(events ?? {})) {
-    const removed = removedEventKeyMessage(key);
-    if (removed !== undefined) throw new Error(`A channel handles ${removed}`);
+    assertKnownEventKey(key, CHANNEL_EVENT_KEYS, "A channel");
   }
   const eventHandlers: Record<string, unknown> = {};
   for (const eventType of eventTypes) {
@@ -385,6 +410,7 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
     state == null &&
     context == null &&
     metadata === undefined &&
+    preserveAuthAttributes === undefined &&
     uploadPolicy === undefined &&
     deliver === undefined &&
     fetchFile === undefined &&
@@ -400,6 +426,7 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
     kind: "defineChannel",
     state: state != null ? { ...(state as Record<string, unknown>) } : {},
     fetchFile,
+    ...(preserveAuthAttributes !== undefined && { preserveAuthAttributes }),
     uploadPolicy,
     instrumentation:
       metadata === undefined && !hasProjectors
@@ -444,7 +471,16 @@ function buildAdapter<TState, TCtx, TReceiveTarget, TMetadata extends Record<str
           : { ...payload, answerText }) as ChannelDelivery<TState>,
         adapterCtx as TCtx & ChannelContext,
       );
-      const delivered = defaultDeliverResult(replacement ?? payload);
+      const delivered = defaultDeliverResult(
+        replacement === undefined
+          ? payload
+          : {
+              ...replacement,
+              metadata:
+                (replacement as { readonly metadata?: JsonObject }).metadata ??
+                (payload.metadata as JsonObject | undefined),
+            },
+      );
       if (delivered === undefined) return undefined;
       return attachClientContext(
         attachInputText(delivered, replacement?.answerText ?? answerText),

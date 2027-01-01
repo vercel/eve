@@ -8,10 +8,11 @@ import {
   type TurnPosition,
 } from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
+import { parseNonNegativeUsd } from "#shared/provider-cost.js";
 import { addTokenUsage, sameTokenUsage } from "#shared/token-usage-math.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 
@@ -26,45 +27,37 @@ export function gatewayModelId(model: LanguageModel): string | undefined {
 }
 
 export function extractTokenUsageDelta(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: HarnessStepResult["usage"] | undefined;
 }): TokenUsageDelta | undefined {
   const { usage } = input;
-  if (usage === undefined && input.costUsd === undefined) return undefined;
+  if (usage === undefined && input.costUsd === undefined && input.marketCostUsd === undefined) {
+    return undefined;
+  }
   return {
     cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
     cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
     costUsd: input.costUsd,
     inputTokens: usage?.inputTokens,
+    ...(input.marketCostUsd !== undefined && { marketCostUsd: input.marketCostUsd }),
     outputTokens: usage?.outputTokens,
   };
 }
 
 export function runUsageOf(input: {
-  readonly costUsd: number | undefined;
+  readonly costUsd?: number | undefined;
+  readonly marketCostUsd?: number | undefined;
   readonly usage: LanguageModelUsage | undefined;
 }): Usage | undefined {
-  const { usage } = input;
-  if (usage === undefined && input.costUsd === undefined) return undefined;
-  return usageOf({
-    cacheReadTokens: usage?.inputTokenDetails?.cacheReadTokens,
-    cacheWriteTokens: usage?.inputTokenDetails?.cacheWriteTokens,
-    costUsd: input.costUsd,
-    inputTokens: usage?.inputTokens,
-    outputTokens: usage?.outputTokens,
-  });
+  const delta = extractTokenUsageDelta(input);
+  return delta === undefined ? undefined : usageOf(delta);
 }
 
 export function extractGatewayCostUsd(
   providerMetadata: ProviderMetadata | undefined,
 ): number | undefined {
-  const cost = readGatewayMetadata(providerMetadata)?.cost;
-  if (typeof cost === "number" && Number.isFinite(cost)) return cost;
-  if (typeof cost === "string") {
-    const parsed = Number(cost);
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  return undefined;
+  return parseNonNegativeUsd(readGatewayMetadata(providerMetadata)?.cost);
 }
 
 export function readGatewayGenerationId(
@@ -101,6 +94,7 @@ export function modelUsageRecorder(
   model: LanguageModel,
 ): (options: {
   readonly ifChanged?: true;
+  readonly model?: LanguageModel;
   readonly pendingUsage?: Usage;
   readonly tools: number;
 }) => Promise<void> {
@@ -108,19 +102,20 @@ export function modelUsageRecorder(
   if (setAttributes === undefined) return async () => {};
   const turnId = activeTurnId(input.position());
   const before = turnUsage(input.view().projection.view, turnId);
-  const modelId = gatewayModelId(model);
+  const defaultModelId = gatewayModelId(model);
   return async (options) => {
     const base = turnUsage(input.view().projection.view, turnId);
     const usage =
       options.pendingUsage === undefined ? base : addTokenUsage(base, options.pendingUsage);
     if (options.ifChanged && sameTokenUsage(usage, before)) return;
     await setAttributes({
-      "$eve.model": modelId,
+      "$eve.model": options.model === undefined ? defaultModelId : gatewayModelId(options.model),
       "$eve.input_tokens": usage.inputTokens,
       "$eve.output_tokens": usage.outputTokens,
       "$eve.cache_read_tokens": usage.cacheReadTokens,
       "$eve.cache_write_tokens": usage.cacheWriteTokens,
       "$eve.cost_usd": usage.costUsd,
+      ...(usage.marketCostUsd !== undefined && { "$eve.market_cost_usd": usage.marketCostUsd }),
       "$eve.tool_count": options.tools,
     });
   };

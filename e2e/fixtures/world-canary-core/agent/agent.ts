@@ -92,6 +92,15 @@ function respond(request: MockModelRequest): MockModelResponse | string {
       "CANARY_ASK_RESULT",
     );
   }
+  if (message.includes("CANARY_WF_BATCH")) {
+    return callOnce("workflow", {
+      js: `
+        const gate = await tools.gate({ marker: "ready" });
+        const [review] = await Promise.allSettled([ctx.agent("worker", { message: "Review the plan." })]);
+        return { marker: gate.marker, review: review.status };
+      `,
+    });
+  }
   if (message.includes("CANARY_WF_DEPLOY")) {
     return callOnce("deploy_service", { service: "api" }, "CANARY_WF_DEPLOY_RESULT");
   }

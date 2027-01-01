@@ -1,3 +1,5 @@
+import { graphemeBoundaryAtOrAfter, previousGraphemeBoundary } from "#shared/text-boundaries.js";
+
 export const MAX_OUTPUT_LINES = 2000;
 
 export const MAX_OUTPUT_BYTES = 50 * 1024;
@@ -86,5 +88,8 @@ export function capLineLength(line: string): string {
   if (line.length <= MAX_LINE_LENGTH) {
     return line;
   }
-  return line.slice(0, MAX_LINE_LENGTH) + LINE_TRUNCATION_SUFFIX;
+  const after = graphemeBoundaryAtOrAfter(line, MAX_LINE_LENGTH);
+  const cut =
+    after === MAX_LINE_LENGTH ? MAX_LINE_LENGTH : previousGraphemeBoundary(line, MAX_LINE_LENGTH);
+  return line.slice(0, cut) + LINE_TRUNCATION_SUFFIX;
 }

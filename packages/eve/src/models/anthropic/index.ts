@@ -1,5 +1,5 @@
 import type { LanguageModel } from "ai";
-import { createAnthropic } from "#compiled/@ai-sdk/anthropic/index.js";
+import { createAnthropic } from "@ai-sdk/anthropic";
 import { createDirectModelFetch } from "#models/auth/transport.js";
 
 /** Creates a direct Anthropic model. Uses ANTHROPIC_API_KEY, or /login credentials in local development. */

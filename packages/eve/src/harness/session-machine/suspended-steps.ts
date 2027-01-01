@@ -14,6 +14,7 @@ import {
 import { TASK_CANCEL_TOOL_NAME, TASK_WAIT_TOOL_NAME } from "#protocol/task-tools.js";
 import type { RuntimeWorkflowTaskRequest } from "#shared/runtime-action-types.js";
 import { isObject } from "#shared/guards.js";
+import { definedFields } from "#shared/objects.js";
 import type { JsonObject } from "#shared/json.js";
 import type {
   ApprovalAsk,
@@ -24,7 +25,6 @@ import type {
   TurnState,
   Work,
   WorkPhase,
-  WorkToolResultPart,
 } from "./state.js";
 
 type ToolResponsePart = Extract<ModelMessage, { role: "tool" }>["content"][number];
@@ -42,16 +42,7 @@ function withPhase(work: Work, phase: WorkPhase): Work {
   return { ...work, phase };
 }
 
-export function settledPhase(
-  result: WorkToolResultPart["output"],
-  skillLoad?: SkillLoadProvenance,
-): PhaseOf<"settled"> {
-  return settledPhaseOf(result, skillLoad);
-}
-
-export function readyPhase(clearing: Omit<PhaseOf<"ready">, "kind">): PhaseOf<"ready"> {
-  return readyPhaseOf(clearing);
-}
+export { readyPhaseOf as readyPhase, settledPhaseOf as settledPhase };
 
 export function isBatchComplete(batch: Batch): boolean {
   return isWorkBatchComplete(batch.work);
@@ -65,7 +56,7 @@ export function batchRunningTasks(batch: Batch): readonly RuntimeWorkflowTaskReq
 
 export function batchPendingTaskToolCalls(batch: Batch): readonly TaskToolCall[] {
   return Object.entries(batch.work).flatMap(([callId, work]): TaskToolCall[] => {
-    if (isWorkSettled(work)) return [];
+    if (isWorkSettled(work) || inWorkPhase(work, "running_driver")) return [];
     const { input, toolName } = work.call;
     if (toolName === TASK_CANCEL_TOOL_NAME) {
       return [{ callId, kind: TASK_CANCEL_TOOL_NAME, taskId: String(input.taskId) }];
@@ -97,18 +88,18 @@ export function batchContinuations(batches: readonly Batch[]): readonly ToolCont
 export function workApprovalAsk(callId: string, work: Work): ApprovalAsk | undefined {
   if (!inWorkPhase(work, "awaiting_approval")) return undefined;
   const { callerOnly, interactionId, remember, request } = work.phase.approval;
-  return {
-    call: {
+  return definedFields({
+    call: definedFields({
       callId,
       input: work.call.input,
       toolName: work.call.toolName,
-      ...(work.call.version !== undefined && { version: work.call.version }),
-    },
-    ...(callerOnly === true && { callerOnly: true as const }),
+      version: work.call.version,
+    }),
+    callerOnly: callerOnly === true ? (true as const) : undefined,
     interactionId,
-    ...(remember !== undefined && { remember }),
+    remember,
     request,
-  };
+  });
 }
 
 export function batchApprovalAsks(batch: Batch): readonly ApprovalAsk[] {
@@ -122,13 +113,13 @@ export function approvalHold(
   ask: ApprovalAsk,
   responseAuth: boolean,
 ): PhaseOf<"awaiting_approval"> {
-  const approval: ApprovalHold = {
-    ...(ask.callerOnly === true && { callerOnly: true as const }),
+  const approval: ApprovalHold = definedFields({
+    callerOnly: ask.callerOnly === true ? (true as const) : undefined,
     interactionId: ask.interactionId,
-    ...(ask.remember !== undefined && { remember: ask.remember }),
+    remember: ask.remember,
     request: ask.request,
-    ...(responseAuth && { responseAuth: true as const }),
-  };
+    responseAuth: responseAuth ? (true as const) : undefined,
+  });
   return { approval, kind: "awaiting_approval" };
 }
 
@@ -158,19 +149,33 @@ export function createBatch(input: {
   readonly requester?: Batch["requester"];
   readonly responseAuthRequiredRequestIds?: readonly string[];
 }): Batch {
+  const {
+    endsTurn,
+    event,
+    excludedTools,
+    messages,
+    owner,
+    requester,
+    requests,
+    responseAuthRequiredRequestIds,
+    tasks,
+  } = input;
   const work: Record<string, Work> = {};
-  for (const message of input.messages) {
+  for (const message of messages) {
     if (message.role !== "assistant" || typeof message.content === "string") continue;
     for (const part of message.content) {
       if (part.type === "tool-call" && part.providerExecuted !== true) {
         work[part.toolCallId] = {
-          call: { input: asJsonObject(part.input), toolName: part.toolName },
+          call: {
+            input: isObject(part.input) ? (part.input as JsonObject) : {},
+            toolName: part.toolName,
+          },
           phase: { kind: "pending" },
         };
       }
     }
   }
-  for (const message of input.messages) {
+  for (const message of messages) {
     if (
       (message.role !== "tool" && message.role !== "assistant") ||
       typeof message.content === "string"
@@ -184,22 +189,21 @@ export function createBatch(input: {
         "skillLoad" in part
           ? (part as { readonly skillLoad?: SkillLoadProvenance }).skillLoad
           : undefined;
-      work[part.toolCallId] = withPhase(existing, settledPhase(part.output, skillLoad));
+      work[part.toolCallId] = withPhase(existing, settledPhaseOf(part.output, skillLoad));
     }
   }
-  const responseAuth = new Set(input.responseAuthRequiredRequestIds ?? []);
-  for (const ask of input.requests ?? []) {
+  const responseAuth = new Set(responseAuthRequiredRequestIds);
+  for (const ask of requests ?? []) {
     const { callId, ...call } = ask.call;
-    const existing = work[callId];
     work[callId] = {
       call,
-      phase: reduceWorkPhase(existing?.phase ?? { kind: "pending" }, {
+      phase: reduceWorkPhase(work[callId]?.phase ?? { kind: "pending" }, {
         approval: approvalHold(ask, responseAuth.has(ask.interactionId)).approval,
         type: "request_approval",
       }),
     };
   }
-  for (const task of input.tasks ?? []) {
+  for (const task of tasks ?? []) {
     const existing = work[task.callId];
     work[task.callId] = {
       call: existing?.call ?? { input: task.input, toolName: task.toolName },
@@ -209,22 +213,22 @@ export function createBatch(input: {
       }),
     };
   }
-  const assistant = input.messages.flatMap((message): ModelMessage[] => {
+  const assistant = messages.flatMap((message): ModelMessage[] => {
     if (message.role !== "tool") return [message];
     const kept = message.content.filter(
       (part) => part.type !== "tool-result" || !Object.hasOwn(work, part.toolCallId),
     );
     return kept.length === 0 ? [] : [{ ...message, content: kept }];
   });
-  return {
+  return definedFields({
     assistant,
-    ...(input.endsTurn === true && { endsTurn: true as const }),
-    ...(input.excludedTools !== undefined && { excludedTools: input.excludedTools }),
-    key: input.event,
-    ...(input.owner !== undefined && { owner: input.owner }),
-    ...(input.requester !== undefined && { requester: input.requester }),
+    endsTurn: endsTurn === true ? (true as const) : undefined,
+    excludedTools,
+    key: event,
+    owner,
+    requester,
     work,
-  };
+  });
 }
 
 export function renderBatchTranscript(
@@ -331,8 +335,4 @@ function findCall(
     if (call !== undefined) return { call, index };
   }
   return undefined;
-}
-
-function asJsonObject(value: unknown): JsonObject {
-  return isObject(value) && !Array.isArray(value) ? (value as JsonObject) : {};
 }

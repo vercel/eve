@@ -12,10 +12,13 @@ import { defineDynamic } from "#dynamic/definition.js";
 import { handleConnectionCallbackRequest } from "#execution/connections/callback-route.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext, captureEvents } from "#testing/entry-test-helpers.js";
 import { filterEventsByType } from "#testing/events.js";
-import { startTestSession, type TestHostKind } from "#testing/test-session-hosts.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
+import { startInProcessEntry } from "#testing/session-host/in-process-host.js";
+import type { TestHostKind } from "#testing/test-host-kind.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
 import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { parseEveConnectionCallbackRoutePath } from "#protocol/routes.js";
@@ -846,8 +849,8 @@ async function createApp(
 }
 
 async function startParent(name: string, host: TestHostKind = "in-process") {
-  return await startTestSession(host, {
-    kind: "initial",
+  const entry = {
+    kind: "initial" as const,
     ownerDeploymentId: "dpl_inline",
     input: { message: "Ask three helpers for the weather in Lisbon." },
     serializedContext: {
@@ -858,7 +861,10 @@ async function startParent(name: string, host: TestHostKind = "in-process") {
       }),
       "eve.capabilities": { requestInput: true },
     },
-  });
+  };
+  return host === "workflow"
+    ? await startSessionOwner(workflowEntry, [entry])
+    : await startInProcessEntry(entry);
 }
 
 async function completeSignIn(

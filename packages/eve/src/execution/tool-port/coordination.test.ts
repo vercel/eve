@@ -1,31 +1,22 @@
 import { describe, expect, it } from "vitest";
+import { NOOP_ATTACHMENTS } from "#context/core-host.js";
 import { ContextContainer } from "#context/container.js";
+import { SessionIdKey } from "#context/keys.js";
+import { stackOf } from "#definitions/harness/stack.js";
 import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   assertUniqueCoordinationCallIds,
   createRuntimeActionRequestFromToolCall,
-  forgetFinishedRuns,
-  isRuntimeWorkflowToolAction,
   resolveToolCallInputObject,
   runtimeResultCalls,
 } from "#execution/tool-port/coordination.js";
-import { createCoordinationRequestFromToolCall } from "#execution/core/background-tasks.js";
-import {
-  getBlockingWorkflowToolRuns,
-  registerWorkflowToolRun,
-} from "#execution/core/workflow-tool-runs.js";
-
-import { readHitlState } from "#harness/hitl/requests.js";
-import { withRelays } from "#testing/session-machine.js";
-
+import { projectToolSettlement } from "#execution/tool-port/project-tool-output.js";
+import { projectExecuteOutput } from "#execution/tools/workflow/continuation-output.js";
+import { emptySessionView } from "#protocol/session-projection/fold.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { toolOutput } from "#tools/model-output-builders.js";
-
-import { withSessionUsage } from "#testing/session-usage.js";
-import type { HarnessSession } from "#harness/types.js";
 import { createPreparedWorkflowToolHarnessDefinition } from "#execution/tools/workflow/harness-definition.js";
-import type { PreparedRuntimeDelegationTool } from "#runtime/sessions/turn.js";
-
-const CHILD_CONTINUATION_TOKEN = "subagent:private-token";
+import type { PreparedRuntimeDelegationTool } from "#execution/session/prepared-runtime-tool.js";
 
 describe("createRuntimeActionRequestFromToolCall", () => {
   it.each(["subagent", "remote"] as const)(
@@ -95,7 +86,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
     expect(JSON.stringify(action)).toBe(
       '{"callId":"call-deploy","input":{"service":"api"},"kind":"tool-call","toolName":"deploy"}',
     );
-    expect(isRuntimeWorkflowToolAction(action)).toBe(true);
   });
 
   it("uses the tool-authored label start callback without exposing it in event data", () => {
@@ -226,55 +216,6 @@ describe("createRuntimeActionRequestFromToolCall", () => {
   });
 });
 
-describe("createCoordinationRequestFromToolCall", () => {
-  const toolCall = {
-    input: { message: "research this" },
-    toolCallId: "call-1",
-    toolName: "researcher",
-    type: "tool-call" as const,
-  };
-
-  it("lowers blocking workflow tools to workflow tasks", () => {
-    expect(
-      createCoordinationRequestFromToolCall({
-        entry: { entryPoint: "execute" },
-        input: toolCall.input,
-        toolCall,
-        tools: new Map([
-          [
-            "researcher",
-            {
-              description: "Delegate research.",
-              inputSchema: jsonSchema({ type: "object" }),
-              name: "researcher",
-              workflowId: "workflow://subagent-tool",
-            },
-          ],
-        ]),
-      }),
-    ).toEqual({
-      callId: "call-1",
-      executeInput: undefined,
-      input: { message: "research this" },
-      entry: { entryPoint: "execute" },
-      kind: "workflow-task",
-      toolName: "researcher",
-      workflowId: "workflow://subagent-tool",
-    });
-  });
-});
-
-function createParkedSession(): HarnessSession {
-  const base: HarnessSession = {
-    compaction: {},
-    continuationToken: "http:test-session",
-    history: [{ content: "delegate this", kind: "user", role: "user" }],
-    sessionId: "test-session",
-  };
-
-  return withSessionUsage(base, { inputTokens: 1_000, outputTokens: 100 });
-}
-
 describe("coordination batch identity", () => {
   it("rejects duplicate call ids before persisting the batch", () => {
     const task = {
@@ -294,34 +235,6 @@ describe("coordination batch identity", () => {
 });
 
 describe("runtime results", () => {
-  it("forgets a finished workflow tool run and names only its requests for withdrawal", () => {
-    const withRun = registerWorkflowToolRun(createParkedSession(), {
-      callId: "call-1",
-      toolName: "deploy",
-      origin: { turnId: "turn_0", stepIndex: 0 },
-      address: { runId: "run-1", hookToken: "eve:workflow-tool-run:op-1" },
-    });
-    const answerToken = "eve:workflow-tool-run-answer:run-1:0";
-    const session = withRelays(withRun, {
-      [answerToken]: {
-        childContinuationToken: answerToken,
-        runId: "run-1",
-        workflowAsk: { control: "control" },
-      },
-      "other-request": { childContinuationToken: CHILD_CONTINUATION_TOKEN },
-    });
-
-    const finished = forgetFinishedRuns(
-      session,
-      [{ callId: "call-1", kind: "tool-result", output: { deployed: true }, toolName: "deploy" }],
-      "turn_0",
-    );
-
-    expect(getBlockingWorkflowToolRuns(finished.session.state)).toEqual([]);
-    expect(finished.requestIds).toEqual([answerToken]);
-    expect([...readHitlState(finished.session.state).relays.keys()]).toContain("other-request");
-  });
-
   it("projects a workflow tool's result through its toModelOutput", async () => {
     const tools = new Map([
       [
@@ -351,6 +264,267 @@ describe("runtime results", () => {
 
     expect(JSON.stringify(settled?.part.output)).toContain("deployed to https://api.example");
     expect(JSON.stringify(settled?.part.output)).not.toContain('"deployed":true');
+  });
+
+  it("preserves authored error projections and harness toolResult semantics through projectToolSettlement", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session");
+    const seenAuthored: boolean[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            seenAuthored.push(toolCtx.authoredProjection);
+            return below();
+          },
+        }),
+        label: "test",
+      },
+    ]);
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack,
+      view: emptySessionView(),
+    };
+
+    const errorTextResult = await projectToolSettlement({
+      callId: "call-err-text",
+      ctx,
+      definition: {
+        description: "Run command.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "run_cmd",
+        toModelOutput: (output) =>
+          toolOutput.errorText(`exit ${(output as { exitCode: number }).exitCode}`),
+      },
+      isError: true,
+      output: { exitCode: 124, secret: "hidden" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "run_cmd",
+    });
+    expect(errorTextResult).toEqual({ type: "error-text", value: "exit 124" });
+
+    const errorJsonResult = await projectToolSettlement({
+      callId: "call-err-json",
+      ctx,
+      definition: {
+        description: "Summarize error.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "summarize",
+        toModelOutput: (output) => toolOutput.json({ summary: (output as { msg: string }).msg }),
+      },
+      isError: true,
+      output: { msg: "failed", raw: "ignored" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "summarize",
+    });
+    expect(errorJsonResult).toEqual({ type: "error-json", value: { summary: "failed" } });
+
+    const errorFileOnlyResult = await projectToolSettlement({
+      callId: "call-err-file",
+      ctx,
+      definition: {
+        description: "Capture screenshot.",
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "screenshot",
+        toModelOutput: () =>
+          toolOutput.content([
+            {
+              data: { data: "iVBORw0KGgo=", type: "data" },
+              filename: "failure.png",
+              mediaType: "image/png",
+              type: "file",
+            },
+          ]),
+      },
+      isError: true,
+      output: { secret: "hidden" },
+      projectErrorOutput: true,
+      scope,
+      toolName: "screenshot",
+    });
+    expect(errorFileOnlyResult).toEqual({
+      type: "error-text",
+      value: "[file: failure.png (image/png)]",
+    });
+    expect(seenAuthored).toEqual([true, true, true]);
+
+    const tools = new Map([
+      [
+        "deploy",
+        {
+          description: "Deploy.",
+          inputSchema: jsonSchema({ type: "object" }),
+          name: "deploy",
+          toModelOutput: (output: unknown) =>
+            toolOutput.text(`deployed ${(output as { url: string }).url}`),
+        },
+      ],
+    ]);
+    const [rawCall, projectedCall, runtimeErrorCall] = await runtimeResultCalls(
+      [
+        {
+          callId: "call-raw",
+          kind: "tool-result",
+          output: { url: "https://raw.example" },
+          toolName: "deploy",
+        },
+        {
+          callId: "call-projected",
+          kind: "tool-result",
+          output: { url: "https://proj.example" },
+          toolName: "deploy",
+        },
+        {
+          callId: "call-runtime-err",
+          isError: true,
+          kind: "tool-result",
+          output: "deploy timed out",
+          toolName: "deploy",
+        },
+      ],
+      tools,
+      ctx,
+      new Set(["call-raw"]),
+      scope,
+    );
+    expect(rawCall?.part.output).toEqual({ type: "json", value: { url: "https://raw.example" } });
+    expect(projectedCall?.part.output).toEqual({
+      type: "text",
+      value: "deployed https://proj.example",
+    });
+    expect(runtimeErrorCall?.part.output).toEqual({
+      type: "error-text",
+      value: "deploy timed out",
+    });
+    expect(seenAuthored).toEqual([true, true, true, true, true]);
+  });
+
+  it("plumbs toolInput and structured error into toolResult while preserving turn input string (#5432)", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-tool-input-error");
+    const observed: {
+      readonly error: unknown;
+      readonly input: string;
+      readonly toolInput: unknown;
+    }[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observed.push({
+              error: toolCtx.error,
+              input: toolCtx.input,
+              toolInput: toolCtx.toolInput,
+            });
+            if (toolCtx.outcome === "error" && toolCtx.error?.code === "UPSTREAM_503") {
+              const itemId =
+                typeof toolCtx.toolInput === "object" && toolCtx.toolInput !== null
+                  ? (toolCtx.toolInput as { readonly itemId?: string }).itemId
+                  : undefined;
+              return {
+                type: "json",
+                value: {
+                  errorCode: "unavailable",
+                  ...(itemId !== undefined && { itemId }),
+                  ok: false,
+                },
+              };
+            }
+            return below();
+          },
+        }),
+        label: "map-error",
+      },
+    ]);
+    const view = emptySessionView();
+    const scope = {
+      attachments: NOOP_ATTACHMENTS,
+      ctx,
+      history: [],
+      stack,
+      view,
+    };
+
+    const settled = await projectToolSettlement({
+      callId: "call-unavailable",
+      ctx,
+      error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+      isError: true,
+      output: "Inventory service unavailable",
+      scope,
+      toolInput: { itemId: "sku-99" },
+      toolName: "lookup_item",
+    });
+
+    expect(settled).toEqual({
+      type: "error-json",
+      value: { errorCode: "unavailable", itemId: "sku-99", ok: false },
+    });
+    expect(observed).toEqual([
+      {
+        error: { code: "UPSTREAM_503", message: "Inventory service unavailable" },
+        input: "",
+        toolInput: { itemId: "sku-99" },
+      },
+    ]);
+  });
+
+  it("forwards errorName from foreground workflow tool failures into toolResult ctx.error", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, "test-session-wf-error-name");
+    const observedErrors: unknown[] = [];
+    const stack = stackOf([
+      {
+        harness: defineHarness({
+          toolResult(toolCtx, below) {
+            observedErrors.push(toolCtx.error);
+            if (toolCtx.outcome === "error" && toolCtx.error?.name === "ServiceUnavailableError") {
+              return { type: "json", value: { ok: false, retryable: true } };
+            }
+            return below();
+          },
+        }),
+        label: "wf-error-mapper",
+      },
+    ]);
+    const runtime = {
+      config: { harness: stack },
+      ctx,
+      hostPorts: { host: { attachments: NOOP_ATTACHMENTS } },
+    };
+    const store = {
+      session: () => ({ history: [] }),
+      view: () => ({ projection: { view: emptySessionView() } }),
+    };
+
+    const out = await projectExecuteOutput(
+      runtime as never,
+      store as never,
+      {
+        callId: "call-wf-err",
+        errorName: "ServiceUnavailableError",
+        isError: true,
+        kind: "tool-result",
+        output: "upstream 503",
+        toolName: "sync_order",
+      },
+      undefined,
+      false,
+    );
+
+    expect(out).toEqual({ type: "error-json", value: { ok: false, retryable: true } });
+    expect(observedErrors).toEqual([
+      {
+        code: "ACTION_RESULT_FAILED",
+        message: "upstream 503",
+        name: "ServiceUnavailableError",
+      },
+    ]);
   });
 });
 

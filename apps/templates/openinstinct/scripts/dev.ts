@@ -58,9 +58,11 @@ function interrupt(child: ChildProcess, signal: NodeJS.Signals) {
     }
     process.kill(-childPid, signal);
   } catch (error) {
-    if (
-      !(error instanceof Error && "code" in error && error.code === "ESRCH")
-    ) {
+    if (!(
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ESRCH"
+    )) {
       console.error(
         `Failed to forward ${signal} to ${String(childPid)}:`,
         error

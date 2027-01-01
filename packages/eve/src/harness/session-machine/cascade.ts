@@ -44,6 +44,7 @@ export function cascade(view: SessionView, events: readonly SessionEvent[]): Ses
     foldReceivedEvent(scratch, { ...event, meta: { endOfLine: false } });
     out.push(stamped(scratch, event));
   };
+  const commitEndsSession = events.some((event) => event.type === "session.ended");
   const explicit = new Set(
     events.flatMap((event) => {
       const ref = endedBy(view, event, false);
@@ -70,7 +71,10 @@ export function cascade(view: SessionView, events: readonly SessionEvent[]): Ses
     for (const ref of under.filter((entry) => !after(entry)))
       apply(closing(scratch, ref, why, owner === "session"));
     apply(event);
-    for (const ref of under.filter(after)) apply(closing(scratch, ref, why, false));
+    for (const ref of under.filter(after)) {
+      if (commitEndsSession) continue;
+      apply(closing(scratch, ref, why, false));
+    }
   }
   return out;
 }

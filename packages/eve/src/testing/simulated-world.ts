@@ -1,4 +1,4 @@
-import type { QueueHandler, QueueResult, World } from "#compiled/@workflow/world/index.js";
+import type { QueueHandler, QueueResult, World } from "@workflow/world";
 
 type MessageId = NonNullable<QueueResult["messageId"]>;
 

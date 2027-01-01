@@ -47,6 +47,14 @@ export function createBackgroundWork(
     },
     async settle(timeoutMs = WAIT_UNTIL_TIMEOUT_MS) {
       if (queued.length === 0) return false;
+      if (!Number.isFinite(timeoutMs)) {
+        while (queued.length > 0) {
+          const batch = queued;
+          queued = [];
+          await Promise.all(batch.map(({ done }) => done));
+        }
+        return true;
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const expired = new Promise<"expired">((resolve) => {
         timer = setTimeout(() => resolve("expired"), timeoutMs);

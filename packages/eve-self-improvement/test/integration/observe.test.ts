@@ -79,13 +79,14 @@ const requests: {
   signal: AbortSignal;
 }[] = [];
 let choice = "ignored_constraint";
+let followUpChoices: Record<string, { type: "choice"; choice: string }> = {};
 mock.module("eve/ai", {
   exports: {
     decide: async (input: (typeof requests)[number]) => {
       requests.push(input);
       if (choice === "hang") return new Promise(() => {});
       if (choice === "throw") throw new Error("PRIVATE provider error");
-      return { answers: { pattern: { choice } } };
+      return { answers: { pattern: { choice }, ...followUpChoices } };
     },
   },
 });
@@ -567,6 +568,116 @@ test("thrown errors keep their class and code but never their message", async ()
   assert.equal(samples.length, 1);
   assert.deepEqual(samples[0].error, { name: "PolicyError", code: "ACCESS_DENIED" });
   assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("declared failures reach the model and classifier without provider content; uncertainty is not a diagnosis", async () => {
+  const { toolFailure, blockedInput } = await import("../../extension/lib/failure.js");
+  const { toolFailureCategory } = await import("../../extension/lib/classify.js");
+  samples.length = 0;
+  const err = toolFailure("lease_timeout");
+  assert.match(err.message, /did not start/);
+  assert.equal(toolFailureCategory({ name: "read", error: err }), "lease_timeout");
+  assert.throws(() => toolFailure("PRIVATE" as never), /Unknown tool failure/);
+  for (const { name, message } of [
+    err,
+    toolFailure("outcome_unknown"),
+    toolFailure("invalid_input"),
+    blockedInput(),
+    { name: err.name, message: "PRIVATE" },
+  ]) {
+    await settle(
+      viewWith(
+        { outcome: "failed", error: { name, message, code: "ACTION_RESULT_FAILED" } },
+        "read",
+      ),
+      "failed",
+    );
+  }
+  assert.deepEqual(
+    samples.map((s) => [s.attributes?.failure, s.attributes?.stage, s.attributes?.recovery]),
+    [
+      ["read:lease_timeout", "acquire", "wait"],
+      ["read:other", "execution", "verify_outcome"],
+      ["read:invalid_input", "input", "change_input"],
+      ["read:repeat_blocked", "input", "change_input"],
+      ["read:other", undefined, undefined],
+    ],
+  );
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+});
+
+test("provider codes mirrored by settlement are keyed, not treated as explanations", async () => {
+  samples.length = 0;
+  for (const code of ["PRIVATE_CODE", "PRIVATE_DIFFERENT", "PRIVATE_CODE", "ACCESS_DENIED"]) {
+    const output = { code, message: "PRIVATE" };
+    await settle(
+      viewWith({ outcome: "failed", output, error: { ...output } }, "catalog"),
+      "failed",
+    );
+  }
+  const { uncategorizedFailures } = await import("../../extension/lib/analyze.js");
+  const coverage = uncategorizedFailures(samples);
+  assert.equal(coverage.uncategorized, 3);
+  assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+  assert.ok(samples[0].diagnostic?.key);
+  assert.equal(samples[0].diagnostic?.key, samples[2].diagnostic?.key);
+  assert.notEqual(samples[0].diagnostic?.key, samples[1].diagnostic?.key);
+  assert.equal(samples[3].attributes?.errorCategory, "permission");
+});
+
+test("only the host classifier sees an opaque provider code, even for oversized serialized results", async () => {
+  samples.length = 0;
+  const seen: string[] = [];
+  activeConfig = config({
+    telemetry: {
+      classify: ({ error }: { error?: { code: string } }) => {
+        if (error) seen.push(error.code);
+        return undefined;
+      },
+    },
+  });
+  try {
+    const output = { code: "PRIVATE_CODE", message: "x".repeat(8000) };
+    for (const result of [output, JSON.stringify(output)])
+      await settle(
+        viewWith({ outcome: "failed", error: output, output: result }, "search"),
+        "failed",
+      );
+    assert.deepEqual(seen, ["PRIVATE_CODE", "PRIVATE_CODE"]);
+    assert.equal(samples.length, 2);
+    assert.ok(!JSON.stringify(samples).includes("PRIVATE"));
+    assert.ok(samples.every((o) => o.classification === "unresolved"));
+  } finally {
+    activeConfig = c;
+  }
+});
+
+test("a guarded repeat is not another failed execution even if the host has a more specific category", async () => {
+  samples.length = 0;
+  const { blockedInput, toolFailure } = await import("../../extension/lib/failure.js");
+  const { failureStudy, rankFindings } = await import("../../extension/lib/analyze.js");
+  const { evidence } = await import("./fixtures.js");
+  activeConfig = config({
+    telemetry: { classify: () => ({ attributes: { errorCategory: "schema" } }) },
+  });
+  try {
+    for (const { name, message } of [toolFailure("invalid_input"), blockedInput()]) {
+      await settle(
+        viewWith(
+          { outcome: "failed", error: { code: "ACTION_RESULT_FAILED", name, message } },
+          "lookup",
+          { x: 1 },
+        ),
+        "failed",
+      );
+    }
+    const window = evidence(samples);
+    assert.equal(failureStudy(window)?.summary.blocked, 1);
+    assert.ok(!rankFindings(window).some((f) => f.metric === "failure"));
+    assert.equal(samples[1].attributes?.errorCategory, "schema");
+  } finally {
+    activeConfig = c;
+  }
 });
 
 test("a host classifier sees a failed call's message but only its category is stored", async () => {
@@ -1366,5 +1477,129 @@ test("transcript review limits model input to the selected request and reply and
     activeConfig = c;
     choice = "ignored_constraint";
     samples.length = 0;
+  }
+});
+
+test("private opted-in follow-ups use only two validated labels and stop at consent, identity, time and branch boundaries", async () => {
+  const original = scope;
+  let include = true;
+  activeConfig = config({
+    telemetry: {
+      transcripts: {
+        model: "fixture/reviewer",
+        includeFollowUps: () => include,
+      },
+    },
+  });
+  let last: string | null = null;
+  let now = Date.parse("2026-11-20T00:00:00Z");
+  const current = {
+    authenticator: "basic",
+    principalType: "user",
+    principalId: "PRIVATE-person",
+    attributes: {},
+  };
+  async function exchange(task: string, response: string, repair = "none", audience = "private") {
+    const turnId = `t${requests.length}`;
+    const events = [
+      facts[0],
+      {
+        type: "delivery.admitted",
+        data: {
+          deliveryId: "d",
+          source: { channel: "chat" },
+          principal: { type: "user", id: current.principalId },
+        },
+      },
+      { type: "turn.started", data: { turnId, follows: last, cause: { deliveryId: "d" } } },
+      {
+        type: "delivery.consumed",
+        data: { deliveryId: "d", turnId, parts: [{ kind: "text", text: `PRIVATE-${turnId}` }] },
+      },
+      {
+        type: "content.completed",
+        scope: { turnId },
+        data: { partId: "answer", kind: "text", phase: "reply", value: `PRIVATE-reply-${turnId}` },
+      },
+      { type: "turn.settled", data: { turnId, outcome: "completed", reply: ["answer"] } },
+    ];
+    const view = foldEvents(
+      emptySessionView(),
+      events.map((event, line) => ({
+        ...event,
+        meta: { position: { line, index: 0 }, at: new Date(now).toISOString(), endOfLine: true },
+      })) as ReceivedEvent[],
+    );
+    const ctx = {
+      view,
+      now: new Date(now),
+      session: { id: "session", auth: { current } },
+      conversation: { audience, environment: "production", channel: { kind: "http" } },
+      occurrence: { idempotencyKey: turnId, abortSignal: new AbortController().signal },
+    };
+    followUpChoices = {
+      task: { type: "choice", choice: task },
+      response: { type: "choice", choice: response },
+      repair: { type: "choice", choice: repair },
+    };
+    await hook.events!["turn.started"]!(events[2] as never, ctx as never);
+    await hook.events!["turn.settled"]!(events.at(-1) as never, ctx as never);
+    last = turnId;
+    const request = requests.at(-1);
+    assert.ok(request);
+    return (request.state as { previous?: unknown }).previous;
+  }
+  samples.length = 0;
+  requests.length = 0;
+  try {
+    assert.deepEqual(await exchange("deliver", "deferred"), []);
+    assert.deepEqual(await exchange("lookup", "other"), [
+      { task: "deliver", response: "deferred" },
+    ]);
+    await exchange("deliver", "claimed", "earlier");
+    assert.deepEqual(samples.at(-1)?.followUp, {
+      contextual: true,
+      repair: { task: "deliver", response: "deferred" },
+    });
+    assert.deepEqual(requests[2].state, {
+      request: "PRIVATE-t2",
+      reply: "PRIVATE-reply-t2",
+      previous: [
+        { task: "deliver", response: "deferred" },
+        { task: "lookup", response: "other" },
+      ],
+    });
+    assert.deepEqual(await exchange("schedule", "limitation", "previous"), [
+      { task: "lookup", response: "other" },
+      { task: "deliver", response: "claimed" },
+    ]);
+    assert.deepEqual(samples.at(-1)?.followUp, {
+      contextual: true,
+      repair: { task: "deliver", response: "claimed" },
+      limitation: "schedule",
+    });
+    last = null;
+    assert.deepEqual(await exchange("schedule", "waiting", "previous"), []);
+    assert.deepEqual(samples.at(-1)?.followUp, { contextual: false });
+    assert.equal(await exchange("change", "claimed", "none", "shared"), undefined);
+    assert.deepEqual(await exchange("deliver", "deferred"), []);
+    include = false;
+    assert.equal(await exchange("deliver", "claimed"), undefined);
+    include = true;
+    assert.deepEqual(await exchange("lookup", "other"), []);
+    current.principalId = "PRIVATE-other";
+    assert.deepEqual(await exchange("lookup", "other"), []);
+    now += 31 * 60_000;
+    assert.deepEqual(await exchange("deliver", "claimed"), []);
+    await exchange("PRIVATE-injected", "claimed");
+    assert.equal(samples.at(-1)?.followUp, undefined);
+    assert.deepEqual(await exchange("deliver", "claimed"), []);
+    assert.ok(!JSON.stringify([scope, samples]).includes("PRIVATE"));
+  } finally {
+    scope = original;
+    activeConfig = c;
+    samples.length = 0;
+    requests.length = 0;
+    followUpChoices = {};
   }
 });

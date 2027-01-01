@@ -25,10 +25,15 @@ import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#contex
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
+import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
 import { createEventReader } from "#protocol/session-lines.js";
-import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
+import {
+  copyView,
+  emptySessionView,
+  foldReceivedEvent,
+} from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { Delivery } from "#shared/delivery.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
@@ -47,7 +52,7 @@ export class ChannelNotRegisteredError extends Error {
   constructor(channelKey: string, sessionId?: string) {
     const where = sessionId !== undefined ? ` for session "${sessionId}"` : "";
     super(
-      `Channel "${channelKey}" is not registered on this EveRuntime${where}. Register it via createRuntime({ channels: { ${JSON.stringify(channelKey)}: channel } }).`,
+      `Channel "${channelKey}" is not registered on this agent${where}. Register it via createAgent(config, { channels: { ${JSON.stringify(channelKey)}: channel } }).`,
     );
     this.name = "ChannelNotRegisteredError";
     this.channelKey = channelKey;
@@ -99,7 +104,7 @@ export function createRuntimeChannelRegistry(
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
     if (key.length === 0) {
-      throw new Error("createRuntime({ channels }) keys must be non-empty strings.");
+      throw new Error("createAgent(config, { channels }) keys must be non-empty strings.");
     }
     compiled.set(
       key,
@@ -293,6 +298,8 @@ export function createEmbeddedChannelRuntime(
         })(),
       ),
     getStreamTailIndex: channel.getStreamTailIndex,
+    getTurnState: async (sessionId) =>
+      projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),
     async prewarmSession(sessionId) {
       await backend.prewarm(sessionId);
@@ -395,6 +402,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
         },
+        onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
       }),
       expectedDispatchedSeq: binding.dispatchedSeq,
@@ -463,7 +471,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
         };
       }
       const live = ensureLiveSlice(drive, adapter, binding, sessionId);
-      const view = structuredClone(beforeView);
+      const view = copyView(beforeView);
       const reader = createEventReader();
       let sawEnded = ended;
 

@@ -1,4 +1,4 @@
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import type { SessionHandoverPayload } from "#execution/session-inbox/inbox.js";
 import { findSessionHookHolder } from "#hosts/workflow/session-inbox/owner.js";
 import { mapConcurrent } from "#shared/map-concurrent.js";
@@ -6,17 +6,17 @@ import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-
 import {
   deserializeContext,
   IncompatibleStateLayoutError,
-} from "#runtime/sessions/serialize-context.js";
+} from "#execution/session/serialize-context.js";
 import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
-import { type SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
+import type { SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
 } from "#execution/session/checkpoint.js";
 import { createLogger } from "#context/logging.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import { cancelRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
 import { isRunInactive } from "#shared/run-errors.js";
 import {
@@ -36,18 +36,12 @@ import {
   EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
 } from "#execution/eve-workflow-attributes.js";
-import { owningSandboxDefinition } from "#runtime/sandbox/registry.js";
-import {
-  isRetiredSandboxSessionState,
-  resolvePersistedSandboxSessionState,
-} from "#sandbox/state.js";
 import { sessionAgent } from "#definitions/agent.js";
-import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
 import { traceSessionHandover } from "#hosts/workflow/session/handover-tracing.js";
 import { readSessionStreamTailIndex } from "#execution/session-event-stream.js";
 import { stopRuns } from "#execution/stop-runs.js";
-import type { TaskRunAddress } from "#execution/tasks/table.js";
-import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#hosts/workflow/tasks/steps.js";
+import type { WorkflowRunAddress } from "#context/core-host.js";
+import { DEPLOYMENT_HANDOFF_TASK_END_REASON } from "#execution/tools/workflow/continuation-state.js";
 
 const log = createLogger("execution.handoff");
 
@@ -152,31 +146,8 @@ export async function prepareSuccessorStep(input: {
     if (error instanceof IncompatibleStateLayoutError) return unreadable(error.message);
     throw error;
   }
-  const agent = sessionAgent(context);
-  const session = readDurableSession(checkpoint.sessionState);
-  const sandboxState = session.sandboxState?.session;
-  if (
-    sandboxState !== null &&
-    sandboxState !== undefined &&
-    !isRetiredSandboxSessionState(sandboxState)
-  ) {
-    const registered = (await agent.sandbox())?.registry.sandbox;
-    if (registered === undefined) {
-      return refuse("Session checkpoint sandbox has no agent sandbox to resolve its provider.");
-    }
-    const definition = owningSandboxDefinition(registered);
-    if (definition.kind !== "independent") {
-      return refuse("Session checkpoint sandbox has no resolved provider.");
-    }
-    const provider = getSandboxEnvironmentRuntime(definition.environment);
-    const resolved = resolvePersistedSandboxSessionState(sandboxState, provider);
-    if (
-      resolved?.providerName !== provider.providerName ||
-      resolved.stateProtocolVersion !== provider.stateProtocolVersion
-    ) {
-      return refuse("Session checkpoint sandbox provider state is incompatible.");
-    }
-  }
+  sessionAgent(context);
+  readDurableSession(checkpoint.sessionState);
   if (!isSessionStateIdleForHandoff(checkpoint)) {
     return refuse("Session checkpoint contains pending work and cannot be handed off.");
   }
@@ -219,7 +190,7 @@ export async function recordSessionOwnerStep(input: { readonly sessionId: string
 }
 
 async function recordSessionOwner(sessionId: string): Promise<void> {
-  const { setAttributes } = await import("#compiled/@workflow/core/index.js");
+  const { setAttributes } = await import("@workflow/core");
   await setAttributes(
     {
       [EVE_SESSION_ATTRIBUTE]: sessionId,
@@ -347,7 +318,7 @@ export async function readSessionStreamTailStep(input: {
 }
 
 export async function endRetiredTaskRunsStep(input: {
-  readonly runs: readonly TaskRunAddress[];
+  readonly runs: readonly WorkflowRunAddress[];
   readonly sessionId: string;
 }): Promise<void> {
   "use step";

@@ -1,8 +1,11 @@
 import { replyTextOf } from "#channel/reply.js";
 import { createLogger } from "#context/logging.js";
 import { SLACK_MARKDOWN_TEXT_MAX_LENGTH, truncateMessageText } from "#channels/slack/limits.js";
+import { linkSlackEntityIds } from "#channels/slack/mrkdwn.js";
 import { reportUndeliveredReply } from "#channel/undelivered-reply.js";
+import { isObject } from "#shared/guards.js";
 import type {
+  SlackChannelContext,
   SlackChannelInternalEvents,
   SlackChannelState,
   SlackContext,
@@ -25,6 +28,11 @@ const REFUSED_PAYLOAD_ERRORS = new Set([
 ]);
 
 const BLOCKS_FALLBACK_ERRORS = new Set([...REFUSED_PAYLOAD_ERRORS, "fatal_error"]);
+
+const rawReplyByState = new WeakMap<
+  SlackChannelState,
+  { readonly linked: string; readonly raw: string }
+>();
 
 type ContentCompletedHandler = NonNullable<SlackChannelInternalEvents["content.completed"]>;
 
@@ -86,18 +94,23 @@ export async function postCompletedSlackReply(
   await deliverCompletedSlackReply(channel, reply, {});
 }
 
+export type SlackReplyDeliveryResult =
+  | { readonly kind: "dropped" }
+  | { readonly kind: "message"; readonly ts: string }
+  | { readonly kind: "snippet"; readonly fileIds: readonly string[]; readonly anchorTs?: string };
+
 export async function deliverCompletedSlackReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   { rootGone, ...logFields }: { readonly rootGone?: Promise<boolean>; readonly turnId?: string },
-): Promise<void> {
+): Promise<SlackReplyDeliveryResult> {
   if (await (rootGone ?? checkThreadRootGone(channel))) {
     log.warn(ROOT_GONE_LOG, logFields);
-    return;
+    return { kind: "dropped" };
   }
   precheckedPosts.add(channel.slack);
   try {
-    await postReply(channel, reply, logFields);
+    return await postReply(channel, reply, logFields);
   } finally {
     precheckedPosts.delete(channel.slack);
   }
@@ -107,25 +120,39 @@ async function postReply(
   channel: SlackContext,
   reply: SlackCompletedReply,
   logFields: { readonly turnId?: string },
-): Promise<void> {
+): Promise<SlackReplyDeliveryResult> {
   const { blocks, markdown, text } = typeof reply === "string" ? { markdown: reply } : reply;
+  const rawMarkdown = unlinkedMarkdownForSnippet(channel, markdown);
   let slackError: string | undefined;
   if (blocks !== undefined) {
     try {
-      await channel.thread.post({ blocks, text: text ?? truncateMessageText(markdown) });
-      return;
+      const linkedBlocks = blocks.map(linkMarkdownBlockEntityIds);
+      const linkedText =
+        text !== undefined
+          ? text.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH
+            ? linkSlackEntityIds(text)
+            : text
+          : truncateMessageText(
+              markdown.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH
+                ? linkSlackEntityIds(markdown)
+                : markdown,
+            );
+      const posted = await channel.thread.post({ blocks: linkedBlocks, text: linkedText });
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = slackErrorCode(error, (code) => BLOCKS_FALLBACK_ERRORS.has(code));
       if (slackError === undefined) throw error;
     }
   }
-  if (markdown.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH) {
+  const inlineMarkdown =
+    markdown.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH ? linkSlackEntityIds(markdown) : undefined;
+  if (inlineMarkdown !== undefined && inlineMarkdown.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH) {
     if (slackError !== undefined) {
       log.warn(FALLBACK_LOG, { fallback: "inline", slackError, ...logFields });
     }
     try {
-      await channel.thread.post(markdown);
-      return;
+      const posted = await channel.thread.post(inlineMarkdown);
+      return { kind: "message", ts: posted.id };
     } catch (error) {
       slackError = refusedPayloadError(error);
       if (slackError === undefined) throw error;
@@ -134,7 +161,7 @@ async function postReply(
   if (slackError !== undefined) {
     log.warn(FALLBACK_LOG, { fallback: "snippet", slackError, ...logFields });
   }
-  await uploadReplySnippet(channel, markdown);
+  return await uploadReplySnippet(channel, rawMarkdown);
 }
 
 export async function checkThreadRootGone({
@@ -161,7 +188,10 @@ export async function checkThreadRootGone({
   }
 }
 
-async function uploadReplySnippet(channel: SlackContext, message: string): Promise<void> {
+async function uploadReplySnippet(
+  channel: SlackContext,
+  message: string,
+): Promise<SlackReplyDeliveryResult> {
   const file = {
     data: new Blob([message], { type: "text/markdown" }),
     filename: LONG_RESPONSE_FILENAME,
@@ -169,16 +199,29 @@ async function uploadReplySnippet(channel: SlackContext, message: string): Promi
   };
 
   const hasThread = channel.slack.codeChannel || channel.slack.threadTs.length > 0;
+  let anchorTs = "";
   if (!hasThread) {
     const anchor = await channel.thread.post(LONG_RESPONSE_NOTICE);
     if (!anchor.id || channel.slack.threadTs.length === 0) {
       throw new Error("Slack did not return a thread timestamp for the long response notice.");
     }
+    anchorTs = anchor.id;
   }
-  await channel.slack.uploadFiles([file], {
+  const uploaded = await channel.slack.uploadFiles([file], {
     initialComment: hasThread ? LONG_RESPONSE_NOTICE : undefined,
     snippetType: "markdown",
   });
+  if (anchorTs) {
+    return {
+      kind: "snippet",
+      fileIds: uploaded.fileIds,
+      anchorTs,
+    };
+  }
+  return {
+    kind: "snippet",
+    fileIds: uploaded.fileIds,
+  };
 }
 
 export function isRefusedPayloadCode(code: unknown): code is string {
@@ -208,12 +251,20 @@ export function withFinalReplyDelivery(
   render: ContentCompletedHandler | undefined,
 ): ContentCompletedHandler {
   return async (event, ctx) => {
-    if (replyTextOf(event.data) === undefined) {
+    const reply = replyTextOf(event.data);
+    if (reply === undefined) {
       await render?.(event, ctx);
       return;
     }
+    const linked =
+      reply.length <= SLACK_MARKDOWN_TEXT_MAX_LENGTH ? linkSlackEntityIds(reply) : reply;
+    const nextEvent =
+      linked === reply ? event : { ...event, data: { ...event.data, value: linked } };
+    if (linked !== reply) {
+      rawReplyByState.set(ctx.channel.state, { linked, raw: reply });
+    }
     try {
-      await render?.(event, ctx);
+      await render?.(nextEvent, ctx);
     } catch (error) {
       const { channel } = ctx;
       await reportUndeliveredReply(
@@ -221,6 +272,25 @@ export function withFinalReplyDelivery(
         ctx.session.turn.id,
         error,
       );
+    } finally {
+      if (linked !== reply) {
+        rawReplyByState.delete(ctx.channel.state);
+      }
     }
   };
+}
+
+function unlinkedMarkdownForSnippet(channel: SlackContext, markdown: string): string {
+  const state = (channel as Partial<SlackChannelContext>).state;
+  const recorded = state === undefined ? undefined : rawReplyByState.get(state);
+  return recorded !== undefined && recorded.linked === markdown ? recorded.raw : markdown;
+}
+
+function linkMarkdownBlockEntityIds(block: unknown): unknown {
+  if (!isObject(block) || block.type !== "markdown" || typeof block.text !== "string") {
+    return block;
+  }
+  if (block.text.length > SLACK_MARKDOWN_TEXT_MAX_LENGTH) return block;
+  const text = linkSlackEntityIds(block.text);
+  return text === block.text ? block : { ...block, text };
 }

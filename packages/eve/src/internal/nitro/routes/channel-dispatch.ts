@@ -1,18 +1,14 @@
 import type { H3Event } from "nitro";
 import { getRouterParams, handleCors, type CorsOptions } from "nitro/h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
-import {
-  context as otelContext,
-  trace as otelTrace,
-  type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
+import { context as otelContext, trace as otelTrace, type SpanContext } from "@opentelemetry/api";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import type { AgentDescriptionRouteArgs } from "#channel/agent-description.js";
 import type { SkillFileSource } from "#channel/skill-files.js";
 import { createChannelRouteArgs } from "#channel/route-args.js";
@@ -25,7 +21,7 @@ import { traceChannelRequest } from "#internal/nitro/routes/channel-request-inst
 import { resolveNitroChannelRuntimeBundle } from "#internal/nitro/routes/runtime-stack.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { withVercelOidcProjectResolver } from "#channel/auth/vercel-oidc-project.js";
-import { withLocalDevRequestScope } from "#runtime/local-dev-capability.js";
+import { withLocalDevRequestScope } from "#services/dev-client/local-dev-capability.js";
 
 const log = createLogger("channel.dispatch");
 
@@ -317,10 +313,6 @@ async function buildRouteArgs(input: {
 
   const inProcessGraph =
     config.kind === "development" && config.inProcess !== undefined ? config.inProcess : undefined;
-  const inProcessSource = inProcessGraph?.getAgent().compiled?.compiledArtifactsSource;
-  const hasPureMemorySkills =
-    inProcessSource?.kind === "memory" &&
-    inProcessSource.graph.root.agent.workspaceResourceRoot.contentHash === undefined;
   let agentDescriptionPromise:
     | Promise<{
         readonly args: AgentDescriptionRouteArgs;
@@ -330,16 +322,15 @@ async function buildRouteArgs(input: {
   const loadAgentDescription = () =>
     (agentDescriptionPromise ??= import("#channel/agent-description.js")
       .then(({ createAgentDescriptionRouteArgs, createResolvedAgentDescriptionRouteArgs }) =>
-        hasPureMemorySkills
+        inProcessGraph !== undefined
           ? createResolvedAgentDescriptionRouteArgs(() => {
-              const current = inProcessGraph!.getAgent();
-              if (current.compiled === undefined) {
-                throw new Error(
-                  "In-process development agent is missing a compiled runtime bundle.",
-                );
+              const current = inProcessGraph.getAgent();
+              if (current.config === undefined) {
+                throw new Error("In-process development agent is missing its AgentConfig.");
               }
               return {
-                agent: current.compiled.resolvedAgent,
+                compiledArtifactsSource: current.source,
+                config: current.config,
                 fallbackName: current.name ?? current.id,
               };
             })
@@ -413,8 +404,8 @@ export async function resolveAcceptedDeploymentId(
   if (config.kind === "development") {
     return undefined;
   }
-  const { getWorld } = await import("#hosts/workflow/world.js");
-  return validateDeploymentId(await (await getWorld()).getDeploymentId());
+  const { workflowRuns } = await import("#hosts/runtime/workflow-host.js");
+  return validateDeploymentId(await workflowRuns.getWorldDeploymentId());
 }
 
 function validateDeploymentId(deploymentId: string): string {

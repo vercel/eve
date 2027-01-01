@@ -212,4 +212,26 @@ describe("EvalSessionManager.session", () => {
       expect((error as ClientError).status).toBe(400);
     },
   );
+
+  it("cleans up only eval-created sessions and leaves attached sessions alone", async () => {
+    const requests = stubFetch(({ method, pathname }) => {
+      if (method === "POST" && pathname === EVE_SESSION_ROUTE_PATH) {
+        return Response.json({ ok: true, sessionId: "sess_created" }, { status: 202 });
+      }
+      return Response.json({ deliveryId: "d-end", ok: true }, { status: 202 });
+    });
+    const manager = new EvalSessionManager({
+      client: new Client({ baseUrl: "http://127.0.0.1:3000" }),
+      devRoutes: false,
+    });
+
+    await manager.session();
+    manager.attach("sess_external");
+    await manager.cleanup(AbortSignal.timeout(5_000), { reason: "Eval finished" });
+
+    const endedRequests = requests.filter(({ pathname }) => pathname.includes("/sess_"));
+    expect(endedRequests).toHaveLength(1);
+    expect(endedRequests[0]?.pathname).toContain("sess_created");
+    expect(endedRequests[0]?.pathname).not.toContain("sess_external");
+  });
 });

@@ -1,7 +1,5 @@
 import type { ToolSet, TypedToolCall } from "ai";
 
-import { AISDKError, JSONParseError } from "#compiled/@ai-sdk/provider/index.js";
-
 import {
   createPresentedRuntimeActionRequestFromToolCall,
   type RuntimeActionRequestProjection,
@@ -16,7 +14,23 @@ import { walkCauseChain } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 
 const MAX_REJECTION_MESSAGE_LENGTH = 500;
+const AI_SDK_ERROR_MARKER = Symbol.for("vercel.ai.error");
+const JSON_PARSE_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_JSONParseError");
 const NO_SUCH_TOOL_ERROR_MARKER = Symbol.for("vercel.ai.error.AI_NoSuchToolError");
+
+function isAiSdkError(error: unknown): error is Error {
+  return (
+    error instanceof Error &&
+    (Reflect.get(error, AI_SDK_ERROR_MARKER) === true || error.name.startsWith("AI_"))
+  );
+}
+
+function isJsonParseError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "AI_JSONParseError" || Reflect.get(error, JSON_PARSE_ERROR_MARKER) === true)
+  );
+}
 
 export function isNoSuchToolError(error: unknown): boolean {
   return isObject(error) && Reflect.get(error, NO_SUCH_TOOL_ERROR_MARKER) === true;
@@ -39,14 +53,14 @@ export function createRejectedToolCallError(toolCall: TypedToolCall<ToolSet>): T
     ? `Unknown tool: ${toolCall.toolName}.`
     : rejectionReason(error);
   const rejected = new Error(message.slice(0, MAX_REJECTION_MESSAGE_LENGTH));
-  if (AISDKError.isInstance(error)) rejected.name = error.name;
+  if (isAiSdkError(error)) rejected.name = error.name;
   return createInvalidToolCallInputError(toolCall, rejected);
 }
 
 function rejectionReason(error: unknown): string {
   let issues: unknown;
   for (const cause of walkCauseChain(error)) {
-    if (cause instanceof SyntaxError || JSONParseError.isInstance(cause)) {
+    if (cause instanceof SyntaxError || isJsonParseError(cause)) {
       return "Tool input is not valid JSON.";
     }
     if (isObject(cause)) {

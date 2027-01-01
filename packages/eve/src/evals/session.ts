@@ -194,8 +194,8 @@ export class EvalSessionDriver implements EveEvalSession {
   }
 
   /** @internal */
-  async cleanup(signal: AbortSignal): Promise<void> {
-    await this.#session.end({ reason: "Eval timed out", signal });
+  async cleanup(signal: AbortSignal, reason = "Eval timed out"): Promise<void> {
+    await this.#session.end({ reason, signal });
   }
 
   requireInteraction(filter: EveEvalInteractionMatchOptions = {}): Interaction {

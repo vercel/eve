@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   getWritable: vi.fn(() => new WritableStream<Uint8Array>()),
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   getWorkflowMetadata: () => ({
     workflowRunId: "session-1",
     workflowStartedAt: new Date("2026-02-01T00:00:00.000Z"),
@@ -389,5 +389,19 @@ describe("bootInitialOwner", () => {
     expect(boot?.session.sessionTimeoutControl).toBeUndefined();
     expect(createTurnControl).toHaveBeenCalledOnce();
     expect(startSessionTimeoutStep).not.toHaveBeenCalled();
+  });
+
+  it("forwards session retention to the session timeout control", async () => {
+    const inbox = createInbox();
+    vi.mocked(createSessionInbox).mockReturnValue(inbox as never);
+
+    const boot = await bootInitialOwner(
+      initialInput({ retention: 0 }),
+      "session-1",
+      workflowOwnerPorts("session-1"),
+    );
+
+    await boot!.session.sessionTimeoutControl!.start();
+    expect(startSessionTimeoutStep).toHaveBeenCalledWith(expect.objectContaining({ retention: 0 }));
   });
 });

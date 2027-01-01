@@ -1,10 +1,12 @@
 export const ANONYMOUS_PRINCIPAL = "anonymous";
 
 export interface PrincipalAuth {
+  readonly attributes?: Readonly<Record<string, string | readonly string[]>>;
   readonly authenticator: string;
   readonly issuer?: string;
   readonly principalId: string;
   readonly principalType: string;
+  readonly subject?: string;
 }
 
 export type TurnPrincipalPolicy = "match" | "retain";
@@ -21,20 +23,69 @@ export function principalOf(auth: PrincipalAuth | null | undefined): string {
   ]);
 }
 
+function attributeValueEquals(
+  a: string | readonly string[] | undefined,
+  b: string | readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((item, index) => item === b[index]);
+}
+
+function preservableKeys(
+  auth: PrincipalAuth,
+  preserveAttributes: readonly string[] | undefined,
+): readonly string[] {
+  if (!preserveAttributes?.length || principalOf(auth) === ANONYMOUS_PRINCIPAL) return [];
+  return preserveAttributes.filter((key) => key !== "__proto__" && key !== "eve:forwarded-by");
+}
+
+export function sameAuthContext(
+  a: PrincipalAuth | null | undefined,
+  b: PrincipalAuth | null | undefined,
+  preserveAttributes?: readonly string[],
+): boolean {
+  if (a === b) return true;
+  if (a == null || b == null) return false;
+  if (principalOf(a) !== principalOf(b)) return false;
+  if ((a.subject ?? undefined) !== (b.subject ?? undefined)) return false;
+  const ignored = preservableKeys(b, preserveAttributes);
+  return Object.keys({ ...a.attributes, ...b.attributes }).every(
+    (key) =>
+      ignored.includes(key) || attributeValueEquals(a.attributes?.[key], b.attributes?.[key]),
+  );
+}
+
 export function continueTurnAuth<
   T extends PrincipalAuth | null | undefined,
   U extends PrincipalAuth | null | undefined = T,
->(turnAuth: T, auth: U | undefined, policy?: TurnPrincipalPolicy): T | U {
+>(
+  turnAuth: T,
+  auth: U | undefined,
+  policy?: TurnPrincipalPolicy,
+  preserveAttributes?: readonly string[],
+): T | U {
   if (auth === undefined) return turnAuth;
-  if (principalOf(auth) !== principalOf(turnAuth)) {
-    if (policy === "retain" && auth !== null && principalOf(auth) !== ANONYMOUS_PRINCIPAL) {
+  const incoming = principalOf(auth);
+  if (incoming !== principalOf(turnAuth)) {
+    if (policy === "retain" && auth !== null && incoming !== ANONYMOUS_PRINCIPAL) {
       return turnAuth;
     }
     throw new Error(
       "A message from another principal cannot join a running turn. Gate it with isSteeringDelivery so it waits for the turn to end.",
     );
   }
-  return auth;
+  const prev = turnAuth?.attributes;
+  if (!prev || !auth) return auth;
+  const next = auth.attributes;
+  let preserved: Record<string, string | readonly string[]> | undefined;
+  for (const key of preservableKeys(auth, preserveAttributes)) {
+    if (!Object.hasOwn(prev, key)) continue;
+    const value = prev[key];
+    if (value === undefined || (next && Object.hasOwn(next, key))) continue;
+    (preserved ??= { ...next })[key] = value;
+  }
+  return preserved ? { ...auth, attributes: preserved } : auth;
 }
 
 export function steeredByAfter<A extends PrincipalAuth, S extends PrincipalAuth = A>(
@@ -51,10 +102,32 @@ export function steeredByAfter<A extends PrincipalAuth, S extends PrincipalAuth 
     : [...steeredBy, sender];
 }
 
+export function taintSteeredBy<A extends PrincipalAuth, S extends PrincipalAuth = A>(
+  steeredBy: readonly A[],
+  caller: PrincipalAuth | null | undefined,
+  responder: S | null | undefined,
+): readonly (A | S)[] {
+  if (
+    caller === undefined ||
+    caller === null ||
+    principalOf(caller) === ANONYMOUS_PRINCIPAL ||
+    responder === undefined ||
+    responder === null ||
+    principalOf(responder) === ANONYMOUS_PRINCIPAL ||
+    principalOf(responder) === principalOf(caller)
+  ) {
+    return steeredBy;
+  }
+  return steeredBy.some((person) => principalOf(person) === principalOf(responder))
+    ? steeredBy
+    : [...steeredBy, responder];
+}
+
 export interface TurnPrincipalContext<A extends PrincipalAuth> {
   readonly deliveryAuth: A | null | undefined;
   readonly deliverySteeredBy: readonly A[] | undefined;
   readonly hasDelivery: boolean;
+  readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy: TurnPrincipalPolicy | undefined;
   readonly previousAuth: A | null | undefined;
   readonly previousSteeredBy: readonly A[] | undefined;
@@ -85,7 +158,13 @@ export function resolvePreDeliverPrincipal<A extends PrincipalAuth>(
       turnAuth = input.deliveryAuth ?? null;
       setInitiator = input.deliveryAuth ?? null;
     } else if (input.hasMessagePayload && sameAsPrevious) {
-      turnAuth = input.deliveryAuth ?? null;
+      turnAuth =
+        continueTurnAuth(
+          input.previousAuth,
+          input.deliveryAuth,
+          undefined,
+          input.preserveAuthAttributes,
+        ) ?? null;
     }
   }
 
@@ -115,6 +194,7 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
     readonly deferCallerSteeredClear: boolean;
     readonly hadInitiator: boolean;
     readonly hasAnswers: boolean;
+    readonly hasQuestionAnswers?: boolean;
     readonly ignoredActiveDelivery: boolean;
     readonly resolvedHasMessage: boolean;
   },
@@ -125,7 +205,12 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
       ? input.previousAuth
       : input.hasDelivery && !input.startedBetweenTurns
         ? input.resolvedHasMessage
-          ? continueTurnAuth(input.previousAuth, input.deliveryAuth, input.principalPolicy)
+          ? continueTurnAuth(
+              input.previousAuth,
+              input.deliveryAuth,
+              input.principalPolicy,
+              input.preserveAuthAttributes,
+            )
           : input.previousAuth
         : input.currentAuth;
 
@@ -143,6 +228,8 @@ export function resolvePostDeliverPrincipal<A extends PrincipalAuth>(
     else if (!input.startedBetweenTurns && !shouldDeferCallerClear) {
       steeredBy = steeredByAfter(input.previousSteeredBy ?? [], turnAuth, input.deliveryAuth);
     }
+  } else if (input.hasAnswers && input.hasQuestionAnswers === true && !input.startedBetweenTurns) {
+    steeredBy = taintSteeredBy(input.previousSteeredBy ?? [], turnAuth, input.deliveryAuth);
   } else if (!input.startedBetweenTurns) {
     steeredBy = input.previousSteeredBy ?? [];
   }

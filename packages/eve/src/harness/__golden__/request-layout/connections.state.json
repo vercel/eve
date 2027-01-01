@@ -81,7 +81,7 @@
     "eve.conversationId": "wrun_<ulid0>",
     "eve.harness.stackShape": {
       "revision": "bundled",
-      "shape": "fsJa19T6ND9T_J2OMTIVeG"
+      "shape": "gIZXCsIr8IH0zcfltBPEQM"
     },
     "eve.historyState": {
       "announcements": {
@@ -119,29 +119,18 @@
       "revision": "bundled",
       "slots": {
         "connection::notion": {
-          "digest": "leGEGAZxkBZQJkwP3bIg5R",
+          "digest": "J_IL90GS7AK_AHh2B0T1pu",
           "live": true,
           "since": 1,
           "value": [
             {
               "description": "Alice's Notion workspace.",
-              "instanceId": "connection:kM8bOXL0l6DY2Ps4I9aopykjoIG5SCLJ7WfGTOl3kc4",
+              "instanceId": "connection:SNHJMBMH2IE2J-RCHjMBfYXlHa7rX1qYevhaIFCl4DU",
               "name": "notion",
               "protocol": "mcp",
               "url": "https://mcp.notion.example/mcp"
             }
           ]
-        },
-        "eve.catalog": {
-          "digest": "qJ6zQjJGLHCRqWpxH8O_Aq",
-          "since": 1,
-          "value": {
-            "connections": true,
-            "searchableSkills": false,
-            "skills": false,
-            "subscriptions": false,
-            "tools": true
-          }
         },
         "model:agent": {
           "digest": "1qJ47UPfGIJVLn1ESASMhk",
@@ -164,7 +153,17 @@
     "eve.stateLayout": 1,
     "eve.turnDeliveryIds": [
       "<uuid1>"
-    ]
+    ],
+    "eve/tasks-offered": {
+      "statusAnnounced": false,
+      "toolsOffered": true
+    },
+    "tool-catalog.offered": {
+      "connections": true,
+      "kinds": [],
+      "search": true,
+      "tools": true
+    }
   },
   "sessionState": {
     "continuationToken": "http:layout-connections",
@@ -173,17 +172,17 @@
     "snapshot": {
       "session": {
         "compaction": {
-          "estimateRatio": 0.00046446818392940084,
+          "estimateRatio": 0.00046382189239332097,
           "lastKnownInputTokens": 1,
           "lastKnownPromptMessageCount": 4,
           "measurementsByModel": {
             "eve-test/layout": {
               "inputTokens": 1,
               "promptMessageCount": 4,
-              "requestEnvelopeTokens": 1969
+              "requestEnvelopeTokens": 1972
             }
           },
-          "requestEnvelopeTokens": 1969
+          "requestEnvelopeTokens": 1972
         },
         "continuationToken": "http:layout-connections",
         "sandboxState": {
@@ -223,7 +222,8 @@
                     }
                   ],
                   "source": {
-                    "channel": "channel:http"
+                    "channel": "channel:http",
+                    "channelName": "http"
                   },
                   "startedAt": "<time>",
                   "status": "settled",

@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const SRC_ROOT = join(PACKAGE_ROOT, "src");
-const COMPILED_ROOT = join(PACKAGE_ROOT, ".generated", "compiled");
 
 export interface CoreBrowserBundle {
   readonly code: string;
@@ -35,10 +34,6 @@ export async function buildCoreBrowserBundle(): Promise<CoreBrowserBundle> {
       {
         name: "eve-core-browser-resolve",
         resolveId(source: string) {
-          if (source.startsWith("#compiled/")) {
-            const target = join(COMPILED_ROOT, source.slice("#compiled/".length));
-            if (existsSync(target)) return target;
-          }
           if (source.startsWith("#")) {
             const target = join(SRC_ROOT, source.slice(1).replace(/\.js$/, ".ts"));
             if (existsSync(target)) return target;

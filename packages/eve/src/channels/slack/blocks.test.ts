@@ -18,7 +18,7 @@ import {
   Image,
 } from "#channels/slack/cards.js";
 import type * as Owned from "#channels/slack/cards.js";
-import type * as Sdk from "#compiled/chat/index.js";
+import type * as Sdk from "chat";
 
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 

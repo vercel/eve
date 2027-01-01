@@ -3,23 +3,23 @@ import type { MessageContent, MessageFilePart, MessageTextPart } from "#shared/m
 import type { FetchFileResult } from "#channel/adapter.js";
 import { EveAttachmentError } from "#attachments/errors.js";
 import { maxBytesOf, readLimitedBytes } from "#attachments/limited-read.js";
-import { createLogger } from "#context/logging.js";
 import {
   resolveTeamsAccessToken,
   type TeamsApiOptions,
   type TeamsAttachment,
 } from "#channels/teams/api.js";
+import { createLogger } from "#context/logging.js";
 import {
   evaluateFilePart,
   formatUploadPolicyViolation,
   isUploadsDisabled,
   mergeUploadPolicy,
+  type UploadPolicy,
   type UploadPolicyInput,
 } from "#channel/upload-policy.js";
-import type { UploadPolicy } from "#channel/upload-policy.js";
 import { isObject } from "#shared/guards.js";
 
-const log = createLogger("teams.attachments");
+const log = /*#__PURE__*/ createLogger("teams.attachments");
 
 const BOT_CONNECTOR_HOSTS = new Set([
   "smba.trafficmanager.net",
@@ -28,18 +28,25 @@ const BOT_CONNECTOR_HOSTS = new Set([
   "smba.infra.dod.teams.microsoft.us",
 ]);
 const SHAREPOINT_HOST_SUFFIXES = [".sharepoint.com", ".sharepoint.us"];
-const FILE_TYPE_MEDIA_TYPES: Readonly<Record<string, string>> = {
-  csv: "text/csv",
-  gif: "image/gif",
-  jpeg: "image/jpeg",
-  jpg: "image/jpeg",
-  json: "application/json",
-  md: "text/markdown",
-  pdf: "application/pdf",
-  png: "image/png",
-  txt: "text/plain",
-  webp: "image/webp",
-};
+const FILE_TYPE_MEDIA_TYPES: ReadonlyMap<string, string> = new Map([
+  ["csv", "text/csv"],
+  ["doc", "application/msword"],
+  ["docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+  ["gif", "image/gif"],
+  ["jpeg", "image/jpeg"],
+  ["jpg", "image/jpeg"],
+  ["json", "application/json"],
+  ["md", "text/markdown"],
+  ["pdf", "application/pdf"],
+  ["png", "image/png"],
+  ["ppt", "application/vnd.ms-powerpoint"],
+  ["pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"],
+  ["txt", "text/plain"],
+  ["webp", "image/webp"],
+  ["xls", "application/vnd.ms-excel"],
+  ["xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+]);
+const GENERIC_MEDIA_TYPES = new Set(["application/octet-stream", "image/*"]);
 const MAX_FILE_REDIRECTS = 5;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
@@ -81,12 +88,15 @@ export function collectTeamsFileParts(
   for (const attachment of attachments) {
     const part = toTeamsFilePart(attachment, parts.length, policy);
     if (part === null) continue;
-    const violation = evaluateFilePart(part, policy.uploadPolicy);
-    if (violation !== null) {
-      log.warn(`dropped Teams attachment — ${formatUploadPolicyViolation(violation)}`, {
-        name: attachment.name,
-      });
-      continue;
+    const normalized = part.mediaType.split(";")[0]?.trim().toLowerCase() ?? "";
+    if (!GENERIC_MEDIA_TYPES.has(normalized)) {
+      const violation = evaluateFilePart(part, policy.uploadPolicy);
+      if (violation !== null) {
+        log.warn(`dropped Teams attachment — ${formatUploadPolicyViolation(violation)}`, {
+          name: attachment.name,
+        });
+        continue;
+      }
     }
     parts.push(part);
   }
@@ -118,7 +128,7 @@ export function createTeamsFetchFile(
     }
     return {
       bytes: await readLimitedBytes(response, maxBytesOf(policy.uploadPolicy), "teams"),
-      mediaType: response.headers.get("content-type") ?? undefined,
+      mediaType: normalizeFetchedMediaType(response.headers.get("content-type")),
     };
   };
 }
@@ -205,6 +215,20 @@ function readAttachmentUrl(attachment: TeamsAttachment): string | null {
   return null;
 }
 
+function normalizeFetchedMediaType(header: string | null): string | undefined {
+  if (header === null) return undefined;
+  const normalized = header.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (normalized.length === 0 || GENERIC_MEDIA_TYPES.has(normalized)) return undefined;
+  return header;
+}
+
+function mediaTypeFromFilename(name: string | undefined): string | undefined {
+  if (name === undefined) return undefined;
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return undefined;
+  return FILE_TYPE_MEDIA_TYPES.get(name.slice(dot + 1).toLowerCase());
+}
+
 function inferMediaType(attachment: TeamsAttachment): string {
   if (attachment.contentType === "application/vnd.microsoft.teams.file.download.info") {
     const fileType =
@@ -212,10 +236,14 @@ function inferMediaType(attachment: TeamsAttachment): string {
         ? attachment.content.fileType
         : undefined;
     const mediaType =
-      fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES[fileType.toLowerCase()];
-    return mediaType ?? "application/octet-stream";
+      fileType === undefined ? undefined : FILE_TYPE_MEDIA_TYPES.get(fileType.toLowerCase());
+    return mediaType ?? mediaTypeFromFilename(attachment.name) ?? "application/octet-stream";
   }
-  return attachment.contentType || "application/octet-stream";
+  const normalized = attachment.contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (normalized.length === 0 || GENERIC_MEDIA_TYPES.has(normalized)) {
+    return mediaTypeFromFilename(attachment.name) ?? "application/octet-stream";
+  }
+  return attachment.contentType;
 }
 
 function isAllowedUrl(url: string, allowedHosts: readonly string[] | "*"): boolean {

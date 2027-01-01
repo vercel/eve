@@ -4,13 +4,9 @@ import {
   trace,
   type Context as OtelContext,
   type TextMapSetter,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 
-import {
-  otelTelemetry,
-  type CaptureDecision,
-  type ContentSerializer,
-} from "#compiled/@vercel/agent-runs/index.js";
+import { otelTelemetry, type CaptureDecision, type ContentSerializer } from "@vercel/agent-runs";
 import {
   activeTraceOperation,
   contentAttribute,
@@ -18,7 +14,7 @@ import {
   truncateTelemetryText,
   type McpLifecycle,
   type McpUpdate,
-} from "#compiled/@vercel/agent-runs/otel.js";
+} from "@vercel/agent-runs/otel";
 import { eveOutputMapping } from "./profile.js";
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

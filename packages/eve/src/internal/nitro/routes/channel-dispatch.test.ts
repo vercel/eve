@@ -1,4 +1,4 @@
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import type { H3Event } from "nitro";
 import {
   context as apiContext,
@@ -14,10 +14,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  context as vendoredContext,
-  trace as vendoredTrace,
-} from "#compiled/@opentelemetry/api/index.js";
+import { context as vendoredContext, trace as vendoredTrace } from "@opentelemetry/api";
 
 import {
   CHANNEL_SENTINEL,
@@ -25,12 +22,12 @@ import {
   setChannelInstrumentationKind,
 } from "#channel/compiled-channel.js";
 import type { RouteHandlerArgs } from "#channel/routes.js";
-import { createInstrumentationHooks } from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
 import type { Runtime } from "#channel/types.js";
 import { readVercelProjectLink } from "#internal/vercel/project-link.js";
 import { resolveVercelOidcCurrentProject } from "#channel/auth/vercel-oidc-project.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   dispatchChannelPreflightRequest,

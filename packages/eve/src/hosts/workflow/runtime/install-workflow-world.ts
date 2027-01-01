@@ -1,4 +1,4 @@
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import { getWorld, setWorld } from "#hosts/workflow/runtime/runtime.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { reconnectAbortStreams } from "#hosts/workflow/runtime/reconnect-abort-streams.js";

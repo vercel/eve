@@ -20,8 +20,9 @@ const agent = vi.hoisted(() => ({
 }));
 
 vi.mock("#hosts/workflow/runtime/workflow-registry.js", async () => {
-  const { agentToolServeWorkflow, agentModelsServeWorkflow } =
-    await import("#hosts/workflow/subagents/workflow.js");
+  const { agentToolServeWorkflow } = await import("#hosts/workflow/subagents/workflow.js");
+  const { agentModelsServeWorkflow } =
+    await import("#backcompat/v26/legacy-agent-models/workflow.js");
   return {
     readRegisteredWorkflow: (workflowId: string) =>
       workflowId.includes("agentModels") ? agentModelsServeWorkflow : agentToolServeWorkflow,
@@ -68,7 +69,7 @@ vi.mock("#hosts/workflow/agent-sessions/steps.js", () => ({
     return { deliveryId: `delivery-${String(agent.read.length)}`, sessionId: "reviewer-session" };
   },
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => {
+vi.mock("@workflow/core", () => {
   let hookCount = 0;
   return {
     createHook: () => {

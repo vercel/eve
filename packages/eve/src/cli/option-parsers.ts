@@ -1,4 +1,4 @@
-import { InvalidArgumentError } from "#compiled/commander/index.js";
+import { InvalidArgumentError } from "commander";
 import { LOG_DISPLAY_MODES, parseLogDisplayMode } from "#cli/dev/tui/log-display-mode.js";
 import { ALL_REASONING_LEVELS } from "#setup/boxes/model-capabilities.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";

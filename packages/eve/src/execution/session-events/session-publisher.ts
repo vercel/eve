@@ -5,7 +5,7 @@ import {
   type ChannelAdapterContext,
 } from "#channel/adapter.js";
 import { type ContextContainer } from "#context/container.js";
-import { runEffects, type RunEffectsInput } from "#definitions/cached-slot.js";
+import { runEffects, type RunEffectsInput } from "#runtime-stack/runtime-effects.js";
 import { sessionHarness } from "#definitions/agent.js";
 import { runHarnessObservers } from "#definitions/harness/stack.js";
 import { PendingDataPublicationsKey } from "#context/keys.js";
@@ -26,7 +26,7 @@ import { type WrittenEvent } from "#protocol/session-event.js";
 import { commitDataFact } from "#harness/session-machine/data.js";
 import { SessionStreamWriteError } from "#harness/session-stream-write-error.js";
 import { type SessionView } from "#protocol/session-projection/tables.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 import { isDataEmittedLine, sameLine, type OrphanedLine } from "./orphaned-lines.js";
 
@@ -43,6 +43,7 @@ interface StreamWriter extends SessionEventWriter {
 
 export interface SessionEventDispatcher {
   readonly adapterCtx: ChannelAdapterContext;
+  saveChannelState(): void;
   react(
     written: readonly WrittenEvent[],
     options?: Omit<RunEffectsInput, "written">,
@@ -220,11 +221,13 @@ function createSessionEventDispatcher(input: {
     beforeEvent: (event) => forwardSessionInput(ctx, event, inputSource),
     invoke: (event, meta) => callAdapterEventHandler(adapter, event, { ...deliveryCtx, ...meta }),
     onAfterDeliver: saveChannelState,
+    onSettle: () => adapter.settle?.(adapterCtx.state),
     onClose: () => adapter.close?.(adapterCtx.state),
   });
 
   return {
     adapterCtx,
+    saveChannelState,
     deliver: adapterDispatcher.deliver,
     async settle() {
       await reacting;

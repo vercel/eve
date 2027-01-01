@@ -5,7 +5,10 @@ import {
   CLAIM_LEASE_SECONDS,
   CLAIM_WATCH_LABEL,
   clearSessionClaim,
+  isTerminalTaskState,
   readSessionClaim,
+  recordVerifiedTaskCancel,
+  stopClaimRenewal,
   tagTaskSettlementTool,
   writeSessionClaim,
 } from "../claims.ts";
@@ -15,10 +18,11 @@ import {
   BOARD_TASK_STATES,
   BOARD_TEXT_LIMIT,
   boardAllows,
+  boardErrorCode,
 } from "../client.ts";
 import { boardClients, checkQueueScope, coversChannel } from "../watches.ts";
 import { authorizationDenial } from "./policy.ts";
-import { settle, settleSessionTask } from "./settlement.ts";
+import { settle } from "./settlement.ts";
 import {
   boardMetadata,
   boardOption,
@@ -31,7 +35,6 @@ import {
 } from "./shared.ts";
 import { summarize, summarizeTask } from "./summarizers.ts";
 
-/** Creates a task on the board's queue. */
 export function defineBoardCreateTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -88,6 +91,61 @@ export function defineBoardAssignTaskTool(settings: Settings) {
   });
 }
 
+function clearCanceledSessionClaim(boardKey: string, taskId: string): void {
+  const held = readSessionClaim();
+  if (held !== null && held.board === boardKey && held.claim.taskId === taskId) {
+    stopClaimRenewal(held.claim.token);
+    clearSessionClaim();
+  }
+}
+
+export function defineBoardCancelTaskTool(settings: Settings) {
+  return defineTool({
+    deferred: true,
+    description:
+      "Cancel an open board task by ID with a reason, ending any active claim. Works on waiting, ready, blocked, claimed, or failed tasks you own or may manage in their channel. Canceling an already completed or canceled task is a no-op.",
+    inputSchema: z.object({
+      board: boardOption,
+      id: z.string().min(1).describe("The task's ID: its root message's ID."),
+      reason: z
+        .string()
+        .trim()
+        .min(1)
+        .max(BOARD_TASK_NOTE_LIMIT)
+        .describe("Why the task is being canceled."),
+    }),
+    async execute({ board: boardKey, id, reason }, ctx) {
+      const note = reason.trim();
+      if (note.length === 0) {
+        throw new Error("Pass a non-empty `reason` explaining why the task is being canceled.");
+      }
+      const { board: resolved, client } = await clientFor(settings, boardKey, ctx);
+      try {
+        const canceled = await client.cancelTask(id, note);
+        clearCanceledSessionClaim(resolved.key, canceled.id);
+        recordVerifiedTaskCancel(ctx.callId, {
+          board: resolved.key,
+          boardId: resolved.id,
+          task: canceled.id,
+        });
+        return { canceled: true, task: summarize(canceled) };
+      } catch (error) {
+        if (boardErrorCode(error) !== "task_finished") throw error;
+        const existing = (await client.thread(id, { limit: 1 })).message;
+        if (isTerminalTaskState(existing.task?.state)) {
+          clearCanceledSessionClaim(resolved.key, existing.id);
+          recordVerifiedTaskCancel(ctx.callId, {
+            board: resolved.key,
+            boardId: resolved.id,
+            task: existing.id,
+          });
+        }
+        return { canceled: false, task: summarize(existing) };
+      }
+    },
+  });
+}
+
 export function defineBoardCompleteTaskTool(settings: Settings = defaultSettings) {
   return tagTaskSettlementTool(
     defineTool({
@@ -138,21 +196,17 @@ export function defineBoardBlockTaskTool(settings: Settings = defaultSettings) {
 }
 
 export function defineBoardReleaseTaskTool(settings: Settings = defaultSettings) {
-  return defineTool({
-    description:
-      "Give a board task you claimed with `claim_task` back to the queue: it becomes ready again so another agent or session can claim it. Use it when you can't work on the task right now without marking it failed.",
-    inputSchema: z.object({}),
-    async execute(_input, ctx) {
-      const result = await settleSessionTask(settings, "released", {});
-      if (result !== undefined) return result;
-      if (boardMetadata(ctx).boardTask != null) {
-        throw new Error(
-          "Only tasks claimed with `claim_task` can be released; settle a watch-claimed task with `complete_task`, `block_task`, or `fail_task`.",
-        );
-      }
-      throw new Error("This session holds no board task claimed with `claim_task`.");
-    },
-  });
+  return tagTaskSettlementTool(
+    defineTool({
+      description:
+        "Give the board task you hold back to the queue: it becomes ready again so another agent or session can claim it. Use it to hand the task off, or when you can't work on it right now without marking it failed (tasks from a fixed claim watch must be settled with `complete_task`, `block_task`, or `fail_task`).",
+      inputSchema: z.object({}),
+      async execute(_input, ctx) {
+        return await settle(settings, ctx, "released", {});
+      },
+    }),
+    "released",
+  );
 }
 
 export function defineBoardTasksTool(settings: Settings) {
@@ -215,7 +269,7 @@ export function defineBoardClaimTaskTool(settings: Settings) {
   return defineTool({
     deferred: true,
     description:
-      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. While you hold the task, `complete_task`, `fail_task`, `block_task`, and `release_task` are available and your claim is renewed automatically while you work. Settle or release the task before you stop.",
+      "Claim a ready board task so this session can work and settle it. Pass `id` to claim one task, or `channel` (with optional `label` and `from` owner principal IDs) to claim the oldest ready task from a queue; without `from`, queue claims take only this deployment's own tasks. Read the whole thread with `read` first. Your claim is renewed automatically while you work. Before you stop, settle the task with `complete_task`, `fail_task`, `block_task`, or `release_task`.",
     inputSchema: z.object({
       board: boardOption,
       id: z.string().min(1).optional().describe("A ready task's ID: its root message's ID."),

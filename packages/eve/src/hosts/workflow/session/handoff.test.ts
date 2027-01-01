@@ -36,7 +36,7 @@ vi.mock("#hosts/workflow/session/run-watch.js", () => ({
     return { ended: candidateEnded.promise, stop: () => {} };
   },
 }));
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   createHook: (...args: unknown[]) => createHookMock(...args),
   getWorkflowMetadata: () => ({ workflowRunId: "owner-1" }),
   sleep: (...args: unknown[]) => sleepMock(...args),

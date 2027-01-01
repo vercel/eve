@@ -103,9 +103,3 @@ export async function acquireDefaultWorld(
     world,
   };
 }
-
-export async function resolveDefaultWorld(
-  options: { readonly dataDir?: string } = {},
-): Promise<WorldPort> {
-  return (await acquireDefaultWorld(options)).world;
-}

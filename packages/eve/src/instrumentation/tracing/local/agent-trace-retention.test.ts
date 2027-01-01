@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ContextContainer, contextStorage } from "#context/container.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { ContextContainer } from "#context/container.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import {
   ContextAgentTraceStateStore,
   pruneAgentTraceState,
@@ -24,13 +24,11 @@ describe("trace retention by live work", () => {
   it("does not turn a corrupt running-work record into an execution failure", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const context = new ContextContainer();
-    contextStorage.run(context, () =>
-      new ContextAgentTraceStateStore().set("anchor", "key", anchor),
-    );
+    new ContextAgentTraceStateStore(context).set("anchor", "key", anchor);
     const before = serializeContext(context);
     expect(() =>
       pruneAgentTraceState(context, "session", {
-        "eve.work": { version: 99 },
+        "eve.harness.turnState": { version: 99 },
       }),
     ).not.toThrow();
     expect(serializeContext(context)).toEqual(before);
@@ -43,17 +41,15 @@ describe("trace retention by live work", () => {
 
   it("does not accumulate anchors across 1000 completed turns", () => {
     const context = new ContextContainer();
-    contextStorage.run(context, () => {
-      const store = new ContextAgentTraceStateStore();
-      for (let index = 0; index < 1000; index++) {
-        store.set("anchor", `key-${index}`, {
-          ...anchor,
-          callId: `call-${index}`,
-          turnId: `turn-${index}`,
-        });
-        pruneAgentTraceState(context, "session", undefined);
-      }
-    });
+    const store = new ContextAgentTraceStateStore(context);
+    for (let index = 0; index < 1000; index++) {
+      store.set("anchor", `key-${index}`, {
+        ...anchor,
+        callId: `call-${index}`,
+        turnId: `turn-${index}`,
+      });
+      pruneAgentTraceState(context, "session", undefined);
+    }
     expect(serializeContext(context)[AGENT_TRACE_CONTEXT_KEY]).toMatchObject({ entries: {} });
   });
 

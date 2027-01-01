@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConversationIdKey } from "#context/keys.js";
 import { prepareStepRequest } from "#execution/model-port/call/request.js";
-import { resolveModelProfile } from "#execution/model-port/model-profile.js";
+import { resolveModelProfile } from "#testing/model-profile.js";
 import type { HarnessSession } from "#harness/types.js";
 
 function createSession(): HarnessSession {
@@ -33,8 +33,6 @@ describe("prepareStepRequest", () => {
     await contextStorage.run(context, async () => {
       expect(prepare("anthropic/claude-sonnet-4-5").providerOptions).toEqual({
         gateway: {
-          cacheAnchorMessageIndex: 0,
-          caching: "auto",
           order: ["bedrock"],
           sessionId: "forwarded-conversation",
         },
@@ -49,8 +47,6 @@ describe("prepareStepRequest", () => {
         ).providerOptions,
       ).toEqual({
         gateway: {
-          cacheAnchorMessageIndex: 0,
-          caching: "auto",
           order: ["bedrock"],
           sessionId: "forwarded-conversation",
         },
@@ -70,7 +66,7 @@ describe("prepareStepRequest", () => {
     });
   });
 
-  it("preserves an authored Gateway session ID", () => {
+  it("preserves an authored Gateway session ID without injecting Gateway auto-caching", () => {
     const prepared = prepareStepRequest({
       messages: [],
       profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
@@ -78,7 +74,7 @@ describe("prepareStepRequest", () => {
       session: createSession(),
     });
     expect(prepared.providerOptions).toEqual({
-      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", sessionId: "authored-session" },
+      gateway: { sessionId: "authored-session" },
     });
   });
 
@@ -146,11 +142,18 @@ describe("prepareStepRequest", () => {
     expect(prepared.messages?.[0]?.providerOptions).toBeUndefined();
   });
 
-  it("preserves Gateway transcript suppression alongside auto-caching and 1-hour caching, without touching direct models", () => {
+  it("preserves Gateway transcript suppression alongside explicit auto-caching and 1-hour caching, without touching direct models", () => {
     const autoCached = prepareStepRequest({
       messages: [{ content: "hi", role: "user" }],
       profile: resolveModelProfile("anthropic/claude-sonnet-4-5"),
-      providerOptions: { gateway: { order: ["anthropic"], transcripts: true } },
+      providerOptions: {
+        gateway: {
+          cacheAnchorMessageIndex: 0,
+          caching: "auto",
+          order: ["anthropic"],
+          transcripts: true,
+        },
+      },
       session: createSession(),
       suppressGatewayTranscripts: true,
     });
@@ -182,7 +185,7 @@ describe("prepareStepRequest", () => {
       suppressGatewayTranscripts: false,
     });
     expect(allowed.providerOptions).toEqual({
-      gateway: { cacheAnchorMessageIndex: 0, caching: "auto", sessionId: "session-test" },
+      gateway: { sessionId: "session-test" },
     });
 
     const directModel = new MockLanguageModelV4({ modelId: "gpt-5", provider: "openai.chat" });

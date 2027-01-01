@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { secrets } from "#compiled/just-secrets/index.js";
+import { secrets } from "just-secrets";
 import { isErrnoCode, isObject } from "#shared/guards.js";
 import {
   CHATGPT_LOGIN_HINT,

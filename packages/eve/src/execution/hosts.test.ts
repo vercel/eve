@@ -4,8 +4,10 @@ import {
   cancelRoutedRun,
   installDurableHost,
   installedDurableHost,
+  installedSubscriptionOwners,
   isRetriedStep,
   registerHost,
+  registerInProcessSubscriptions,
   registerSessionLineStore,
   resumeRoutedHook,
   resumeRoutedSessionInbox,
@@ -238,5 +240,32 @@ describe("the hosts in a realm", () => {
     } finally {
       release();
     }
+  });
+
+  it("tracks in-process subscription owners through eve.hosts and clears them on resetTestRealm", () => {
+    const host = durableHost("durable");
+    installDurableHost(host);
+    expect(installedSubscriptionOwners()).toBe(host.subscriptions);
+
+    const localOwners = {
+      deliver: async () => true,
+      emit: async () => true,
+      find: async () => undefined,
+      retire: async () => true,
+      retireSession: async () => {},
+      start: async () => undefined,
+    };
+    const restore = registerInProcessSubscriptions(localOwners);
+    expect(installedSubscriptionOwners()).toBe(localOwners);
+    expect(
+      (globalThis as Record<PropertyKey, unknown>)[Symbol.for("eve.in-process-subscriptions")],
+    ).toBeUndefined();
+
+    restore();
+    expect(installedSubscriptionOwners()).toBe(host.subscriptions);
+
+    registerInProcessSubscriptions(localOwners);
+    resetTestRealm();
+    expect(installedSubscriptionOwners()).toBeUndefined();
   });
 });

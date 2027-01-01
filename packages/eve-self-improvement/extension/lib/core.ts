@@ -5,9 +5,12 @@ export type {
   ChangeProof,
   Check,
   Cohort,
+  CorrectionAttribution,
   Deployment,
+  FailureTheme,
   Finding,
   FindingEvidence,
+  InvestigationRecord,
   Metric,
   ObservationAttributes,
   Receipt,
@@ -19,6 +22,7 @@ export type {
   ToolCallFacts,
   TraceInsights,
   TranscriptInsights,
+  TriageEntry,
   Verdict,
   Window,
 } from "./types.js";
@@ -28,3 +32,4 @@ export type {
   FrictionPattern,
   FrictionReport,
 } from "./friction-types.js";
+export type { RecoveryCase, RecoveryOutcome, RecoveryPanel } from "./recovery.js";

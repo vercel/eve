@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 
 import {
   closeInstalledWorkflowWorld,
@@ -8,11 +9,11 @@ import {
   registerWorkflowWorldShutdownTask,
 } from "#hosts/workflow/world-lifecycle.js";
 
-const LIFECYCLE_GLOBAL_KEY = Symbol.for("eve.workflow-world-lifecycle");
+const LIFECYCLE_GLOBAL_KEY = "eve.workflow-world-lifecycle";
 
 describe("world-lifecycle", () => {
   afterEach(() => {
-    delete (globalThis as Record<symbol, unknown>)[LIFECYCLE_GLOBAL_KEY];
+    eveGlobalRegistry().delete(LIFECYCLE_GLOBAL_KEY);
   });
 
   it("is a no-op when no lazy loader is registered", async () => {

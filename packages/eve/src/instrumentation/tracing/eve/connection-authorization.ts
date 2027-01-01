@@ -1,6 +1,6 @@
 import { isConnectionAuthorizationFailedError } from "#connections/errors.js";
-import type { Attributes } from "#compiled/@vercel/agent-runs/index.js";
-import { truncateTelemetryText } from "#compiled/@vercel/agent-runs/otel.js";
+import type { Attributes } from "@vercel/agent-runs";
+import { truncateTelemetryText } from "@vercel/agent-runs/otel";
 
 export function authorizationReasonCode(reason: string | undefined): string | undefined {
   return reason !== undefined && /^[A-Za-z][\w.-]{0,63}$/.test(reason) ? reason : undefined;

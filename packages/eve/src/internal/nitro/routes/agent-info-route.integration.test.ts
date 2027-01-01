@@ -1,9 +1,7 @@
 import type { H3Event } from "nitro";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildAgentGraph } from "#compiler/build-agent-graph.js";
-import type { AgentNodeSpec } from "#compiler/agent-graph/spec.js";
-import { fromAgentGraph } from "#compiler/stack/compiled-agent.js";
+import { compileFromMemory, type CompileFromMemoryInput } from "#testing/compile-from-memory.js";
 import type { AgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
 import { dispatchChannelRequest } from "#internal/nitro/routes/channel-dispatch.js";
 import { EVE_INFO_ROUTE_PATH, EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";
@@ -34,11 +32,10 @@ function createInfoEvent(request: Request): H3Event {
   return event as H3Event;
 }
 
-async function requestAgentInfo(root: AgentNodeSpec, request: Request): Promise<Response> {
-  const graph = await buildAgentGraph({ root });
-  const agent = fromAgentGraph(graph);
+async function requestAgentInfo(root: CompileFromMemoryInput, request: Request): Promise<Response> {
+  const { agent, appRoot } = await compileFromMemory(root);
   return await dispatchChannelRequest(createInfoEvent(request), INFO_ROUTE_KEY, {
-    appRoot: graph.appRoot,
+    appRoot,
     inProcess: {
       getAgent: () => agent,
       runtime: undefined as never,
@@ -159,7 +156,7 @@ describe("eve agent info route", () => {
       };
     };
 
-    const root: AgentNodeSpec = {
+    const root: CompileFromMemoryInput = {
       channels: { eve: eveChannel({ auth: [issue389Auth, localDev()] }) },
       instructions: "You are a precise assistant.\n",
       model: "openai/gpt-5.4",

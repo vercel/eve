@@ -3,7 +3,7 @@ import { expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage, loadContext } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
-import { withCoreHost } from "#context/core-host.js";
+import { resolveCoreHost, withCoreHost } from "#context/core-host.js";
 import { weighResponders } from "#harness/hitl/responders.js";
 import {
   type AuthorizationChallenge,
@@ -16,7 +16,8 @@ import { eventsOf } from "#harness/publication.js";
 import type { ApprovedCall, Batch } from "#harness/session-machine/state.js";
 import type { SessionView } from "#harness/session-machine/view.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
-import type { HarnessSession, KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessSession } from "#harness/types.js";
 import { initialSessionProjection } from "#protocol/session-projection.js";
 import { emptySessionView } from "#protocol/session-projection/fold.js";
 import type { InteractionRow } from "#protocol/session-projection/tables.js";
@@ -24,7 +25,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import { coreToolDefinition } from "#definitions/harness/context.js";
 import {
   BUILTIN_DURABLE_CONTINUATION_KIND,
-  createBuiltinDurableDriver,
+  createResumableToolDriver,
 } from "#hosts/fenced/durable-tools.js";
 import { createDurableSleepTool } from "#testing/workflow-fixtures/durable-sleep-tool.js";
 
@@ -113,6 +114,7 @@ function intakeStep(attemptIds: readonly string[], fails?: (event: SessionEvent)
   const runtime = {
     config: { abortSignal: undefined } as KernelConfig,
     ctx: new ContextContainer(),
+    hostPorts: resolveCoreHost({}),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},
@@ -330,9 +332,10 @@ it("starts the continuation of an approved durable tool instead of reporting it 
   const runtime = {
     config: {
       abortSignal: undefined,
-      continuations: [createBuiltinDurableDriver({ "durable-sleep": durable.body })],
+      continuations: [createResumableToolDriver({ "durable-sleep": durable.spec })],
     } as Partial<KernelConfig> as KernelConfig,
     ctx: new ContextContainer(),
+    hostPorts: resolveCoreHost({}),
     instrumentation: undefined,
     isFrameworkTool: () => false,
     setFrameworkTools: () => {},

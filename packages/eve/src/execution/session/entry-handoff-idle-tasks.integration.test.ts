@@ -11,13 +11,13 @@ import { workflowToolRunWorkflowReference } from "#hosts/workflow/runtime/workfl
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { UNKNOWN_TASK_CODE } from "#protocol/task-tools.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext, handoffFollowUp } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { captureConsoleOutput, workflowSdkNotice } from "#testing/log-records.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { waitForParkedTurnStep } from "#testing/session-test-helpers.js";
 import { startSessionOwner, waitForHookOwner } from "#testing/workflow-test-helpers.js";
 import { currentTestWorld } from "#testing/workflow-test-world.js";
@@ -203,7 +203,7 @@ it("retires idle agent and serve tasks on a cross-deployment delivery handoff", 
       notesTaskId = started.find((event) => event.data.name === "notes")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
       const taskRuns = await taskRunsAfter(earlierRuns);
-      expect(taskRuns).toHaveLength(2);
+      expect(taskRuns).toHaveLength(1);
       expect(turn1.filter((event) => event.type === "task.ended")).toEqual([]);
 
       await workflowRuntime.dispatchSession({
@@ -278,7 +278,7 @@ it("retires idle resumable tasks on a cross-deployment prewarm handoff", async (
       const taskId = turn1.find((event) => event.type === "task.started")!.data.taskId;
       const childSessionId = turn1.find((event) => event.type === "child.opened")!.data.sessionId;
       const taskRuns = await taskRunsAfter(earlierRuns);
-      expect(taskRuns).toHaveLength(1);
+      expect(taskRuns).toHaveLength(0);
 
       await resumeHook(inboxToken, {
         expectedOwnerRunId: anchorRunId,

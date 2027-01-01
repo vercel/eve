@@ -6,8 +6,12 @@ import {
   modify as modifyJsonc,
   type ParseError,
   parse as parseJsonc,
-} from "#compiled/jsonc-parser/index.js";
-import type { RegistryConfig, RegistrySource } from "#compiled/shadcn-registry/index.js";
+} from "jsonc-parser";
+import {
+  RegistryInstallValidationError,
+  type RegistryConfig,
+  type RegistrySource,
+} from "./registry-client.js";
 import { resolveEveProjectContext } from "#internal/project-context.js";
 import type { Asker } from "#setup/ask.js";
 import {
@@ -18,10 +22,6 @@ import {
 } from "#setup/integrations/web/framework.js";
 import { FRAMEWORK_HOSTED_CONFIGS } from "#setup/integrations/web/hosted-config.js";
 import { normalizeLineEndings } from "#setup/integrations/web/hosting.js";
-import {
-  WEB_APP_TANSTACK_TEMPLATE_FILES,
-  WEB_APP_TEMPLATE_FILES,
-} from "#setup/scaffold/create/web-template.js";
 
 interface RegistryPackage {
   path: string;
@@ -175,20 +175,23 @@ interface WebRegistryTsconfigTemplate {
   exclude: string[];
 }
 
-const WEB_REGISTRY_TSCONFIG_SOURCES: Readonly<Record<WebChatFramework, string>> = {
-  next: WEB_APP_TEMPLATE_FILES["tsconfig.json"],
-  tanstack: WEB_APP_TANSTACK_TEMPLATE_FILES["tsconfig.json"],
-};
-
-export function addWebRegistryTsconfig(
+export async function addWebRegistryTsconfig(
   source: string,
   path: string,
   framework: WebChatFramework = "next",
-): string {
+): Promise<string> {
+  const { WEB_APP_TANSTACK_TEMPLATE_FILES, WEB_APP_TEMPLATE_FILES } =
+    await import("#setup/scaffold/create/web-template.js");
+  const webRegistryTsconfigSources: Readonly<Record<WebChatFramework, string>> = {
+    next: WEB_APP_TEMPLATE_FILES["tsconfig.json"],
+    tanstack: WEB_APP_TANSTACK_TEMPLATE_FILES["tsconfig.json"],
+  };
   const errors: ParseError[] = [];
   const parsed = parseJsonc(source, errors, { allowTrailingComma: true });
   if (errors.length > 0 || typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`Could not add Web Chat because ${path} is not a valid JSON object.`);
+    throw new RegistryInstallValidationError(
+      `Could not add Web Chat because ${path} is not a valid JSON object.`,
+    );
   }
 
   const document = parsed as {
@@ -200,15 +203,13 @@ export function addWebRegistryTsconfig(
     include?: string[];
     exclude?: string[];
   };
-  const template = JSON.parse(
-    WEB_REGISTRY_TSCONFIG_SOURCES[framework],
-  ) as WebRegistryTsconfigTemplate;
+  const template = JSON.parse(webRegistryTsconfigSources[framework]) as WebRegistryTsconfigTemplate;
   const configuredAlias = document.compilerOptions?.paths?.["@/*"];
   if (
     configuredAlias !== undefined &&
     (!Array.isArray(configuredAlias) || !configuredAlias.includes("./*"))
   ) {
-    throw new Error(
+    throw new RegistryInstallValidationError(
       `Could not add Web Chat because ${path} already defines @/* without mapping it to ./*.`,
     );
   }
@@ -255,6 +256,14 @@ export function addWebRegistryTsconfig(
   return updated;
 }
 
+export function webRegistrySnapshotTargets(framework: WebChatFramework): readonly string[] {
+  return [
+    join("apps", "web", "tsconfig.json"),
+    join("apps", "web", FRAMEWORK_HOSTED_CONFIGS[framework].file),
+    "components.json",
+  ];
+}
+
 export async function prepareWebRegistryProject(
   appRoot: string,
   framework: WebChatFramework = "next",
@@ -265,11 +274,11 @@ export async function prepareWebRegistryProject(
     source = await readFile(path, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new Error(
+    throw new RegistryInstallValidationError(
       `Could not add Web Chat because ${path} could not be read: ${errorMessage(error)}`,
     );
   }
-  const updated = addWebRegistryTsconfig(source, path, framework);
+  const updated = await addWebRegistryTsconfig(source, path, framework);
   if (updated !== source) await writeFile(path, updated, "utf8");
 }
 

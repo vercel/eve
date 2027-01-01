@@ -1,4 +1,4 @@
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding } from "#channel/types.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { Session, SessionReplyOptions, SessionRespondOptions } from "#shared/session.js";
 export type { Session, SessionReplyOptions, SessionRespondOptions };
@@ -42,6 +42,7 @@ import type { SessionSendOptions } from "#shared/session-types.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import { toChannelLocalContinuationToken } from "#channel/continuation-token.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
+import { IDLE_ACTIVE_TURN } from "#shared/active-turn.js";
 
 export interface InternalSession extends Session {
   getChildBinding?(childSessionId: string): Promise<RemoteChildBinding | undefined>;
@@ -63,6 +64,7 @@ const SESSION_SEND_OPTION_FIELDS: Record<keyof SessionSendOptions, true> = {
   context: true,
   history: true,
   idempotencyKey: true,
+  metadata: true,
   outputSchema: true,
   title: true,
   turnPolicy: true,
@@ -91,6 +93,7 @@ export function createSession(
   id: string,
   runtime: Runtime,
   metadata: Partial<ChannelDeliverySource> & {
+    readonly preserveAuthAttributes?: readonly string[];
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): InternalSession {
@@ -113,6 +116,10 @@ export function createSession(
     ...(canSkipPrefix && observedStreamIndex > 0 && { startIndex: observedStreamIndex }),
   });
 
+  const preserveAuth = metadata.preserveAuthAttributes?.length
+    ? { preserveAuthAttributes: metadata.preserveAuthAttributes }
+    : undefined;
+
   return {
     id,
     async send(message, options) {
@@ -128,10 +135,12 @@ export function createSession(
         context?: readonly string[];
         history?: readonly SessionHistoryMessage[];
         message: MessageContent | undefined;
+        metadata?: JsonObject;
         outputSchema?: JsonObject;
       }>({ message: serializeFilePartsInMessage(message) }, readClientContext(options));
       if (options.context !== undefined) payload.context = options.context;
       if (history !== undefined) payload.history = history;
+      if (options.metadata !== undefined) payload.metadata = options.metadata;
       if (options.outputSchema !== undefined) payload.outputSchema = options.outputSchema;
       const commandWithoutCaller = {
         idempotencyKey: options.idempotencyKey,
@@ -139,6 +148,7 @@ export function createSession(
         delivery,
         kind: "send" as const,
         payload,
+        ...preserveAuth,
         requestId: metadata.requestId,
         ...storedTurnPolicy(options.turnPolicy ?? metadata.turnPolicy ?? DEFAULT_TURN_POLICY),
         title: options.title,
@@ -197,6 +207,7 @@ export function createSession(
         delivery,
         kind: "send" as const,
         payload,
+        ...preserveAuth,
         requestId: metadata.requestId,
       };
       const result = await runtime.dispatchSession({
@@ -238,6 +249,12 @@ export function createSession(
     },
     emitData(kind: string, value: JsonValue, options?: Pick<EmitDataOptions, "id">) {
       return emitSessionData(runtime, id, kind, value, options);
+    },
+    async getTurnState() {
+      if (runtime.getTurnState !== undefined) {
+        return await runtime.getTurnState(id);
+      }
+      return IDLE_ACTIVE_TURN;
     },
     stream(options?: SessionStreamOptions) {
       return {
@@ -283,6 +300,7 @@ export function createSession(
 export function createAttachSessionFn(
   runtime: Runtime,
   metadata: Partial<ChannelDeliverySource> & {
+    readonly preserveAuthAttributes?: readonly string[];
     readonly turnPolicy?: TurnPolicy;
   } = {},
 ): (sessionId: string) => Session {

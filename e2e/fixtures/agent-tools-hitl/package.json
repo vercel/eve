@@ -22,5 +22,13 @@
   },
   "engines": {
     "node": "26.x"
+  },
+  "e2e": {
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      }
+    ]
   }
 }

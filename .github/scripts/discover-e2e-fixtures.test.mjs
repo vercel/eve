@@ -631,6 +631,14 @@ test("e2e.paths gates fixtures on pull_request and includes them on schedule or 
     ["always-on"],
   );
 
+  const reviewed = discoverE2eFixtures({
+    registry,
+    fixtures: baseFixtures,
+    eventName: "pull_request_review",
+    changedFiles: ["packages/eve/src/kernel/decide.ts", "apps/docs/registry.json.bak"],
+  });
+  assert.deepEqual(reviewed.modelMatrix, nonMatchingPr.modelMatrix);
+
   const matchingDirPr = discoverE2eFixtures({
     registry,
     fixtures: baseFixtures,
@@ -676,6 +684,90 @@ test("e2e.paths gates fixtures on pull_request and includes them on schedule or 
   );
 
   assert.throws(() => discover({ e2e: { paths: [] } }), /e2e\.paths must be a non-empty array/u);
+});
+
+test("path-scoped fixtures with optionalModels skip unrelated PRs, isolate optional legs on matching PRs, and run in full on schedule", () => {
+  const twoModels = {
+    ...registry,
+    models: [...registry.models, { name: "model-b", id: "provider/model-b" }],
+  };
+  const fixtures = [
+    withEvals({
+      name: "always-on",
+      dir: "e2e/fixtures/always-on",
+      packageJson: { name: "always-on" },
+    }),
+    withEvals({
+      name: "agent-provider-quirks",
+      dir: "e2e/fixtures/agent-provider-quirks",
+      packageJson: {
+        name: "agent-provider-quirks",
+        e2e: {
+          worlds: [],
+          modelMatrix: "full",
+          additionalModels: [{ name: "gemini-4-neon", id: "google/gemini-4-neon" }],
+          optionalModels: ["gemini-4-neon"],
+          paths: [
+            "packages/eve/src/execution/model-port/",
+            "e2e/fixtures/e2e-config/",
+            "e2e/fixtures/agent-provider-quirks/",
+          ],
+        },
+      },
+      evals: ["quirk-1"],
+      realModelEvals: ["quirk-1"],
+    }),
+  ];
+
+  const unrelatedPr = discoverE2eFixtures({
+    registry: twoModels,
+    fixtures,
+    eventName: "pull_request",
+    changedFiles: ["packages/eve/src/channels/slack/adapter.ts"],
+  });
+  assert.deepEqual(
+    unrelatedPr.modelMatrix.map((leg) => leg.name),
+    ["always-on"],
+  );
+  assert.deepEqual(unrelatedPr.modelShardsOptional, []);
+
+  const matchingPr = discoverE2eFixtures({
+    registry: twoModels,
+    fixtures,
+    eventName: "pull_request",
+    changedFiles: ["packages/eve/src/execution/model-port/call/attempt-helpers.ts"],
+  });
+  const requiredQuirks = matchingPr.modelShardsRequired
+    .flatMap((shard) => shard.legs)
+    .filter((leg) => leg.name === "agent-provider-quirks");
+  const optionalQuirks = matchingPr.modelShardsOptional
+    .flatMap((shard) => shard.legs)
+    .filter((leg) => leg.name === "agent-provider-quirks");
+  assert.deepEqual(
+    requiredQuirks.map((leg) => leg.model_name),
+    ["model-a", "model-b"],
+  );
+  assert.deepEqual(
+    optionalQuirks.map((leg) => leg.model_name),
+    ["gemini-4-neon"],
+  );
+
+  const nightly = discoverE2eFixtures({
+    registry: twoModels,
+    fixtures,
+    eventName: "schedule",
+    changedFiles: ["packages/eve/src/channels/slack/adapter.ts"],
+  });
+  assert.deepEqual(
+    nightly.modelMatrix
+      .filter((leg) => leg.name === "agent-provider-quirks")
+      .map((leg) => ({ model: leg.model_name, optional: leg.optional })),
+    [
+      { model: "model-a", optional: false },
+      { model: "model-b", optional: false },
+      { model: "gemini-4-neon", optional: true },
+    ],
+  );
 });
 
 test("e2e.ci false excludes a fixture from model and world suites and rejects world tasks", () => {
@@ -770,4 +862,41 @@ test("the Vercel matrix keeps stress standalone, weights redeploys, emits has_re
   );
   assert.equal(isRedeployEval('defineEval({ tags: ["redeploy"] })'), true);
   assert.equal(isRedeployEval('defineEval({ tags: ["real-model"] })'), false);
+});
+
+test("the Vercel matrix packs both stress fixtures as independent standalone stress shards", () => {
+  const result = discover({}, [
+    { name: "agent-workflow-stress", dir: "e2e/fixtures/agent-workflow-stress" },
+    { name: "agent-production-stress", dir: "e2e/fixtures/agent-production-stress" },
+    ...["a", "b", "c"].map((name) => ({ name, dir: `fixtures/${name}` })),
+  ]);
+  const shards = JSON.parse(result.lines.match(/^world_shards_vercel=(.*)$/m)[1]);
+  const requiredShards = JSON.parse(result.lines.match(/^world_shards_required_vercel=(.*)$/m)[1]);
+  const stressShards = JSON.parse(result.lines.match(/^world_shards_stress_vercel=(.*)$/m)[1]);
+
+  assert.equal(stressShards.length, 2);
+  assert.deepEqual(
+    stressShards.map((shard) => ({
+      fixtures: shard.fixtures.map((fixture) => fixture.name),
+      is_stress: shard.is_stress,
+      label: shard.label,
+      shard_id: shard.shard_id,
+    })),
+    [
+      {
+        fixtures: ["agent-workflow-stress"],
+        is_stress: true,
+        label: "agent-workflow-stress",
+        shard_id: "fixture-agent-workflow-stress",
+      },
+      {
+        fixtures: ["agent-production-stress"],
+        is_stress: true,
+        label: "agent-production-stress",
+        shard_id: "fixture-agent-production-stress",
+      },
+    ],
+  );
+  assert.ok(requiredShards.every((shard) => !shard.is_stress));
+  assert.equal(shards.length, requiredShards.length + stressShards.length);
 });

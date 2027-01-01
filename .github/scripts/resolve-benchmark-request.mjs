@@ -224,6 +224,7 @@ function request({ dataset, harnesses, families, compaction }, models, sha, pr) 
  */
 export async function resolveBenchmarkRequest({ github, context, models }) {
   const { payload, eventName, repo, sha } = context;
+  const isPullRequest = eventName === "pull_request" || eventName === "pull_request_review";
   let selection = {
     dataset: DEFAULT_DATASET,
     harnesses: DEFAULT_HARNESSES,
@@ -249,7 +250,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
       ? parseSelection(command[1])
       : { ...selection, families: [DEFAULT_MODEL_FAMILY] };
     number = payload.issue.number;
-  } else if (eventName === "pull_request" || eventName === "push") {
+  } else if (isPullRequest || eventName === "push") {
     selection.families = [DEFAULT_MODEL_FAMILY];
   } else if (eventName === "workflow_dispatch") {
     const model = payload.inputs?.model || "all";
@@ -293,7 +294,7 @@ export async function resolveBenchmarkRequest({ github, context, models }) {
     pull.base.repo.full_name !== repository
   )
     return null;
-  if (eventName === "pull_request" && pull.head.sha !== payload.pull_request.head.sha) return null;
+  if (isPullRequest && pull.head.sha !== payload.pull_request.head.sha) return null;
   if (!/^[a-f0-9]{40}$/u.test(pull.head.sha)) throw new Error("PR head must be an exact commit.");
   return request(selection, models, pull.head.sha, String(number));
 }

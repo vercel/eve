@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 
 import { ContextContainer } from "#context/container.js";
-import { serializeContext } from "#runtime/sessions/serialize-context.js";
+import { serializeContext } from "#execution/session/serialize-context.js";
 import { SessionCallbackKey, SessionIdKey } from "#context/keys.js";
-import { fromCompiledBundle } from "#compiler/stack/compiled-agent.js";
-import { ChannelKey, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import { createSessionAgent } from "#definitions/session-agent.js";
+import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
 import {
   bindTurnCallerContext,
   NOT_PENDING_RETRY_DELAYS_MS,
@@ -16,21 +16,28 @@ import {
 } from "#hosts/workflow/subagents/parent-notification.js";
 import { SUBAGENT_ADAPTER } from "#hosts/workflow/subagents/adapter.js";
 import { SUBAGENT_ADAPTER_KIND } from "#subagents/adapter-state.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { resumeHook } from "#hosts/workflow/runtime/runtime.js";
+import { requestPublicDestination } from "#execution/public-destination.js";
 
-vi.mock("../../../runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: vi.fn(),
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: vi.fn(),
 }));
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   resumeHook: vi.fn(),
+}));
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn(),
 }));
 
 installWorkflowHost();
 
 const resumeHookMock = vi.mocked(resumeHook);
-const fetchMock = vi.fn();
+const requestPublicDestinationMock = vi.mocked(requestPublicDestination);
 
 const USAGE = { cacheReadTokens: 10, cacheWriteTokens: 5, inputTokens: 100, outputTokens: 50 };
 const ZERO_USAGE = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, outputTokens: 0 };
@@ -38,17 +45,26 @@ const ZERO_USAGE = { cacheReadTokens: 0, cacheWriteTokens: 0, inputTokens: 0, ou
 function createSerializedContext(
   adapterState: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  const bundle = {
-    adapterRegistry: {
+  const source = { kind: "bundled" as const };
+  const agent = createSessionAgent({
+    adapters: {
       adaptersByKind: new Map([[SUBAGENT_ADAPTER_KIND, SUBAGENT_ADAPTER]]),
-    },
-    compiledArtifactsSource: { kind: "test" },
-    nodeId: undefined,
-  } as never;
-  vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue(bundle);
+    } as never,
+    connections: () => undefined,
+    delegates: () => ({}),
+    harness: async () => ({ activeStages: 0, layers: [], naked: false }),
+    id: () => "test-agent",
+    reference: () => ({ kind: "bundle", source }),
+    revision: async () => "test",
+    roster: () => undefined as never,
+    sandbox: async () => undefined,
+    settings: () => ({}),
+    source,
+  });
+  vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(agent);
 
   const ctx = new ContextContainer();
-  ctx.set(SessionAgentKey, fromCompiledBundle(bundle));
+  ctx.set(SessionAgentKey, agent);
   ctx.set(SessionIdKey, "child-session");
   ctx.set(ChannelKey, {
     ...SUBAGENT_ADAPTER,
@@ -67,13 +83,12 @@ describe("turn caller notification", () => {
   beforeEach(() => {
     resumeHookMock.mockReset();
     resumeHookMock.mockResolvedValue(undefined as never);
-    fetchMock.mockReset();
-    fetchMock.mockResolvedValue(new Response(null, { status: 202 }));
-    vi.stubGlobal("fetch", fetchMock);
+    requestPublicDestinationMock.mockReset();
+    requestPublicDestinationMock.mockResolvedValue(new Response(null, { status: 202 }));
   });
 
   afterEach(() => {
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("is a no-op when the conversation has no turn caller", async () => {
@@ -90,7 +105,7 @@ describe("turn caller notification", () => {
       }),
     ).resolves.toBeUndefined();
 
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(requestPublicDestinationMock).not.toHaveBeenCalled();
     expect(resumeHookMock).not.toHaveBeenCalled();
   });
 
@@ -292,11 +307,14 @@ describe("turn caller notification", () => {
       settled: { output: "remote answer" },
     });
 
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://caller.example/eve/v1/callback/parent-turn",
+    expect(requestPublicDestinationMock).toHaveBeenCalledWith(
+      new URL("https://caller.example/eve/v1/callback/parent-turn"),
+      expect.any(Object),
       expect.objectContaining({ method: "POST" }),
     );
-    const body: unknown = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    const body: unknown = JSON.parse(
+      (requestPublicDestinationMock.mock.calls[0]![2] as { body: string }).body,
+    );
     expect(body).toEqual({
       callId: "call-remote",
       kind: "turn.completed",
@@ -328,7 +346,9 @@ describe("turn caller notification", () => {
       settled: { isError: true, output: new Error("remote failed"), usage: USAGE },
     });
 
-    const body: unknown = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    const body: unknown = JSON.parse(
+      (requestPublicDestinationMock.mock.calls[0]![2] as { body: string }).body,
+    );
     expect(body).toEqual({
       callId: "call-remote",
       error: {
@@ -379,26 +399,28 @@ describe("turn caller notification", () => {
     afterEach(() => vi.useRealTimers());
 
     it("delivers the result once the caller registers the reply it sent", async () => {
-      fetchMock
+      requestPublicDestinationMock
         .mockResolvedValueOnce(notPending())
         .mockResolvedValueOnce(notPending())
         .mockResolvedValueOnce(new Response(null, { status: 202 }));
       const notified = notify();
       await vi.runAllTimersAsync();
       await expect(notified).resolves.toBeUndefined();
-      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(requestPublicDestinationMock).toHaveBeenCalledTimes(3);
     });
 
     it("leaves the session alive when the caller already took the result or stopped waiting", async () => {
-      fetchMock.mockImplementation(async () => notPending());
+      requestPublicDestinationMock.mockImplementation(async () => notPending());
       const notified = notify();
       await vi.runAllTimersAsync();
       await expect(notified).resolves.toBeUndefined();
-      expect(fetchMock).toHaveBeenCalledTimes(NOT_PENDING_RETRY_DELAYS_MS.length + 1);
+      expect(requestPublicDestinationMock).toHaveBeenCalledTimes(
+        NOT_PENDING_RETRY_DELAYS_MS.length + 1,
+      );
     });
 
     it("also reads an earlier protocol's not-pending answer, which names no code", async () => {
-      fetchMock.mockImplementation(async () =>
+      requestPublicDestinationMock.mockImplementation(async () =>
         Response.json({ error: "Session callback not pending.", ok: false }, { status: 404 }),
       );
       const notified = notify();
@@ -411,10 +433,10 @@ describe("turn caller notification", () => {
         new Response("Not Found", { status: 404 }),
         new Response(null, { status: 503 }),
       ]) {
-        fetchMock.mockReset();
-        fetchMock.mockResolvedValue(response);
+        requestPublicDestinationMock.mockReset();
+        requestPublicDestinationMock.mockResolvedValue(response);
         await expect(notify()).rejects.toThrow(/Turn callback failed with HTTP (404|503)/);
-        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(requestPublicDestinationMock).toHaveBeenCalledTimes(1);
       }
     });
   });

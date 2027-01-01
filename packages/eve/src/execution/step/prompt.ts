@@ -1,8 +1,5 @@
-import { stepCatalog, type StepSource } from "#definitions/harness/stack.js";
-import { appendTaskContext } from "#execution/core/background-tasks.js";
-import { TaskOutputObserverKey } from "#context/keys.js";
+import type { StepSource } from "#definitions/harness/stack.js";
 import { changeHistory } from "#harness/session-machine/history.js";
-import { toolModelOutputContext } from "#execution/tool-port/tool-model-output.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -11,7 +8,6 @@ import {
   turnAnchorOf,
   validateHarnessModelMessages,
 } from "#harness/messages.js";
-import { hasUnansweredToolCall } from "#execution/model-port/call/response.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import { awaitedProviderToolCallIndex } from "#shared/provider-tool-history.js";
@@ -20,6 +16,7 @@ import {
   getTurnClientContextState,
   setTurnClientContextState,
 } from "#harness/turn-client-context.js";
+import type { HostPorts, ResolvedCoreHost } from "#context/core-host.js";
 import type { HarnessSession } from "#harness/types.js";
 import type { TurnInput } from "./intake.js";
 
@@ -30,7 +27,11 @@ export interface Prompt {
   clientContext: ClientContext | undefined;
 }
 
-type PromptStepSource = StepSource & { readonly session: HarnessSession };
+type PromptStepSource = StepSource & {
+  readonly config: StepSource["config"] & { readonly hostPorts?: HostPorts };
+  readonly hostPorts?: ResolvedCoreHost;
+  readonly session: HarnessSession;
+};
 
 async function settleHistory(
   step: PromptStepSource,
@@ -54,22 +55,6 @@ async function settleHistory(
     };
     turn = { ...turn, storedClientContext };
     session = setTurnClientContextState(session, storedClientContext);
-  }
-  if (!hasUnansweredToolCall(messages)) {
-    const observeOutput = step.ctx.get(TaskOutputObserverKey);
-    const taskContext = await appendTaskContext({
-      messages,
-      observeOutput,
-      outputContext: (toolName, callId) => toolModelOutputContext(step.ctx, toolName, callId),
-      session,
-      tools: () => stepCatalog(step),
-    });
-    session = taskContext.session;
-    messages.push(
-      ...taskContext.messages.map((message) =>
-        message.role === "user" ? anchorToTurn(message, turn.turnId) : message,
-      ),
-    );
   }
   return { messages, session, turn };
 }
@@ -187,8 +172,7 @@ export function withClientContext(
 function isAnnouncement(message: HarnessModelMessage): boolean {
   return (
     message.role === "user" &&
-    (message.kind === "context.state" || message.kind === "context.instruction") &&
-    turnAnchorOf(message) === undefined
+    (message.kind === "context.state" || message.kind === "context.instruction")
   );
 }
 

@@ -80,7 +80,6 @@ export interface TurnPosition {
   readonly sequence: number;
   readonly stepIndex: number;
   readonly turnId: string;
-  readonly assistantOutputStarted?: boolean;
   readonly runId?: string;
 }
 
@@ -94,7 +93,6 @@ export function turnPosition(projection: SessionProjection): TurnPosition {
     turnId: turnId ?? "",
   };
   if (turnId === undefined) return position;
-  if (projection.outputStarted === turnId) position.assistantOutputStarted = true;
   const runId = openRunOf(projection, turnId);
   if (runId !== undefined) position.runId = runId;
   return position;
@@ -106,6 +104,116 @@ export function activeTurnId(position: Pick<TurnPosition, "sequence" | "turnId">
 
 export function isBetweenTurns(projection: SessionProjection): boolean {
   return activeTurnIdOf(projection) === undefined;
+}
+
+export function detachedContinuations(
+  state: SessionStateMap | undefined,
+): readonly ToolContinuation[] {
+  return readTurnState(state).detached ?? [];
+}
+
+export function aliveDetachedIds(
+  detached: readonly ToolContinuation[] | undefined,
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const entry of detached ?? []) {
+    if (entry.task?.status !== "idle" && entry.task?.status !== "cancelled") {
+      ids.add(entry.callId);
+    }
+  }
+  return ids;
+}
+
+export function detachedOwnerOfCall(
+  turn: Pick<TurnState, "batches" | "detached">,
+): ReadonlyMap<string, ToolContinuation> {
+  const roots = new Map<string, ToolContinuation>();
+  for (const entry of turn.detached ?? []) {
+    if (entry.task?.status !== "idle" && entry.task?.status !== "cancelled") {
+      roots.set(entry.callId, entry);
+    }
+  }
+  const owned = new Map<string, ToolContinuation>();
+  if (roots.size === 0) return owned;
+
+  const batchesByOwner = new Map<string, Batch[]>();
+  for (const batch of turn.batches) {
+    if (batch.owner === undefined) continue;
+    const list = batchesByOwner.get(batch.owner);
+    if (list === undefined) batchesByOwner.set(batch.owner, [batch]);
+    else list.push(batch);
+  }
+
+  const queuedOwners = new Set<string>();
+  const queue: { readonly ownerId: string; readonly root: ToolContinuation }[] = [];
+  for (const [ownerId, root] of roots) {
+    queuedOwners.add(ownerId);
+    queue.push({ ownerId, root });
+  }
+  for (let i = 0; i < queue.length; i += 1) {
+    const { ownerId, root } = queue[i]!;
+    for (const batch of batchesByOwner.get(ownerId) ?? []) {
+      for (const callId of Object.keys(batch.work)) {
+        if (owned.has(callId)) continue;
+        owned.set(callId, root);
+        if (!queuedOwners.has(callId)) {
+          queuedOwners.add(callId);
+          queue.push({ ownerId: callId, root });
+        }
+      }
+    }
+  }
+  return owned;
+}
+
+export function detachedOwnerOfBatch(
+  turn: Pick<TurnState, "batches" | "detached">,
+  batch: Pick<Batch, "owner">,
+): ToolContinuation | undefined {
+  if (batch.owner === undefined) return undefined;
+  const direct = (turn.detached ?? []).find(
+    (entry) =>
+      entry.callId === batch.owner &&
+      entry.task?.status !== "idle" &&
+      entry.task?.status !== "cancelled",
+  );
+  if (direct !== undefined) return direct;
+  return detachedOwnerOfCall(turn).get(batch.owner);
+}
+
+export function isDetachedOwnedBatch(
+  turn: Pick<TurnState, "batches" | "detached">,
+  batch: Pick<Batch, "owner">,
+): boolean {
+  return detachedOwnerOfBatch(turn, batch) !== undefined;
+}
+
+function detachedOwnedBatchPredicate(
+  turn: Pick<TurnState, "batches" | "detached">,
+): (batch: Pick<Batch, "owner">) => boolean {
+  const alive = aliveDetachedIds(turn.detached);
+  if (alive.size === 0) return () => false;
+  const owned = detachedOwnerOfCall(turn);
+  return (batch) => batch.owner !== undefined && (alive.has(batch.owner) || owned.has(batch.owner));
+}
+
+export function hasForegroundBatches(turn: Pick<TurnState, "batches" | "detached">): boolean {
+  const isDetachedOwned = detachedOwnedBatchPredicate(turn);
+  return turn.batches.some((batch) => !isDetachedOwned(batch));
+}
+
+export function detachedTreeContinuations(
+  turn: Pick<TurnState, "batches" | "detached">,
+): readonly ToolContinuation[] {
+  const isDetachedOwned = detachedOwnedBatchPredicate(turn);
+  const ownedBatches = turn.batches.filter(isDetachedOwned);
+  return [...(turn.detached ?? []), ...batchContinuations(ownedBatches)];
+}
+
+export function foregroundContinuations(
+  state: SessionStateMap | undefined,
+): readonly ToolContinuation[] {
+  return batchContinuations(readTurnState(state).batches);
 }
 
 export function queuedInput(state: SessionStateMap | undefined): HarnessStepInput | undefined {
@@ -189,6 +297,8 @@ export function endingStepKeys(view: SessionView): ReadonlySet<string> {
 }
 
 export function committedEndingStep(view: SessionView, ending: ReadonlySet<string>): boolean {
+  const activeTurnId = activeTurnIdOf(view.projection);
+  if (activeTurnId !== undefined && view.turn.endingStepTurnId === activeTurnId) return true;
   if (ending.size === 0) return false;
   const waiting = new Set(view.turn.batches.map((batch) => stepCoordinatesKey(batch.key)));
   return [...ending].some((key) => !waiting.has(key));

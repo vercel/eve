@@ -1,15 +1,21 @@
-import { durableRunEnded, registerDefaultSessionRuntimeFactory } from "#execution/hosts.js";
+import { getStepMetadata, getWorkflowMetadata } from "@workflow/core";
+import {
+  durableRunEnded,
+  installDurableHost,
+  registerDefaultSessionRuntimeFactory,
+  type DurableHost,
+} from "#execution/hosts.js";
+import { resolveWorkflowVmForStart } from "#hosts/workflow/runtime/vm-mode.js";
 import { workflowEntryReference } from "#hosts/workflow/runtime/workflow-references.js";
 import {
-  installWorkflowHost,
-  readReadableWorkflowRun,
-  workflowHost,
-} from "#hosts/workflow/host/host.js";
+  resolveCurrentWorkflowDeploymentId,
+  startWorkflowOnCurrentDeployment,
+  startWorkflowOnDeployment,
+} from "#hosts/workflow/runtime/workflow-start.js";
 import { prewarmWorkflowSession } from "#hosts/workflow/runtime/session-prewarm.js";
-import { readRemoteChildBinding } from "#execution/child-binding.js";
+import { readRemoteChildBinding } from "#hosts/workflow/runtime/child-binding.js";
 import type { PrewarmSessionResult } from "#protocol/prewarm-session.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { context, trace } from "#compiled/@opentelemetry/api/index.js";
 import {
   EntityConflictError,
   HookConflictError,
@@ -17,9 +23,10 @@ import {
   RunExpiredError,
   StreamError,
   WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+} from "@workflow/errors";
 
 import type {
+  DeliverHookPayload,
   DispatchContinuationInput,
   DispatchSessionInput,
   LineStreamOptions,
@@ -35,28 +42,26 @@ import {
   buildSubagentRootAttributes,
   EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_STREAM_VERSION_ATTRIBUTE,
-  EVE_VERSION_ATTRIBUTE,
   EVE_PREWARM_ATTRIBUTE,
   readParentLineage,
+  resolveSessionStreamVersion,
 } from "#execution/eve-workflow-attributes.js";
 import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
-import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { createLogger } from "#context/logging.js";
 import { formatCapabilityError } from "#internal/capability-error.js";
 import {
+  cancelRun,
   getRun,
   getWorld,
-  start,
-  type Run,
+  resumeHook,
   type StartOptionsWithoutDeploymentId,
-  type WorkflowFunction,
-  type WorkflowMetadata,
 } from "#hosts/workflow/runtime/runtime.js";
-import { assertStartClaims, pinRunId } from "#hosts/workflow/runtime/start-claim.js";
+import { assertStartClaims } from "#hosts/workflow/runtime/start-claim.js";
 import type { SessionPredecessor } from "#protocol/session-events/families/session.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
 import { normalizeEveAttributes } from "#shared/normalize-attributes.js";
 import {
+  readSessionActiveTurn,
   readSessionEventHistory,
   readSessionEventStream,
   readSessionRecordHistory,
@@ -74,6 +79,7 @@ import {
 } from "#execution/session-commands.js";
 import { walkCauseChain } from "#shared/errors.js";
 import { buildInvocationAttributes } from "#execution/invocation/metadata.js";
+import { scopeRuntimeContinuationsWithLegacyFallback } from "#backcompat/pre-1-28-hosted-agent/index.js";
 import {
   SESSION_AGENT_ATTRIBUTE,
   scopeRuntimeContinuations,
@@ -84,7 +90,6 @@ import {
   sessionAddressAttributes,
   sessionMembersAttribute,
 } from "#execution/session-members.js";
-import { isAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import {
   SESSION_INBOX_SESSION_ID_METADATA_KEY,
   sessionCommandHookToken,
@@ -116,11 +121,27 @@ import {
   assertRunnableSessionInbox,
   assertRunnableSessionOwner,
   findSessionHookHolder,
+  resumeSignInCallback,
   StrandedSessionOwnerError,
   strandedIfDeploymentDeleted,
 } from "#hosts/workflow/session-inbox/owner.js";
 import { describeStrandedSession, SessionStrandedError } from "#shared/session-stranded-error.js";
-const EVE_PACKAGE_INFO = resolveInstalledPackageInfo();
+import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
+import type { SessionLineStore } from "#shared/session-line-store.js";
+import { resolveWorkflowCallbackBaseUrl } from "#execution/workflow-callback-url.js";
+import {
+  deliverSubscriptionEvent,
+  emitSubscriptionEvent,
+  findSubscriptionOwner,
+  retireSubscriptionOwner,
+  startSubscriptionOwner,
+} from "#hosts/workflow/subscriptions/owner.js";
+
+export {
+  resolveCurrentWorkflowDeploymentId,
+  startWorkflowOnCurrentDeployment,
+  startWorkflowOnDeployment,
+} from "#hosts/workflow/runtime/workflow-start.js";
 
 const log = createLogger("execution.workflow-runtime");
 
@@ -219,6 +240,8 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
         attributes: normalizeEveAttributes(attributes),
       };
       if (retention !== undefined) startOptions.experimental_retention = retention;
+      const runtime = resolveWorkflowVmForStart(agent.settings.workflowVm);
+      if (runtime !== undefined) startOptions.runtime = runtime;
       run = await startWorkflowOnDeployment(
         workflowEntryReference,
         [workflowInput],
@@ -350,6 +373,10 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
       return await readSessionStreamVersion(sessionId);
     },
 
+    async getTurnState(sessionId: string) {
+      return await readSessionActiveTurn(sessionId);
+    },
+
     async readChildBinding(sessionId: string, childSessionId: string) {
       return await readRemoteChildBinding(sessionId, childSessionId);
     },
@@ -373,7 +400,11 @@ export function createWorkflowRuntime(config?: SessionRuntimeConfig): Runtime {
 
     resolveContinuation,
   };
-  return servedAgent === undefined ? runtime : scopeRuntimeContinuations(runtime, servedAgent);
+  if (servedAgent === undefined) return runtime;
+  const legacyAgentNames = config?.compiledArtifactsSource?.legacyAgentNames;
+  return legacyAgentNames === undefined
+    ? scopeRuntimeContinuations(runtime, servedAgent)
+    : scopeRuntimeContinuationsWithLegacyFallback(runtime, servedAgent, legacyAgentNames);
 }
 
 async function dispatchWorkflowCommand<TCommand extends SessionCommand>(
@@ -628,66 +659,102 @@ export async function resolveContinuation(
   return owner;
 }
 
+export async function readReadableWorkflowRun(sessionId: string) {
+  const world = await getWorld();
+  const run = await world.runs.get(sessionId, { resolveData: "none" });
+  if (run.expiredAt !== undefined && run.expiredAt.getTime() <= Date.now()) {
+    throw new RunExpiredError(
+      "Session history is no longer available.",
+      sessionId,
+      run.status,
+      run.expiredAt,
+    );
+  }
+  return run;
+}
+
+const workflowLineStore: SessionLineStore = {
+  readable: (sessionId, startIndex) => getRun(sessionId).getReadable({ startIndex }),
+  async tail(sessionId) {
+    return (await workflowLineStore.tailInfo!(sessionId)).tailIndex;
+  },
+  async tailInfo(sessionId) {
+    const readable = getRun(sessionId).getReadable();
+    try {
+      const [streamVersion, tailIndex] = await Promise.all([
+        workflowLineStore.streamVersion!(sessionId),
+        readable.getTailIndex(),
+      ]);
+      return { streamVersion, tailIndex };
+    } finally {
+      await readable.cancel().catch(() => {});
+    }
+  },
+  async assertReadable(sessionId) {
+    await readReadableWorkflowRun(sessionId);
+  },
+  async streamVersion(sessionId) {
+    return resolveSessionStreamVersion((await readReadableWorkflowRun(sessionId)).attributes);
+  },
+};
+
+export const workflowHost: DurableHost = {
+  name: "workflow",
+  deliver: async (to, payload) => {
+    if ("hook" in to) await resumeHook(to.hook, payload);
+    else if ("session" in to) await resumeSessionInbox(to.session, payload as DeliverHookPayload);
+    else await resumeSignInCallback(to.signIn, payload as AuthorizationCallbackPayload);
+  },
+  runStatus: async (runId) => await getRun(runId).status,
+  cancelRun: async (runId, reason) => {
+    await cancelRun(await getWorld(), runId, { cancelReason: reason });
+  },
+  lineStore: workflowLineStore,
+  createRuntime: (input) => createWorkflowRuntime(input),
+  subscriptions: {
+    start: (binding, bundle, signal) => startSubscriptionOwner(binding, bundle, signal),
+    find: (bindingId) => findSubscriptionOwner(bindingId),
+    retire: (bindingId) => retireSubscriptionOwner(bindingId),
+    emit: (channelName, keys, occurrence, source) => {
+      if (source === undefined) {
+        throw new Error("Workflow subscription emission requires compiledArtifactsSource.");
+      }
+      return emitSubscriptionEvent(channelName, keys, occurrence, source);
+    },
+    deliver: (bindingId, from, occurrence, source) => {
+      if (source === undefined) {
+        throw new Error("Workflow subscription delivery requires compiledArtifactsSource.");
+      }
+      return deliverSubscriptionEvent(bindingId, from, occurrence, source);
+    },
+  },
+  callbackBaseUrl() {
+    try {
+      const { url } = getWorkflowMetadata();
+      return typeof url === "string" ? resolveWorkflowCallbackBaseUrl(url) : undefined;
+    } catch (error) {
+      if (error instanceof Error && error.name === "NotInWorkflowOrStepContextError") {
+        return undefined;
+      }
+      throw error;
+    }
+  },
+  stepAttempt() {
+    try {
+      return getStepMetadata().attempt;
+    } catch (error) {
+      if (error instanceof Error && error.name === "NotInStepContextError") return undefined;
+      throw error;
+    }
+  },
+};
+
+export function installWorkflowHost(): void {
+  installDurableHost(workflowHost);
+}
+
 export async function hasRunEnded(runId: string): Promise<boolean> {
   return await durableRunEnded(workflowHost, runId);
-}
-
-export async function startWorkflowOnCurrentDeployment<TArgs extends unknown[], TResult>(
-  workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
-  args: TArgs,
-  options?: StartOptionsWithoutDeploymentId,
-): Promise<Run<unknown> | Run<TResult>> {
-  return await startWorkflowOnDeployment(
-    workflow,
-    args,
-    await resolveCurrentWorkflowDeploymentId(),
-    options,
-  );
-}
-
-type StartClaim = (runId: string) => { readonly token: string; readonly metadata?: unknown };
-
-export async function startWorkflowOnDeployment<TArgs extends unknown[], TResult>(
-  workflow: WorkflowFunction<TArgs, TResult> | WorkflowMetadata,
-  args: TArgs,
-  deploymentId: string,
-  options?: StartOptionsWithoutDeploymentId,
-  claim?: StartClaim,
-): Promise<Run<unknown> | Run<TResult>> {
-  return await withWorkflowStartContext(async () => {
-    if (deploymentId.length === 0 || deploymentId === "latest") {
-      throw new Error("Workflow starts require an exact deployment id.");
-    }
-    const startOptions = {
-      ...options,
-      allowReservedAttributes: true,
-      attributes: { ...options?.attributes, [EVE_VERSION_ATTRIBUTE]: EVE_PACKAGE_INFO.version },
-      deploymentId,
-    };
-    if (claim === undefined) return await start(workflow, args, startOptions);
-    const pinned = pinRunId(await getWorld(), startOptions);
-    const run = await start(workflow, args, {
-      ...startOptions,
-      hook: claim(pinned.runId),
-      world: pinned.world,
-    });
-    if (run.runId !== pinned.runId) {
-      await run.cancel().catch(() => {});
-      throw new Error(
-        `Workflow started run "${run.runId}" instead of the pinned "${pinned.runId}", so its claimed hook names the wrong run.`,
-      );
-    }
-    return run;
-  });
-}
-
-export async function resolveCurrentWorkflowDeploymentId(): Promise<string> {
-  const deploymentId =
-    process.env.VERCEL_DEPLOYMENT_ID?.trim() || (await (await getWorld()).getDeploymentId());
-  if (deploymentId.length === 0 || deploymentId === "latest") {
-    throw new Error("Workflow runtime could not resolve an exact deployment id.");
-  }
-  return deploymentId;
 }
 
 async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> {
@@ -696,14 +763,6 @@ async function resolveCurrentPrewarmDeploymentId(): Promise<string | undefined> 
   const world = await getWorld();
   if (world.capabilities?.deploymentAffinity !== true) return undefined;
   return (await world.getDeploymentId?.())?.trim() || undefined;
-}
-
-async function withWorkflowStartContext<TResult>(callback: () => Promise<TResult>) {
-  const activeContext = context.active();
-  const workflowContext = isAgentTraceContext(activeContext)
-    ? trace.deleteSpan(activeContext)
-    : activeContext;
-  return await context.with(workflowContext, callback);
 }
 
 registerDefaultSessionRuntimeFactory((options) =>

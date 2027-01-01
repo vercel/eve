@@ -1,4 +1,4 @@
-import type * as RunModule from "#compiled/run/index.js";
+import type * as RunModule from "run";
 
 type WorkflowSandboxModule = Pick<
   typeof RunModule,

@@ -1,6 +1,6 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createChannelAddress } from "#channel/channel-address.js";
 import { createSession } from "#channel/session.js";
@@ -17,7 +17,7 @@ import { openRequests } from "#protocol/session-projection/reader.js";
 import type { Delivery } from "#shared/delivery.js";
 import { captureConsoleOutput } from "#testing/log-records.js";
 import { createScriptedModel, type ScriptedTurn } from "#testing/scripted-model.js";
-import { workflowStepHost } from "#testing/workflow-emulator/runtime.js";
+import { workflowStepHost } from "#testing/session-host/in-process-host.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 

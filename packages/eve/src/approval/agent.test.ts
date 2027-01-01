@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { strictestApproval, withAgentApproval } from "#approval/agent.js";
+import {
+  approvalScopeOf,
+  combineApproval,
+  composeCatalogEntry,
+  denyOnlyApproval,
+  strictestApproval,
+  withAgentApproval,
+} from "#approval/agent.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import {
   resolveApprovalPolicy,
   type Approval,
@@ -8,7 +16,8 @@ import {
   type ApprovalStatus,
 } from "#approval/definition.js";
 import { evaluateApproval } from "#approval/evaluation.js";
-import { markSteeredResponseContext } from "#approval/steered-marker.js";
+import { isSteeredResponseContext, markSteeredResponseContext } from "#approval/steered-marker.js";
+import { eveGlobalRegistry } from "#shared/eve-global.js";
 import { always, never, once, steered } from "#tools/approval/policies.js";
 
 const ctx = (toolName: string, toolInput?: Record<string, unknown>) =>
@@ -184,5 +193,84 @@ describe("strictestApproval", () => {
       "approved",
     );
     expect(await strictestApproval([() => undefined])(ctx("bash"))).toBeUndefined();
+  });
+
+  it("deduplicates already-composed ancestor policies so combineApproval evaluates each policy once", async () => {
+    let parentCalls = 0;
+    let childCalls = 0;
+    const parent: ApprovalPolicy = () => {
+      parentCalls += 1;
+      return "approved";
+    };
+    const child: ApprovalPolicy = () => {
+      childCalls += 1;
+      return "user-approval";
+    };
+    const lowered = combineApproval(parent, child);
+    const recombined = combineApproval(parent, lowered);
+    expect(await decide(recombined, "bash")).toBe("user-approval");
+    expect(parentCalls).toBe(1);
+    expect(childCalls).toBe(1);
+  });
+});
+
+describe("approvalScopeOf / denyOnlyApproval / composeCatalogEntry", () => {
+  it("classifies structural approval scopes without a boolean flag", () => {
+    expect(approvalScopeOf({ name: "bash" })).toBe("inherit");
+    expect(approvalScopeOf({ name: "no_reply", interactionOnly: true })).toBe("none");
+    expect(approvalScopeOf({ name: "task_wait", frameworkAction: "task-wait" })).toBe("none");
+    expect(
+      approvalScopeOf({
+        name: "web_search",
+        behavior: { handling: { kind: "provider-tool" } },
+      }),
+    ).toBe("none");
+    expect(approvalScopeOf({ name: REPLY_TOOL_NAME, frameworkTool: true })).toBe("none");
+    expect(approvalScopeOf({ name: REPLY_TOOL_NAME })).toBe("inherit");
+    expect(approvalScopeOf({ name: "eve__code", workflowProgram: { tools: true } })).toBe(
+      "deny-only",
+    );
+  });
+
+  it("downgrades non-denied statuses to approved in denyOnlyApproval while preserving denials", async () => {
+    expect(await denyOnlyApproval(always())(ctx("eve__code"))).toBe("approved");
+    expect(await denyOnlyApproval(() => undefined)(ctx("eve__code"))).toBe("approved");
+    expect(
+      await denyOnlyApproval(() => ({ reason: "blocked", type: "denied" }))(ctx("eve__code")),
+    ).toEqual({ reason: "blocked", type: "denied" });
+  });
+
+  it("invokes custom composeAgentApproval once and strips it from the composed entry", async () => {
+    let calls = 0;
+    const entry: {
+      readonly approval?: Approval;
+      readonly composeAgentApproval?: (agent: Approval) => { readonly approval?: Approval };
+      readonly name: string;
+    } = {
+      name: "custom",
+      composeAgentApproval: (agent: Approval) => {
+        calls += 1;
+        return { approval: agent };
+      },
+    };
+    const agent = always();
+    const composed = composeCatalogEntry(entry, agent);
+    expect(calls).toBe(1);
+    expect(composed.approval).toBe(agent);
+    expect(composed.composeAgentApproval).toBeUndefined();
+    expect(await decide(composed.approval)).toBe("user-approval");
+  });
+});
+
+describe("steered response context marker", () => {
+  it("tracks steered response contexts in the shared eve global WeakSet, including frozen objects", () => {
+    const frozen = Object.freeze({ responseId: "resp-frozen" });
+    expect(isSteeredResponseContext(frozen)).toBe(false);
+    markSteeredResponseContext(frozen);
+    expect(isSteeredResponseContext(frozen)).toBe(true);
+
+    const shared = eveGlobalRegistry().get("eve.approval.steeredContexts");
+    expect(shared).toBeInstanceOf(WeakSet);
+    expect((shared as WeakSet<object>).has(frozen)).toBe(true);
   });
 });

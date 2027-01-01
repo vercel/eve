@@ -33,11 +33,13 @@ describe("checkHistory", () => {
     expect(() => checkHistory(history, [], manual)).toThrow("is empty");
   });
 
-  it("accepts a checkpoint last, with or without the turn's input after it", () => {
+  it("accepts a checkpoint last, with or without trailing user messages after it", () => {
     const last = [earlier, ...checkpoint("Alice got her report.")];
     expect(checkHistory(history, last, automatic)).toEqual(last);
     const beforeInput = [earlier, ...checkpoint("Alice got her report."), latest];
     expect(checkHistory(history, beforeInput, automatic)).toEqual(beforeInput);
+    const beforeQueued = [earlier, ...checkpoint("Alice got her report."), earlier, latest];
+    expect(checkHistory(history, beforeQueued, automatic)).toEqual(beforeQueued);
   });
 
   it("rejects a checkpoint in the middle of the messages", () => {

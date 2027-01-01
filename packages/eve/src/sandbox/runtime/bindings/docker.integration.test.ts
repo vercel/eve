@@ -190,7 +190,7 @@ describe("Docker provider prewarm", () => {
     expect(cleanup?.args.at(-1)).toBe(buildContainerName);
   });
 
-  it("mounts compiled resources read-only while hydrating a writable template", async () => {
+  it("copies compiled resources into the build container while hydrating a writable template", async () => {
     const appRoot = await createScratchDirectory("eve-docker-sandbox-");
     const resourcesPath = join(appRoot, "compiled-resources");
     await mkdir(join(resourcesPath, "workspace"), { recursive: true });
@@ -213,9 +213,12 @@ describe("Docker provider prewarm", () => {
     });
 
     const run = findCall(calls, (args) => args[0] === "run");
-    expect(run?.args).toContain(
-      `type=bind,src=${join(appRoot, "docker", "resources", "resources-hash")},dst=/eve/resources,readonly`,
-    );
+    expect(run?.args).not.toContain("--mount");
+    expect(findCall(calls, (args) => args[0] === "cp")?.args).toEqual([
+      "cp",
+      `${join(appRoot, "docker", "resources", "resources-hash")}/.`,
+      `${fakeDockerContainerIdentity(run?.args[3] ?? "")}:/eve/resources`,
+    ]);
     expect(
       findCall(
         calls,
@@ -226,6 +229,107 @@ describe("Docker provider prewarm", () => {
           ),
       ),
     ).toBeDefined();
+  });
+
+  it("copies resources into the build container when the daemon cannot see the client's paths", async () => {
+    const appRoot = await createScratchDirectory("eve-docker-sandbox-");
+    const resourcesPath = join(appRoot, "compiled-resources");
+    await mkdir(join(resourcesPath, "workspace"), { recursive: true });
+    await writeFile(join(resourcesPath, "workspace", "README.md"), "immutable seed");
+    const materialized = join(appRoot, "docker", "resources", "resources-hash");
+    const { calls, cli } = createFakeDockerCli((args) => {
+      if (args[0] === "run" && args.some((arg) => arg.startsWith("type=bind,"))) {
+        return {
+          exitCode: 125,
+          stderr: `docker: Error response from daemon: invalid mount config for type "bind": bind source path does not exist: ${materialized}`,
+        };
+      }
+      if (
+        args[0] === "image" &&
+        args[1] === "inspect" &&
+        String(args.at(-1)).startsWith("eve-sandbox-template:")
+      ) {
+        return { exitCode: 1, stderr: "No such image" };
+      }
+      return undefined;
+    });
+
+    await createEngine({ cli }).prepare({
+      resourcesKey: "resources-hash",
+      resourcesPath,
+      appRoot,
+    });
+
+    const run = findCall(calls, (args) => args[0] === "run");
+    const buildContainer = run?.args[3] ?? "";
+    const identity = fakeDockerContainerIdentity(buildContainer);
+    expect(findCall(calls, (args) => args[0] === "cp")?.args).toEqual([
+      "cp",
+      `${materialized}/.`,
+      `${identity}:/eve/resources`,
+    ]);
+    const order = calls.map(({ args }) => args);
+    const copyIndex = order.findIndex((args) => args[0] === "cp");
+    const seedIndex = order.findIndex(
+      (args) =>
+        args[0] === "exec" && (args.at(-1) ?? "").includes("cp -a '\\''/eve/resources'\\''"),
+    );
+    const cleanupIndex = order.findIndex(
+      (args) => args[0] === "exec" && args.includes("rm") && args.at(-1) === "/eve/resources",
+    );
+    const commitIndex = order.findIndex((args) => args[0] === "commit");
+    expect(copyIndex).toBeGreaterThan(-1);
+    expect(seedIndex).toBeGreaterThan(copyIndex);
+    expect(cleanupIndex).toBeGreaterThan(seedIndex);
+    expect(commitIndex).toBeGreaterThan(cleanupIndex);
+  });
+
+  it("assigns copied resources to the container's default non-root user before hydrating", async () => {
+    const appRoot = await createScratchDirectory("eve-docker-sandbox-");
+    const resourcesPath = join(appRoot, "compiled-resources");
+    await mkdir(join(resourcesPath, "workspace"), { recursive: true });
+    await writeFile(join(resourcesPath, "workspace", "README.md"), "immutable seed");
+    const { calls, cli } = createFakeDockerCli((args) => {
+      if (
+        args[0] === "image" &&
+        args[1] === "inspect" &&
+        String(args.at(-1)).startsWith("eve-sandbox-template:")
+      ) {
+        return { exitCode: 1, stderr: "No such image" };
+      }
+      if (args[0] === "exec" && args[2] === "/bin/sh" && String(args[4]).includes("id -u")) {
+        return { exitCode: 0, stdout: "1000:1000" };
+      }
+      return undefined;
+    });
+
+    await createEngine({ cli }).prepare({
+      resourcesKey: "resources-hash",
+      resourcesPath,
+      appRoot,
+    });
+
+    const run = findCall(calls, (args) => args[0] === "run");
+    const identity = fakeDockerContainerIdentity(run?.args[3] ?? "");
+    const order = calls.map(({ args }) => args);
+    const copyIndex = order.findIndex((args) => args[0] === "cp");
+    const chownIndex = order.findIndex(
+      (args) =>
+        args[0] === "exec" &&
+        args[1] === "--user" &&
+        args[2] === "root" &&
+        args[3] === identity &&
+        args[4] === "chown" &&
+        args[5] === "-Rh" &&
+        args[6] === "1000:1000" &&
+        args[7] === "/eve/resources",
+    );
+    const seedIndex = order.findIndex(
+      (args) =>
+        args[0] === "exec" && (args.at(-1) ?? "").includes("cp -a '\\''/eve/resources'\\''"),
+    );
+    expect(chownIndex).toBeGreaterThan(copyIndex);
+    expect(seedIndex).toBeGreaterThan(chownIndex);
   });
 
   it("fails with an actionable error when the daemon is unreachable", async () => {

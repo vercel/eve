@@ -1,4 +1,4 @@
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import type { SessionCallback } from "#channel/types.js";
 import { createEveCallbackRoutePath } from "#protocol/routes.js";

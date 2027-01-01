@@ -1,5 +1,6 @@
 import type {
   ErrorInfo,
+  JsonObject,
   JsonValue,
   Principal,
   Usage,
@@ -72,6 +73,8 @@ export interface TurnObservation extends ObservationTiming {
   readonly status: "running" | "settled";
   readonly outcome?: TurnOutcome;
   readonly error?: ErrorInfo;
+  /** Durable per-turn metadata attached when this turn started. */
+  readonly metadata?: JsonObject;
 }
 
 /**
@@ -80,6 +83,7 @@ export interface TurnObservation extends ObservationTiming {
  */
 export interface DeliveryObservation extends ObservationTiming {
   readonly deliveryId: string;
+  readonly metadata?: JsonObject;
   readonly status: "admitted" | "consumed" | "settled";
   readonly turnId?: string;
   readonly outcome?: DeliveryOutcome;
@@ -107,6 +111,8 @@ export interface TaskObservation extends ObservationTiming {
 export interface RunObservation extends ObservationTiming {
   readonly runId: string;
   readonly turnId?: string;
+  /** Zero-based step index within the turn. Absent for runs owned by a context change such as compaction. */
+  readonly step?: number;
   readonly status: "requested" | "running" | "settled";
   readonly modelId?: string;
   readonly responseModelId?: string;

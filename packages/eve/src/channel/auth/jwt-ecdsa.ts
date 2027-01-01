@@ -1,4 +1,4 @@
-import { importJWK, importSPKI, jwtVerify } from "#compiled/jose/index.js";
+import { importJWK, importSPKI, jwtVerify } from "jose";
 
 import {
   areTokenClaimMatchersSatisfied,

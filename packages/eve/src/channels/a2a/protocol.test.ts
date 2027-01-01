@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { listTasksRequestSchema, messageSchema, partSchema } from "./protocol.js";
+import { listTasksRequestSchema, messageSchema, partSchema } from "./protocol-schemas.js";
 
 describe("A2A wire schemas", () => {
   it("accepts a part with exactly one content member", () => {

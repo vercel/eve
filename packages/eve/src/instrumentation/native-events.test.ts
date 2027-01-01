@@ -26,6 +26,12 @@ function session(
     readonly audience?: ChannelAudience;
     readonly capturesContent?: boolean;
     readonly frameworkTools?: readonly string[];
+    readonly parentLineage?: {
+      readonly callId: string;
+      readonly sessionId: string;
+      readonly turnId: string;
+    };
+    readonly scheduleOccurrenceId?: string;
   } = {},
 ) {
   const ctx = new ContextContainer();
@@ -33,6 +39,7 @@ function session(
   const heard: InstrumentationEvent[] = [];
   const handle = createInstrumentationHandleEvent({
     channelAudience: options.audience,
+    ctx,
     functionId: "assistant",
     handleEvent: async (publication) => {
       const facts = cascade(currentView(ctx), eventsOf(publication));
@@ -43,6 +50,8 @@ function session(
       publish: async (event) => void heard.push(event),
     },
     isFrameworkTool: (name) => options.frameworkTools?.includes(name) === true,
+    parentLineage: options.parentLineage,
+    scheduleOccurrenceId: options.scheduleOccurrenceId,
     sessionId: "s",
   })!;
   return {
@@ -609,5 +618,50 @@ describe("interactions", () => {
       ["turn.settled", "cancelled"],
     ]);
     expect(of(heard, "interaction.settled")[0]).toMatchObject({ answer: undefined });
+  });
+
+  it("attaches step and tool call counts to turn.settled", async () => {
+    const { commit, heard } = session({ capturesContent: true });
+    await commit(...opening);
+    await commit(started("run_0", 0));
+    await commit(requested("call_0", { kind: "tool", name: "lookup" }));
+    await commit({
+      data: { callId: "call_0", outcome: "completed", output: { ok: true } },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "call.settled",
+    } as SessionEvent);
+    await commit({
+      data: { outcome: "completed", runId: "run_0" },
+      scope: { runId: "run_0", turnId: "turn_0" },
+      type: "model.settled",
+    } as SessionEvent);
+    await commit({
+      data: { outcome: "completed", turnId: "turn_0" },
+      scope: turn,
+      type: "turn.settled",
+    } as SessionEvent);
+
+    expect(of(heard, "turn.settled")[0]).toMatchObject({
+      outcome: "completed",
+      steps: 1,
+      toolCalls: 1,
+      turnId: "turn_0",
+    });
+    expect(of(heard, "turn.settled")[0]).not.toHaveProperty("scheduleOccurrenceId");
+  });
+
+  it("omits scheduleOccurrenceId on turn.settled for delegated child turns", async () => {
+    const { commit, heard } = session({
+      parentLineage: { callId: "call_0", sessionId: "parent", turnId: "turn_0" },
+      scheduleOccurrenceId: "exec-1",
+    });
+    await commit(...opening);
+    await commit({
+      data: { outcome: "completed", turnId: "turn_0" },
+      scope: turn,
+      type: "turn.settled",
+    } as SessionEvent);
+
+    expect(of(heard, "turn.settled")[0]).not.toHaveProperty("scheduleOccurrenceId");
   });
 });

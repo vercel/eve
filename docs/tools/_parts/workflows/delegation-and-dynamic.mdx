@@ -293,7 +293,10 @@ calls already completed, and attach up to 4,000 characters of console output.
 
 Return values and call inputs pass through `JSON.stringify`, so a `Date` becomes a string and
 functions or `undefined` properties drop. Returning `undefined` yields `null`. Results over
-10,000 estimated tokens are truncated to their head and tail when shown to the model.
+10,000 estimated tokens are truncated to their head and tail when shown to the model unless you
+pass `toModelOutput` to `workflow({ toModelOutput })`, which is available in all three modes
+(`mode: "task"`, `mode: "execute"`, and `mode: "execute"` with `tools: true`) and replaces the
+default truncation.
 
 | Limit                                   | Value                    |
 | --------------------------------------- | ------------------------ |

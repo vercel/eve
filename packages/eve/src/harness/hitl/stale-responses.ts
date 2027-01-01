@@ -42,33 +42,33 @@ export function convertStaleResponsesToUserMessage(input: {
   readonly view: SessionView;
   readonly stepInput?: HarnessStepInput;
 }): StaleResponseConversion {
-  if (input.stepInput === undefined) return { kind: "unchanged" };
-  const answers = input.stepInput.answers ?? [];
+  const { stepInput, pendingRequestIds, view } = input;
+  if (stepInput === undefined) return { kind: "unchanged" };
+  const answers = stepInput.answers ?? [];
   const currentResponses = answers.filter(({ interactionId }) =>
-    input.pendingRequestIds.has(interactionId),
+    pendingRequestIds.has(interactionId),
   );
-  if (currentResponses.length === answers.length)
-    return { kind: "unchanged", stepInput: input.stepInput };
+  if (currentResponses.length === answers.length) return { kind: "unchanged", stepInput };
   const staleResponses = answers.filter(
     ({ interactionId }) =>
-      !input.pendingRequestIds.has(interactionId) &&
-      input.view.interactions[interactionId]?.request.kind !== "budget",
+      !pendingRequestIds.has(interactionId) &&
+      view.interactions[interactionId]?.request.kind !== "budget",
   );
-  const { answers: _answers, ...rest } = input.stepInput;
-  const retained = currentResponses.length === 0 ? rest : { ...rest, answers: currentResponses };
-  if (staleResponses.length === 0) return { kind: "unchanged", stepInput: retained };
+  const { answers: _answers, ...rest } = stepInput;
+  const retained = currentResponses.length ? { ...rest, answers: currentResponses } : rest;
+  if (!staleResponses.length) return { kind: "unchanged", stepInput: retained };
 
   const disposition = classifyRepeatedStaleAnswers({
-    awaitingPerson: input.awaitingPerson ?? input.pendingRequestIds.size > 0,
+    awaitingPerson: input.awaitingPerson ?? pendingRequestIds.size > 0,
     currentDeliveryIds: currentResponses.map(({ deliveryId }) => deliveryId),
-    deliveries: retained.deliveries?.map((delivery) => ({
-      deliveryId: delivery.deliveryId,
-      hasHistory: (delivery.history?.length ?? 0) > 0,
-      hasParts: delivery.parts.length > 0,
+    deliveries: retained.deliveries?.map((d) => ({
+      deliveryId: d.deliveryId,
+      hasHistory: (d.history?.length ?? 0) > 0,
+      hasParts: d.parts.length > 0,
     })),
-    hasMessage: input.stepInput.message !== undefined,
+    hasMessage: stepInput.message !== undefined,
     staleAnswers: staleResponses.map(({ deliveryId, interactionId }) => {
-      const row = input.view.interactions[interactionId];
+      const row = view.interactions[interactionId];
       return {
         deliveryId,
         previouslyAnswered:
@@ -78,44 +78,41 @@ export function convertStaleResponsesToUserMessage(input: {
   });
   if (disposition.action === "ignore") {
     const { ignoredDeliveryIds } = disposition;
-    if (ignoredDeliveryIds.length === 0 || retained.deliveries === undefined) {
+    if (!ignoredDeliveryIds.length || retained.deliveries === undefined) {
       return { kind: "unchanged", stepInput: retained };
     }
     const ignored = new Set(ignoredDeliveryIds);
     const keptDeliveries = retained.deliveries.filter(({ deliveryId }) => !ignored.has(deliveryId));
-    if (
-      currentResponses.length === 0 &&
-      keptDeliveries.length === 0 &&
+    const { deliveries: _deliveries, ...withoutDeliveries } = retained;
+    const next = keptDeliveries.length
+      ? { ...withoutDeliveries, deliveries: keptDeliveries }
+      : withoutDeliveries;
+    const empty =
+      !currentResponses.length &&
+      !keptDeliveries.length &&
       retained.runtimeActionResults === undefined &&
       retained.delegatedUsage === undefined &&
       retained.context === undefined &&
       retained.history === undefined &&
       retained.outputSchema === undefined &&
-      !hasEphemeralClientContext(retained)
-    ) {
-      return { ignoredDeliveryIds, kind: "unchanged", stepInput: undefined };
-    }
-    const { deliveries: _deliveries, ...withoutDeliveries } = retained;
-    return {
-      ignoredDeliveryIds,
-      kind: "unchanged",
-      stepInput:
-        keptDeliveries.length === 0
-          ? withoutDeliveries
-          : { ...withoutDeliveries, deliveries: keptDeliveries },
-    };
+      !hasEphemeralClientContext(retained);
+    return { ignoredDeliveryIds, kind: "unchanged", stepInput: empty ? undefined : next };
   }
 
-  const { view } = input;
-  const modelMessage = appendOptionalUserContent(
-    input.stepInput.message,
-    formatModelMessage(staleResponses, view),
-  );
-  const displayMessage = appendOptionalUserContent(
-    input.stepInput.message,
-    formatDisplayMessage(staleResponses, view),
-  );
-  return { displayMessage, kind: "converted", stepInput: { ...retained, message: modelMessage } };
+  return {
+    displayMessage: appendOptionalUserContent(
+      stepInput.message,
+      formatDisplayMessage(staleResponses, view),
+    ),
+    kind: "converted",
+    stepInput: {
+      ...retained,
+      message: appendOptionalUserContent(
+        stepInput.message,
+        formatModelMessage(staleResponses, view),
+      ),
+    },
+  };
 }
 
 function formatModelMessage(responses: readonly Answer[], view: SessionView): string {

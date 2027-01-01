@@ -23,6 +23,12 @@
     "node": "26.x"
   },
   "e2e": {
-    "modelMatrix": "full"
+    "modelMatrix": "full",
+    "additionalModels": [
+      {
+        "name": "gemini-helium",
+        "id": "google/gemini-helium"
+      }
+    ]
   }
 }

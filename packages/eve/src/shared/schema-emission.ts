@@ -1,7 +1,4 @@
-import type {
-  StandardJSONSchemaV1,
-  StandardSchemaV1,
-} from "#compiled/@standard-schema/spec/index.js";
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from "#shared/standard-schema.js";
 
 import { parseJsonObject, type JsonObject } from "#shared/json.js";
 
@@ -36,7 +33,7 @@ export function emitJsonSchema(source: ToolSchemaSource, direction: SchemaDirect
   let cached = cache.get(key);
   if (cached === undefined) {
     const emit = readJsonSchemaEmitter(standard, direction);
-    if (emit === undefined) throw new Error(describeMissingEmitter(standard));
+    if (emit === undefined) throw new Error(describeMissingEmitter(standard, direction));
     cached = withoutSchemaVersion(parseJsonObject(emit({ target: JSON_SCHEMA_TARGET })));
     cache.set(key, cached);
   }
@@ -64,10 +61,15 @@ export function getStandardSchemaProperties(value: unknown): Record<string, unkn
     : undefined;
 }
 
-function describeMissingEmitter(standard: Record<string, unknown>): string {
+function describeMissingEmitter(
+  standard: Record<string, unknown>,
+  direction: SchemaDirection,
+): string {
   const vendor = typeof standard.vendor === "string" ? standard.vendor : "unknown";
   if (vendor === "zod") {
-    return "Zod 3 cannot emit an output JSON Schema. Upgrade to Zod 4 or provide a plain JSON Schema object.";
+    return direction === "output"
+      ? "Zod 3 cannot emit an output JSON Schema. Upgrade to Zod 4 or provide a plain JSON Schema object."
+      : "Zod 3 does not support Standard JSON Schema conversion. Upgrade to Zod 4 or provide a plain JSON Schema object.";
   }
   return `Standard Schema vendor "${vendor}" does not support JSON Schema conversion. Provide a Standard Schema implementation with JSON Schema conversion or a plain JSON Schema object.`;
 }

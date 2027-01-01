@@ -1,6 +1,6 @@
 import { levenshteinSimilarity } from "#evals/expect/levenshtein.js";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { formatDiagnosticValue, toDiagnosticMetadataValue } from "#evals/diagnostics.js";
 import { deepEquals } from "#evals/match.js";
 import { testRegExp } from "#evals/match.js";

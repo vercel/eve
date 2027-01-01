@@ -6,10 +6,10 @@ import { createChannelOperations } from "#channel/channel-operations.js";
 import { isCompiledChannel } from "#channel/compiled-channel.js";
 import { isHttpRouteDefinition } from "#channel/routes.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { installWorkflowHost } from "#hosts/workflow/host/host.js";
+import { installWorkflowHost } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { scheduleCollectionTools, scheduleScopesTools } from "#schedules/tools/collection.js";
-import { agentContentsOf } from "#compiler/stack/compiled-agent.js";
-import { z } from "#compiled/zod/index.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
+import { z } from "zod";
 import {
   resolveApprovalPolicy,
   type ApprovalConfiguration,
@@ -18,9 +18,9 @@ import {
 import { loadContext } from "#context/container.js";
 import { AuthKey } from "#context/keys.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { callableJsonSchema } from "#testing/callable-schema.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
 import { slackChannel } from "#channels/slack/index.js";
@@ -28,13 +28,13 @@ import { defineAgent } from "#definitions/authoring/agent.js";
 import { byPrincipal, defineDynamicSchedules, schedules } from "#public/schedules/index.js";
 import { dispatchScheduledOccurrence } from "#schedules/runtime/dispatch-occurrence.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import { declared } from "#runtime/types.js";
 import { loadScheduleCollectionDefinition } from "#schedules/runtime/load-collection.js";
 import { inMemoryScheduleProvider } from "#public/schedules/testing.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import { requireCompiledBundle, SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { loadCompiledSessionAgent } from "#runtime/sessions/compiled-session-agent.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 import { once } from "#tools/approval/policies.js";
 import { evaluateApproval } from "#approval/evaluation.js";
 import { serializeInputSchema, toInputSchema } from "#tools/schema.js";
@@ -53,7 +53,7 @@ async function bindCaller() {
   loadContext().set(AuthKey, alice);
   loadContext().set(
     SessionAgentKey,
-    await loadCompiledSessionAgent({
+    await resolveSessionAgentFromSource({
       compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
     }),
   );
@@ -303,12 +303,11 @@ describe("schedule creation and invocation", () => {
     });
     await app.runAsSession(undefined, async () => {
       await bindCaller();
-      const bundle = requireCompiledBundle(loadContext());
-      const slots = (await agentContentsOf(bundle)).files.scheduleTools.map(
-        (definition) => definition.id,
+      const agent = loadContext().require(SessionAgentKey);
+      const resolved = resolveInlineScheduleCollections(
+        agent.config?.schedules,
+        agent.config?.name ?? "agent",
       );
-      expect(slots).toEqual(["tool::schedule__workflows"]);
-      const resolved = declared(bundle.resolvedAgent, "schedules");
       expect(resolved.map((collection) => collection.name)).toEqual([
         "workflows/personal",
         "team-workflows",
@@ -483,7 +482,7 @@ describe("schedule creation and invocation", () => {
         "channel run: Send the channel digest",
       ]);
 
-      await expect(loadScheduleCollectionDefinition(bundle, "team-workflows")).resolves.toBe(
+      await expect(loadScheduleCollectionDefinition(agent.config!, "team-workflows")).resolves.toBe(
         resolved[1]!.definition,
       );
 
@@ -688,9 +687,10 @@ describe("schedule creation and invocation", () => {
 
     await app.run(async () => {
       const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-      const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+      const runtime = createLocalRuntime({ compiledArtifactsSource });
       try {
-        const bundle = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
+        const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+        const target = { channels: agent.channels?.() ?? [] };
         const payload = createScheduleCollectionPayload({
           application: "scheduled-slack-follow",
           collection: "workflows",
@@ -714,7 +714,7 @@ describe("schedule creation and invocation", () => {
         };
 
         await dispatchScheduledOccurrence({
-          bundle,
+          target,
           collection: "workflows",
           definition: workflows,
           occurrence,
@@ -793,7 +793,7 @@ describe("schedule creation and invocation", () => {
         expect(prompts[1]).toContain("What's today?");
 
         await dispatchScheduledOccurrence({
-          bundle,
+          target,
           collection: "workflows",
           definition: workflows,
           occurrence,

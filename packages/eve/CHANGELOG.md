@@ -1,5 +1,392 @@
 # eve
 
+## 1.33.0
+
+Released 2027-01-01 · [Compare with 1.32.0](https://github.com/vercel/eve/compare/eve%401.32.0...eve%401.33.0)
+
+### Features
+
+- Use `scheduleToolCalls` in `defineHarness()` to serialize tool calls that share a resource or defer calls until the model stream ends, without changing tool approval policies. ([#8351](https://github.com/vercel/eve/pull/8351))
+- Include the eve coding agent skill in the npm package so pnpm can link it after you approve it. ([#8443](https://github.com/vercel/eve/pull/8443))
+- Export `createSlackThreadFacade` from `eve/channels/slack` so external integrations can compose Slack thread delivery, Block Kit interactions, file uploads, edits, deletes, reactions, assistant status updates, and inbound action parsing through one thread-scoped facade. ([#8356](https://github.com/vercel/eve/pull/8356))
+- Allow channel subscription `onEvent` callbacks to return `{ message, metadata }` to attach structured JSON metadata to queued subscription deliveries and turns. ([#8445](https://github.com/vercel/eve/pull/8445))
+- Overlap independent Board wake reads and typing updates with turn dispatch and emit distinct OpenTelemetry spans for Board pre-send stages versus session enqueue. ([#8412](https://github.com/vercel/eve/pull/8412))
+
+### Bug Fixes
+
+- Allow local subagents to `web_fetch` URLs that reached the parent session from trusted human input or trusted tool results while continuing to block model-invented delegation URLs and keeping remote subagents fail-closed. ([#8471](https://github.com/vercel/eve/pull/8471))
+- Mark delegated subagent messages with `eve.origin: "delegated"` so `web_fetch` `seenUrls` treats model-authored delegation prompts as untrusted text across local and remote subagents, and skip structured tool result URLs on records carrying a non-empty `error` field. ([#8470](https://github.com/vercel/eve/pull/8470))
+- Read `agent/sandbox/` (including its `Dockerfile`) when `eve dev` and `eve eval` prepare an inline sandbox, instead of `<cwd>/sandbox`, so `DockerSandbox.dockerfile()` builds the authored image in development as it does after `eve build`. ([#8449](https://github.com/vercel/eve/pull/8449))
+- Align answer admission and turn principal handling across durable session runtimes so unknown interaction answers are dropped, stale-only answers do not clear steering attribution, unauthenticated steps always preserve explicit null auth context, and session auth summaries preserve explicit null initiators and turn metadata. ([#8301](https://github.com/vercel/eve/pull/8301))
+- Externalize CommonJS dependencies, native `.node` addons, and `build.externalDependencies` from `agent.ts` during compile-time agent manifest bundling so packages with optional native bindings (such as `mongodb`) load without bundler errors. ([#8444](https://github.com/vercel/eve/pull/8444))
+- Apply session-scoped host telemetry settings, including error content redaction, when logging without an explicit context argument. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Fix a request-shaping bug where re-announcing context after mid-turn compaction on turns with file or image attachments could split a trailing assistant tool call from its tool result and fail with a missing tool result error. ([#8411](https://github.com/vercel/eve/pull/8411))
+- Preserve session context detection and steered-response approval tracking across bundled or duplicated copies of `eve`. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Enforce forwarded trace content ceilings, persisted session trace decisions, and active trace suppression on direct tool invocations. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Honor `label: false` (hidden) and custom `label` functions on tool-call events scheduled by a harness `next` hook. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Resolve in-process subscription actions, event emission, and session cleanup consistently from the same active subscription registry. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Skip wrapping lazily resolved provider-handled tools with agent-level approval policies, matching eager tool registration. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Evaluate agent-level approval request and response policies once for subscription tools instead of running them twice in server-assembled agents. ([#8307](https://github.com/vercel/eve/pull/8307))
+- Repair saved sessions whose local tool results landed after a user boundary or inline inside an assistant message so follow-up turns no longer fail repeatedly before reaching the model provider. ([#8408](https://github.com/vercel/eve/pull/8408))
+- Record auxiliary token usage reliably when `recordUsage` runs inside child execution contexts or across bundled copies of `eve`. ([#8292](https://github.com/vercel/eve/pull/8292))
+- Fix Gemini rejecting tools that accept recursive JSON records, including when using AI Gateway. ([#8414](https://github.com/vercel/eve/pull/8414))
+- Guide users through organization single sign-on and a fresh GitHub sign-in when GitHub confirms that SAML blocks repository access. ([#8437](https://github.com/vercel/eve/pull/8437))
+
+## 1.32.0
+
+Released 2026-12-30 · [Compare with 1.31.0](https://github.com/vercel/eve/compare/eve%401.31.0...eve%401.32.0)
+
+### Features
+
+- Support `defineDynamic()` tools with session-scoped `ctx.memo()` in `createAgent()` from `eve/experimental/agent/browser`. ([#8346](https://github.com/vercel/eve/pull/8346))
+- Flush pending session events in a single batch on storage adapters that implement the optional `SessionStorage.casMany()` method. ([#8344](https://github.com/vercel/eve/pull/8344))
+- Reduce storage reads for new turns with caller-supplied delivery IDs in long sessions while preserving the original results for retries. ([#8343](https://github.com/vercel/eve/pull/8343))
+- Reduce storage reads and repeated work when sessions reload long conversation histories. ([#8342](https://github.com/vercel/eve/pull/8342))
+- Lazily construct `Intl.Segmenter` in `text-boundaries` on first helper call instead of at module load time. ([#8341](https://github.com/vercel/eve/pull/8341))
+
+### Bug Fixes
+
+- Bound cumulative JSON Schema regex compilation across a schema so schemas with many repeated-group patterns fail closed with a complexity-budget error instead of exhausting memory. ([#8429](https://github.com/vercel/eve/pull/8429))
+- Allow new channel event subscriptions and resubscriptions on active pre-1.28 sessions after upgrading workspace and custom-prefix deployments onto `eve` 1.28+.
+  When a pre-1.28 session whose persisted bundle source lacks an `agentId` resumes on an upgraded hosted build, the runtime now hydrates the deployment's derived hosted agent ID (and legacy agent names for `ctx.to()` fallback) so newly created subscriptions scope to the same keys incoming channel events emit to. This hydration can be removed alongside `pre-1-28-hosted-agent/` once all pre-1.28 Workflow sessions have ended or expired. ([#8431](https://github.com/vercel/eve/pull/8431))
+- Upgrade Nitro to 3.0.26123000 so Vercel builds serve triggered queue functions privately without emitting public routes for them in `config.json`, and pick up upstream route-rule matching, task runner, and Vite watch fixes. ([#8434](https://github.com/vercel/eve/pull/8434))
+
+## 1.31.0
+
+Released 2026-12-30 · [Compare with 1.30.0](https://github.com/vercel/eve/compare/eve%401.30.0...eve%401.31.0)
+
+### Features
+
+- Support `agent({ models })` inside `defineDynamic()` and unify `agent()`, `agent({ models })`, and `agentRouter()` as resumable delegation tools across static exports, dynamic definitions, embedded `createAgent()` runtimes, and Workflow deployments.
+  Compatibility shims for in-flight Workflow runs started on earlier releases of `agent({ models })` and `agentRouter()` remain active during rolling upgrades and can be removed one release after this change ships. ([#8290](https://github.com/vercel/eve/pull/8290))
+- Add `renderInteractionControls` and `SlackInteractionCard.route` to `eve/channels/slack` so custom `interactionCard` layouts can embed and customize eve's approval, select, and freeform controls without traversing the default card blocks.
+  Thanks @spesnova (#8377). ([#8380](https://github.com/vercel/eve/pull/8380))
+- Mark failed or cancelled multi-turn delegated tasks as ended instead of leaving them stuck in a running state. ([#8290](https://github.com/vercel/eve/pull/8290))
+
+### Bug Fixes
+
+- Return a dedicated error when `eve__search` queries start with a reserved `eve__` built-in tool name, noting that `eve__*` names are not searchable catalog entries and pointing to direct calls or plain-word searches for any remaining terms. ([#8422](https://github.com/vercel/eve/pull/8422))
+- Defer `useEveAgent()` session attachment and resume out of synchronous Vue setup so scope disposal, `newSession()`, and `replaceSession()` cancel pending mount resumes without opening a stream. ([#8297](https://github.com/vercel/eve/pull/8297))
+- Hydrate `contextWindowTokens` and `maxOutputTokens` from compiled model metadata for harness `model` overrides, `call`-stage fallback models, direct compaction model overrides, and `defineModel()` selections. ([#8396](https://github.com/vercel/eve/pull/8396))
+- Exclude all wire provider metadata from prompt token estimates so provider-specific annotations and future opaque payloads cannot inflate estimates or trigger premature compaction. ([#8398](https://github.com/vercel/eve/pull/8398))
+- Keep active pre-1.28 sessions, invocation runs, and channel continuations reachable when upgrading workspace and custom-prefix deployments onto `eve` 1.28+ instead of terminating in-flight chats.
+  New sessions continue to use per-agent scoped identities and hooks, while hosted builds fall back to matching pre-1.28 unstamped sessions and unscoped continuation hooks verified against each session's recorded runtime agent identity so multi-agent deployments remain isolated. Experimental pre-1.28 channel event subscriptions remain scoped per agent. This compatibility shim can be removed once all pre-1.28 Workflow sessions have ended or expired. ([#8425](https://github.com/vercel/eve/pull/8425))
+
+## 1.30.0
+
+Released 2026-12-28 · [Compare with 1.29.0](https://github.com/vercel/eve/compare/eve%401.29.0...eve%401.30.0)
+
+### Features
+
+- Switch experimental harness context snapshots (`getHistory`, `getTasks`, `getModel`, `getTools`, `getNamespaces`, `getToolDirectory`, `getInstructions`, `getPromptMessages`, and `getEstimatedInputTokens`) to lazy async getters, narrow `HarnessTurnContext` and `HarnessRequestContext` to their minimal inputs, and evaluate model selection, tools, instructions, announcements, and turn context concurrently from step start. ([#8332](https://github.com/vercel/eve/pull/8332))
+- Reduce per-step CPU overhead for agents with many dynamic tools and instructions by batching dynamic slot state updates, reusing per-step frame and digest caches, and eliminating quadratic collection copying. ([#8378](https://github.com/vercel/eve/pull/8378))
+- Reduce turn and tool-discovery latency by running catalog search sources, inbound history and message attachment staging, and denied-approval output projection concurrently, and by coalescing background tool detachment into a single session commit. ([#8333](https://github.com/vercel/eve/pull/8333))
+- Eliminate redundant harness tool, instruction, and request preparation passes per model step, overlap model credential resolution with step evaluation, unify intra-stage concurrency with step-level abort propagation, and cache per-message codec conversions. ([#8331](https://github.com/vercel/eve/pull/8331))
+- Reduce cold session restore, hook installation, and post-commit observer latency by running independent definition restores, install hooks, and read-only event observers concurrently. ([#8334](https://github.com/vercel/eve/pull/8334))
+
+## 1.29.0
+
+Released 2026-12-27 · [Compare with 1.28.0](https://github.com/vercel/eve/compare/eve%401.28.0...eve%401.29.0)
+
+### Features
+
+- Include `scheduleOccurrenceId` on instrumentation `turn.settled` events for root turns started by a dynamic schedule firing, so instrumentation providers can match turn completion to the schedule occurrence. ([#8361](https://github.com/vercel/eve/pull/8361))
+
+### Bug Fixes
+
+- Preserve the original `provider/model` ID without a duplicate `gateway/` prefix on compaction model events and telemetry when using resolved AI Gateway models. ([#8340](https://github.com/vercel/eve/pull/8340))
+- Fix `eve__search` rejecting queries written only in non-Latin scripts (Korean, Japanese, Cyrillic, ...); words in those scripts now count for queries and tool descriptions. ([#8330](https://github.com/vercel/eve/pull/8330))
+
+## 1.28.0
+
+Released 2026-12-25 · [Compare with 1.27.0](https://github.com/vercel/eve/compare/eve%401.27.0...eve%401.28.0)
+
+### Features
+
+- Add `allowEmptyStop` to `HarnessModelOptions` and `HarnessRequest` so root sessions can opt into empty-`stop` recovery retries through `defineHarness({ request })` or `defineHarness({ call })`.
+  Thanks @zackleman for reporting and proposing this in #5914. ([#8288](https://github.com/vercel/eve/pull/8288))
+- Add a `sessionKey` resolver option to `telegramChannel()`, `slackChannel()`, and `teamsChannel()`, add a `continuationToken` override to `chatSdkChannel()`, carry resolved continuation tokens on HITL cards within Slack's 255-character `action_id` budget, and pass Slack's receiving `appId` into `botToken` resolution, channel state, and internal cache and deduplication keys.
+  Thanks @ishaan812 (#671) and @mmahalwy (#4658). ([#8259](https://github.com/vercel/eve/pull/8259))
+- Export `otel()` and its `OtelDeclaration` and `OtelOptions` types from `eve/instrumentation` so agents can declare process-wide OpenTelemetry settings without loading `@vercel/otel`. ([#8269](https://github.com/vercel/eve/pull/8269))
+- Extract OpenRouter USD cost alongside AI Gateway cost for model calls and preserve optional `marketCostUsd` next to `costUsd` in durable usage records for BYOK calls. ([#8270](https://github.com/vercel/eve/pull/8270))
+- MCP connections can now discover SEP-2640 skills with `skills: true` and load their instructions and related text files on demand with `eve__skill`. ([#8254](https://github.com/vercel/eve/pull/8254))
+- Add proxy `response` rules to `SandboxNetworkRule` and export `SandboxNetworkResponse` from `eve/sandbox` so firewall network policies can answer matched or unclaimed requests on an allowed domain directly from the proxy without contacting the destination. ([#8229](https://github.com/vercel/eve/pull/8229))
+- Upgrade vendored runtime dependencies (`@vercel/sandbox` 5.4.1, `@vercel/connect` 3.0.8, `@vercel/oidc` 6.0.8, `@vercel/queue` 0.12.1, `@modelcontextprotocol/server` 2.6.0, `chat` 4.49.0, and `ai` 7.1.20) to shrink duplicate runtime bundles, adopt native `McpServer.registerResource()` registration (including the `skill://{+path}` resource template) and structured MCP SDK logging, support named Vercel Drive snapshot mounts (`VercelSandboxMount`), add `CardText` `color` support, and align `@eve/self-improvement` and `@eve/video` with the updated SDKs. ([#8322](https://github.com/vercel/eve/pull/8322))
+- MCP connections reuse unexpired skill manifests for the same caller and credentials, so loading a discovered skill or its references needs fewer requests.
+  File contents still come from the server on each read. ([#8256](https://github.com/vercel/eve/pull/8256))
+- Lower default model stream timeouts to 4 minutes for the first chunk and 6 minutes between chunks, and cap `ModelStreamStalledError` retries at 2 attempts so stalled streams settle within an 800-second serverless function budget.
+  Thanks @xiaok, @zackleman, and @Syed-Ahmed02 for the reports and analysis in #5896. ([#8288](https://github.com/vercel/eve/pull/8288))
+- Use a shallow session-view copy during channel batch dispatch so unchanged rows keep their object identity and hit the snapshot cache.
+  Thanks @ahmedessouaied for benchmarking and proposing this in #8125. ([#8288](https://github.com/vercel/eve/pull/8288))
+- Keep sessions open when a model call fails (including provider authentication, billing, or 4xx errors), failing only the turn so subsequent turns can recover once credentials or the provider recover.
+  Thanks @ycarmel and @zackleman for reporting this in #2320. ([#8288](https://github.com/vercel/eve/pull/8288))
+- Run memory recall concurrently with dynamic instructions once tools are ready, removing the per-turn latency regression where recall waited for instructions to finish. ([#8323](https://github.com/vercel/eve/pull/8323))
+- Upgrade the production server host to Nitro 3.0.26122300 (with H3 2.1 and srvx 1.0.11) and Rolldown 1.6.0 for faster request handling, lower build memory usage, native WebSocket upgrade rejection on non-WebSocket routes, and graceful scheduled-task shutdown.
+  Plain HTTP requests to WebSocket-only channel routes now return `404` in production, matching `eve dev`. ([#8311](https://github.com/vercel/eve/pull/8311))
+
+### Bug Fixes
+
+- Keep an announcement before the turn's recalled memory in the request that brings it, matching the stored history, so later requests keep the same prompt prefix. ([#8284](https://github.com/vercel/eve/pull/8284))
+- Set `ctx.approval.responder` for approved tool calls whose `approval` has no `response` policy.
+  Previously only tools with an `approval.response` policy could see who approved the call. ([#8317](https://github.com/vercel/eve/pull/8317))
+- Retry Chat SDK initialization on the next `chatSdkChannel` webhook after an adapter's `initialize()` fails, instead of rejecting every later webhook with the cached failure. ([#8247](https://github.com/vercel/eve/pull/8247))
+- Restore the mount-namespaced name (for example `alpha__agent`) on extension subagents, so hooks see it again in `ctx.agent.name`. ([#8283](https://github.com/vercel/eve/pull/8283))
+- Isolate channel continuation sessions and event subscriptions per agent in workspace and custom-prefix deployments so agents sharing a Workflow store do not collide on the same conversation or event binding.
+  Default-route standalone single-agent deployments (`/` or `/eve`, including single-agent `withEve({})`) are unchanged. For workspace members and any deployment configured with a custom `publicRoutePrefix` (such as `/agent`) upgrading onto this release, the runtime agent ID becomes `route:<prefix>` or `workspace:<name>`; because session access fails closed on agent identity to prevent cross-agent legacy session access, existing unstamped sessions, continuations, and event subscriptions from before the upgrade will not be reachable under the newly scoped identity.
+  Thanks @mrud (#6032) and @utsav-somnia (#7432). ([#8258](https://github.com/vercel/eve/pull/8258))
+- Fix premature context compaction for static models by hydrating model context windows from compiled model metadata, excluding opaque provider thought signatures from token estimates, and raising the unknown-window compaction fallback threshold from 100k to 200k tokens. ([#8337](https://github.com/vercel/eve/pull/8337))
+- MCP connections now let in-flight calls finish when another request needs sign-in or its session expires. ([#8320](https://github.com/vercel/eve/pull/8320))
+- The agent summary no longer lists tools disabled with `disableTool()`. ([#8319](https://github.com/vercel/eve/pull/8319))
+- Raise the default model-facing tool-output budget to 100,000 UTF-8 bytes and exempt `eve__skill` outputs from truncation. ([#8289](https://github.com/vercel/eve/pull/8289))
+- Restore `toolResultFrom()` matching for statically authored `defineTool()` and `defineWorkflowTool()` tools. ([#8289](https://github.com/vercel/eve/pull/8289))
+- Stage inbound attachments with fewer whole-file copies: downloads with a declared length fill one buffer instead of concatenating chunks, `writeBinaryFile` hands its bytes to the sandbox without copying them, and PDFs too large to send inline are no longer decoded to count their pages. ([#8296](https://github.com/vercel/eve/pull/8296))
+- Stop logging an adapter error when a child subagent forwards a settled interaction or response to a parent hook that no longer exists (e.g. after the parent aborted it).
+  Genuine delivery errors still propagate. ([#8241](https://github.com/vercel/eve/pull/8241))
+- Copy the complete package of each `build.externalDependencies` entry into hosted output, so files no module imports (such as `.wasm` assets) are available to `eve start` and deployments as they are in `eve dev`. ([#8316](https://github.com/vercel/eve/pull/8316))
+
+## 1.27.0
+
+Released 2026-12-23 · [Compare with 1.26.0](https://github.com/vercel/eve/compare/eve%401.26.0...eve%401.27.0)
+
+### Features
+
+- Add `createSleep({ maxSeconds })` to `eve/tools/sleep` so agents can cap per-call durable sleep durations without overriding the built-in tool's schema locally. ([#8262](https://github.com/vercel/eve/pull/8262))
+
+### Bug Fixes
+
+- Omit disabled tools (`disableTool()`) and provider-managed `webSearch()` tools from `eve info --json` `toolInputSchemas`, and exclude disabled and dynamic tools from `eve info` tool lists. ([#8267](https://github.com/vercel/eve/pull/8267))
+- Skip Slack code-channel origin context messages (`agent_channel_origin_context`) before authored `onMessage`, `onAppMention`, `onDirectMessage`, and `onMessageEdited` handlers when `codeChannels: true`. ([#8263](https://github.com/vercel/eve/pull/8263))
+
+## 1.26.0
+
+Released 2026-12-23 · [Compare with 1.25.0](https://github.com/vercel/eve/compare/eve%401.25.0...eve%401.26.0)
+
+### Features
+
+- Add read-only, server-side `ActiveTurnSnapshot` inspection via `Session.getTurnState()` and `ctx.activeTurn()` so channel hooks can check whether a turn is active, who started or steered it, and what waits or background tasks are open without waking the session. ([#8184](https://github.com/vercel/eve/pull/8184))
+- Preserve Anthropic conversation cache breakpoints on `promptCache: "turn"` compaction calls, expose `promptMessages` on `HarnessCompactContext`, and add `thresholdTokens` and `keepRecentTokens` options to `textCompaction()` and `createCompactionHarness()`. ([#8244](https://github.com/vercel/eve/pull/8244))
+- Expose `steerWork` on `defineHarness()` (`eve/experimental/harness`) and enable default non-destructive background-on-steer via `defaultSteeringHarness` so backgroundable foreground work (`bash`, `defineWorkflowTool({ execute })`, and Code Mode) moves to a background task when a steering message arrives. ([#8216](https://github.com/vercel/eve/pull/8216))
+- Add `defaultToolOutputBudgetHarness` and `createToolOutputBudgetHarness()` (`eve/experimental/harness`) to enforce a default 48,000-byte UTF-8 model-facing budget on tool outputs in `defaultCoreHarness`, with opt-in overrides or `{ maxBytes: Infinity }` to disable.
+  Thanks @zackleman for reporting this in #5924. ([#8253](https://github.com/vercel/eve/pull/8253))
+- Support returning `agent()` and `agentRouter()` from `defineDynamic()`, and reject static-only `agent({ models })` at typecheck time in addition to runtime. ([#8255](https://github.com/vercel/eve/pull/8255))
+- Add `listLazy()` on `HarnessToolsContext`, async byte-reading `RenderAttachment` with opt-in `force` inline rendering (native Gemini video/audio defaults and text-note fallback for PDFs on OpenAI-compatible transports), `HarnessCallTimeout.totalMs`, and `toolInput`/`error` on `HarnessToolResultContext` in `eve/experimental/harness`.
+  Thanks @ryanntannn for reporting the OpenAI-compatible PDF issue in #6268. ([#8242](https://github.com/vercel/eve/pull/8242))
+- Let inbound `httpBasic()` from `eve/channels/auth` take a password function that is read on each request, like outbound `httpBasic()`.
+  A function that throws, rejects, or returns an empty value refuses the request and logs the misconfiguration once. ([#8222](https://github.com/vercel/eve/pull/8222))
+- Keep dynamically returned built-in resumable tools (`askQuestion`, `sleep`, `bash`, and Code Mode `workflow()`) resuming, cancelling, and formatting output cleanly when `defineDynamic()` stops returning them or cannot rebuild across a cold wake. ([#8255](https://github.com/vercel/eve/pull/8255))
+- Preserve agent-level approval exemptions on static and dynamically returned `askQuestion`, `sleep`, and `noReply` tools, and enforce static workflow-tool name collision checks for dynamic tools. ([#8255](https://github.com/vercel/eve/pull/8255))
+
+### Bug Fixes
+
+- Update vendored `parse5` to `8.1.1` to resolve CVE-2026-133245 in the published package and its SBOM.
+  Thanks @GeorgiosDrivas for reporting this in #8199. ([#8223](https://github.com/vercel/eve/pull/8223))
+- Preserve background task promotion and steering detachment when overriding or wrapping the built-in `bash` tool with `defineTool({ ...bash, ... })`, and restore calling `bash.execute(input, ctx)` directly.
+  Thanks @Syed-Ahmed02 for reporting this in #7840. ([#8251](https://github.com/vercel/eve/pull/8251))
+- Fix built-in text compaction to preserve the current turn verbatim when it fits under the threshold, recover from oversized previous checkpoints with next-turn headroom, keep the recent tail on manual compaction and all trailing unanswered user messages on forced compaction, fix low-threshold target budgeting, reject truncated summaries, and extend dense token estimation to user messages. ([#8245](https://github.com/vercel/eve/pull/8245))
+- Fix `createMaxStepsHarness` double-counting harness tool-call steps when resuming after a tool call and ensure outer max-steps layers cleanly override inner limits and preserve underlying actions. ([#8220](https://github.com/vercel/eve/pull/8220))
+- Say a person declined the call in the tool result when someone denies or cancels an approval, so the model can tell it apart from a policy or system denial. ([#8218](https://github.com/vercel/eve/pull/8218))
+- Apply a session's resolved workflow data retention to its workflow tool runs (including subagent and background task runs) and session timeout runs.
+  Thanks @gmgngmgn for reporting this in #6992. ([#8225](https://github.com/vercel/eve/pull/8225))
+- Remove `defaultMaxStepsHarness` from `defaultCoreHarness` and remove the default durable-continuation step fallback so turns have no default per-turn step limit unless callers opt in with `createMaxStepsHarness()` or `defaultMaxStepsHarness`. ([#8220](https://github.com/vercel/eve/pull/8220))
+
+## 1.25.0
+
+Released 2026-12-22 · [Compare with 1.24.0](https://github.com/vercel/eve/compare/eve%401.24.0...eve%401.25.0)
+
+### Features
+
+- Add `slackAttachFilesTool` and `attachSlackFiles` to `eve/channels/slack` so agents can attach sandbox workspace files to the active Slack thread or code channel using the channel's own credentials, transport, upload limits, and delivery confirmation. ([#8193](https://github.com/vercel/eve/pull/8193))
+
+### Bug Fixes
+
+- Evaluate JSON Schema `pattern` and `patternProperties` regular expressions in bounded linear time so complex patterns finish quickly without backtracking stalls. ([#8150](https://github.com/vercel/eve/pull/8150))
+- Post approval and question cards on Telegram through `chatSdkChannel` by encoding short card button keys that fit within Telegram's 64-byte callback data limit.
+  Button presses now resolve against the posted card in channel state instead of embedding full UUID interaction IDs in callback data. Thanks @Mahmoud-Qassem for reporting this in #8139. ([#8140](https://github.com/vercel/eve/pull/8140))
+- Resume a code-mode program when every pending approval in its batch is denied, so the call rejects with a catchable `ToolError` instead of leaving the turn parked. ([#8212](https://github.com/vercel/eve/pull/8212))
+- Build Docker sandbox templates with resources when the Docker daemon cannot see the agent's local filesystem, such as an agent running inside a container against the host Docker socket.
+  The template build container now receives resources through `docker cp` instead of a bind mount. Thanks @justAnArthur for reporting this in #8195. ([#8197](https://github.com/vercel/eve/pull/8197))
+- Stop reading typed numbers as option positions when any option is itself named by a number, and accept only plain digits as positions.
+  Number-named option lists now render with bullets and non-positional reply hints instead of numbered lists. Thanks @rajdeepkhandelwal for reporting this in #8133. ([#8134](https://github.com/vercel/eve/pull/8134))
+- Record cross-principal responders in `steeredBy` when another authenticated user answers an open `ctx.ask()` or `ask_question` prompt, and refuse unauthenticated answers to questions on authenticated turns so `turn_steered` guards remain enforced without blocking collaborative answers. ([#8210](https://github.com/vercel/eve/pull/8210))
+- Share Slack Web API HTTP 429 cooldowns per method and installation across `slackChannel()` traffic, and fail fast without retrying throttled status writes (`assistant.threads.setStatus`, `agents.sessions.setStatus`). ([#8082](https://github.com/vercel/eve/pull/8082))
+- Show a tool approval's call input under the prompt in Telegram, as Slack does: the first 10 fields as `name: value` lines, a `+N more fields` line, and a non-object input as pretty JSON, within the 4,000-character prompt limit. ([#8196](https://github.com/vercel/eve/pull/8196))
+
+## 1.24.0
+
+Released 2026-12-22 · [Compare with 1.23.0](https://github.com/vercel/eve/compare/eve%401.23.0...eve%401.24.0)
+
+### Features
+
+- Support returning `workflow()` from `eve/tools/workflow` (`mode: "execute"` with or without `tools: true`, and `mode: "task"`) inside `defineDynamic()` so agents can gate runtime workflow programs per turn or surface, deferring the isolated QuickJS workflow sandbox in Nitro builds through the lazy sandbox loader when dynamic tools are declared. ([#8129](https://github.com/vercel/eve/pull/8129))
+
+### Bug Fixes
+
+- Send the native compaction block first for Anthropic and OpenAI: recalled memory and other client context placed ahead of it now follow it, so Anthropic requests after a native compaction no longer fail with "`compaction` block must be sent first". ([#8185](https://github.com/vercel/eve/pull/8185))
+- Fix builds failing with a missing export error when an extension imports `getCurrentAuth` from `eve/context`. ([#8190](https://github.com/vercel/eve/pull/8190))
+- MCP `tools/list` pagination now follows an empty-string `nextCursor` instead of stopping early and dropping tools on later pages.
+  Only an omitted or `null` `nextCursor` ends pagination, as the MCP specification requires. ([#8089](https://github.com/vercel/eve/pull/8089))
+- Raise the default per-turn step limit from 50 to 200 steps so long multi-step turns do not fail prematurely with `TURN_STEP_LIMIT`. ([#8191](https://github.com/vercel/eve/pull/8191))
+- Linear and Chat SDK channels now post an approval or question again at the next commit when the platform did not accept it, instead of treating it as shown and leaving the session waiting on a prompt nobody can see. ([#8126](https://github.com/vercel/eve/pull/8126))
+- Strip `**bold**` and `*italic*` markers from reasoning status text when the emphasized span contains an underscore, such as a snake_case tool name. ([#8091](https://github.com/vercel/eve/pull/8091))
+
+## 1.23.0
+
+Released 2026-12-21 · [Compare with 1.22.0](https://github.com/vercel/eve/compare/eve%401.22.0...eve%401.23.0)
+
+### Features
+
+- Configure MCP server instructions per channel or authenticated caller, with the option to replace the built-in agent tool guidance. ([#8175](https://github.com/vercel/eve/pull/8175))
+- The MCP channel can now limit which agent tools clients can list and call using a static allowlist, a per-caller filter, or both. ([#8176](https://github.com/vercel/eve/pull/8176))
+- Authored tools can declare a display title and boolean MCP annotations that appear in `mcpChannel` tool listings without changing tool execution or approval. ([#8174](https://github.com/vercel/eve/pull/8174))
+- Add `replaceSession(snapshot, options)` on `SessionStore` and `useEveAgent` (React, Vue, Svelte, Solid) to switch between persisted sessions in place without remounting components. ([#8049](https://github.com/vercel/eve/pull/8049))
+- Keep Slack's assistant thread status indicator visible while turns are suspended waiting on subagent tasks or durable workflow tools by waking on bounded durable timers to refresh the status. ([#7959](https://github.com/vercel/eve/pull/7959))
+
+### Bug Fixes
+
+- Preserve custom `toModelOutput` formatting when durable tools settle with an error outcome. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Allow incoming steering messages to interrupt later model steps before they emit output, even when an earlier step in the same turn already streamed narration text. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Combine follow-ups that one person sends while a turn is running into one turn again when they differ only in attributes listed in `preserveAuthAttributes`, such as Slack's per-message `action_token`. ([#8173](https://github.com/vercel/eve/pull/8173))
+- Restore the Slack thread status after a renderer posts in the thread while the turn is still working. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Run a Slack renderer's `status` hook again each time eve refreshes the thread status, so a hook that waits before it opens an Agent Session is respected while a turn is suspended and can open the session during one long tool call. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Send fewer Slack thread status updates by not repeating unchanged text at every model step and by keeping each tool label for at least three seconds before the next step's label replaces it. ([#8179](https://github.com/vercel/eve/pull/8179))
+- Avoid repeating already-delivered messages in Slack thread context when follow-up messages arrive before the agent replies under `threadContext: { since: "last-agent-reply" }`. ([#8164](https://github.com/vercel/eve/pull/8164))
+- Let a steering message that waited for another turn to end join its sender's next turn, instead of waiting behind that turn while it runs or is paused on an approval, question, or sign-in. ([#8173](https://github.com/vercel/eve/pull/8173))
+
+## 1.22.0
+
+Released 2026-12-21 · [Compare with 1.21.0](https://github.com/vercel/eve/compare/eve%401.21.0...eve%401.22.0)
+
+### Features
+
+- Add a custom `fetch` option to `ClientOptions`, `SessionStoreInit`, and `useEveAgent` across React, Solid, Svelte, and Vue so callers can route HTTP requests and streams through in-process or browser-embedded handlers without patching `globalThis.fetch`. ([#8057](https://github.com/vercel/eve/pull/8057))
+- Export transcript block reducer and selectors (`createTranscriptBlockState`, `reduceTranscriptBlocks`, `reduceTranscriptBlockEvents`, `selectTurnTranscriptBlocks`, `selectPendingApprovals`, and their types) from `eve/events`. ([#8024](https://github.com/vercel/eve/pull/8024))
+- Publish `eve/experimental/harness` and add `defineAgent({ experimental: { harness } })` for composing experimental harness layers. ([#8027](https://github.com/vercel/eve/pull/8027))
+- Embed an agent in a server or browser application with `createAgent()` from `eve/experimental/agent` or `eve/experimental/agent/browser`.
+  Pass an inline definition or a session ID resolver. The server entry also accepts agents loaded from disk with `loadAgent()`. Use `eve/experimental/agent/storage` for in-memory storage, IndexedDB, custom key-value stores, or Vercel World on the server. Filesystem definitions still use `defineAgent()` from `eve`. ([#7734](https://github.com/vercel/eve/pull/7734))
+- Expose `channelName` on `DeliverySource` and export `isSubscriptionDelivery()` and `isConnectionEventDelivery()` from `eve/events`. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Persist optional structured `metadata` on admitted deliveries and expose it on `DeliveryObservation`. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Allow `eveChannel({ onMessage })` handlers to return replacement `message` content. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Request summarized adaptive thinking by default for Claude 4.6+ models on AI Gateway when reasoning is enabled. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Add `toolChoice` and `timeout` (`{ firstChunkMs, chunkMs }`) to `HarnessModelOptions` / `HarnessRequest`, add `providerOptions`, `reasoning`, and `maxOutputTokens` to `TextCompactionOptions`, and expose durable per-turn metadata on `TurnObservation` and `EveMessageMetadata`. ([#8119](https://github.com/vercel/eve/pull/8119))
+- Re-export Linear Agent Session API, webhook verification, and inbound parsing helpers from `eve/channels/linear`. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Expose `timeToFirstResponseMs` on model call completion instrumentation events. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Auto-configure an HTTP OTLP trace exporter from standard `OTEL_EXPORTER_OTLP_*` environment variables when `otelIntegration()` is declared without an explicit exporter. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Record content-free provider-executed tool call metadata on model completion events and OpenTelemetry spans even when output capture is disabled. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Expose the zero-based `step` index on `RunObservation`. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Expose `installationTeamId` on `SlackHandle` and `SlackWorkspaceHandle`. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Record step and tool-call counts on turn settlement events and `invoke_agent` OpenTelemetry spans. ([#8116](https://github.com/vercel/eve/pull/8116))
+- Make channel text splitting and sandbox line truncation grapheme-safe and code-fence-aware, enforce Chat SDK attachment size limits before downloading, forward `fetchFile` and `uploadPolicy` through `chatSdkChannel` and `messageContentOf`, and bound Twilio webhook body reads to 1 MiB. ([#8107](https://github.com/vercel/eve/pull/8107))
+- Fix `SessionStore` detach, stream-index, and `onError` races, and expose `redirect`, `operationId`, `idempotencyKey`, `metadata`, `headersTimeoutMs`, and `maxConsecutiveDisconnects` across `eve/client` and framework bindings. ([#8106](https://github.com/vercel/eve/pull/8106))
+- Add `WorkflowToolOptions.toModelOutput` and browser-safe exports for `eve/tools/ask_question` and `eve/tools/sleep`, and fix `defineHarness` state-scope leaks into `defineDynamic` tools, compaction folding of client context, Bun `--trim` compatibility, approval prompts on dynamic `noReply` tools, and `agent({ models })` task kinds. ([#8118](https://github.com/vercel/eve/pull/8118))
+- Extend `mcpChannel` (`eve/channels/mcp`) with `tools: { meta }`, `agent: { meta }`, and custom `resources` so agents can attach per-tool MCP `_meta` (including `_meta.ui.resourceUri`, `_meta.ui.visibility`, and client hints on `agent_*` tools), serve `ui://` and other custom resources with `_meta` (such as `_meta.ui.csp`) alongside `skills: true`, and advertise `capabilities.resources` and `io.modelcontextprotocol/ui` on `initialize` and `server/discover`. ([#8162](https://github.com/vercel/eve/pull/8162))
+- Add `slackModelTurn()` to `eve/channels/slack` to build the message and history the Slack channel gives the model for an inbound Slack message, so evals and tests can send an agent the same input over another channel. ([#8073](https://github.com/vercel/eve/pull/8073))
+- Add a composable `status(ctx, next)` hook to `SlackRenderer` so apps can control thread typing indicators (`assistant.threads.setStatus`) and Agent Session lifecycle status (`agents.sessions.setStatus`) independently per turn. ([#8101](https://github.com/vercel/eve/pull/8101))
+- Replace the `#compiled/*` shadow vendoring pipeline with a declarative `vendor.policy.mjs` two-pass `dist/vendor/` build, promote `zod` and `@opentelemetry/api` to direct runtime dependencies, and eliminate Zod from browser client bundles and declarations.
+  Browser entrypoints (`eve/client`, `eve/client/errors`, `eve/react`, `eve/vue`, `eve/svelte`, `eve/solid`) now carry zero Zod runtime or declaration dependencies, resolving double-Zod browser bundle bloat (#7292) and CSP `unsafe-eval` issues (#5365). `@opentelemetry/api` moves from optional `peerDependencies` to direct `dependencies` alongside `zod` so a single copy is shared across app and vendored code. Replaced `@vercel/sdk`, `@shadcn/registry`, `@ai-sdk/google` provider tool descriptors, and `@standard-schema/spec` in-tree, and generated `dist/vendor/sbom.cdx.json` and `dist/THIRD_PARTY_NOTICES.txt` from the rendered vendor graph.
+  Sunset: `packages/eve/src/backcompat/bundle-v1/` (supporting legacy `eve/internal/compiled/*` specifiers for `BUNDLE_FORMAT_VERSION = 1` portable bundles) will be removed when `BUNDLE_FORMAT_VERSION` increments (in `eve` 2.0). ([#8104](https://github.com/vercel/eve/pull/8104))
+- Add an optional `providerOptions` map (`providerOptions.exa`) to `webSearch()` from `eve/tools/web_search` so agents using `provider: "exa"` or `fallback: "exa"` can configure AI Gateway Exa Search options (`contents`, `numResults`, `type`, `category`, `userLocation`, domain filters, and published date filters) instead of fixed defaults. ([#8151](https://github.com/vercel/eve/pull/8151))
+- Add `defineDynamic()` support for `webSearch()`, a URL admission and seen-URL exfiltration guard (`urlPolicy` / `seenUrls()`) aware of `eve.imported` and `<slack_thread_context>`, and optional provider-backed `createWebFetch()` (`"exa"` and custom providers with multi-URL batching and prompt-focused summaries). ([#8122](https://github.com/vercel/eve/pull/8122))
+- Update eve's bundled Workflow SDK to `@workflow/core` 5.13.1, add experimental QuickJS VM opt-in via `WORKFLOW_VM=quickjs` or `experimental.workflow.vm: "quickjs"`, and export `lock` and its error classes from `eve/experimental/workflow`.
+  Enabling QuickJS bundles the verified `quickjs-wasi` engine assets and prebuilt baseline heap with the workflow route while leaving default Node builds free of QuickJS JS and WASM assets, preserves deeply frozen session state by reference across QuickJS steps, and lets `WORKFLOW_VM=node` roll back a QuickJS build at runtime (opting in with `WORKFLOW_VM=quickjs` requires setting it at both build time and runtime for deployed builds). Also updates `@workflow/errors` to 5.3.2, `@workflow/world` to 5.5.2, `@workflow/world-local` to 5.7.2, `@workflow/world-postgres` to 5.8.1 (within the existing `>=5.5.0 <5.9.0` peer range), and `@workflow/world-vercel` to 5.13.1. ([#8080](https://github.com/vercel/eve/pull/8080))
+- Update `@vercel/blob` to `3.0.1` so vendored and bundled Blob SDK builds drop `undici` and other removed runtime dependencies.
+  Also removes the obsolete `undici` replacement rule and `scripts/shims/fetch.mjs` from `eve`'s vendor policy, along with the removed transitive license notices from `@eve/self-improvement`. ([#8138](https://github.com/vercel/eve/pull/8138))
+
+### Bug Fixes
+
+- Support optional stable `id` values on `ask_question` options separate from display labels. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Allow running `eve build` and `eve start` under Bun while continuing to require Node.js for `eve dev`. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Run channel deliver handlers inside the active eve context so session state handles work during delivery. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Preserve thrown errors in Code Mode programs when sibling tool calls are still in flight. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Harden OpenAPI and MCP connection security and concurrency, send eve `clientInfo` on MCP initialization, and forward MCP progress notifications as `call.progress` events. ([#8105](https://github.com/vercel/eve/pull/8105))
+- Redact error messages and details from server logs when telemetry output recording is disabled. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Require matching auth context attributes and subjects when coalescing queued or steering deliveries. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Stop retrying sends to already ended or stranded subagent sessions. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Automatically end eval-created sessions when an eval case finishes, fails, or times out. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Mark `input` as required in the `eve__tool` schema so models reliably supply arguments. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Require definitive eve agent markers in `eve init` so repositories with an unrelated `hooks/` directory initialize cleanly. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Improve recovery from output-length truncation with targeted tool-call and reasoning guidance and capped retries. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Serve extension skills on MCP channels by mapping double-underscore extension prefixes to valid skill names. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Preserve `URL`, `Uint8Array`, and `ArrayBuffer` file parts when building `modelInput` for OpenTelemetry `runtimeContext` resolvers. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Preserve delivery `metadata` and `source.channelName` when admitting relayed interaction answers. ([#8167](https://github.com/vercel/eve/pull/8167))
+- Allow deployment handoffs to proceed across sandbox provider changes by recreating the sandbox cleanly. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Log unhandled rejections and drain nested background tasks passed to waitUntil in Slack event handlers. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Format bold Markdown in Slack approval and question prompts as Slack mrkdwn. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Notify unauthorized clickers when they respond to relayed Slack approval cards. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Skip stale cached session inbox owners from earlier deployments during handoff. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Force-stop the production server child process when a second shutdown signal is received during `eve start`. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Support Office document uploads and generic media types in Teams channels, deferring upload policy checks to staging. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Omit the Approve button and display a truncation notice on Telegram approval cards whose prompt exceeds the 4,000-character limit. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Parse inbound Telegram video and video note attachments. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Settle the active turn as failed before ending the session on terminal errors without posting duplicate channel failure notices. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Preserve named-agent mount path prefixes in Twilio voice Gather action URLs. ([#8114](https://github.com/vercel/eve/pull/8114))
+- Reject unknown hook, channel, and Slack renderer event keys during authoring validation. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Treat non-executable `vercel` CLI binaries like a missing CLI during project setup. ([#8115](https://github.com/vercel/eve/pull/8115))
+- Prevent provider-executed web search steps from inflating prompt token measurements and triggering premature compaction. ([#8113](https://github.com/vercel/eve/pull/8113))
+- Keep the in-process runtime and subscription owners registered until local session disposal finishes, and skip the Workflow anchor-key check for sessions backed by an in-process line store so `eve eval` and `eve dev` teardown no longer fail with `@workflow/core createWorld()`. ([#8132](https://github.com/vercel/eve/pull/8132))
+- Fix packed self-modification bundle deduplication, atomic `eve add` rollback across transitive registry dependencies, and direct dependency floors (`@opentelemetry/api` `^1.3.0`, `zod` `^4.6.7`).
+  Preserved package-private `#` imports under `dist/src/self-modification/` so packed apps mounting `eve/extensions/self-modification/{local,remote}` keep `eve` internals external without colliding with Nuxt's `#shared/*` alias and retain portable-bundle `#` validation. Planned and conflict-checked the full transitive dependency graph inside `eve add`'s install transaction so failed installs emit structured headless failure events and roll back dependency and `.env*` files safely with preserved permissions. Lowered `@opentelemetry/api` from `^1.9.0` to `^1.3.0` for singleton deduplication and raised `zod` from `^4.6.6` to `^4.6.7` for clean npm provenance. ([#8141](https://github.com/vercel/eve/pull/8141))
+
+## 1.21.0
+
+Released 2026-12-19 · [Compare with 1.20.0](https://github.com/vercel/eve/compare/eve%401.20.0...eve%401.21.0)
+
+### Features
+
+- Use `exclude` on `workflow({ mode: "execute", tools: true })` to keep named tools and subagents out of Code Mode programs while preserving direct calls and `taskId` follow-ups.
+  Thanks @Patrick3131 for suggesting this in #7860. ([#7869](https://github.com/vercel/eve/pull/7869))
+- Authored modules can import files with the standard `with { type: "text" }` and `with { type: "bytes" }` import attributes, which embed the file as a UTF-8 string or a `Uint8Array` across compilation, `eve dev`, production builds, and extension distributions.
+  Existing `?raw` and data URL asset imports keep working unchanged. The TypeScript API reference shows the TypeScript 7.1 declarations that type these imports. ([#8006](https://github.com/vercel/eve/pull/8006))
+- Add fail-mode `limits.sessionUsage` configuration and OTel span attribute redaction hooks. ([#8023](https://github.com/vercel/eve/pull/8023))
+- eve now defaults to `google/gemini-helium` with medium reasoning when no model is configured, including newly initialized agents; explicit model and reasoning selections remain unchanged. ([#8065](https://github.com/vercel/eve/pull/8065))
+- Remove `undici` from `eve`'s production dependencies by using Node's built-in `node:http` and `node:https` transports for SSRF-guarded outbound requests and native `fetch` in the vendored `@vercel/blob` client, shrinking the install footprint by ~2.2 MB. ([#8068](https://github.com/vercel/eve/pull/8068))
+- Upgrade the bundled rolldown from 1.3.2 to 1.5.1, which builds faster with less memory. ([#8013](https://github.com/vercel/eve/pull/8013))
+- Convert bare Slack user and channel IDs outside code blocks, inline code, and links into Slack mentions when delivering Slack replies. ([#7856](https://github.com/vercel/eve/pull/7856))
+- `eve init`, `eve extension init` and the Next.js Web Chat channel now scaffold projects with TypeScript 7.1.2. ([#8006](https://github.com/vercel/eve/pull/8006))
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Bug Fixes
+
+- Bind mounted extension handles in generated runtime entry chunks so root channels that import extension helpers or subpaths read the mounted config on cold ingress before the agent entry loads. ([#8071](https://github.com/vercel/eve/pull/8071))
+- Stream `chatSdkChannel` replies through Chat SDK's `thread.post(stream)` when the adapter implements native streaming, so adapters such as `@chat-adapter/slack` use native streaming instead of posting a first-token message and editing it. ([#7497](https://github.com/vercel/eve/pull/7497))
+- Compile and load several apps that share a package root in one process.
+  Authored module bundles are now written under names unique to each app's module list, so one app no longer evaluates another's cached module. A schedule collection definition that several apps import from an installed package records one source identity per app, so the second app no longer fails with "Schedule collection source identity does not match its compiled module." Exporting the same collection from two modules of one app still fails. ([#8004](https://github.com/vercel/eve/pull/8004))
+
+## 1.20.0
+
+Released 2026-12-18 · [Compare with 1.19.0](https://github.com/vercel/eve/compare/eve%401.19.0...eve%401.20.0)
+
+### Features
+
+- Add `preserveAuthAttributes` to `defineChannel()` and `slackChannel()` so channels can opt specific ephemeral `SessionAuthContext.attributes` keys into carrying forward across same-principal steering and coalesced deliveries, defaulting `slackChannel()` to `["action_token"]` and populating `action_token` on Slack's inbound default auth. ([#8018](https://github.com/vercel/eve/pull/8018))
+
+## 1.19.0
+
+Released 2026-12-17 · [Compare with 1.18.0](https://github.com/vercel/eve/compare/eve%401.18.0...eve%401.19.0)
+
+### Features
+
+- Add an `eve/client/errors` subpath export with the client error classes (`ClientError`, `ClientSessionStrandedError`, `SessionNotActiveError`, `TurnFailedError`, `SessionFailedError`, `AgentInfoResponseError`, `HealthResponseError`, and `EveError`) without pulling in the client runtime or vendored Zod. ([#8008](https://github.com/vercel/eve/pull/8008))
+- The `eve/extensions/git` `gh` tool can end comments, reviews, and review replies with an attribution footer.
+  Return `commentFooter` from `github.attribution` to set it. With a footer set, a command that would post a comment the footer cannot be added to is refused, and the error names the REST form to use. Body flags are now read front to back, so a body that starts with a dash is no longer read as a flag. ([#6572](https://github.com/vercel/eve/pull/6572))
+- Support the `@workflow/world-postgres` Helm chart for self-hosted agents on Kubernetes.
+  The built server serves the chart's backlog endpoints on `WORKFLOW_ROLE=service` pods, skips authored schedules on `WORKFLOW_ROLE=worker` pods, and refuses `WORKFLOW_ROLE=prune` with the bundled pruner command to use instead. `WORKFLOW_POSTGRES_SHUTDOWN_GRACE_MS` extends how long `eve start` waits for the server process and the World to close. It doesn't change the 5-second limits after which the HTTP server closes connections and `@workflow/world-postgres` 5.7.0 and earlier abort running deliveries. ([#7867](https://github.com/vercel/eve/pull/7867))
+- Pass the channel address a session was created with to `sessionAccess` as `channelAddress`.
+  eve records the address a channel creates a session with, once, and never updates it. It does not follow a later `continuation.alias()`, and a scheduled send carries a placeholder address, so a rule must deny any address it does not recognise. Sessions created before this change, sessions created without an address, and sessions whose address is not in the form `<channel>:<address>` have no `channelAddress`. ([#7940](https://github.com/vercel/eve/pull/7940))
+- Evals can now stub the built-in `web_search` tool, so the model provider never runs a live search.
+  A `web_search` rule can't set `match` conditions. ([#8003](https://github.com/vercel/eve/pull/8003))
+- `surfaceEvents` now takes an `omitReply` option, so a channel whose agents reply through tools can stop eve from posting the agent's final reply.
+  Failure notices still post, and the default is `false`. ([#7979](https://github.com/vercel/eve/pull/7979))
+- Start and stop event subscriptions inside `workflow({ mode: "execute", tools: true })` programs with `tools.eve__subscribe` and `tools.eve__subscription_stop`.
+  The root agent must have access to the tools, and the same approval and authorization checks apply as for direct calls. ([#7997](https://github.com/vercel/eve/pull/7997))
+- Export the 3-second status hold (`heldWithin` and `STATUS_HOLD_MS`) that Slack uses from `eve/internal/channels`, so other channels can hold a progress label the same way. ([#7938](https://github.com/vercel/eve/pull/7938))
+
+### Bug Fixes
+
+- Move `modelOptions.promptCache.experimentalCacheAwareWaits` to `modelOptions.experimentalCacheAwareWaits` so it works on every model, including Gemini and OpenAI on AI Gateway.
+  eve rejected the whole `promptCache` object on a non-Anthropic Gateway model, so an agent that enabled the flag failed to compile, or threw from a dynamic model selection, on those models. `promptCache` still applies only to direct and Anthropic Gateway models. The flag is experimental, so the old nested spelling is no longer accepted: change `modelOptions: { promptCache: { experimentalCacheAwareWaits: true } }` to `modelOptions: { experimentalCacheAwareWaits: true }`. ([#7984](https://github.com/vercel/eve/pull/7984))
+- Answer a Slack @mention from its `message` event when Slack never delivers the matching `app_mention`.
+  Slack sends both a `message` and an `app_mention` event for a message that mentions the bot, but not always both. Until now the channel skipped the `message` event and waited for the `app_mention`, so a missing `app_mention` dropped the mention with no reply. Both events now reach the mention hook (`onAppMention`, or `onMessage` with `isBotMentioned()` true), and their deliveries share one idempotency key built from the channel and message `ts`, so only the first starts a turn. An instance that already took one of the two skips the other before the hook runs. Only the message's own text counts as a mention, so sharing or unfurling an older mention doesn't trigger one, and a DM's `message` event never does, so bot DMs stay filtered. When an idle session ignores a delivery, such as a duplicate that arrives after the turn ended, eve now hides the `Thinking...` status that `received` set. ([#7817](https://github.com/vercel/eve/pull/7817))
+
 ## 1.18.0
 
 Released 2026-12-17 · [Compare with 1.17.0](https://github.com/vercel/eve/compare/eve%401.17.0...eve%401.18.0)

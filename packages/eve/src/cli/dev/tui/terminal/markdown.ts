@@ -1,4 +1,4 @@
-import { lexer, type TableCell, type Token } from "#compiled/marked/index.js";
+import { lexer, type Token, type Tokens } from "marked";
 
 import { sliceVisible, stripAnsi, visibleLength } from "#shared/terminal-text.js";
 import { graphemes } from "#shared/text-boundaries.js";
@@ -52,7 +52,7 @@ function renderBlocks(tokens: readonly Token[], width: number, separateBlocks = 
         rows.push(...renderInline(token.tokens, token.text).split("\n"));
         break;
       case "code":
-        rows.push(...renderCodeBlock(token, width));
+        rows.push(...renderCodeBlock(token as Tokens.Code, width));
         break;
       case "blockquote":
         rows.push(
@@ -62,10 +62,10 @@ function renderBlocks(tokens: readonly Token[], width: number, separateBlocks = 
         );
         break;
       case "list":
-        rows.push(...renderList(token, width));
+        rows.push(...renderList(token as Tokens.List, width));
         break;
       case "table":
-        rows.push(...renderTable(token, width));
+        rows.push(...renderTable(token as Tokens.Table, width));
         break;
       case "hr":
         rows.push(ansi.dim + tableSeparator.repeat(horizontalRuleWidth(width)) + ansi.dimOff);
@@ -76,9 +76,9 @@ function renderBlocks(tokens: readonly Token[], width: number, separateBlocks = 
       case "def":
         break;
       default:
-        if (token.tokens !== undefined) {
+        if ("tokens" in token && Array.isArray(token.tokens)) {
           rows.push(...renderBlocks(token.tokens, width));
-        } else if (token.text !== undefined) {
+        } else if ("text" in token && typeof token.text === "string") {
           rows.push(token.text);
         }
         break;
@@ -117,7 +117,7 @@ function renderHeading(depth: number, tokens: readonly Token[] | undefined): str
   }
 }
 
-function renderCodeBlock(token: Token, width: number): string[] {
+function renderCodeBlock(token: Tokens.Code, width: number): string[] {
   const language = token.lang?.trim() ?? "";
   const codeRows = (token.text ?? "").replace(/\n$/u, "").split("\n");
   const codeWidth = Math.max(1, ...codeRows.map(visibleLength));
@@ -165,7 +165,7 @@ function wrapCodeRow(row: string, width: number): string[] {
   return rows;
 }
 
-function renderList(token: Token, width: number): string[] {
+function renderList(token: Tokens.List, width: number): string[] {
   const rows: string[] = [];
   let ordinal = typeof token.start === "number" ? token.start : 1;
   for (const item of token.items ?? []) {
@@ -243,8 +243,13 @@ function renderInlineToken(token: Token, options: InlineOptions): string {
       return token.text ?? "";
     case "html":
       return token.text ?? token.raw ?? "";
-    default:
-      return renderInline(token.tokens, token.text ?? token.raw ?? "", options);
+    default: {
+      const nestedTokens =
+        "tokens" in token && Array.isArray(token.tokens) ? token.tokens : undefined;
+      const text =
+        "text" in token && typeof token.text === "string" ? token.text : (token.raw ?? "");
+      return renderInline(nestedTokens, text, options);
+    }
   }
 }
 
@@ -269,7 +274,7 @@ function isSafeLinkUrl(href: string): boolean {
   );
 }
 
-function renderTable(token: Token, width: number): string[] {
+function renderTable(token: Tokens.Table, width: number): string[] {
   const header = token.header ?? [];
   if (header.length === 0) return [];
   const alignments = header.map((_, index) => normalizeAlignment(token.align?.[index]));
@@ -301,12 +306,15 @@ function renderTable(token: Token, width: number): string[] {
   return renderVerticalTable(renderedHeader, renderedRows, width);
 }
 
-function renderTableCell(cell: TableCell): string {
+function renderTableCell(cell: Tokens.TableCell): string {
   return renderInline(cell.tokens, cell.text).replaceAll("\n", " ");
 }
 
-function normalizeTableRow(row: readonly TableCell[], length: number): TableCell[] {
-  return Array.from({ length }, (_, index) => row[index] ?? { text: "", tokens: [] });
+function normalizeTableRow(row: readonly Tokens.TableCell[], length: number): Tokens.TableCell[] {
+  return Array.from(
+    { length },
+    (_, index) => row[index] ?? { align: null, header: false, text: "", tokens: [] },
+  );
 }
 
 function normalizeAlignment(value: "center" | "left" | "right" | null | undefined): TableAlignment {

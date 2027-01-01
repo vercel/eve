@@ -4,14 +4,15 @@ import { type AlsContext, contextStorage } from "#context/container.js";
 import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { dynamicConnectionVersions, readDefinitionsState } from "#definitions/cached-slot.js";
-import { getRuntimeCompiledArtifactsCacheKey } from "#runtime/compiled-artifacts-source.js";
-import { hasConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { getRuntimeCompiledArtifactsCacheKey } from "#execution/session/runtime-artifacts-source.js";
+import { currentConnectionApproval } from "#connections/runtime/approval-scope.js";
+import type { ApprovedCall } from "#tools/definition.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import { runtimeNodeId } from "#runtime/sessions/session-agent.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import { runtimeNodeId } from "#execution/session/session-agent.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import type { ConnectionToolMetadata, HeadersDefinition } from "#shared/connection-types.js";
 
 const DEFAULT_TTL_MS = 5 * 60_000;
@@ -103,8 +104,9 @@ export class McpToolCatalogCache {
   async write(
     connection: ResolvedConnectionDefinition,
     metadata: readonly ConnectionToolMetadata[],
+    options?: { readonly approval?: ApprovedCall },
   ): Promise<void> {
-    if (hasConnectionApproval()) return;
+    if ((options?.approval ?? currentConnectionApproval()) !== undefined) return;
     const ctx = contextStorage.getStore();
     if (ctx === undefined) return;
     const key = await resolveCatalogKey(connection, ctx);
@@ -225,6 +227,7 @@ async function resolveCatalogKey(
         instanceIdentity,
         connection.url,
         revision,
+        connection.skills === true,
         providedArgs,
         staticHeadersDigest ?? null,
         callerScope,
@@ -237,15 +240,6 @@ function resolveAgentScope(ctx: AlsContext): unknown {
   const agent = ctx.get(SessionAgentKey);
   if (agent !== undefined) {
     const nodeId = runtimeNodeId(agent);
-    const compiled = agent.compiled;
-    if (compiled !== undefined) {
-      const source = compiled.compiledArtifactsSource;
-      const bundleKey =
-        source === undefined
-          ? null
-          : [getRuntimeCompiledArtifactsCacheKey(source), source.sandboxScope ?? null];
-      return ["bundle", bundleKey, compiled.turnAgent?.id ?? null, nodeId];
-    }
     const ref = agent.reference;
     if (ref === undefined) return undefined;
     if (ref.kind === "bundle") {

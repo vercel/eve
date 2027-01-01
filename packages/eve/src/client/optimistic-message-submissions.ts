@@ -22,6 +22,17 @@ export class OptimisticMessageSubmissions {
     this.#publish();
   }
 
+  discardUnconfirmed(): void {
+    let changed = false;
+    for (const [id, submission] of this.#submissions) {
+      if (submission.deliveryId === undefined && submission.error === undefined) {
+        this.#submissions.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.#publish();
+  }
+
   submit(input: SendTurnPayload, turnId?: string): string | undefined {
     if (input.message === undefined) return undefined;
     const id = crypto.randomUUID?.() ?? `submission_${(submissionSequence += 1).toString()}`;

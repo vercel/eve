@@ -1,7 +1,7 @@
 import type { InstrumentationChannelKind } from "#shared/instrumentation-channel.js";
 import { ContextKey } from "#context/key.js";
 import { normalizeInstrumentationChannelKind } from "#shared/instrumentation-channel-kind.js";
-import { isNonEmptyString } from "#shared/guards.js";
+import { isNonEmptyString, isObject } from "#shared/guards.js";
 import { normalizeChannelAudience, type ChannelAudience } from "#shared/channel-audience.js";
 import type { ForwardedTraceAssertion } from "#shared/trace-policy.js";
 
@@ -110,15 +110,9 @@ function readSpaceId(value: unknown): string | undefined {
 }
 
 export function normalizeConversationSpace(value: unknown): ConversationSpace | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const candidate = value as {
-    id?: unknown;
-    type?: unknown;
-    visibility?: unknown;
-    workspaceId?: unknown;
-  };
-  const id = readSpaceId(candidate.id);
-  const type = candidate.type;
+  if (!isObject(value)) return undefined;
+  const id = readSpaceId(value.id);
+  const type = value.type;
   if (
     id === undefined ||
     typeof type !== "string" ||
@@ -126,11 +120,9 @@ export function normalizeConversationSpace(value: unknown): ConversationSpace | 
   ) {
     return undefined;
   }
-  const workspaceId = readSpaceId(candidate.workspaceId);
+  const workspaceId = readSpaceId(value.workspaceId);
   const visibility =
-    candidate.visibility === "public" || candidate.visibility === "private"
-      ? candidate.visibility
-      : undefined;
+    value.visibility === "public" || value.visibility === "private" ? value.visibility : undefined;
   return {
     id,
     type: type as ConversationSpaceType,
@@ -174,36 +166,18 @@ export function resolveConversationContext(
   };
 }
 
-interface SerializedConversationContext {
-  readonly audience?: unknown;
-  readonly channel?: unknown;
-  readonly environment?: unknown;
-  readonly principalType?: unknown;
-  readonly space?: unknown;
-}
-
 export const ConversationContextKey = new ContextKey<ConversationContext>("eve.conversation", {
   codec: {
     serialize: (value) => value,
-    deserialize: (data) => {
-      if (typeof data !== "object" || data === null || Array.isArray(data)) {
-        return UNKNOWN_CONVERSATION_CONTEXT;
-      }
-      const conversation = normalizeConversationContext(data);
-      if (conversation === undefined) {
-        return UNKNOWN_CONVERSATION_CONTEXT;
-      }
-      return conversation;
-    },
+    deserialize: (data) => normalizeConversationContext(data) ?? UNKNOWN_CONVERSATION_CONTEXT,
   },
 });
 
 export function normalizeConversationContext(value: unknown): ConversationContext | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const candidate = value as SerializedConversationContext;
-  const channel = normalizeConversationChannel(candidate.channel);
-  const environment = candidate.environment;
-  const principalType = candidate.principalType;
+  if (!isObject(value)) return undefined;
+  const channel = normalizeConversationChannel(value.channel);
+  const environment = value.environment;
+  const principalType = value.principalType;
   if (
     channel === undefined ||
     (environment !== "development" && environment !== "preview" && environment !== "production") ||
@@ -211,9 +185,9 @@ export function normalizeConversationContext(value: unknown): ConversationContex
   ) {
     return undefined;
   }
-  const space = normalizeConversationSpace(candidate.space);
+  const space = normalizeConversationSpace(value.space);
   return {
-    audience: normalizeChannelAudience(candidate.audience),
+    audience: normalizeChannelAudience(value.audience),
     channel,
     environment,
     principalType,
@@ -222,13 +196,11 @@ export function normalizeConversationContext(value: unknown): ConversationContex
 }
 
 function normalizeConversationChannel(value: unknown): ConversationContext["channel"] | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const candidate = value as { kind?: unknown; name?: unknown };
-  const kind = normalizeInstrumentationChannelKind(
-    typeof candidate.kind === "string" ? candidate.kind : undefined,
-  );
+  if (!isObject(value)) return undefined;
   return {
-    kind,
-    name: isNonEmptyString(candidate.name) ? candidate.name : undefined,
+    kind: normalizeInstrumentationChannelKind(
+      typeof value.kind === "string" ? value.kind : undefined,
+    ),
+    name: isNonEmptyString(value.name) ? value.name : undefined,
   };
 }

@@ -1,17 +1,33 @@
+import { chmodSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+
+function restrictSqlitePermissions(filename: string): void {
+  if (process.platform === "win32" || filename === ":memory:" || filename.startsWith("file:")) {
+    return;
+  }
+  for (const target of [filename, `${filename}-wal`, `${filename}-shm`]) {
+    try {
+      chmodSync(target, 0o600);
+    } catch {
+      continue;
+    }
+  }
+}
 
 export function createSqliteStorage(filename: string): SessionStorage {
   const db = new DatabaseSync(filename);
   db.exec(`
     PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS eve_kv (
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL,
       version INTEGER NOT NULL
     );
   `);
+  restrictSqlitePermissions(filename);
 
   const stmtGet = db.prepare("SELECT value, version FROM eve_kv WHERE key = ?");
   const stmtInsert = db.prepare(
@@ -33,19 +49,40 @@ export function createSqliteStorage(filename: string): SessionStorage {
   const stmtDeletePrefix = db.prepare(`DELETE FROM eve_kv WHERE ${matchingPrefix}`);
   const stmtList = db.prepare(`SELECT key FROM eve_kv WHERE ${matchingPrefix}`);
 
+  const writeCas = (
+    key: string,
+    expectedVersion: string | null,
+    value: string,
+  ): Awaited<ReturnType<SessionStorage["cas"]>> => {
+    if (expectedVersion === null) {
+      const result = stmtInsert.run(key, value);
+      return Number(result.changes) === 1 ? { ok: true, version: "1" } : { ok: false };
+    }
+    const expected = Number(expectedVersion);
+    if (!Number.isInteger(expected)) return { ok: false };
+    const nextVersion = expected + 1;
+    const result = stmtUpdate.run(value, nextVersion, key, expected);
+    return Number(result.changes) === 1
+      ? { ok: true, version: String(nextVersion) }
+      : { ok: false };
+  };
   return {
     async cas(key, expectedVersion, value) {
-      if (expectedVersion === null) {
-        const result = stmtInsert.run(key, value);
-        return Number(result.changes) === 1 ? { ok: true, version: "1" } : { ok: false };
+      return writeCas(key, expectedVersion, value);
+    },
+    async casMany(ops) {
+      if (ops.length === 0) return [];
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const results = ops.map(({ key, expectedVersion, value }) =>
+          writeCas(key, expectedVersion, value),
+        );
+        db.exec("COMMIT");
+        return results;
+      } catch (error) {
+        if (db.isTransaction) db.exec("ROLLBACK");
+        throw error;
       }
-      const expected = Number(expectedVersion);
-      if (!Number.isInteger(expected)) return { ok: false };
-      const nextVersion = expected + 1;
-      const result = stmtUpdate.run(value, nextVersion, key, expected);
-      return Number(result.changes) === 1
-        ? { ok: true, version: String(nextVersion) }
-        : { ok: false };
     },
     close() {
       db.close();

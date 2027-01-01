@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import { issueInboxHandle, readInboxHandle } from "#hosts/workflow/session-inbox/handle.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
 
@@ -124,6 +124,34 @@ describe("reusing a session inbox handle", () => {
     expect(readInboxHandle(handle)).toBeUndefined();
     vi.stubEnv("EVE_INBOX_HANDLE_SECRET", "");
     expect(issueInboxHandle(hook)).toBeUndefined();
+  });
+
+  it("skips a cached or remembered owner whose deploymentId differs from the current deployment", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_new");
+    runtime.getWorld.mockResolvedValue({
+      capabilities: { deploymentAffinity: true, resolvedHookResume: true },
+    });
+    const successor = {
+      ...hook,
+      hookId: "hook_new",
+      resumeContext: { ...hook.resumeContext, deploymentId: "dpl_new" },
+      runId: "wrun_new",
+    };
+    runtime.resumeHook.mockResolvedValue(successor);
+
+    const viaRemembered = await resumeRunnableHook(hook.token, payload, undefined, hook);
+    expect(viaRemembered).toEqual(successor);
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(hook.token, payload);
+
+    runtime.resumeHook.mockClear();
+    const viaMatchingDeployment = await resumeRunnableHook(
+      hook.token,
+      payload,
+      undefined,
+      successor,
+    );
+    expect(viaMatchingDeployment).toEqual(successor);
+    expect(runtime.resumeHook).toHaveBeenCalledExactlyOnceWith(successor, payload);
   });
 
   it.each(["malformed", JSON.stringify(hook)])(

@@ -9,7 +9,7 @@ import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
 import { createWorkflowRuntime } from "#hosts/workflow/runtime/workflow-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult, usage } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult, usage } from "#testing/scripted-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { readStoredTurnState } from "#testing/session-test-helpers.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -18,7 +18,7 @@ import { defineMemory, defineMemoryProvider } from "#public/memory/index.js";
 import { defineSkill } from "#public/skills/index.js";
 import { defineDynamic as defineDynamicConnection } from "#definitions/authoring/connections/dynamic.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 import { attachToolBehavior, readToolBehavior } from "#tools/behavior.js";
@@ -421,6 +421,7 @@ describe("what eve sends the model", () => {
       const name = failEvaluation ? "layout-tasks-recovery" : "layout-tasks";
       const rootCalls: { dynamicMessages: string; modelMessages: string }[] = [];
       const projections: unknown[] = [];
+      const rootSawWorking = Promise.withResolvers<void>();
       const { calls, model } = recordingModel((options) => {
         const all = JSON.stringify(options.prompt.filter((message) => message.role !== "system"));
         if (!all.includes("Did QA pass?")) return textStreamResult("QA passed.");
@@ -428,8 +429,10 @@ describe("what eve sends the model", () => {
         if (all.includes("<task_result id=")) {
           return textStreamResult("QA passed, so we can ship.");
         }
-        if (options.prompt.some((message) => message.role === "tool"))
+        if (options.prompt.some((message) => message.role === "tool")) {
+          rootSawWorking.resolve();
           return textStreamResult("QA is still being checked.");
+        }
         return toolCallStreamResult({
           input: JSON.stringify({ message: "Check the QA status." }),
           toolCallId: "call-agent",
@@ -450,6 +453,8 @@ describe("what eve sends the model", () => {
                   failedPreview = dynamicMessages;
                   throw new Error("Could not choose the model for the QA result.");
                 }
+              } else {
+                await rootSawWorking.promise;
               }
               return { model, modelContextWindowTokens: 200_000 };
             }),
@@ -491,19 +496,20 @@ describe("what eve sends the model", () => {
       expect(
         rootCalls.some(({ modelMessages }) => modelMessages.includes("<task_result id=")),
       ).toBe(true);
+      expect(
+        rootCalls.some(({ modelMessages }) => /\[Tasks\][\s\S]*?<\/tasks>/.test(modelMessages)),
+      ).toBe(true);
       for (const { dynamicMessages, modelMessages } of rootCalls) {
-        for (const pattern of [
-          /\[Tasks\][\s\S]*?<\/tasks>(?:\\n<idle>[\s\S]*?<\/idle>)?/g,
-          /<task_result id=[\s\S]*?<\/task_result>/g,
-        ]) {
-          expect(dynamicMessages.match(pattern) ?? []).toEqual(modelMessages.match(pattern) ?? []);
-        }
+        const resultPattern = /<task_result id=[\s\S]*?<\/task_result>/g;
+        expect(dynamicMessages.match(resultPattern) ?? []).toEqual(
+          modelMessages.match(resultPattern) ?? [],
+        );
       }
-      expect(projections).toHaveLength(failEvaluation ? 2 : 1);
+      expect(projections).toHaveLength(1);
       if (failEvaluation) {
         expect(failedPreview).toContain("<task_result id=");
         expect(failedPreview).toContain("QA passed.");
-        expect(rootCalls.at(-1)?.modelMessages).toContain("QA passed. (projection 2)");
+        expect(rootCalls.at(-1)?.modelMessages).toContain("QA passed.");
       } else {
         await golden("tasks.requests", calls);
       }

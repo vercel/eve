@@ -14,31 +14,43 @@ export function stampScheduleCollectionSource(
   value: object,
   identity: ScheduleCollectionSourceIdentity,
 ): void {
-  const existing = readScheduleCollectionSource(value);
-  if (existing !== undefined) {
-    if (
-      existing.application !== identity.application ||
-      existing.collection !== identity.collection ||
-      existing.logicalPath !== identity.logicalPath ||
-      existing.sourceId !== identity.sourceId
-    ) {
-      throw new Error("Schedule collection source identity does not match its compiled module.");
-    }
+  let byApplication = sourcesOf(value);
+  if (byApplication === undefined) {
+    byApplication = new Map();
+    Object.defineProperty(value, SCHEDULE_COLLECTION_SOURCE, {
+      configurable: false,
+      enumerable: false,
+      value: byApplication,
+    });
+  }
+  const existing = byApplication.get(identity.application);
+  if (existing === undefined) {
+    byApplication.set(identity.application, Object.freeze({ ...identity }));
     return;
   }
-  Object.defineProperty(value, SCHEDULE_COLLECTION_SOURCE, {
-    configurable: false,
-    enumerable: false,
-    value: Object.freeze({ ...identity }),
-  });
+  if (
+    existing.collection !== identity.collection ||
+    existing.logicalPath !== identity.logicalPath ||
+    existing.sourceId !== identity.sourceId
+  ) {
+    throw new Error("Schedule collection source identity does not match its compiled module.");
+  }
 }
 
 export function readScheduleCollectionSource(
   value: object,
+  application?: string,
 ): ScheduleCollectionSourceIdentity | undefined {
-  return Reflect.get(value, SCHEDULE_COLLECTION_SOURCE) as
-    | ScheduleCollectionSourceIdentity
-    | undefined;
+  const byApplication = sourcesOf(value);
+  if (byApplication === undefined) return undefined;
+  const own = application === undefined ? undefined : byApplication.get(application);
+  if (own !== undefined) return own;
+  return byApplication.size === 1 ? byApplication.values().next().value : undefined;
+}
+
+function sourcesOf(value: object): Map<string, ScheduleCollectionSourceIdentity> | undefined {
+  const sources = Reflect.get(value, SCHEDULE_COLLECTION_SOURCE);
+  return sources instanceof Map ? sources : undefined;
 }
 
 export function isScheduleCollectionDefinition(value: unknown): boolean {

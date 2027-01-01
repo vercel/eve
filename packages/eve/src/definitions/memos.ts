@@ -1,13 +1,29 @@
 import { contextScopeValue, withContextScopeValue } from "#context/container.js";
 import type { DynamicKey, Memo, Occurrence } from "#dynamic/definition.js";
 import { createLogger } from "#context/logging.js";
+import { utf8ByteLength } from "#shared/bytes.js";
 import type { JsonValue } from "#shared/json.js";
-import { MEMOS_CAP, canonicalJson, digestOf, memoBytes } from "./memo-version.js";
+import { sha256Base64Url } from "#shared/sha256.js";
+import { MEMOS_CAP, canonicalJson, memoBytes } from "./memo-version.js";
 
 const KEY_CAP = 64 * 1024;
 const RESULT_CAP = 1024 * 1024;
-const log = createLogger("definitions.memos");
+const log = /*#__PURE__*/ createLogger("definitions.memos");
 const RUNNING_GLOBAL_KEY = Symbol.for("eve.reactions.memo-running");
+const memoByteSizeCache = new WeakMap<object, number>();
+
+function cachedMemoBytes(value: JsonValue): number {
+  if (value === null || typeof value !== "object") return memoBytes(value);
+  const cached = memoByteSizeCache.get(value);
+  if (cached !== undefined) return cached;
+  const size = memoBytes(value);
+  memoByteSizeCache.set(value, size);
+  return size;
+}
+
+function cloneJsonValue(value: JsonValue): JsonValue {
+  return value !== null && typeof value === "object" ? structuredClone(value) : value;
+}
 
 export interface MemoRun {
   readonly memo: Memo;
@@ -29,8 +45,8 @@ export function openMemos(input: {
   const seen = new Set<string>();
   let usedBytes = 0;
   let closed = false;
-  const use = (digest: string, result: JsonValue) => {
-    usedBytes += memoBytes({ [digest]: result });
+  const use = (digest: string, result: JsonValue, valueBytes = cachedMemoBytes(result)) => {
+    usedBytes += digest.length + 5 + valueBytes;
     if (usedBytes > MEMOS_CAP)
       throw new Error(
         `"${input.label}": ctx.memo (key ${digest}) brought this evaluation's memos to ${Math.ceil(usedBytes / 1024)} KB of JSON; one definition or hook keeps at most 4 MB, and every step of the session carries it. Memo once per collection rather than once per row or user-supplied value, and keep IDs rather than whole records.`,
@@ -47,13 +63,14 @@ export function openMemos(input: {
         `"${input.label}" called ctx.memo after its evaluation settled. Await every ctx.memo before the function returns.`,
       );
     const keyJson = toJson(key ?? null, `"${input.label}": ctx.memo key`, true);
-    const keySize = new TextEncoder().encode(canonicalJson(keyJson)).byteLength;
+    const keyCanonical = canonicalJson(keyJson);
+    const keySize = utf8ByteLength(keyCanonical);
     if (keySize > KEY_CAP) {
       throw new Error(
         `"${input.label}": ctx.memo received a ${Math.ceil(keySize / 1024)} KB key; a key is at most 64 KB. Key on an ID, such as a tenant or turn ID.`,
       );
     }
-    const digest = digestOf(keyJson);
+    const digest = sha256Base64Url(keyCanonical).slice(0, 22);
     if (seen.has(digest))
       throw new Error(
         `"${input.label}" called ctx.memo twice with the same key (${digest}) in one evaluation. Give each memo a distinct key, such as ["tables", ctx.session.id] and ["flags", ctx.turn?.id ?? null].`,
@@ -62,7 +79,7 @@ export function openMemos(input: {
     const kept = input.kept?.[digest];
     if (kept !== undefined) {
       use(digest, kept);
-      return structuredClone(kept);
+      return cloneJsonValue(kept);
     }
     if (input.restoring !== undefined)
       throw new Error(`"${input.label}": ${input.restoring} (memo key ${digest}).`);
@@ -76,20 +93,20 @@ export function openMemos(input: {
       )) ?? null,
       `"${input.label}": ctx.memo (key ${digest}) returned`,
     );
-    const resultSize = memoBytes(result);
+    const resultSize = cachedMemoBytes(result);
     if (resultSize > RESULT_CAP) {
       throw new Error(
         `"${input.label}": ctx.memo (key ${digest}) returned ${Math.ceil(resultSize / 1024)} KB of JSON; a memo result is at most 1 MB. Keep IDs or summaries rather than whole records.`,
       );
     }
-    use(digest, result);
+    use(digest, result, resultSize);
     log.debug("Ran a memo", {
       durationMs: Date.now() - started,
       file: input.label,
       key: digest,
       reason: input.afterDeployment === true ? "deployment change" : "new key",
     });
-    return structuredClone(result);
+    return cloneJsonValue(result);
   }) as Memo;
   return { close: () => void (closed = true), memo, used: () => used };
 }

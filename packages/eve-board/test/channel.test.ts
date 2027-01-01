@@ -636,6 +636,14 @@ test("omitReply updates the inbound context guidance", async () => {
   const explicitTask = formatTaskContext({ task: sample } as never, undefined, { omitReply: true });
   assert.doesNotMatch(explicitTask, /Your final message is posted/);
   assert.match(explicitTask, /not posted automatically; use a board tool to reply/);
+  assert.match(explicitTask, /release_task/);
+
+  const fixedWatchTask = formatTaskContext({ task: sample } as never, undefined, {
+    allowRelease: false,
+    omitReply: true,
+  });
+  assert.doesNotMatch(fixedWatchTask, /release_task/);
+  assert.match(fixedWatchTask, /complete_task.*block_task.*fail_task/u);
 });
 
 type EventHandler = (event: unknown, ctx: unknown) => Promise<void>;
@@ -647,7 +655,9 @@ interface EventCompiledChannel {
 }
 
 function inEveContext<T>(run: () => Promise<T>): Promise<T> {
-  const storage = (globalThis as Record<symbol, any>)[Symbol.for("eve.context-storage")];
+  const storage = (globalThis as { __eve_globals__?: Map<string, any> }).__eve_globals__?.get(
+    "eve.context-storage",
+  );
   const context = {
     get: () => undefined,
     require: () => ({

@@ -22,6 +22,8 @@ export interface RemoteAgentBinding {
 export interface SessionTurn {
   readonly id: string;
   readonly sequence: number;
+  /** Optional durable per-turn metadata supplied when opening the turn. */
+  readonly metadata?: JsonObject;
 }
 
 /**
@@ -115,6 +117,8 @@ export interface ExternalInvocation {
 export interface SessionSendOptions {
   /** Who the session runs as. */
   readonly auth: SessionAuthContext | null;
+  /** Optional durable per-turn metadata persisted on `turn.started`. */
+  readonly metadata?: JsonObject;
   /** Strings added as user messages before the message, kept in session history. */
   readonly context?: readonly string[];
   /** Prior conversation added as user and assistant turns before this message and its `context`. */

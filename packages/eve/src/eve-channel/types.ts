@@ -81,6 +81,11 @@ export type EveMessageResult = {
   /** Context strings prepended as user messages and kept in session history. */
   readonly context?: readonly string[];
   /**
+   * Optional replacement message content dispatched instead of the raw inbound message
+   * (for example after server-side redaction). Omit to keep the inbound message unchanged.
+   */
+  readonly message?: MessageContent;
+  /**
    * Context for this turn only, replacing the request's `clientContext`. Like
    * request `clientContext`, it reaches every model call in the turn and is not
    * kept in session history. It takes the same shape as request `clientContext`

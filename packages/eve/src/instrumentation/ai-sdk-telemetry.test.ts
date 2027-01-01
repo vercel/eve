@@ -1,4 +1,4 @@
-import { OpenTelemetry } from "#compiled/@ai-sdk/otel/index.js";
+import { OpenTelemetry } from "@ai-sdk/otel";
 import {
   BasicTracerProvider,
   InMemorySpanExporter,

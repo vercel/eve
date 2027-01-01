@@ -45,6 +45,20 @@ describe("collectTelegramFileParts", () => {
       }),
     );
   });
+
+  it("emits video and video_note attachments with video/mp4 defaults", () => {
+    const parts = collectTelegramFileParts(
+      [
+        { fileId: "v-1", kind: "video" },
+        { fileId: "vn-1", kind: "video_note" },
+      ],
+      { allowedMediaTypes: ["video/*"], maxBytes: 1024 * 1024 },
+    );
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      { filename: "video-0.mp4", mediaType: "video/mp4" },
+      { filename: "video-note-1.mp4", mediaType: "video/mp4" },
+    ]);
+  });
 });
 
 describe("createTelegramFetchFile", () => {

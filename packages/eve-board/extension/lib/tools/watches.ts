@@ -40,7 +40,6 @@ const queue = z
     "Claim a ready task from this queue when the watch matches, and work the claimed task's thread. Leave it out to reply in the matching thread.",
   );
 
-/** Creates a watch, or updates an existing watch in place when `id` is provided. */
 export function defineBoardWatchTool(settings: Settings) {
   return defineTool({
     approval: always(),
@@ -120,7 +119,6 @@ export function defineBoardWatchTool(settings: Settings) {
   });
 }
 
-/** Lists the agent's watches. */
 export function defineBoardWatchesTool(settings: Settings) {
   return defineTool({
     deferred: true,
@@ -183,7 +181,6 @@ export function defineBoardWatchesTool(settings: Settings) {
   });
 }
 
-/** Removes a watch. */
 export function defineBoardUnwatchTool(settings: Settings) {
   return defineTool({
     approval: always(),

@@ -1,5 +1,5 @@
 import { loadAgent, type LoadAgentOptions } from "#embed/load-agent.js";
-import { holdSessionAgent, type SessionAgent } from "#runtime/sessions/session-agent.js";
+import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 
 export interface WatchAgentReloadEvent {
   readonly agent: SessionAgent;
@@ -31,7 +31,7 @@ export async function watchAgent(
   agentRoot: string,
   options: WatchAgentOptions = {},
 ): Promise<WatchedAgent> {
-  const chokidarPromise = import("#compiled/chokidar/index.js");
+  const chokidarPromise = import("chokidar");
   let generation = 0;
   let current = await loadAgent(agentRoot, {
     appRoot: options.appRoot,

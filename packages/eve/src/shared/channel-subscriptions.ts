@@ -45,10 +45,19 @@ export interface ChannelSubscriber {
 
 /**
  * What `onEvent` decides for one subscription and one occurrence. A non-empty string is the
- * message the subscribing session receives. `null` drops the occurrence. `{ retire: true }`
+ * message the subscribing session receives. `{ message, metadata? }` sends that message with
+ * optional structured metadata (a plain JSON object up to 64 KiB UTF-8, persisted on
+ * `delivery.admitted` and `turn.started`). `null` drops the occurrence. `{ retire: true }`
  * ends this subscription without sending a message.
  */
-export type ChannelEventDecision = string | null | { readonly retire: true };
+export type ChannelEventDecision =
+  | string
+  | {
+      readonly message: string;
+      readonly metadata?: JsonObject;
+    }
+  | null
+  | { readonly retire: true };
 
 /** What a session asked to subscribe to, as `onSubscribe` sees it before eve holds it. */
 export interface ChannelSubscriptionRequest {

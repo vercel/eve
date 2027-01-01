@@ -1,3 +1,4 @@
+import type { JsonObject } from "#protocol/session-events/envelope.js";
 import type {
   CallOutcome,
   Capability,
@@ -67,6 +68,7 @@ export interface SessionRow extends Ended {
 
 export interface DeliveryRow extends Introduced, Ended {
   readonly deliveryId: string;
+  readonly metadata?: JsonObject;
   readonly principal?: Principal;
   readonly source?: DeliverySource;
   readonly reply?: true;
@@ -84,6 +86,7 @@ export interface TurnRow extends Introduced, Ended {
   readonly turnId: string;
   readonly cause: Cause;
   readonly follows: string | null;
+  readonly metadata?: JsonObject;
   readonly status: "running" | "settled";
   readonly runs?: number;
   readonly reply?: readonly string[];
@@ -102,6 +105,7 @@ export interface RunRow extends Introduced, Ended {
   readonly outcome?: ModelOutcome;
   readonly finishReason?: string;
   readonly generationId?: string;
+  readonly providerMetadata?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly responseModelId?: string;
   readonly error?: ErrorInfo;
   readonly usage?: Usage;

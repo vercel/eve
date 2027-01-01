@@ -30,7 +30,7 @@ import type {
   DevelopmentServerOptions,
 } from "#internal/nitro/host/types.js";
 import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { readDevelopmentEnvironmentValues } from "#shared/development-env-files.js";
 import { isErrnoCode } from "#shared/guards.js";
 import type { SessionHandle } from "#shared/session.js";
@@ -118,15 +118,13 @@ export async function startInProcessDev(
   ] = await Promise.all([
     import("#shared/workflow-sandbox.js"),
     import("#embed/watch-agent.js"),
-    import("#runtime/local-dev-capability.js"),
+    import("#services/dev-client/local-dev-capability.js"),
     import("#compiler/development-extensions.js"),
   ]);
   if (options.isClosed?.() === true) {
     throw new Error("In-process development server was closed during startup.");
   }
-  const restoreWorkflowSandbox = installWorkflowSandboxLoader(
-    () => import("#compiled/run/index.js"),
-  );
+  const restoreWorkflowSandbox = installWorkflowSandboxLoader(() => import("run"));
   await loadDevelopmentEnvironmentFiles(options.appRoot);
   const agentRoot = options.agentRoot ?? join(options.appRoot, "agent");
   const restoreEnv = patchEnv({
@@ -200,8 +198,7 @@ export async function startInProcessDev(
   });
 
   const readAgentInfo = async (): Promise<AgentInfoResult | undefined> => {
-    const compiled = watched.agent.compiled;
-    if (compiled === undefined) return undefined;
+    if (watched.agent.config === undefined) return undefined;
     try {
       const { createAgentInfoPayload } = await import("#internal/nitro/routes/info.js");
       return await createAgentInfoPayload({
@@ -325,10 +322,10 @@ export function createInProcessDevelopmentServer(
       wroteServerState = false;
     }
     await httpServer?.close().catch(() => undefined);
+    await sharedRuntime?.dispose().catch(() => undefined);
     unregisterSubscriptions?.();
     subscriptions?.close();
     unregisterRuntime?.();
-    await sharedRuntime?.dispose().catch(() => undefined);
     releaseAgent?.();
     await devHandle?.close().catch(() => undefined);
     restoreEnv?.();
@@ -447,7 +444,7 @@ export function createInProcessDevelopmentServer(
             { holdSessionAgent },
           ] = await Promise.all([
             import("#execution/hosts.js"),
-            import("#runtime/sessions/session-agent.js"),
+            import("#execution/session/session-agent.js"),
           ]);
           assertOpen();
 
@@ -515,22 +512,28 @@ export function createInProcessDevelopmentServer(
             return bootSubscriptionsPromise;
           };
 
+          const activeRuntime = (): Promise<LocalRuntime> =>
+            sharedRuntime !== undefined ? Promise.resolve(sharedRuntime) : ensureRuntime();
           const lazyRuntime: Runtime = {
             createSession: async (input) => await (await ensureRuntime()).createSession(input),
             dispatchContinuation: async (input) =>
-              await (await ensureRuntime()).dispatchContinuation(input),
-            dispatchSession: async (input) => await (await ensureRuntime()).dispatchSession(input),
+              await (await activeRuntime()).dispatchContinuation(input),
+            dispatchSession: async (input) => await (await activeRuntime()).dispatchSession(input),
             resolveContinuation: async (token, opts) =>
-              await (await ensureRuntime()).resolveContinuation(token, opts),
+              await (await activeRuntime()).resolveContinuation(token, opts),
             getEventStream: async (sessionId, opts) =>
-              await (await ensureRuntime()).getEventStream(sessionId, opts),
+              await (await activeRuntime()).getEventStream(sessionId, opts),
             getLineStream: async (sessionId, opts) =>
-              await (await ensureRuntime()).getLineStream(sessionId, opts),
+              await (await activeRuntime()).getLineStream(sessionId, opts),
             getStreamTailIndex: async (sessionId) =>
-              await (await ensureRuntime()).getStreamTailIndex(sessionId),
+              await (await activeRuntime()).getStreamTailIndex(sessionId),
+            getTurnState: async (sessionId) =>
+              await (
+                await activeRuntime()
+              ).getTurnState!(sessionId),
             readChildBinding: async (sessionId, childSessionId) =>
               await (
-                await ensureRuntime()
+                await activeRuntime()
               ).readChildBinding!(sessionId, childSessionId),
           };
           unregisterRuntime = registerInProcessRuntime(lazyRuntime);
@@ -621,12 +624,10 @@ export function createInProcessDevelopmentServer(
               { PollingQueueClient },
               { createScheduleCollectionConsumer },
               { createEveScheduleQueueTrigger, hasVercelScheduleCollections },
-              { declared },
             ] = await Promise.all([
-              import("#compiled/@vercel/queue/index.js"),
+              import("@vercel/queue"),
               import("#internal/nitro/routes/schedule-collection-consumer.js"),
               import("#schedules/internal/consumer-route.js"),
-              import("#runtime/types.js"),
             ]);
             assertOpen();
             const endpoint = new URL(queueBaseUrl);
@@ -648,12 +649,15 @@ export function createInProcessDevelopmentServer(
             let pollerTimer: ReturnType<typeof setTimeout> | undefined;
             const pollOnce = async () => {
               try {
-                const bundle = dev.watched.agent.compiled;
-                if (!closedPoller && bundle !== undefined) {
-                  const scheduleCollections = declared(bundle.resolvedAgent, "schedules").map(
-                    (c) => ({ providerKind: c.definition.provider.kind }),
-                  );
-                  const agentName = bundle.resolvedAgent.config?.name;
+                const current = dev.watched.agent;
+                if (!closedPoller && current.config !== undefined) {
+                  const { resolveInlineScheduleCollections } =
+                    await import("#schedules/tools/layers.js");
+                  const scheduleCollections = resolveInlineScheduleCollections(
+                    current.config.schedules,
+                    current.name ?? current.id,
+                  ).map((c) => ({ providerKind: c.definition.provider.kind }));
+                  const agentName = current.name ?? current.config.name;
                   if (
                     agentName !== undefined &&
                     hasVercelScheduleCollections({ scheduleCollections })

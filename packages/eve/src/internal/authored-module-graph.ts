@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { writeAuthoredModuleCacheFile } from "#internal/authored-module-cache.js";
@@ -28,16 +29,20 @@ export interface AuthoredModuleGraph {
 
 export function createAuthoredModuleGraph(
   modulePaths: readonly string[],
-  options: { readonly appRoot?: string } = {},
+  options: { readonly appRoot?: string; readonly cacheBust?: string } = {},
 ): AuthoredModuleGraph {
   const entries = [...new Set(modulePaths.map((modulePath) => resolve(modulePath)))].filter(
     (modulePath) => AUTHORED_BUNDLED_MODULE_EXTENSION.test(modulePath),
   );
+  const entrySet = new Set(entries);
   const builds = new Map<string, Promise<ReadonlyMap<string, string> | undefined>>();
   const failures = new Map<string, unknown>();
+  let succeeded = false;
   let reportedFailure = false;
   return {
     async entryPath(modulePath, externalDependencies) {
+      const resolved = resolve(modulePath);
+      if (!entrySet.has(resolved)) return undefined;
       const key = externalDependenciesKey(externalDependencies);
       let build = builds.get(key);
       if (build === undefined) {
@@ -45,16 +50,22 @@ export function createAuthoredModuleGraph(
           entries,
           normalizeExternalDependencies(externalDependencies),
           options.appRoot,
-        ).catch((error: unknown) => {
-          failures.set(key, error);
-          return undefined;
-        });
+          options.cacheBust,
+        )
+          .then((result) => {
+            succeeded = true;
+            return result;
+          })
+          .catch((error: unknown) => {
+            failures.set(key, error);
+            return undefined;
+          });
         builds.set(key, build);
       }
-      return (await build)?.get(resolve(modulePath));
+      return (await build)?.get(resolved);
     },
     warnIfBundledPerModule() {
-      if (reportedFailure || failures.size === 0) return;
+      if (reportedFailure || succeeded || failures.size === 0) return;
       reportedFailure = true;
       const [failure] = failures.values();
       console.warn(
@@ -72,6 +83,7 @@ async function writeAuthoredModuleGraph(
   modulePaths: readonly string[],
   externalDependencies: readonly string[],
   appRoot: string | undefined,
+  cacheBust: string | undefined,
 ): Promise<ReadonlyMap<string, string>> {
   const entryPaths = new Map<string, string>();
   if (modulePaths.length === 0) return entryPaths;
@@ -82,7 +94,14 @@ async function writeAuthoredModuleGraph(
       .map((modulePath, index) => [`entry-${index}`, modulePath]),
   );
   const sourcemap = evaluatedBundleSourcemap();
-  const fileName = sourcemap === false ? "[name]-[hash].mjs" : "[name]-[hash]-mapped.mjs";
+  const graphId = createHash("sha1")
+    .update([...inputs.values(), ...(cacheBust !== undefined ? [cacheBust] : [])].join("\0"))
+    .digest("hex")
+    .slice(0, 12);
+  const fileName =
+    sourcemap === false
+      ? `g-${graphId}-[name]-[hash].mjs`
+      : `g-${graphId}-[name]-[hash]-mapped.mjs`;
   const result = await buildWithRolldown({
     ...createAuthoredModuleBuildOptions({
       packageBoundaryPlugin: createRuntimeLoaderPackageBoundaryPlugin({

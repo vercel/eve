@@ -18,7 +18,7 @@ export async function setEveAttributes(attrs: Record<string, EveAttributeValue>)
   }
 
   try {
-    const { setAttributes } = await import("#compiled/@workflow/core/index.js");
+    const { setAttributes } = await import("@workflow/core");
     await setAttributes(normalized, { allowReservedAttributes: true });
   } catch (error) {
     if (isTerminalRunAttributeError(error)) return;

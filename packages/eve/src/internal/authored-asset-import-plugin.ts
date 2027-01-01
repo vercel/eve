@@ -25,6 +25,10 @@ const AUTHORED_ASSET_CODE_EXTENSIONS = [
 
 const RESOLVE_FILTER = /^(?:\.|\/|[A-Za-z]:[\\/])/;
 
+type AssetImportType = "text" | "bytes";
+
+type ImportAttributes = Readonly<Record<string, string>>;
+
 export function createAuthoredAssetImportPlugin(input: {
   readonly packageRoot: string;
   readonly authoredSourceOnly?: boolean;
@@ -34,6 +38,7 @@ export function createAuthoredAssetImportPlugin(input: {
   const packageRoot = toCanonicalPath(input.packageRoot);
   const loadFilter = [
     /\?raw$/,
+    /[?&]attributes=/,
     new RegExp(
       String.raw`\.(?!(?:${AUTHORED_ASSET_CODE_EXTENSIONS.map((extension) => extension.slice(1)).join("|")}|node)(?:[?#]|$))[^./?#]*(?:[?#].*)?$`,
     ),
@@ -45,11 +50,15 @@ export function createAuthoredAssetImportPlugin(input: {
   const resolvedAssetIds = new Set<string>();
   return {
     name: "eve-authored-asset-import",
+    options(options) {
+      return { ...options, experimental: { ...options.experimental, importAttributes: true } };
+    },
     resolveId: {
       filter: resolveIdFilter(RESOLVE_FILTER, input.importerFilter),
-      handler(source: string, importer: string | undefined) {
+      handler(source, importerId, { attributes, importerRawId }) {
+        const importer = importerRawId ?? importerId;
         if (
-          !isPotentialAuthoredAssetImport(source) ||
+          !isPotentialAuthoredAssetImport(source, attributes) ||
           importer === undefined ||
           importer.startsWith("\0") ||
           !handles(importer)
@@ -81,14 +90,19 @@ export function createAuthoredAssetImportPlugin(input: {
     },
     load: {
       filter: { id: loadFilter },
-      async handler(id: string) {
-        const { path, suffix } = splitImportSuffix(id);
+      async handler(_id, { attributes, rawId }) {
+        const { path, suffix } = splitImportSuffix(rawId);
+        const type = assetImportType(attributes);
 
-        if (!isPotentialAuthoredAssetImport(id) || !(resolvedAssetIds.has(id) || handles(path))) {
+        if (
+          type === "bytes" ||
+          !isPotentialAuthoredAssetImport(rawId, attributes) ||
+          !(resolvedAssetIds.has(rawId) || handles(path))
+        ) {
           return undefined;
         }
 
-        if (suffix === "?raw") {
+        if (type === "text" || suffix === "?raw") {
           const source = await readAssetText(path);
 
           if (source === undefined) {
@@ -145,7 +159,11 @@ async function readAssetText(path: string): Promise<string | undefined> {
   }
 }
 
-function isPotentialAuthoredAssetImport(source: string): boolean {
+function assetImportType(attributes: ImportAttributes): AssetImportType | undefined {
+  return attributes.type === "text" || attributes.type === "bytes" ? attributes.type : undefined;
+}
+
+function isPotentialAuthoredAssetImport(source: string, attributes: ImportAttributes): boolean {
   if (
     source.startsWith("\0") ||
     source.startsWith("node:") ||
@@ -161,7 +179,7 @@ function isPotentialAuthoredAssetImport(source: string): boolean {
     return false;
   }
 
-  if (suffix === "?raw") {
+  if (suffix === "?raw" || assetImportType(attributes) !== undefined) {
     return true;
   }
 

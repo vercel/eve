@@ -1,4 +1,4 @@
-import type { SerializedThread } from "#compiled/chat/index.js";
+import type { SerializedThread } from "chat";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type {
   ChatSdkChannelState,

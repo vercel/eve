@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EVE_DEV_ENV_FLAG } from "#internal/application/optional-package-install.js";
 import type { SandboxCommandResult, SandboxSession } from "#shared/sandbox-session.js";
 
+import { bindSandboxAbortSignal } from "./abort-bound-session.js";
 import { cancelBashJobOnSandbox, executeBashOnSandbox, pollBashJobOnSandbox } from "./bash.js";
+import { withSessionFastPaths } from "./internal-shell.js";
 import { bufferToStream } from "./stream-utils.js";
 import { MAX_OUTPUT_BYTES, truncateTail } from "./truncate-output.js";
 
@@ -225,6 +227,89 @@ describe("executeBashOnSandbox", () => {
     }
   });
 
+  it("yields a running command via yieldSignal without killing its process group", async () => {
+    const runCommands: string[] = [];
+    const yieldController = new AbortController();
+    const spawned = Promise.withResolvers<void>();
+    const sandbox: SandboxSession = {
+      ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      run: async ({ command }) => {
+        runCommands.push(command);
+        const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+        if (marker !== undefined) {
+          return { exitCode: 0, stderr: "", stdout: `${marker} 7777 5 0\nhello` };
+        }
+        return { exitCode: 0, stderr: "", stdout: "" };
+      },
+      spawn: async () => {
+        spawned.resolve();
+        return {
+          kill: async () => {},
+          stderr: new ReadableStream<Uint8Array>({ start() {} }),
+          stdout: new ReadableStream<Uint8Array>({ start() {} }),
+          wait: () => new Promise<{ exitCode: number }>(() => {}),
+        };
+      },
+    };
+
+    const pending = executeBashOnSandbox(
+      sandbox,
+      { command: "sleep 30" },
+      { onTimeout: "kill", yieldSeconds: 30, yieldSignal: yieldController.signal },
+    );
+    await spawned.promise;
+    yieldController.abort();
+    const result = await pending;
+
+    expect(result).toMatchObject({
+      pid: 7777,
+      status: "running",
+      stdout: "hello",
+      yieldedBySignal: true,
+    });
+    expect(runCommands.some((cmd) => cmd.includes("kill -TERM -- -7777"))).toBe(false);
+  });
+
+  it("does not emit an unhandled rejection when yieldSignal is already aborted and child.wait rejects", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const yieldController = new AbortController();
+      yieldController.abort();
+      const encoder = new TextEncoder();
+      const sandbox: SandboxSession = {
+        ...createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+        run: async ({ command }) => {
+          const marker = /printf '%s %s %s %s\\n' (eve-bash:[0-9a-f]+)/u.exec(command)?.[1];
+          if (marker !== undefined) {
+            return { exitCode: 0, stderr: "", stdout: `${marker} 8888 0 0\n` };
+          }
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+        spawn: async () => ({
+          kill: async () => {},
+          stderr: bufferToStream(encoder.encode("")),
+          stdout: bufferToStream(encoder.encode("")),
+          wait: async () => {
+            throw new Error("spawn wait crashed after early yield");
+          },
+        }),
+      };
+
+      const result = await executeBashOnSandbox(
+        sandbox,
+        { command: "sleep 30" },
+        { onTimeout: "background", yieldSeconds: 30, yieldSignal: yieldController.signal },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(result).toMatchObject({ pid: 8888, status: "running", yieldedBySignal: true });
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("rejects non-positive process group ids in poll and cancel helpers", async () => {
     const sandbox = {} as SandboxSession;
     await expect(
@@ -233,6 +318,40 @@ describe("executeBashOnSandbox", () => {
     await expect(
       cancelBashJobOnSandbox(sandbox, { directory: "/tmp/unused", pid: -1 }),
     ).rejects.toThrow(RangeError);
+  });
+
+  it("executes cancelBashJobOnSandbox with a fresh cleanup signal even when the bound turn signal is already aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    const runSignals: (boolean | undefined)[] = [];
+    const baseRun = createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" });
+    const runBound = bindSandboxAbortSignal(
+      {
+        ...baseRun,
+        run: async (options) => {
+          runSignals.push(options.signal?.aborted);
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      },
+      controller.signal,
+    );
+    await cancelBashJobOnSandbox(runBound, { directory: "/tmp/.eve/jobs/j1", pid: 42 });
+    expect(runSignals).toEqual([false]);
+
+    const fastSignals: (boolean | undefined)[] = [];
+    const baseFast = withSessionFastPaths(
+      createTestSandboxSession({ exitCode: 0, stderr: "", stdout: "" }),
+      {
+        runFast: async (options) => {
+          fastSignals.push(options.signal?.aborted);
+          return { exitCode: 0, stderr: "", stdout: "" };
+        },
+      },
+    );
+    const fastBound = bindSandboxAbortSignal(baseFast, controller.signal);
+    await cancelBashJobOnSandbox(fastBound, { directory: "/tmp/.eve/jobs/j2", pid: 43 });
+    expect(fastSignals).toEqual([false]);
   });
 });
 

@@ -4,8 +4,10 @@ import type { ChannelEventOf } from "#definitions/authoring/channel.js";
 import {
   composeInteractionCards,
   composeSlackRenderers,
+  composeSlackStatus,
   defineSlackRenderer,
   type SlackInteractionCard,
+  type SlackStatusContext,
 } from "#channels/slack/renderers.js";
 
 function context() {
@@ -41,6 +43,27 @@ describe("composeSlackRenderers", () => {
       }),
     ).toThrow("interaction.opened");
   });
+
+  it.each(["turn.setled", "session.started", "toString"])(
+    "rejects unknown or unsupported event key %s in factories and directly supplied renderers",
+    (unknownKey) => {
+      const renderer = {
+        events: {
+          "turn.settled": () => {},
+          [unknownKey]: () => {},
+        },
+      };
+      const expected = `A Slack renderer handles unknown event "${unknownKey}".`;
+      expect(() => defineSlackRenderer(renderer as never)).toThrow(expected);
+      expect(() =>
+        composeSlackRenderers([renderer as never], {
+          events: {},
+          received: async () => undefined,
+          taskCard: () => null,
+        }),
+      ).toThrow(expected);
+    },
+  );
 
   it("runs each renderer around the default with the event and its context", async () => {
     const calls: string[] = [];
@@ -154,5 +177,71 @@ describe("composeSlackRenderers", () => {
 
     expect(seen).toEqual(["outer", "inner:direct-message"]);
     expect(parts.controls.text).toBe("direct-message");
+  });
+
+  it("runs status hooks first-outermost and lets each renderer transform context or status", () => {
+    const seen: string[] = [];
+    const chain = composeSlackStatus([
+      defineSlackRenderer({
+        status(ctx, next) {
+          seen.push(`outer:${ctx.phase}`);
+          const inner = next({ ...ctx, quiet: false });
+          return { ...inner, text: inner.text === null ? null : `custom:${inner.text}` };
+        },
+      }),
+      defineSlackRenderer({}),
+      defineSlackRenderer({
+        status(ctx, next) {
+          seen.push(`inner:${String(ctx.quiet)}`);
+          const base = next(ctx);
+          return { ...base, session: null };
+        },
+      }),
+    ]);
+
+    const result = chain(
+      {
+        audience: "private",
+        codeChannel: false,
+        phase: "working",
+        quiet: true,
+        turnId: "t1",
+      } as SlackStatusContext,
+      (ctx) => ({
+        session: ctx.quiet ? null : "processing",
+        text: ctx.quiet ? null : "Thinking...",
+      }),
+    );
+
+    expect(seen).toEqual(["outer:working", "inner:false"]);
+    expect(result).toEqual({ session: null, text: "custom:Thinking..." });
+
+    const innerCalls: boolean[] = [];
+    const onceChain = composeSlackStatus([
+      defineSlackRenderer({
+        status(ctx, next) {
+          next(ctx);
+          return next({ ...ctx, quiet: false });
+        },
+      }),
+      defineSlackRenderer({
+        status(ctx, next) {
+          innerCalls.push(ctx.quiet);
+          return next(ctx);
+        },
+      }),
+    ]);
+    const onceResult = onceChain(
+      {
+        audience: "private",
+        codeChannel: false,
+        phase: "working",
+        quiet: true,
+        turnId: "t1",
+      } as SlackStatusContext,
+      (ctx) => ({ session: ctx.quiet ? null : "processing", text: null }),
+    );
+    expect(innerCalls).toEqual([true]);
+    expect(onceResult).toEqual({ session: null, text: null });
   });
 });

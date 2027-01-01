@@ -1,4 +1,4 @@
-import { Command } from "#compiled/commander/index.js";
+import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 
 import { agentCommand } from "#cli/agent-command.js";

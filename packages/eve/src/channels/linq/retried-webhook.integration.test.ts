@@ -7,11 +7,13 @@ import { isHttpRouteDefinition } from "#channel/routes.js";
 import type { Delivery } from "#shared/delivery.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createTestInProcessRuntime } from "#testing/workflow-emulator/runtime.js";
+import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
+import {
+  createBundledRuntimeCompiledArtifactsSource,
+  resolveSessionAgentFromSource,
+} from "#execution/session/runtime-artifacts-source.js";
 
 const SIGNING_KEY = Buffer.from("linq-retry-signing-key");
 const BASE_URL = "https://linq-retry.invalid/api/partner";
@@ -91,10 +93,12 @@ describe("Linq webhook retries", () => {
 
       await app.run(async () => {
         const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-        const runtime = createTestInProcessRuntime({ compiledArtifactsSource });
+        const runtime = createLocalRuntime({ compiledArtifactsSource });
         try {
-          const { graph } = await getCompiledRuntimeAgentBundle({ compiledArtifactsSource });
-          const adapter = graph.root.channels.find((channel) => channel.name === "linq")?.adapter;
+          const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
+          const adapter = (agent.channels?.() ?? []).find(
+            (channel) => channel.name === "linq",
+          )?.adapter;
           if (adapter === undefined) throw new Error("Expected the resolved Linq channel.");
           const operations = createChannelOperations({ adapter, channelName: "linq", runtime });
           const deliveries: Delivery[] = [];

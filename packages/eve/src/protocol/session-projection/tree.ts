@@ -79,15 +79,21 @@ export function rowOf<F extends Family>(
   return (view[TABLES[family]] as Readonly<Record<string, Rows[F]>>)[id];
 }
 
+const REF_FIELDS = [
+  ["turnId", "turn"],
+  ["runId", "run"],
+  ["changeId", "change"],
+  ["callId", "call"],
+  ["taskId", "task"],
+  ["responseId", "response"],
+  ["interactionId", "interaction"],
+] as const;
+
 export function refOf(keyed: Readonly<Record<string, string>> | undefined): Ref | undefined {
   if (!isObject(keyed)) return undefined;
-  if ("turnId" in keyed) return { family: "turn", id: keyed.turnId! };
-  if ("runId" in keyed) return { family: "run", id: keyed.runId! };
-  if ("changeId" in keyed) return { family: "change", id: keyed.changeId! };
-  if ("callId" in keyed) return { family: "call", id: keyed.callId! };
-  if ("taskId" in keyed) return { family: "task", id: keyed.taskId! };
-  if ("responseId" in keyed) return { family: "response", id: keyed.responseId! };
-  if ("interactionId" in keyed) return { family: "interaction", id: keyed.interactionId! };
+  for (const [key, family] of REF_FIELDS) {
+    if (key in keyed) return { family, id: keyed[key]! };
+  }
   return undefined;
 }
 
@@ -175,11 +181,10 @@ export function scopeOf(
   ref: Ref,
 ): { turnId?: string; taskId?: string; runId?: string; changeId?: string } {
   const scope: { turnId?: string; taskId?: string; runId?: string; changeId?: string } = {};
-  for (const owner of [ref, ...ancestors(view, ref)]) {
-    if (owner.family === "turn") scope.turnId ??= owner.id;
-    else if (owner.family === "task") scope.taskId ??= owner.id;
-    else if (owner.family === "run") scope.runId ??= owner.id;
-    else if (owner.family === "change") scope.changeId ??= owner.id;
+  for (const { family, id } of [ref, ...ancestors(view, ref)]) {
+    if (family === "turn" || family === "task" || family === "run" || family === "change") {
+      scope[`${family}Id`] ??= id;
+    }
   }
   const madeBy = ref.family === "call" ? refOf(rowOf(view, "call", ref.id)?.owner) : undefined;
   if (madeBy !== undefined) {

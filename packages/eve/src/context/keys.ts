@@ -1,5 +1,11 @@
 import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
-import type { TaskOutputObserver } from "#execution/core/background-tasks.js";
+
+export type TaskOutputObserver = <T>(
+  tool: string,
+  calls: readonly { readonly callId: string; readonly turnId?: string }[],
+  project: () => T | Promise<T>,
+  recover?: (error: unknown) => T,
+) => Promise<T>;
 
 import type {
   ChannelInstrumentationProjection,
@@ -72,6 +78,14 @@ export interface Session {
   readonly turn: SessionTurn;
 }
 
+export interface AgentIdentity {
+  readonly defaultModelId?: string;
+  readonly id: string;
+  readonly name?: string;
+  readonly nodeId?: string;
+}
+
+export const AgentIdentityKey = new ContextKey<AgentIdentity>("eve.agentIdentity");
 export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth");
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY);
 
@@ -106,13 +120,6 @@ export interface HistoryState {
   readonly messages?: Readonly<Record<string, string>>;
 }
 export const HistoryStateKey = new ContextKey<HistoryState>("eve.historyState");
-export interface OfferedCatalogTools {
-  readonly connections: boolean;
-  readonly searchableSkills: boolean;
-  readonly skills: boolean;
-  readonly subscriptions: boolean;
-  readonly tools: boolean;
-}
 export const ChannelInstrumentationKey = new ContextKey<ChannelInstrumentationProjection>(
   "eve.channelInstrumentation",
 );
@@ -176,3 +183,6 @@ export const PendingDataPublicationsKey = new ContextKey<
 
 export const ConnectionRegistryKey = new ContextKey<ConnectionRegistry>("eve.connectionRegistry");
 export const UploadPolicyKey = new ContextKey<UploadPolicy>("eve.uploadPolicy");
+export const AnswerRespondersKey = new ContextKey<
+  Readonly<Record<string, SessionAuthContext | null>>
+>("eve.answerResponders");

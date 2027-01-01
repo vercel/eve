@@ -1,4 +1,4 @@
-import { type parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import { type parseSlackWebhookBody } from "@chat-adapter/slack/webhook";
 
 import { createLogger } from "#context/logging.js";
 import { buildSlackWorkspaceHandle } from "#channels/slack/api.js";
@@ -20,6 +20,7 @@ export function dispatchSlashCommand(
   payload: SlashCommandPayload,
   ctx: { readonly waitUntil: (task: Promise<unknown>) => void },
   deps: { readonly api: SlackTransportOptions | undefined; readonly config: SlackChannelConfig },
+  appId?: string,
 ): void {
   const command = parseSlashCommandPayload(payload);
   const onSlashCommand = deps.config.onSlashCommand;
@@ -33,6 +34,7 @@ export function dispatchSlashCommand(
   const commandCtx: SlackSlashCommandContext = {
     slack: buildSlackWorkspaceHandle({
       api: deps.api,
+      ...(appId !== undefined && { appId }),
       botToken: deps.config.credentials?.botToken,
       installationTeamId: command.teamId,
       teamId: command.teamId,

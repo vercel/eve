@@ -123,6 +123,12 @@ describe("component Markdown export", () => {
       "  </UseCaseSummary>",
       "</UseCaseSummaries>",
       "",
+      "<TemplateCards columns={1}>",
+      '  <TemplateCard title="Board factory" template="eve-board-factory-template">',
+      "    An eve agent on Vercel Board.",
+      "  </TemplateCard>",
+      "</TemplateCards>",
+      "",
       "<TemplateCards>",
       '  <TemplateCard title="iMessage agent" template="openinstinct-eve-template" label="iMessage">',
       "    A multi-tenant iMessage service.",
@@ -142,6 +148,9 @@ describe("component Markdown export", () => {
 
     expect(markdown).toContain(
       "- **[Business agents](#business-agents)** (For your team): Automate a company function.",
+    );
+    expect(markdown).toContain(
+      "- **Board factory**: An eve agent on Vercel Board. See the [Board Factory template](https://github.com/vercel/eve/tree/main/apps/templates/eve-board-factory-template).",
     );
     expect(markdown).toContain(
       "- **iMessage agent**: A multi-tenant iMessage service. See the [iMessage template](https://github.com/Merit-Systems/OpenInstinct/tree/main).",

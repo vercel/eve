@@ -12,7 +12,7 @@ import { sessionCommandInboxWorkflow } from "#testing/session-inbox-workflow.js"
 import { waitForHook } from "#testing/workflow-test-helpers.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { getRun, getWorld, start } from "#hosts/workflow/runtime/runtime.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 
 const at = "2026-11-26T00:00:00.000Z";
 

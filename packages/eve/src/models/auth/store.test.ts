@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
-vi.mock("#compiled/just-secrets/index.js", () => ({ secrets: mocks }));
+vi.mock("just-secrets", () => ({ secrets: mocks }));
 import { readVercelSession, writeVercelSession, writeModelSecret } from "./store.js";
 const clientId = "client-a";
 beforeEach(() => vi.resetAllMocks());

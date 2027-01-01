@@ -7,33 +7,73 @@ import {
 } from "#execution/model-port/provider-tool-schemas.js";
 import type { JsonObject } from "#shared/json.js";
 
-function withOutputSchema(tool: ToolSet[string], schema: JsonObject): ToolSet[string] {
+const OPENAI_WEB_SEARCH_INPUT_SCHEMA: JSONSchema7 = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+};
+
+const ANTHROPIC_WEB_SEARCH_INPUT_SCHEMA: JSONSchema7 = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  type: "object",
+  properties: {
+    query: { type: "string" },
+  },
+  required: ["query"],
+  additionalProperties: false,
+};
+
+const GOOGLE_SEARCH_INPUT_SCHEMA: JSONSchema7 = {
+  $schema: "http://json-schema.org/draft-07/schema#",
+  type: "object",
+  properties: {
+    queries: {
+      type: "array",
+      items: { type: "string" },
+    },
+  },
+  additionalProperties: {},
+};
+
+function createProviderTool(input: {
+  readonly id: `${string}.${string}`;
+  readonly inputSchema: JSONSchema7;
+  readonly outputSchema: JsonObject;
+  readonly supportsDeferredResults?: boolean;
+}): ToolSet[string] {
   return {
-    ...tool,
-    outputSchema: jsonSchema(schema as JSONSchema7),
+    type: "provider",
+    isProviderExecuted: true,
+    id: input.id,
+    args: {},
+    inputSchema: jsonSchema(input.inputSchema),
+    outputSchema: jsonSchema(input.outputSchema as JSONSchema7),
+    onInputStart: undefined,
+    onInputDelta: undefined,
+    onInputAvailable: undefined,
+    supportsDeferredResults: input.supportsDeferredResults,
   } as ToolSet[string];
 }
 
 export const builtinProviderTools = {
-  openai: async () => {
-    const { openai } = await import("#compiled/@ai-sdk/openai/index.js");
-    return withOutputSchema(
-      openai.tools.webSearch({}) as ToolSet[string],
-      WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
-    );
-  },
-  anthropic: async () => {
-    const { anthropic } = await import("#compiled/@ai-sdk/anthropic/index.js");
-    return withOutputSchema(
-      anthropic.tools.webSearch_20250305() as ToolSet[string],
-      WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
-    );
-  },
-  google: async () => {
-    const { google } = await import("#compiled/@ai-sdk/google/index.js");
-    return withOutputSchema(
-      google.tools.googleSearch({}) as ToolSet[string],
-      WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,
-    );
-  },
+  openai: async () =>
+    createProviderTool({
+      id: "openai.web_search",
+      inputSchema: OPENAI_WEB_SEARCH_INPUT_SCHEMA,
+      outputSchema: WEB_SEARCH_OPENAI_OUTPUT_SCHEMA,
+    }),
+  anthropic: async () =>
+    createProviderTool({
+      id: "anthropic.web_search_20250305",
+      inputSchema: ANTHROPIC_WEB_SEARCH_INPUT_SCHEMA,
+      outputSchema: WEB_SEARCH_ANTHROPIC_OUTPUT_SCHEMA,
+      supportsDeferredResults: true,
+    }),
+  google: async () =>
+    createProviderTool({
+      id: "google.google_search",
+      inputSchema: GOOGLE_SEARCH_INPUT_SCHEMA,
+      outputSchema: WEB_SEARCH_GOOGLE_OUTPUT_SCHEMA,
+    }),
 };

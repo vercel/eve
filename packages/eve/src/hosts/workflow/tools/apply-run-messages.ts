@@ -1,6 +1,10 @@
 import { readDurableSession } from "#execution/durable-session-store.js";
 import type { OpenedAgentSession } from "#execution/agent-sessions/start.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import {
+  childStreamPath,
+  remoteChildBindingFrom,
+  type RemoteChildBinding,
+} from "#execution/child-binding.js";
 import {
   publishSessionEvents,
   type SessionStepInput,
@@ -8,8 +12,7 @@ import {
 } from "#execution/publish-session-events.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
-import { applyTaskRunMessage, type TaskRunMessage } from "#hosts/workflow/tasks/steps.js";
-import { isActiveTaskRun, readTaskTable } from "#execution/tasks/table.js";
+import { isActiveWorkflowTaskRun } from "#execution/tools/workflow/continuation-state.js";
 import type {
   WorkflowToolRunAgentSentMessage,
   WorkflowToolRunAgentStartedMessage,
@@ -17,15 +20,11 @@ import type {
   WorkflowToolRunRef,
 } from "#execution/tools/workflow/messages.js";
 import { callProgress } from "#harness/call-facts.js";
-import { openChild, recordChildSent } from "#harness/session-machine/children.js";
+import { openChild, recordChildSent } from "#harness/session-machine/host-transitions.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { Commit, SessionPublication } from "#harness/types.js";
 import type { Progress } from "#protocol/session-events/facts.js";
-import {
-  createEveSessionStreamRoutePath,
-  createEveSubagentStreamRoutePath,
-} from "#protocol/routes.js";
-import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import type { JsonValue } from "#shared/json.js";
 
 function workflowToolRunReportEvents(
   state: SessionStepState,
@@ -43,27 +42,26 @@ async function childOpenedEvent(
   parentSessionId: string,
   { from, session }: WorkflowToolRunAgentStartedMessage,
 ): Promise<Commit> {
-  const stream =
-    session.kind === "remote"
-      ? createEveSubagentStreamRoutePath({
-          callId: from.callId,
-          childSessionId: session.sessionId,
-          parentSessionId,
-        })
-      : createEveSessionStreamRoutePath(session.sessionId);
+  const stream = childStreamPath({
+    callId: from.callId,
+    kind: session.kind,
+    parentSessionId,
+    sessionId: session.sessionId,
+  });
   if (session.kind === "remote") {
-    const binding: { -readonly [K in keyof RemoteChildBinding]: RemoteChildBinding[K] } = {
-      callId: from.callId,
-      childSessionId: session.sessionId,
-      name: session.name,
-      streamPath: stream,
-      url: session.url,
-    };
-    if (session.resolverId !== undefined) binding.resolverId = session.resolverId;
-    if (session.dynamicBinding !== undefined)
-      binding.dynamicBinding = parseJsonValue(session.dynamicBinding);
-    if (session.earlierProtocol !== undefined) binding.earlierProtocol = session.earlierProtocol;
-    await children.recordRemoteBinding(parentSessionId, binding);
+    await children.recordRemoteBinding(
+      parentSessionId,
+      remoteChildBindingFrom({
+        callId: from.callId,
+        dynamicBinding: session.dynamicBinding,
+        earlierProtocol: session.earlierProtocol,
+        name: session.name,
+        resolverId: session.resolverId,
+        sessionId: session.sessionId,
+        streamPath: stream,
+        url: session.url,
+      }),
+    );
   }
   return openChild(
     { name: session.name, owner: { callId: from.callId }, sessionId: session.sessionId, stream },
@@ -78,9 +76,10 @@ function childSentEvent({ deliveryId, from, sessionId }: WorkflowToolRunAgentSen
   );
 }
 
-export type AppliedRunMessage =
-  | Extract<WorkflowToolRunMessage, { readonly kind: "agent-started" | "agent-sent" | "report" }>
-  | (TaskRunMessage & { readonly from: { readonly taskId: string } });
+export type AppliedRunMessage = Extract<
+  WorkflowToolRunMessage,
+  { readonly kind: "agent-started" | "agent-sent" | "report" }
+>;
 
 export interface RunMessageChildren {
   stopLate(opened: OpenedAgentSession): Promise<void>;
@@ -118,8 +117,7 @@ export function applyRunMessagesOn(
         const sessionState = readDurableSession(state.sessionState).state;
         const ended =
           taskId !== undefined &&
-          (!isActiveTaskRun(readTaskTable(sessionState), taskId, message.from.runId) ||
-            storedProjection(sessionState).view?.tasks[taskId]?.status === "ended");
+          !isActiveWorkflowTaskRun(sessionState, taskId, message.from.runId);
         if (message.kind === "agent-started") {
           if (ended) {
             await children.stopLate({
@@ -135,9 +133,6 @@ export function applyRunMessagesOn(
         } else if (message.kind === "report") {
           if (!ended)
             events.push(...workflowToolRunReportEvents(state, message.from, message.update));
-        } else {
-          await publish();
-          state = { ...state, ...(await applyTaskRunMessage({ ...state, message })) };
         }
       }
       await publish();

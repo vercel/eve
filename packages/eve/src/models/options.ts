@@ -1,5 +1,11 @@
-import { isAgentReasoningDefinition, isRuntimeLanguageModel } from "#internal/runtime-model.js";
-import { isDefinedModel } from "#models/definition.js";
+import type { LanguageModel } from "ai";
+import {
+  formatLanguageModelGatewayId,
+  isAgentReasoningDefinition,
+  isRuntimeLanguageModel,
+  toAiSdkLanguageModel,
+} from "#internal/runtime-model.js";
+import { isDefinedModel, type DefinedModel } from "#models/definition.js";
 import type {
   PublicAgentDynamicModelResult,
   PublicAgentModelSelectionDefinition,
@@ -100,4 +106,35 @@ export function selectionLogIdentity(selection: ModelOptionSelection): string {
   const model = selectionModel(selection);
   if (typeof model === "string") return model;
   return isDefinedModel(model) ? model.id : `${model.provider}/${model.modelId}`;
+}
+
+export function configuredModelIdOf(model: unknown): string | undefined {
+  if (typeof model === "string") {
+    return model;
+  }
+  if (isDefinedModel(model)) {
+    return model.id;
+  }
+  if (isRuntimeLanguageModel(model)) {
+    return formatLanguageModelGatewayId(model) ?? model.modelId;
+  }
+  return undefined;
+}
+
+export function matchConfiguredModel(
+  model: unknown,
+  ref: { readonly id: string; readonly source?: unknown },
+  options?: { readonly allowDefinedModel?: boolean },
+): DefinedModel | LanguageModel | undefined {
+  if (isDefinedModel(model)) {
+    return options?.allowDefinedModel !== false && model.id === ref.id ? model : undefined;
+  }
+  if (isRuntimeLanguageModel(model)) {
+    return ref.source !== undefined ||
+      formatLanguageModelGatewayId(model) === ref.id ||
+      model.modelId === ref.id
+      ? toAiSdkLanguageModel(model)
+      : undefined;
+  }
+  return undefined;
 }

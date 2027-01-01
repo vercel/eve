@@ -127,13 +127,16 @@ describe("getVercelAuthStatus", () => {
     await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("logged-out");
   });
 
-  it("reports cli-missing — not logged-out — when the binary is absent (ENOENT)", async () => {
-    mockedCaptureVercel.mockResolvedValueOnce({
-      ok: false,
-      failure: { errno: "ENOENT", stderr: "", stdout: "", message: "Vercel CLI not found." },
-    });
-    await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("cli-missing");
-  });
+  it.each(["ENOENT", "EACCES", "EPERM"] as const)(
+    "reports cli-missing — not logged-out — when spawn fails with %s",
+    async (errno) => {
+      mockedCaptureVercel.mockResolvedValueOnce({
+        ok: false,
+        failure: { errno, stderr: "", stdout: "", message: "Vercel CLI not found." },
+      });
+      await expect(getVercelAuthStatus("/tmp/eve-agent")).resolves.toBe("cli-missing");
+    },
+  );
 
   it("reports unavailable — not logged-out — on a transient fault (DNS/network)", async () => {
     mockedCaptureVercel.mockResolvedValueOnce(

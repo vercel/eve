@@ -1,8 +1,5 @@
-import { createOpenAI } from "#compiled/@ai-sdk/openai/index.js";
-import type {
-  LanguageModelV4,
-  LanguageModelV4CallOptions,
-} from "#compiled/@ai-sdk/provider/index.js";
+import { createOpenAI } from "@ai-sdk/openai";
+import type { LanguageModelV4, LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { parseChatGptFastModelId } from "#shared/chatgpt-model.js";
 import { createCodexFetch, type CodexTransportOptions } from "./transport.js";
 

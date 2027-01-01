@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { SessionAuthContext } from "#channel/types.js";
-import {
-  buildGatewayAttributionHeaders,
-  gatewayAgentTag,
-} from "#execution/model-port/call/model.js";
+import { buildGatewayAttributionHeaders } from "#internal/gateway-model.js";
+import { gatewayAgentTag } from "#execution/model-port/call/model.js";
 import type { ModelProfile } from "#execution/model-port/model-profile.js";
 import {
   mergeGatewayTranscriptSuppression,

@@ -1,6 +1,3 @@
-import { z } from "#compiled/zod/index.js";
-
-import { conforming, envelopeOf, id, usage } from "../common.js";
 import type { Envelope, Usage } from "../envelope.js";
 
 /** What spent the usage. Absent for usage nothing owns, such as cache warming. */
@@ -21,18 +18,3 @@ export interface UsageRecordedData {
 export type UsageRecorded = Envelope<"usage.recorded", UsageRecordedData>;
 /** Any fact in the `usage` family. */
 export type UsageFact = UsageRecorded;
-
-export const usageSchemas = {
-  "usage.recorded": envelopeOf(
-    "usage.recorded",
-    conforming<UsageRecordedData>()(
-      z.object({
-        kind: z.string(),
-        owner: z
-          .union([z.object({ runId: id }), z.object({ callId: id }), z.object({ changeId: id })])
-          .optional(),
-        usage,
-      }),
-    ),
-  ),
-};

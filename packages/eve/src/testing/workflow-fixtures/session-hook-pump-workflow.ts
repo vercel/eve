@@ -1,5 +1,5 @@
 import { workflowInboxTransport } from "#hosts/workflow/session-inbox/workflow-transport.js";
-import { createHook, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { createHook, getWorkflowMetadata } from "@workflow/core";
 import { createSessionInbox } from "#execution/session-inbox/inbox.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 

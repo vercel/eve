@@ -1,8 +1,10 @@
-import { fromJsonSchema } from "#compiled/@modelcontextprotocol/server/index.js";
+import { fromJsonSchema, ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server";
+import { CfWorkerJsonSchemaValidator } from "@modelcontextprotocol/server/validators/cf-worker";
 
 import type { AgentToolDescription } from "#channel/agent-description.js";
 import type { InvokeToolFn, InvokeToolResult } from "#channel/invoke-tool.js";
-import { createLogger } from "#context/logging.js";
+import { createLogger, logError } from "#context/logging.js";
+import type { McpToolsFilter } from "#channels/mcp/index.js";
 import type { McpRequestPrincipals } from "#channel/mcp-forwarded-principal-header.js";
 import {
   defineMcpTool,
@@ -13,7 +15,7 @@ import {
   type McpToolCallContext,
 } from "#channels/mcp/streamable-http-server.js";
 import type { ToolModelOutput } from "#tools/model-output.js";
-import { isJsonObjectValue, type JsonValue } from "#shared/json.js";
+import { isJsonObjectValue, type JsonObject, type JsonValue } from "#shared/json.js";
 import { isObject } from "#shared/guards.js";
 
 export const MCP_TOOL_SESSIONS_EXTENSION = "dev.eve/tool-sessions";
@@ -21,47 +23,98 @@ export const MCP_TOOL_SESSION_META_KEY = "dev.eve/tool-session";
 
 const log = createLogger("mcp.tools");
 const warnedReserved = new Set<string>();
+const MCP_JSON_SCHEMA_VALIDATOR = new CfWorkerJsonSchemaValidator();
 
-export function createPublishedTools(input: {
+export function fromMcpJsonSchema(schema: Parameters<typeof fromJsonSchema>[0]) {
+  return fromJsonSchema(schema, MCP_JSON_SCHEMA_VALIDATOR);
+}
+
+export async function createPublishedTools(input: {
+  readonly filter?: McpToolsFilter;
+  readonly include?: ReadonlySet<string>;
   readonly invokeTool: InvokeToolFn;
   readonly principals: McpRequestPrincipals;
   readonly reserved: ReadonlySet<string>;
+  readonly signal: AbortSignal;
+  readonly toolMeta?: ReadonlyMap<string, JsonObject>;
   readonly tools: readonly AgentToolDescription[];
-}): McpServerTool[] {
-  return input.tools
-    .filter((tool) => {
-      if (!input.reserved.has(tool.name)) return true;
-      if (!warnedReserved.has(tool.name)) {
-        warnedReserved.add(tool.name);
-        log.warn(
-          `mcpChannel does not publish the tool "${tool.name}": the channel serves that name.`,
-        );
-      }
-      return false;
-    })
-    .map((tool) =>
-      defineMcpTool({
-        definition: {
-          description: tool.description,
-          inputSchema: fromJsonSchema(tool.inputSchema),
-          name: tool.name,
-          outputSchema:
-            tool.outputSchema === undefined ? undefined : fromJsonSchema(tool.outputSchema),
-        },
-        async call(value, context) {
-          const { current, forwarder, initiator } = input.principals;
-          const key = toolSessionKey(context);
-          const result = await input.invokeTool(tool.name, value, {
-            auth: current,
-            forwardedBy: forwarder,
-            initiator,
-            key,
-            signal: context.signal,
-          });
-          return toCallToolResult(tool.name, result, tool.outputSchema !== undefined);
-        },
-      }),
-    );
+}): Promise<McpServerTool[]> {
+  let tools = input.tools.filter((tool) => {
+    if (input.include !== undefined && !input.include.has(tool.name)) return false;
+    if (!input.reserved.has(tool.name)) return true;
+    if (!warnedReserved.has(tool.name)) {
+      warnedReserved.add(tool.name);
+      log.warn(
+        `mcpChannel does not publish the tool "${tool.name}": the channel serves that name.`,
+      );
+    }
+    return false;
+  });
+  if (input.filter !== undefined) {
+    try {
+      const selected = await input.filter({
+        principal: input.principals.current,
+        signal: input.signal,
+        tools: Object.freeze(
+          tools.map((tool) =>
+            Object.freeze({
+              ...tool,
+              ...(tool.annotations !== undefined && {
+                annotations: Object.freeze({ ...tool.annotations }),
+              }),
+            }),
+          ),
+        ),
+      });
+      const names = readSelectedToolNames(selected);
+      tools = tools.filter((tool) => names.has(tool.name));
+    } catch (error) {
+      const errorId = logError(log, "MCP tool filter failed", error);
+      throw new ProtocolError(
+        ProtocolErrorCode.InternalError,
+        `The server could not select tools. (errorId: ${errorId})`,
+      );
+    }
+  }
+  return tools.map((tool) => {
+    const meta = input.toolMeta?.get(tool.name);
+    return defineMcpTool({
+      definition: {
+        ...(tool.annotations !== undefined && { annotations: tool.annotations }),
+        description: tool.description,
+        inputSchema: fromMcpJsonSchema(tool.inputSchema),
+        meta,
+        name: tool.name,
+        outputSchema:
+          tool.outputSchema === undefined ? undefined : fromMcpJsonSchema(tool.outputSchema),
+        ...(tool.title !== undefined && { title: tool.title }),
+      },
+      async call(value, context) {
+        const { current, forwarder, initiator } = input.principals;
+        const key = toolSessionKey(context);
+        const result = await input.invokeTool(tool.name, value, {
+          auth: current,
+          forwardedBy: forwarder,
+          initiator,
+          key,
+          signal: context.signal,
+        });
+        return toCallToolResult(tool.name, result, tool.outputSchema !== undefined);
+      },
+    });
+  });
+}
+
+function readSelectedToolNames(value: unknown): ReadonlySet<string> {
+  const invalid = () =>
+    new TypeError("mcpChannel tools.filter must return an array or Set of tool names.");
+  if (!Array.isArray(value) && !(value instanceof Set)) throw invalid();
+  const names = new Set<string>();
+  for (const name of value) {
+    if (typeof name !== "string") throw invalid();
+    names.add(name);
+  }
+  return names;
 }
 
 function toolSessionKey(context: McpToolCallContext): string | undefined {

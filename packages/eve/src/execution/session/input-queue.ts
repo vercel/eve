@@ -3,12 +3,12 @@ import { DELIVERY_IDEMPOTENCY_WINDOW } from "#channel/delivery-idempotency.js";
 import { coalesceDeliveries } from "#execution/session/delivery-batches.js";
 import {
   canCoalesceFollowup,
+  canCoalesceSteering,
   isSteeringDelivery,
   isSteeringMessage,
   type SteeringOptions,
   type SteeringTurn,
 } from "#kernel/admission.js";
-import { principalOf } from "#kernel/principal.js";
 
 export { isSteeringDelivery, isSteeringMessage, type SteeringOptions, type SteeringTurn };
 
@@ -150,6 +150,13 @@ export class SessionInputQueue {
     return taken.map((entry) => entry.payload);
   }
 
+  sequencesBeforeControl(): readonly number[] {
+    const control = this.entries.findIndex((entry) => entry.kind === "control");
+    return (control === -1 ? this.entries : this.entries.slice(0, control)).flatMap((entry) =>
+      entry.kind === "delivery" ? [entry.sequence] : [],
+    );
+  }
+
   delivery(sequence: number): DeliverHookPayload | undefined {
     return this.queued(sequence)?.delivery;
   }
@@ -202,11 +209,11 @@ export class SessionInputQueue {
           paused: options?.paused,
         }),
     );
-    const senderOf = ({ delivery }: QueuedDelivery) =>
-      delivery.auth === undefined ? turn.principal : principalOf(delivery.auth);
     const first = eligible[0];
     if (first === undefined) return undefined;
-    const end = eligible.findIndex((entry) => senderOf(entry) !== senderOf(first));
+    const end = eligible.findIndex(
+      (entry, index) => index > 0 && !canCoalesceSteering(first.delivery, entry.delivery, turn),
+    );
     const steering = end === -1 ? eligible : eligible.slice(0, end);
     this.retain((entry) => entry.kind !== "delivery" || !steering.includes(entry));
     return {
@@ -244,13 +251,15 @@ export class SessionInputQueue {
   }
 
   private takeFollowingDeliveriesFrom(first: QueuedDelivery): QueuedDelivery[] {
-    const principal = principalOf(first.delivery.auth);
     const following: QueuedDelivery[] = [];
     if (first.delivery.reply === true) return following;
     let callId = first.delivery.caller?.callId;
     while (true) {
       const next = this.entries[0];
-      if (next?.kind !== "delivery" || !canCoalesceFollowup(principal, callId, next.delivery)) {
+      if (
+        next?.kind !== "delivery" ||
+        !canCoalesceFollowup(first.delivery.auth, callId, next.delivery)
+      ) {
         break;
       }
       following.push(next);

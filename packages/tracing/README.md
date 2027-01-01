@@ -293,11 +293,11 @@ Local tests cover output and recovery. They do not prove live Agent Runs ingesti
 
 ## Development
 
-eve vendors this package: `pnpm build:compiled` bundles the four
-entrypoints into `#compiled/@vercel/agent-runs/` in the same chunk group as eve's
-vendored `@opentelemetry/api`, so both share one copy. eve imports only those
-entrypoints, never this workspace package. After changing the library, rerun
-`build:compiled` before running eve's tests.
+eve vendors this package through `packages/eve/vendor.policy.mjs`: `pnpm build:eve`
+bundles its four entrypoints into `packages/eve/dist/vendor/` while keeping
+`@opentelemetry/api` as an external runtime dependency, so eve and the vendored
+tracing package share one OpenTelemetry API instance. After changing the library,
+rerun `pnpm build:eve` before running eve's tests against built artifacts.
 
 Run the library's own tests with `pnpm --filter @vercel/agent-runs test:unit` and
 `pnpm --filter @vercel/agent-runs test:integration`.

@@ -1,9 +1,9 @@
 import { createTestSessionState } from "#testing/session-state.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { trace } from "#compiled/@opentelemetry/api/index.js";
+import { trace } from "@opentelemetry/api";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
-import { IncompatibleStateLayoutError } from "#runtime/sessions/serialize-context.js";
+import { HookNotFoundError } from "@workflow/errors";
+import { IncompatibleStateLayoutError } from "#execution/session/serialize-context.js";
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
@@ -18,8 +18,8 @@ import {
 } from "#hosts/workflow/session/handoff-steps.js";
 import { positionState } from "#testing/session-machine.js";
 import { captureLogRecords } from "#testing/log-records.js";
-import { SessionAgentKey } from "#runtime/sessions/runtime-context-keys.js";
-import type { AgentSandbox, SessionAgent } from "#runtime/sessions/session-agent.js";
+import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
+import type { AgentSandbox, SessionAgent } from "#execution/session/session-agent.js";
 import { DefaultSandbox } from "#sandbox/providers/default.js";
 import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
@@ -33,7 +33,7 @@ const resumeHookMock = vi.fn();
 const getHookByTokenMock = vi.fn();
 const startWorkflowOnDeploymentMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   setAttributes: (...args: unknown[]) => setAttributesMock(...args),
   getWorkflowMetadata: () => ({ workflowRunId: "source-run" }),
   getStepMetadata: () => ({ stepId: "handover-step", attempt: 2 }),
@@ -102,7 +102,7 @@ describe("handover trace events", () => {
   );
 });
 
-vi.mock("#runtime/sessions/serialize-context.js", async (importOriginal) => ({
+vi.mock("#execution/session/serialize-context.js", async (importOriginal) => ({
   ...(await importOriginal()),
   deserializeContext: (...args: unknown[]) => deserializeContextMock(...args),
 }));
@@ -215,25 +215,30 @@ describe("prepareSuccessorStep", () => {
     await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
   });
 
-  it("rejects an incompatible workflow tool run with the current checkpoint version", async () => {
+  it("accepts a sandbox record whose provider changed between deployments", async () => {
     deserializeContextMock.mockResolvedValue(contextWithAgent().context);
     readDurableSessionMock.mockReturnValue({
-      state: {
-        "eve.work": {
-          version: 1,
-          calls: [
-            {
-              callId: "call",
-              toolName: "research",
-              origin: { turnId: "turn", stepIndex: 0 },
-              address: { runId: "run", hookToken: 42 },
-            },
-          ],
+      sandboxState: {
+        session: {
+          providerName: "default",
+          state: { sandboxName: "eve-sbx-default-old", version: 3 },
+          stateProtocolVersion: 1,
         },
       },
     });
+
+    await expect(validate(createCheckpoint())).resolves.toEqual({ kind: "valid" });
+  });
+
+  it("rejects an incompatible turn state with the current checkpoint version", async () => {
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
+    readDurableSessionMock.mockReturnValue({
+      state: {
+        "eve.harness.turnState": { version: 99 },
+      },
+    });
     await expect(validate(createCheckpoint())).rejects.toThrow(
-      "Corrupt workflow tool run registry",
+      "pre-v20 turn shape without batches",
     );
   });
 

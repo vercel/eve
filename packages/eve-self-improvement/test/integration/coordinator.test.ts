@@ -164,3 +164,29 @@ test("coordinator authorizes delegated sessions started by the configured owner 
     /No active authorized self-improvement delegation/,
   );
 });
+
+test("resuming a delegated task keeps recovery commitments in the controller", async () => {
+  reset();
+  const e = active.experiment!;
+  const check = {
+    name: "independent recovery replay",
+    status: "failed" as const,
+    reason: "1 disallowed change",
+  };
+  e.checks = [check];
+  e.recoveryRounds = [
+    { base: e.base, head: "b".repeat(40), seal: "c".repeat(64), count: 20, check },
+  ];
+  for (const status of ["coding", "analyzing"] as const) {
+    e.status = status;
+    const result = (await step.execute!({ action: "next" }, context([]))) as {
+      action: string;
+      payload: string;
+    };
+    const payload = JSON.parse(result.payload);
+    const delegated = status === "coding" ? payload : payload.experiment;
+    assert.deepEqual(delegated.checks, [check]);
+    assert.equal(delegated.recoveryRounds, undefined);
+    assert.ok(!result.payload.includes(e.recoveryRounds[0]!.seal));
+  }
+});

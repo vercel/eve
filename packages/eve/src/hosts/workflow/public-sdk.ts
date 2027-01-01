@@ -96,7 +96,7 @@ export const FatalError: {
   readonly prototype: FatalError;
 } = sdk.FatalError;
 
-export const RetryableError: {
+export const RetryableError = sdk.RetryableError as {
   new (message: string, options?: { retryAfter?: string | number | Date }): RetryableError;
   readonly prototype: RetryableError;
-} = sdk.RetryableError;
+};

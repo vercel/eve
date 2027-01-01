@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { extractBearerToken, verifyJwtHmac, withAuthChallenges } from "#channels/auth.js";
 import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";

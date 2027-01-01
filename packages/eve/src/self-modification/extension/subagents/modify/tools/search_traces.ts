@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { defineTool } from "eve/tools";
 
-import { context, trace } from "#compiled/@opentelemetry/api/index.js";
+import { context, trace } from "@opentelemetry/api";
 import { resolveConversationId } from "#context/conversation-identity.js";
 import { pathExists } from "#shared/path-exists.js";
 import {

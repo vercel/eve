@@ -13,7 +13,7 @@ import {
   context as runtimeContext,
   metrics as runtimeMetrics,
   trace as runtimeTrace,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 import { registerOtelPipeline } from "./otel-registration.js";
 import { withConversationId, withOperationTraceContext } from "./conversation-context.js";
 

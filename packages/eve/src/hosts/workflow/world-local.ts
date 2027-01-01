@@ -1,1 +1,1 @@
-export { createWorld } from "#compiled/@workflow/world-local/index.js";
+export { createWorld } from "@workflow/world-local";

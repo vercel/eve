@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createWorld as createLocalWorld } from "@workflow/world-local";
 import { createWorld as createPostgresWorld } from "@workflow/world-postgres";
 
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import type { WorldActorRuntime } from "#hosts/world/world-actor.js";
 import { createStreamChecker } from "#protocol/session-events/checker.js";
 import { migrateWorkflowPostgres, openTestPostgres } from "#testing/pglite-pool.js";

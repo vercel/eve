@@ -23,9 +23,9 @@ const CATALOG = {
       type: "language",
     },
     {
-      id: "openai/gpt-6-luna-fast",
-      name: "GPT-6 Luna Fast",
-      owned_by: "openai",
+      id: "google/gemini-helium",
+      name: "Gemini Helium",
+      owned_by: "google",
       tags: [],
       type: "language",
     },
@@ -49,11 +49,11 @@ describe("searchGatewayModels", () => {
   });
 
   it("uses the same language-model eligibility as /model", () => {
-    expect(searchGatewayModels(parseGatewayModelCatalog(CATALOG), "luna")).toEqual([
+    expect(searchGatewayModels(parseGatewayModelCatalog(CATALOG), "helium")).toEqual([
       {
-        id: "openai/gpt-6-luna-fast",
-        name: "GPT-6 Luna Fast",
-        provider: "openai",
+        id: "google/gemini-helium",
+        name: "Gemini Helium",
+        provider: "google",
       },
     ]);
     expect(searchGatewayModels(parseGatewayModelCatalog(CATALOG), "image")).toEqual([]);

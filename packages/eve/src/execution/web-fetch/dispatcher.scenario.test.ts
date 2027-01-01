@@ -1,15 +1,23 @@
 import { constants } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import {
   createServer as createTlsServer,
   getCACertificates,
   setDefaultCACertificates,
 } from "node:tls";
+import {
+  brotliCompressSync,
+  constants as zlibConstants,
+  createGzip,
+  deflateRawSync,
+  deflateSync,
+  gzipSync,
+} from "node:zlib";
 
-import { Agent, Dispatcher1Wrapper } from "undici";
 import { describe, expect, it } from "vitest";
 
-import { createPublicDispatcher, fetchWithDispatcher } from "#execution/public-destination.js";
+import { requestPublicDestination, ResponseTooLargeError } from "#execution/public-destination.js";
 
 const LOCALHOST = {
   cert: `-----BEGIN CERTIFICATE-----
@@ -49,10 +57,79 @@ riz75EXgbj3XGdFK/EXSSfp5rWS6bs64ghQ7f5lO+qcEa9d4/UmADuQM
 -----END PRIVATE KEY-----`,
 };
 
-describe("undici dispatcher compatibility", () => {
-  it("bridges an undici 8 agent to Node fetch", async () => {
-    const server = createServer((_request, response) => {
-      response.end("wrapped response");
+describe("public destination HTTP/HTTPS transport", () => {
+  it("decompresses gzip, sync-flushed gzip, brotli, deflate, raw deflate, stacked encodings, and empty responses", async () => {
+    const syncFlushedGzip = await new Promise<Buffer>((resolve) => {
+      const gz = createGzip();
+      const chunks: Buffer[] = [];
+      gz.on("data", (chunk: Buffer) => chunks.push(chunk));
+      gz.write("sync-flushed body");
+      gz.flush(zlibConstants.Z_SYNC_FLUSH, () => resolve(Buffer.concat(chunks)));
+    });
+    const stackedDeflateGzip = gzipSync(deflateRawSync(Buffer.from("stacked raw deflate body")));
+    const oversizedGzip = gzipSync(Buffer.alloc(2 * 1024 * 1024));
+    const zstdLargeWindow = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x88, 0x01, 0x00, 0x00]);
+    const hungSockets = new Set<import("node:net").Socket>();
+
+    const server = createServer((request, response) => {
+      switch (request.url) {
+        case "/gzip":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end(gzipSync(Buffer.from("gzipped body")));
+          return;
+        case "/sync-gzip":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end(syncFlushedGzip);
+          return;
+        case "/br":
+          response.writeHead(200, { "content-encoding": "br", "content-type": "text/plain" });
+          response.end(brotliCompressSync(Buffer.from("brotli body")));
+          return;
+        case "/deflate":
+          response.writeHead(200, { "content-encoding": "deflate", "content-type": "text/plain" });
+          response.end(deflateSync(Buffer.from("deflate body")));
+          return;
+        case "/deflate-raw":
+          response.writeHead(200, { "content-encoding": "deflate", "content-type": "text/plain" });
+          response.end(deflateRawSync(Buffer.from("raw deflate body")));
+          return;
+        case "/stacked":
+          response.writeHead(200, {
+            "content-encoding": "deflate, gzip",
+            "content-type": "text/plain",
+          });
+          response.end(stackedDeflateGzip);
+          return;
+        case "/empty-gzip":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end();
+          return;
+        case "/too-many-encodings":
+          response.writeHead(200, {
+            "content-encoding": "gzip, gzip, gzip, gzip, gzip, gzip",
+            "content-type": "text/plain",
+          });
+          response.end(gzipSync(Buffer.from("nested")));
+          return;
+        case "/zstd-large-window":
+          response.writeHead(200, { "content-encoding": "zstd", "content-type": "text/plain" });
+          response.end(zstdLargeWindow);
+          return;
+        case "/gzip-bomb":
+          response.writeHead(200, { "content-encoding": "gzip", "content-type": "text/plain" });
+          response.end(oversizedGzip);
+          return;
+        case "/slow":
+          hungSockets.add(request.socket);
+          return;
+        case "/redirect":
+          response.writeHead(302, { location: "/gzip" });
+          response.end();
+          return;
+        default:
+          response.writeHead(204);
+          response.end();
+      }
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
@@ -60,18 +137,143 @@ describe("undici dispatcher compatibility", () => {
     if (address === null || typeof address === "string") {
       throw new Error("Expected an ephemeral TCP listener.");
     }
-
-    const dispatcher = new Dispatcher1Wrapper(new Agent());
+    const baseUrl = `http://127.0.0.1:${address.port}`;
 
     try {
-      const response = await fetch(`http://127.0.0.1:${address.port}`, {
-        dispatcher,
-      } as RequestInit & { dispatcher: Dispatcher1Wrapper });
+      for (const [path, expected] of [
+        ["/gzip", "gzipped body"],
+        ["/sync-gzip", "sync-flushed body"],
+        ["/br", "brotli body"],
+        ["/deflate", "deflate body"],
+        ["/deflate-raw", "raw deflate body"],
+        ["/stacked", "stacked raw deflate body"],
+        ["/empty-gzip", ""],
+      ] as const) {
+        const response = await requestPublicDestination(
+          `${baseUrl}${path}`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024 },
+        );
+        expect(response.status).toBe(200);
+        await expect(response.text()).resolves.toBe(expected);
+      }
 
-      expect(response.status).toBe(200);
-      await expect(response.text()).resolves.toBe("wrapped response");
+      const noContent = await requestPublicDestination(
+        `${baseUrl}/empty`,
+        { allowLoopback: true },
+        { maxResponseSize: 1024 },
+      );
+      expect(noContent.status).toBe(204);
+      expect(noContent.body).toBeNull();
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/redirect`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024, redirect: "error" },
+        ),
+      ).rejects.toThrow("Unexpected redirect response.");
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/too-many-encodings`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024 },
+        ),
+      ).rejects.toThrow("Too many content-encoding layers");
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/zstd-large-window`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024 },
+        ),
+      ).rejects.toMatchObject({ code: "ZSTD_error_frameParameter_windowTooLarge" });
+
+      const uncaughtOnOverflow: unknown[] = [];
+      process.setUncaughtExceptionCaptureCallback((error) => uncaughtOnOverflow.push(error));
+      try {
+        await expect(
+          requestPublicDestination(
+            `${baseUrl}/gzip-bomb`,
+            { allowLoopback: true },
+            { maxResponseSize: 16 * 1024 },
+          ),
+        ).rejects.toBeInstanceOf(ResponseTooLargeError);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(uncaughtOnOverflow).toEqual([]);
+      } finally {
+        process.setUncaughtExceptionCaptureCallback(null);
+      }
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/slow`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024, signal: AbortSignal.timeout(50) },
+        ),
+      ).rejects.toMatchObject({ name: "TimeoutError" });
+
+      await expect(
+        requestPublicDestination(
+          "not a valid url",
+          { allowLoopback: true },
+          { maxResponseSize: 1024 },
+        ),
+      ).rejects.toThrow(TypeError);
     } finally {
-      await dispatcher.close();
+      for (const socket of hungSockets) socket.destroy();
+      await new Promise<void>((resolve, reject) => {
+        server.close((error) => (error === undefined ? resolve() : reject(error)));
+      });
+    }
+  });
+
+  it("handles invalid statusText bytes and rejects HTTP 101 upgrades without hanging or crashing", async () => {
+    const uncaught: unknown[] = [];
+    process.setUncaughtExceptionCaptureCallback((error) => uncaught.push(error));
+
+    const server = createTcpServer((socket) => {
+      socket.once("data", (data) => {
+        const line = data.toString("latin1").split("\r\n", 1)[0] ?? "";
+        if (line.includes("/upgrade")) {
+          socket.end(
+            "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+          );
+          return;
+        }
+        socket.end("HTTP/1.1 200 OK\x7f\r\nContent-Length: 2\r\n\r\nok");
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected an ephemeral TCP listener.");
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const sanitized = await requestPublicDestination(
+        `${baseUrl}/bad-status-text`,
+        { allowLoopback: true },
+        { maxResponseSize: 1024 },
+      );
+      expect(sanitized.status).toBe(200);
+      expect(sanitized.statusText).toBe("OK");
+      await expect(sanitized.text()).resolves.toBe("ok");
+
+      await expect(
+        requestPublicDestination(
+          `${baseUrl}/upgrade`,
+          { allowLoopback: true },
+          { maxResponseSize: 1024 },
+        ),
+      ).rejects.toThrow("Protocol upgrades are not supported.");
+
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.setUncaughtExceptionCaptureCallback(null);
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error === undefined ? resolve() : reject(error)));
       });
@@ -106,17 +308,16 @@ describe("undici dispatcher compatibility", () => {
       throw new Error("Expected an ephemeral TCP listener.");
     }
 
-    const dispatcher = await createPublicDispatcher({ allowLoopback: true });
-
     try {
-      const error = await fetchWithDispatcher(`https://localhost:${address.port}`, {
-        dispatcher,
-      }).catch((error: unknown) => error);
+      const error = await requestPublicDestination(
+        `https://localhost:${address.port}`,
+        { allowLoopback: true },
+        { maxResponseSize: 1024 },
+      ).catch((error: unknown) => error);
 
       expect(uncaught).toEqual([]);
-      expect(error).toMatchObject({ cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } });
+      expect(error).toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
     } finally {
-      await dispatcher.destroy();
       server.close();
       process.setUncaughtExceptionCaptureCallback(null);
       setDefaultCACertificates(defaultCertificates);

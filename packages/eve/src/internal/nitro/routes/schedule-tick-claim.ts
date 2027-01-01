@@ -1,6 +1,6 @@
-import { Cron } from "#compiled/croner/index.js";
+import { Cron } from "croner";
 import { createLogger, logError } from "#context/logging.js";
-import { registerWorkflowWorldShutdownTask } from "#hosts/workflow/world-lifecycle.js";
+import { registerWorkflowWorldShutdownTask } from "#hosts/workflow-world-lifecycle.js";
 import { toErrorMessage } from "#shared/errors.js";
 
 const log = createLogger("schedule.claim");

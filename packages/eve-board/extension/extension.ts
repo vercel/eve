@@ -1,7 +1,12 @@
 import { defineExtension } from "eve/extension";
 import { z } from "zod";
 
-import type { BoardAuthorize, BoardClaimAuthorize } from "./lib/authorize.ts";
+import type {
+  BoardAuthorize,
+  BoardChannelsAuthorize,
+  BoardClaimAuthorize,
+  BoardToolAuthorize,
+} from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
   BOARD_ID_PATTERN,
@@ -21,9 +26,10 @@ const fn = <T>() => z.custom<T>((value) => typeof value === "function", "expecte
 
 const grant = z.union([z.literal("all"), z.array(z.enum(BOARD_PERMISSIONS)).readonly()]);
 
-const profile = z
-  .string()
-  .regex(BOARD_NAME_PATTERN, "a letter, then up to 31 letters, numbers, or hyphens");
+const profile = z.union([
+  z.string().regex(BOARD_NAME_PATTERN, "a letter, then up to 31 letters, numbers, or hyphens"),
+  z.null(),
+]);
 
 const can = z.union([
   grant,
@@ -46,6 +52,8 @@ const watchChannel = z
 
 const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
+const authorizeChannels = fn<BoardChannelsAuthorize>();
+const authorizeTool = fn<BoardToolAuthorize>();
 
 const removedConfigurers = z.unknown().optional();
 const CONFIGURERS_REMOVED =
@@ -69,7 +77,7 @@ const boardEntry = z.object({
   team: z.string().min(1).optional(),
   /** Direct URL for a local or self-hosted board, overriding `BOARD_URL` for this board. */
   url: boardUrl.optional(),
-  /** Profile override for this board. Defaults to the top-level `profile` or `"eve"`. */
+  /** Profile override for this board. Defaults to the top-level `profile` or `"eve"`. Pass `null` to act as the deployment principal with no profile. */
   profile: profile.optional(),
   /** What board tools and watches may reach on this board. Defaults to top-level `can` or the deployment's access. */
   can: can.optional(),
@@ -79,6 +87,8 @@ const boardEntry = z.object({
   authorize: authorize.optional(),
   /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`) on this board. Defaults to top-level `authorizeClaim`. */
   authorizeClaim: authorizeClaim.optional(),
+  /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`) on this board. Defaults to top-level `authorizeChannels`; with none set, both tools refuse every caller. */
+  authorizeChannels: authorizeChannels.optional(),
   configurers: removedConfigurers,
 });
 
@@ -99,7 +109,7 @@ export default defineExtension({
       team: z.string().min(1).optional(),
       /** Pins the mount to a local or self-hosted board URL, overriding `BOARD_URL`. Mutually exclusive with `id` and `boards`. */
       url: boardUrl.optional(),
-      /** The profile the agent writes as on the board. Defaults to `"eve"`. */
+      /** The profile the agent writes as on the board. Defaults to `"eve"`. Pass `null` to act as the deployment principal with no profile. */
       profile: profile.optional(),
       /**
        * What the board tools and watches may reach at most, below what the deployment may, such as
@@ -113,6 +123,10 @@ export default defineExtension({
       authorize: authorize.optional(),
       /** Authorizes claiming board tasks (`claim_task`) and scheduling board check-ins (`schedule`). Defaults to signed-in callers, schedules, and same-board wakes from team members, agents, deployments, or the agent's own scheduled check-ins, rejecting synced external users and CI workflows. */
       authorizeClaim: authorizeClaim.optional(),
+      /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`). Both act with the deployment's own board authority, so with no callback set they refuse every caller. */
+      authorizeChannels: authorizeChannels.optional(),
+      /** Decides which `@eve/board` tools are offered on each turn and optionally confines thread-targeted tools to one thread. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true` or a valid scope. */
+      authorizeTool: authorizeTool.optional(),
       configurers: removedConfigurers,
       /** Stops the agent's final message from being posted as a reply in the waking thread, for agents that reply through the board tools. Typing status, approval cards and failure notices still post. Defaults to `false`. */
       omitReply: z.boolean().optional(),
@@ -182,6 +196,14 @@ export default defineExtension({
           "Cannot combine `multiTenant.accept` with a pinned `url`: tenant boards are Vercel boards addressed by ID.",
         );
       }
+      const needsWatchProfile =
+        value.multiTenant?.session !== undefined && value.multiTenant.resolve === undefined;
+      if (needsWatchProfile && value.profile === null) {
+        fail(
+          ["profile"],
+          "Cannot combine `profile: null` with `multiTenant.session` unless `multiTenant.resolve` supplies a profile per match.",
+        );
+      }
       if (value.boards === undefined) return;
       if (value.id !== undefined || value.name !== undefined || value.url !== undefined) {
         fail(
@@ -205,6 +227,12 @@ export default defineExtension({
         }
         if (entry.configurers !== undefined)
           fail(["boards", key, "configurers"], CONFIGURERS_REMOVED);
+        if (needsWatchProfile && entry.profile === null) {
+          fail(
+            ["boards", key, "profile"],
+            "Cannot combine `profile: null` with `multiTenant.session` unless `multiTenant.resolve` supplies a profile per match.",
+          );
+        }
         if (key === "*") {
           discoveryEnabled = true;
           if (entry.id !== undefined || entry.name !== undefined || entry.url !== undefined) {

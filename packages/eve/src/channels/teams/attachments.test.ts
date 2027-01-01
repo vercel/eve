@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  buildTeamsTurnMessage,
   collectTeamsFileParts,
   createTeamsFetchFile,
   normalizeTeamsFilesPolicy,
@@ -232,5 +233,132 @@ describe("collectTeamsFileParts", () => {
     expect(collectTeamsFileParts([upload], normalizeTeamsFilesPolicy({ enabled: false }))).toEqual(
       [],
     );
+  });
+
+  it("maps Office file types, normalizes image/*, and defers generic MIME enforcement to staging", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/plan.docx",
+            fileType: "docx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "plan.docx",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/budget.xlsx",
+            fileType: "xlsx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "budget.xlsx",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/deck.pptx",
+            fileType: "pptx",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "deck.pptx",
+        },
+        {
+          contentType: "image/*",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/A2/views/original",
+          name: "pasted",
+        },
+      ],
+      normalizeTeamsFilesPolicy(undefined),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      {
+        filename: "plan.docx",
+        mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      },
+      {
+        filename: "budget.xlsx",
+        mediaType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      },
+      {
+        filename: "deck.pptx",
+        mediaType: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      },
+      {
+        filename: "pasted",
+        mediaType: "application/octet-stream",
+      },
+    ]);
+  });
+
+  it("drops disallowed concrete MIME types at intake so accompanying text is preserved, while deferring generic MIME types", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          contentType: "text/plain",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/blocked/views/original",
+          name: "notes.txt",
+        },
+        {
+          contentType: "image/*",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/pasted/views/original",
+          name: "pasted",
+        },
+      ],
+      normalizeTeamsFilesPolicy({
+        uploadPolicy: { allowedMediaTypes: ["image/*"] },
+      }),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      { filename: "pasted", mediaType: "application/octet-stream" },
+    ]);
+
+    const onlyDisallowed = collectTeamsFileParts(
+      [
+        {
+          contentType: "text/plain",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/blocked/views/original",
+          name: "notes.txt",
+        },
+      ],
+      normalizeTeamsFilesPolicy({
+        uploadPolicy: { allowedMediaTypes: ["image/*"] },
+      }),
+    );
+    expect(onlyDisallowed).toEqual([]);
+    expect(buildTeamsTurnMessage("Keep this message", onlyDisallowed)).toBe("Keep this message");
+  });
+
+  it("ignores prototype-named filename extensions and fileTypes when inferring MIME types", () => {
+    const parts = collectTeamsFileParts(
+      [
+        {
+          contentType: "application/octet-stream",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/p1/views/original",
+          name: "readme.constructor",
+        },
+        {
+          contentType: "application/octet-stream",
+          contentUrl: "https://smba.trafficmanager.net/amer/v3/attachments/p2/views/original",
+          name: "readme.__proto__",
+        },
+        {
+          content: {
+            downloadUrl: "https://contoso.sharepoint.com/personal/ada/file.toString",
+            fileType: "constructor",
+          },
+          contentType: "application/vnd.microsoft.teams.file.download.info",
+          name: "file.toString",
+        },
+      ],
+      normalizeTeamsFilesPolicy(undefined),
+    );
+
+    expect(parts.map(({ filename, mediaType }) => ({ filename, mediaType }))).toEqual([
+      { filename: "readme.constructor", mediaType: "application/octet-stream" },
+      { filename: "readme.__proto__", mediaType: "application/octet-stream" },
+      { filename: "file.toString", mediaType: "application/octet-stream" },
+    ]);
   });
 });

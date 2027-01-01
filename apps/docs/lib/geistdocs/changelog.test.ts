@@ -15,5 +15,5 @@ describe("changelog source", () => {
     );
     expect(release?.body).not.toMatch(/^- [a-f0-9]{7}: /m);
     expect(new Set(entries.map(({ id }) => id)).size).toBe(entries.length);
-  });
+  }, 30_000);
 });

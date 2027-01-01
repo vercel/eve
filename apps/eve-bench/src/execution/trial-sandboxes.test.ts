@@ -662,6 +662,8 @@ function fixture(
     readonly archive?: Uint8Array;
     /** The first N trial sandbox creations fail the way the Sandbox API rejects a vCPU allocation burst. */
     readonly rateLimitedCreates?: number;
+    /** Optional per-trial-index overrides for the worker's recorded trial outcome. */
+    readonly trialOutcomes?: Readonly<Record<number, Partial<JobResult["trials"][number]>>>;
   } = {},
 ) {
   const all: FakeSandbox[] = [];
@@ -685,6 +687,7 @@ function fixture(
     env: {},
     reattachDelayMs: 0,
     rateLimitRetryDelayMs: 0,
+    incompleteTrialRetries: 0,
     ...options.backend,
     createSandbox: async (input) => {
       const kind = input.source?.type === "snapshot" ? "trial" : "template";
@@ -745,7 +748,7 @@ function fixture(
             if (path === "/tmp/eve-bench-trial.tgz") return options.archive ?? Buffer.alloc(0);
             // The agent's session cwd differs between fresh and restored Sandboxes; only absolute paths are safe.
             assert.equal(path, `/vercel/eve-bench/.generated/jobs/${request().job}/result.json`);
-            return JSON.stringify(workerResult(sandbox));
+            return JSON.stringify(workerResult(sandbox, options.trialOutcomes?.[trialIndex!]));
           },
         },
         async snapshot(options?: { readonly expiration?: number }) {
@@ -900,28 +903,36 @@ function stagedRequest(sandbox: FakeSandbox): { job: string; tasks: string[] } {
   return JSON.parse(String(content)).request;
 }
 
-function workerResult(sandbox: FakeSandbox): JobResult {
+function workerResult(
+  sandbox: FakeSandbox,
+  trialOverride?: Partial<JobResult["trials"][number]>,
+): JobResult {
   const staged = stagedRequest(sandbox);
   const task = staged.tasks[0]!;
+  const trial: JobResult["trials"][number] = {
+    task,
+    attempt: 1,
+    harness: "oracle",
+    model: "none",
+    reward: 1,
+    agent: { status: "completed", exitCode: 0, durationMs: 1 },
+    verifier: { status: "completed", exitCode: 0, durationMs: 1 },
+    startedAt: "2026-01-01T00:00:00.000Z",
+    finishedAt: "2026-01-01T00:00:01.000Z",
+    ...trialOverride,
+  };
   return {
     job: staged.job,
     dataset: { name: "terminal-bench", version: "2.0", commit: "abc" },
     harness: "oracle",
     model: "none",
-    trials: [
-      {
-        task,
-        attempt: 1,
-        harness: "oracle",
-        model: "none",
-        reward: 1,
-        agent: { status: "completed", exitCode: 0, durationMs: 1 },
-        verifier: { status: "completed", exitCode: 0, durationMs: 1 },
-        startedAt: "2026-01-01T00:00:00.000Z",
-        finishedAt: "2026-01-01T00:00:01.000Z",
-      },
-    ],
-    summary: { tasks: 1, attempts: 1, resolved: 1, meanReward: 1 },
+    trials: [trial],
+    summary: {
+      tasks: 1,
+      attempts: 1,
+      resolved: trial.reward === 1 ? 1 : 0,
+      meanReward: trial.reward,
+    },
     provenance: {
       execution: { attempts: 1, concurrency: 1, nativeBuild: false },
       harness: { version: "fake-harness-1" },
@@ -1190,4 +1201,84 @@ test("maxActiveSandboxes caps active trial sandboxes across concurrent harness j
       (await f.backend.status("job-b"))?.state === "completed",
     "both jobs complete",
   );
+});
+
+test("worker crash retries in a fresh sandbox with a distinct name until measured or retries exhaust", async (t) => {
+  const recovered = fixture(t, {
+    workerFailures: [0],
+    backend: { incompleteTrialRetries: 2 },
+  });
+  const parent = request({ tasks: ["fix-git"], attempts: 1, concurrency: 1 });
+  await recovered.backend.start(parent);
+  await until(
+    async () => (await recovered.backend.status(parent.job))?.state === "completed",
+    "recovery after worker crash",
+  );
+  assert.equal(recovered.trials.length, 2);
+  assert.notEqual(recovered.trials[0]!.input.name, recovered.trials[1]!.input.name);
+  assert.ok(recovered.trials.every((trial) => trial.deleteCalls === 1));
+  const recoveredResult = await recovered.backend.result(parent.job);
+  assert.equal(recoveredResult?.trials.length, 1);
+  assert.equal(recoveredResult?.trials[0]?.reward, 1);
+  assert.equal((await recovered.backend.status(parent.job))?.failed, 0);
+
+  const exhausted = fixture(t, {
+    workerFailures: [0, 1],
+    backend: { incompleteTrialRetries: 1 },
+  });
+  await exhausted.backend.start(parent);
+  await until(
+    async () => (await exhausted.backend.status(parent.job))?.state === "completed",
+    "exhausted retries",
+  );
+  assert.equal(exhausted.trials.length, 2);
+  const exhaustedResult = await exhausted.backend.result(parent.job);
+  assert.equal(exhaustedResult?.trials.length, 1);
+  assert.equal(exhaustedResult?.trials[0]?.reward, null);
+  assert.equal((await exhausted.backend.status(parent.job))?.failed, 1);
+});
+
+test("unmeasured worker result retries while measured zero-reward and unsupported-MCP trials do not", async (t) => {
+  const f = fixture(t, {
+    backend: { incompleteTrialRetries: 2 },
+    trialOutcomes: {
+      // Trial 0 (fix-git): unmeasured collect timeout -> retried as trial 2 and succeeds.
+      0: {
+        reward: null,
+        verifier: { status: "skipped", exitCode: null, durationMs: 0 },
+        error: "verifier.collect[0] timed out after 300000 ms; see collect.log",
+      },
+      // Trial 1 (fix-shell): measured reward 0 -> never retried.
+      1: { reward: 0 },
+    },
+  });
+  const parent = request({ tasks: ["fix-git", "fix-shell"], attempts: 1, concurrency: 1 });
+  await f.backend.start(parent);
+  await until(
+    async () => (await f.backend.status(parent.job))?.state === "completed",
+    "retry unmeasured only",
+  );
+  assert.equal(f.trials.length, 3);
+  const result = await f.backend.result(parent.job);
+  assert.equal(result?.trials.find((trial) => trial.task === "fix-git")?.reward, 1);
+  assert.equal(result?.trials.find((trial) => trial.task === "fix-shell")?.reward, 0);
+
+  const unsupported = fixture(t, {
+    backend: { incompleteTrialRetries: 2 },
+    trialOutcomes: {
+      0: {
+        reward: null,
+        agent: { status: "skipped", exitCode: null, durationMs: 0 },
+        verifier: { status: "skipped", exitCode: null, durationMs: 0 },
+        error: "Harness oracle does not configure task MCP servers, so task fix-git was not run.",
+      },
+    },
+  });
+  const single = request({ tasks: ["fix-git"], attempts: 1, concurrency: 1 });
+  await unsupported.backend.start(single);
+  await until(
+    async () => (await unsupported.backend.status(single.job))?.state === "completed",
+    "unsupported MCP skip does not retry",
+  );
+  assert.equal(unsupported.trials.length, 1);
 });

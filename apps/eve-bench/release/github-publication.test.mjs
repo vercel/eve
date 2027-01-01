@@ -15,12 +15,12 @@ import {
   staleHeadReason,
 } from "./github-publication.mjs";
 
-test("the action publishes results for both PR and issue-comment events", async () => {
+test("the action publishes results for PR, review and issue-comment events", async () => {
   const action = await readFile(new URL("../action.yml", import.meta.url), "utf8");
   const step = action.split("- name: Update bot-owned PR comment")[1].split("- name:")[0];
   assert.match(
     step,
-    /github.event_name == 'pull_request' \|\| github.event_name == 'issue_comment'/u,
+    /github.event.pull_request != null \|\| github.event_name == 'issue_comment'/u,
   );
 });
 

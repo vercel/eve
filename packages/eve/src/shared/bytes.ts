@@ -30,3 +30,10 @@ export function base64ToBytes(base64: string): Uint8Array {
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
 }
+
+export function estimateBase64ByteLength(base64: string): number {
+  const s = base64.replace(/\s+/g, "");
+  return s.length
+    ? Math.max(0, Math.floor((s.length * 3) / 4) - (s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0))
+    : 0;
+}

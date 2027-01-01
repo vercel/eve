@@ -1,37 +1,25 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import {
-  compactionContext,
-  toCompactionContext,
-  type StrategyRun,
-} from "#execution/compaction/strategy.js";
+import type { NativeCompactionPort } from "#context/core-host.js";
+import { defaultCompactionHarness } from "#execution/compaction/strategies/default.js";
+import { compactionContext, type StrategyRun } from "#execution/compaction/step.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import { emptySessionView } from "#protocol/session-projection/public-view.js";
-import { isRecompacting } from "#shared/compaction-strategy.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
-import type { HarnessContext } from "#shared/harness-definition.js";
+import type { HarnessCompactContext, HarnessObserverContext } from "#shared/harness-definition.js";
 
 const history: HarnessModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 const eveHistory: EveModelMessage[] = [{ content: "hello", kind: "user", role: "user" }];
 
-function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
+function baseContext(overrides: Partial<HarnessObserverContext> = {}): HarnessObserverContext {
   return {
     channel: { kind: "unknown", metadata: {} },
-    history: eveHistory,
+    getHistory: async () => eveHistory,
+    getTasks: async () => undefined,
     input: "hello",
-    instructions: [{ text: "Be concise." }],
-    model: {
-      contextWindowTokens: 200_000,
-      id: "gpt-5",
-      maxOutputTokens: 8_000,
-      reasoning: "medium",
-    },
     now: new Date("2026-01-01T00:00:00.000Z"),
     session: { auth: { current: null, initiator: null }, id: "s" },
-    tools: {
-      lookup: { deferred: false, description: "Find sources.", name: "lookup" },
-    },
     turn: { id: "turn_0", input: [{ kind: "text", text: "hello" }], status: "running" },
     view: emptySessionView(),
     ...overrides,
@@ -41,10 +29,18 @@ function baseContext(overrides: Partial<HarnessContext> = {}): HarnessContext {
 function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
   return {
     abortSignal: new AbortController().signal,
-    base: async () => baseContext(),
+    base: () => baseContext(),
     call: () => Promise.reject(new Error("unused")),
     estimateRatio: 1.3,
     fixedTokens: 650,
+    getInstructions: async () => [{ text: "Be concise." }],
+    getTools: async () => ({
+      lookup: {
+        description: "Find sources.",
+        name: "lookup",
+        visibility: "direct",
+      },
+    }),
     identity: () => Promise.resolve({ modelId: "gpt-5", provider: "openai.responses" }),
     model: { contextWindowTokens: 200_000, maxOutputTokens: 8_000, reasoning: "medium" },
     overflow: false,
@@ -56,15 +52,13 @@ function run(overrides: Partial<StrategyRun> = {}): StrategyRun {
 }
 
 describe("compactionContext", () => {
-  it("builds unified HarnessCompactContext with SessionFrame, snapshots, tokens, and model identity", async () => {
+  it("builds unified HarnessCompactContext with SessionFrame, async getters, tokens, and model identity", async () => {
     const ctx = await compactionContext(run(), { history, tokens: 1_234 });
 
     expect(ctx).toMatchObject({
       channel: { kind: "unknown", metadata: {} },
       fixedTokens: 650,
-      history: eveHistory,
       input: "hello",
-      instructions: [{ text: "Be concise." }],
       model: {
         contextWindowTokens: 200_000,
         id: "gpt-5",
@@ -76,10 +70,12 @@ describe("compactionContext", () => {
       requested: false,
       session: { auth: { current: null, initiator: null }, id: "s" },
       tokens: 1_234,
-      tools: {
-        lookup: { deferred: false, description: "Find sources.", name: "lookup" },
-      },
       turn: { id: "turn_0", status: "running" },
+    });
+    expect(await ctx.getHistory()).toEqual(eveHistory);
+    expect(await ctx.getInstructions()).toEqual([{ text: "Be concise." }]);
+    expect(await ctx.getTools()).toEqual({
+      lookup: { description: "Find sources.", name: "lookup", visibility: "direct" },
     });
     expect(Object.keys(ctx)).not.toContain("estimateRatio");
     expect(Object.keys(ctx)).not.toContain("recompacting");
@@ -102,18 +98,10 @@ describe("compactionContext", () => {
       history: original,
       tokens: 1_234,
     });
-    const adapted = toCompactionContext(unified);
 
     expect(reads).toBe(0);
-    expect(isRecompacting(adapted)).toBe(true);
-    expect(adapted.model).toEqual({
-      contextWindowTokens: 200_000,
-      maxOutputTokens: 8_000,
-      modelId: "gpt-5",
-      provider: "openai.responses",
-    });
-    expect(adapted.session).toEqual({ id: "s" });
-    expect(adapted.history).toEqual([{ content: "hello", kind: "user", role: "user" }]);
+    expect(unified.tuning?.recompacting).toBe(true);
+    expect(await unified.getHistory()).toEqual([{ content: "hello", kind: "user", role: "user" }]);
     expect(reads).toBe(1);
   });
 
@@ -123,12 +111,13 @@ describe("compactionContext", () => {
     expect(ctx.estimate(eveHistory)).toBeCloseTo(estimateTokens(history) * 1.3);
   });
 
-  it("tells only the context eve built that it is recompacting", async () => {
+  it("exposes recompacting on ctx.tuning", async () => {
     const ctx = await compactionContext(run({ recompacting: true }), { history, tokens: 10 });
 
-    expect(isRecompacting(ctx)).toBe(true);
-    expect(isRecompacting({ ...ctx })).toBe(false);
-    expect(isRecompacting(await compactionContext(run(), { history, tokens: 10 }))).toBe(false);
+    expect(ctx.tuning?.recompacting).toBe(true);
+    expect((await compactionContext(run(), { history, tokens: 10 })).tuning?.recompacting).toBe(
+      false,
+    );
   });
 
   it.each([
@@ -166,9 +155,9 @@ describe("compactionContext", () => {
     const ctx = await compactionContext(run(), { history: original, tokens: 1 });
     expect(reads).toBe(0);
 
-    const first = ctx.history;
+    const first = await ctx.getHistory();
     expect(reads).toBe(1);
-    expect(ctx.history).toBe(first);
+    expect(await ctx.getHistory()).toBe(first);
     expect(reads).toBe(1);
   });
 
@@ -178,7 +167,7 @@ describe("compactionContext", () => {
     ];
 
     const ctx = await compactionContext(run(), { history: original, tokens: 1 });
-    const first = ctx.history[0];
+    const first = (await ctx.getHistory())[0];
     if (Array.isArray(first?.content)) (first.content[0] as { text: string }).text = "edited";
 
     expect(original[0]?.content).toEqual([{ text: "hello", type: "text" }]);
@@ -200,7 +189,9 @@ describe("compactionContext", () => {
       },
     ];
 
-    const { history: seen } = await compactionContext(run(), { history: original, tokens: 1 });
+    const seen = await (
+      await compactionContext(run(), { history: original, tokens: 1 })
+    ).getHistory();
 
     expect(seen).toEqual([
       {
@@ -227,53 +218,144 @@ describe("compactionContext", () => {
     ]);
   });
 
-  it("bridges legacy CompactionCallRequest system and promptCache without leaking legacy fields", async () => {
-    const calls: Array<{
-      readonly request: Parameters<StrategyRun["call"]>[0];
-      readonly options: Parameters<StrategyRun["call"]>[1];
-    }> = [];
-    const unified = await compactionContext(
-      run({
-        call: async (request, options) => {
-          calls.push({ options, request });
-          return { finishReason: "stop", messages: [], text: "ok" };
+  it("exposes ctx.native from StrategyRun.nativeCompaction without coreHost and runs defaultCompactionHarness fallback", async () => {
+    const compactMock = vi.fn(async () => [
+      { content: "native compacted", role: "assistant" as const },
+    ]);
+    const preserveMock = vi.fn(
+      (
+        summarize: (
+          ctx: HarnessCompactContext,
+        ) =>
+          | Promise<readonly EveModelMessage[] | undefined>
+          | readonly EveModelMessage[]
+          | undefined,
+      ) =>
+        async (ctx: HarnessCompactContext) => {
+          const rest = await summarize(ctx);
+          return rest === undefined
+            ? undefined
+            : ([{ content: "native-record", role: "assistant" as const }, ...rest] as const);
         },
+    );
+    const nativePort: NativeCompactionPort = {
+      nativeFor: () => ({
+        compact: compactMock,
+        isTrigger: () => false,
+        keepRecord: preserveMock,
+        prepare: ({ messages, providerOptions }) => ({ messages: [...messages], providerOptions }),
+      }),
+      prepareNative: (_profile, req) => ({
+        messages: [...req.messages],
+        providerOptions: req.providerOptions,
+      }),
+      warnUnreadable: () => undefined,
+    };
+
+    const ctx = await compactionContext(run({ nativeCompaction: nativePort, requested: true }), {
+      history,
+      tokens: 10,
+    });
+    expect(ctx.native).toBeDefined();
+    expect(await ctx.native!.isEnabled()).toBe(true);
+    expect(await ctx.native!.compact({ threshold: 0.7 })).toEqual([
+      { content: "native compacted", role: "assistant" },
+    ]);
+    expect(compactMock).toHaveBeenCalledWith(expect.anything(), 0.7);
+
+    const preserved = await ctx.native!.preserveNativeRecords(async () => [
+      { content: "summary", kind: "context.compaction", role: "user" },
+    ]);
+    expect(preserved).toEqual([
+      { content: "native-record", role: "assistant" },
+      { content: "summary", kind: "context.compaction", role: "user" },
+    ]);
+
+    compactMock.mockRejectedValueOnce(new Error("native endpoint error"));
+    const compactLayer = defaultCompactionHarness.layers[0]!.compact!;
+    const fallbackCtx = await compactionContext(
+      run({
+        call: async () => ({
+          finishReason: "stop",
+          messages: [{ content: "fallback text", role: "assistant" }],
+          text: "fallback text",
+        }),
+        nativeCompaction: nativePort,
+        requested: true,
       }),
       { history, tokens: 10 },
     );
-    const adapted = toCompactionContext(unified);
+    const fallbackResult = await compactLayer(fallbackCtx, async () => undefined);
+    expect(fallbackResult?.[0]).toEqual({ content: "native-record", role: "assistant" });
+  });
 
-    await adapted.call({ messages: history, tools: "turn" });
-    await adapted.call({ messages: history, promptCache: "none", tools: "turn" });
-    await adapted.call({ messages: history, promptCache: "turn", tools: "turn" });
-    await adapted.call({ messages: history, system: "" });
-    await adapted.call({ messages: history, system: "Summarize." });
+  it("exposes threshold and tuning on HarnessCompactContext so defaultCompactionHarness works on cloned contexts without INTERNALS WeakMap", async () => {
+    const longHistory = Array.from({ length: 14 }, (_, i) =>
+      i % 2 === 0
+        ? ({ content: `User message ${i} ${"x".repeat(400)}`, kind: "user", role: "user" } as const)
+        : ({ content: `Assistant reply ${i} ${"y".repeat(400)}`, role: "assistant" } as const),
+    );
+    const baseCtx = await compactionContext(
+      run({
+        call: async () => ({
+          finishReason: "stop",
+          messages: [{ content: "cloned summary", role: "assistant" }],
+          text: "cloned summary",
+        }),
+        defaultThreshold: 0.5,
+        estimateRatio: 1.25,
+        recompacting: true,
+        requested: false,
+        summaryRatio: 1.1,
+      }),
+      {
+        history: longHistory,
+        tokens: 110_000,
+      },
+    );
+    expect(baseCtx.threshold).toBe(0.5);
+    expect(baseCtx.tuning).toEqual({
+      estimateRatio: 1.25,
+      recompacting: true,
+      summaryRatio: 1.1,
+    });
 
-    expect(calls).toEqual([
+    const baseHistory = await baseCtx.getHistory();
+    const clonedCtx = { ...baseCtx, getHistory: async () => [...baseHistory] };
+    const compactLayer = defaultCompactionHarness.layers[0]!.compact!;
+    const compacted = await compactLayer(clonedCtx, async () => undefined);
+    expect(compacted).toBeDefined();
+    expect(JSON.stringify(compacted)).toContain("cloned summary");
+  });
+
+  it("exposes promptMessages lazily and isolates mutations from the source messages", async () => {
+    let reads = 0;
+    const projected = [
       {
-        options: { promptCache: "none" },
-        request: { messages: eveHistory, tools: "turn" },
+        get content() {
+          reads += 1;
+          return "Client context:\nPage: /home";
+        },
+        kind: "context.instruction",
+        role: "user",
       },
-      {
-        options: { promptCache: "none" },
-        request: { messages: eveHistory, tools: "turn" },
-      },
-      {
-        options: { promptCache: "turn" },
-        request: { messages: eveHistory, tools: "turn" },
-      },
-      {
-        options: { promptCache: "none" },
-        request: { instructions: [], messages: eveHistory },
-      },
-      {
-        options: { promptCache: "none" },
-        request: { instructions: "Summarize.", messages: eveHistory },
-      },
+      ...history,
+    ] as HarnessModelMessage[];
+
+    const ctx = await compactionContext(run(), {
+      history,
+      promptMessages: projected,
+      tokens: 1_234,
+    });
+
+    expect(reads).toBe(0);
+    const seen = await ctx.getPromptMessages();
+    expect(reads).toBe(1);
+    expect(seen).toEqual([
+      { content: "Client context:\nPage: /home", kind: "context.instruction", role: "user" },
+      ...eveHistory,
     ]);
-    for (const { request } of calls) {
-      expect(request).not.toHaveProperty("system");
-      expect(request).not.toHaveProperty("promptCache");
-    }
+    (seen as EveModelMessage[]).push({ content: "mutated", kind: "user", role: "user" });
+    expect(projected).toHaveLength(2);
   });
 });

@@ -7,7 +7,7 @@ import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DecisionModel } from "#ai/decision-types.js";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { ClientAgentSession } from "#client/agent-session.js";
 import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/families/session.js";
 import type {

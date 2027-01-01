@@ -109,4 +109,15 @@ describe("sessionWait", () => {
       reasons: ["tasks"],
     });
   });
+
+  it("honors resolved steerActions overrides for background, cancel, and keep", () => {
+    const queued = { ...facts, hasQueuedTurnInput: true };
+    const cancellable = { ...nap, callId: "wf-1", onSteer: "cancel" as const };
+    expect(sessionWait({ ...queued, steerActions: { nap: "background" } }, 1_000, [nap])).toEqual({
+      kind: "runnable",
+    });
+    expect(
+      sessionWait({ ...queued, steerActions: { "wf-1": "keep" } }, 1_000, [cancellable]),
+    ).toEqual({ kind: "waiting", reasons: ["continuation"], wakeAt: 5_000 });
+  });
 });

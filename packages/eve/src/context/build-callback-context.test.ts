@@ -1,11 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
-import {
-  buildCallbackContext,
-  withRuntimeSandboxLifecycle,
-} from "#context/build-callback-context.js";
+import { buildCallbackContext } from "#context/build-callback-context.js";
+import { withCoreHost } from "#context/core-host.js";
+import { withRuntimeSandboxLifecycle } from "#sandbox/runtime/lifecycle-proxy.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { SessionKey } from "#context/keys.js";
+import { SandboxKey, SessionKey } from "#context/keys.js";
 import { ConversationContextKey, type ConversationContext } from "#context/conversation-context.js";
 
 describe("buildCallbackContext", () => {
@@ -38,6 +37,41 @@ describe("buildCallbackContext", () => {
     expect(contextStorage.run(contextWith(), buildCallbackContext)).not.toHaveProperty(
       "conversation",
     );
+  });
+
+  it("preserves private-field methods and getters on getSandbox() when wrapSandboxLifecycle is omitted", async () => {
+    class PrivateSandbox {
+      readonly #secret = "private-ok";
+      get label() {
+        return this.#secret;
+      }
+      readSecret() {
+        return this.#secret;
+      }
+    }
+    const target = Object.freeze(new PrivateSandbox());
+    const del = vi.fn(async () => {});
+    const stop = vi.fn(async () => {});
+    const ctx = contextWith();
+    ctx.setVirtualContext(SandboxKey, {
+      delete: del,
+      get: async () => target as never,
+      stop,
+    } as never);
+
+    const raw: unknown = await withCoreHost({}, () =>
+      contextStorage.run(ctx, () => buildCallbackContext().getSandbox()),
+    );
+    const wrapped = raw as PrivateSandbox & {
+      delete(): Promise<void>;
+      stop(): Promise<void>;
+    };
+    expect(wrapped.label).toBe("private-ok");
+    expect(wrapped.readSecret()).toBe("private-ok");
+    await wrapped.delete();
+    await wrapped.stop();
+    expect(del).toHaveBeenCalledTimes(1);
+    expect(stop).toHaveBeenCalledTimes(1);
   });
 });
 

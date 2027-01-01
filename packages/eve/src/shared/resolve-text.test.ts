@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { InteractionRequest } from "#protocol/session-events/families/interaction.js";
-import { answerFromText } from "#shared/resolve-text.js";
+import {
+  allowsPositionalReply,
+  answerFromText,
+  renderTextInteraction,
+  textReplyInstruction,
+} from "#shared/resolve-text.js";
 
 const asked = (interactionId: string, request: InteractionRequest) => ({ interactionId, request });
 
@@ -91,6 +96,50 @@ describe("answerFromText", () => {
     expect(answerFromText("4", SELECT_REQUEST)).toBeUndefined();
   });
 
+  it("reads a position only from plain digits", () => {
+    for (const text of ["2.0", "+2", "0x2", "2e0", " 2.00 "]) {
+      expect(answerFromText(text, SELECT_REQUEST)).toBeUndefined();
+    }
+  });
+
+  it("does not read a typed number as a position when option labels are numbers", () => {
+    const numeric = asked("req-5", {
+      display: "select",
+      kind: "question",
+      options: [
+        { id: "a", label: "1" },
+        { id: "b", label: "2" },
+        { id: "c", label: "5" },
+        { id: "d", label: "10" },
+        { id: "e", label: "25" },
+      ],
+      prompt: "How many?",
+    });
+    expect(answerFromText("5", numeric)).toEqual({ interactionId: "req-5", optionId: "c" });
+    expect(answerFromText("3", numeric)).toBeUndefined();
+    expect(
+      answerFromText("3", {
+        ...numeric,
+        request: { ...numeric.request, allowFreeform: true },
+      }),
+    ).toEqual({ interactionId: "req-5", text: "3" });
+  });
+
+  it("does not read a typed number as a position when option ids are numbers", () => {
+    const numericIds = asked("req-6", {
+      display: "select",
+      kind: "question",
+      options: [
+        { id: "1", label: "One" },
+        { id: "5", label: "Five" },
+        { id: "9", label: "Nine" },
+      ],
+      prompt: "Pick",
+    });
+    expect(answerFromText("5", numericIds)).toEqual({ interactionId: "req-6", optionId: "5" });
+    expect(answerFromText("3", numericIds)).toBeUndefined();
+  });
+
   it("returns undefined when text does not match any option and freeform is disabled", () => {
     expect(answerFromText("yes", APPROVAL_REQUEST)).toBeUndefined();
     expect(answerFromText("sure", APPROVAL_REQUEST)).toBeUndefined();
@@ -128,5 +177,45 @@ describe("answerFromText", () => {
       interactionId: "req-1",
       optionId: "approve",
     });
+  });
+});
+
+describe("renderTextInteraction", () => {
+  it("numbers options that can be picked by position", () => {
+    expect(renderTextInteraction(SELECT_REQUEST.request)).toBe(
+      "Which database?\n\n1. Postgres\n2. MySQL\n3. SQLite",
+    );
+  });
+
+  it("does not number options whose labels are numbers", () => {
+    expect(
+      renderTextInteraction({
+        options: [
+          { id: "a", label: "1" },
+          { id: "b", label: "5" },
+        ],
+        prompt: "How many?",
+      }),
+    ).toBe("How many?\n\n- 1\n- 5");
+  });
+
+  it("matches reply instructions to whether positional replies are allowed", () => {
+    const numericIds = {
+      options: [
+        { id: "1", label: "One" },
+        { id: "5", label: "Five" },
+        { id: "9", label: "Nine" },
+      ],
+    };
+    expect(allowsPositionalReply(SELECT_REQUEST.request.options)).toBe(true);
+    expect(allowsPositionalReply(numericIds.options)).toBe(false);
+    expect(textReplyInstruction(SELECT_REQUEST.request)).toBe("Reply with a number to choose.");
+    expect(textReplyInstruction(SELECT_WITH_FREEFORM_REQUEST.request)).toBe(
+      "Reply with a number, or with your own answer.",
+    );
+    expect(textReplyInstruction(numericIds)).toBe("Reply with an option to choose.");
+    expect(textReplyInstruction({ ...numericIds, allowFreeform: true })).toBe(
+      "Reply with an option, or with your own answer.",
+    );
   });
 });

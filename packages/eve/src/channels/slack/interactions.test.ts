@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseSlackWebhookBody } from "#compiled/@chat-adapter/slack/webhook.js";
+import { parseSlackWebhookBody } from "@chat-adapter/slack/webhook";
 import { parseBlockActionsPayload, parseShortcutPayload } from "#channels/slack/interactions.js";
 
 function makePayload(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -105,6 +105,40 @@ describe("parseBlockActionsPayload", () => {
     const parsed = parseBlockActionsPayload(payload);
 
     expect(parsed).toMatchObject({ channelId: "C0123456789", threadTs: "1700000000.000100" });
+    expect(parsed?.actions[0]).toMatchObject({
+      actionId: "resume",
+      messageTs: "1700000000.000300",
+      responseUrl: "https://hooks.slack.com/actions/T01/1/abc",
+    });
+  });
+
+  it("parses raw container-only ephemeral block_actions payloads without a message object", () => {
+    const {
+      message: _message,
+      channel: _channel,
+      ...withoutMessage
+    } = makePayload({
+      type: "block_actions",
+      actions: [{ action_id: "resume", value: "U0123456789" }],
+    });
+
+    const parsed = parseBlockActionsPayload({
+      ...withoutMessage,
+      container: {
+        type: "message",
+        message_ts: "1700000000.000300",
+        channel_id: "C0123456789",
+        is_ephemeral: true,
+        thread_ts: "1700000000.000100",
+      },
+      response_url: "https://hooks.slack.com/actions/T01/1/abc",
+    });
+
+    expect(parsed).toMatchObject({
+      channelId: "C0123456789",
+      ephemeral: true,
+      threadTs: "1700000000.000100",
+    });
     expect(parsed?.actions[0]).toMatchObject({
       actionId: "resume",
       messageTs: "1700000000.000300",

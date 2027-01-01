@@ -1,4 +1,4 @@
-import { InvalidArgumentError } from "#compiled/commander/index.js";
+import { InvalidArgumentError } from "commander";
 import { isLocalEveServerUrl } from "#services/dev-client/local-host.js";
 
 const DEVELOPMENT_SERVER_PROTOCOLS = new Set(["http:", "https:"]);

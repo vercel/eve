@@ -7,31 +7,27 @@ type TokenSource =
   | { kind: "eve-node-engine" }
   | { kind: "catalog"; packageName: string };
 
-function versionToken(name: string): string {
-  return `__${name}_VERSION__`;
-}
-
-function bareToken(name: string): string {
-  return `__${name}__`;
-}
-
-const NODE_ENGINE_TOKEN = bareToken("NODE_ENGINE");
-
 const TOKEN_SOURCES: Readonly<Record<string, TokenSource>> = {
-  [versionToken("EVE_PACKAGE")]: { kind: "eve-version" },
-  [versionToken("EVE_PACKAGE_DEPENDENCY")]: { kind: "eve-version" },
-  [NODE_ENGINE_TOKEN]: { kind: "eve-node-engine" },
-  [versionToken("AI_SDK")]: { kind: "catalog", packageName: "ai" },
-  [versionToken("CONNECT")]: { kind: "catalog", packageName: "@vercel/connect" },
-  [versionToken("NEXT")]: { kind: "catalog", packageName: "next" },
-  [versionToken("REACT")]: { kind: "catalog", packageName: "react" },
-  [versionToken("REACT_DOM")]: { kind: "catalog", packageName: "react-dom" },
-  [versionToken("STREAMDOWN")]: { kind: "catalog", packageName: "streamdown" },
-  [versionToken("ZOD")]: { kind: "catalog", packageName: "zod" },
-  [versionToken("TYPESCRIPT")]: { kind: "catalog", packageName: "typescript" },
-  [versionToken("TYPES_REACT")]: { kind: "catalog", packageName: "@types/react" },
-  [versionToken("TYPES_REACT_DOM")]: { kind: "catalog", packageName: "@types/react-dom" },
+  EVE_PACKAGE_VERSION: { kind: "eve-version" },
+  EVE_PACKAGE_DEPENDENCY_VERSION: { kind: "eve-version" },
+  NODE_ENGINE: { kind: "eve-node-engine" },
+  AI_SDK_VERSION: { kind: "catalog", packageName: "ai" },
+  CONNECT_VERSION: { kind: "catalog", packageName: "@vercel/connect" },
+  NEXT_VERSION: { kind: "catalog", packageName: "next" },
+  REACT_VERSION: { kind: "catalog", packageName: "react" },
+  REACT_DOM_VERSION: { kind: "catalog", packageName: "react-dom" },
+  STREAMDOWN_VERSION: { kind: "catalog", packageName: "streamdown" },
+  ZOD_VERSION: { kind: "catalog", packageName: "zod" },
+  TYPESCRIPT_VERSION: { kind: "catalog", packageName: "typescript" },
+  TYPES_REACT_VERSION: { kind: "catalog", packageName: "@types/react" },
+  TYPES_REACT_DOM_VERSION: { kind: "catalog", packageName: "@types/react-dom" },
 };
+
+function tokenSource(token: string): TokenSource | undefined {
+  if (token.length <= 4 || !token.startsWith("__") || !token.endsWith("__")) return undefined;
+  const name = token.slice(2, -2);
+  return Object.hasOwn(TOKEN_SOURCES, name) ? TOKEN_SOURCES[name] : undefined;
+}
 
 const EVE_PACKAGE_NAME = "eve";
 
@@ -82,7 +78,7 @@ function readCatalogVersion(manifestPath: string, packageName: string): string |
 }
 
 function resolveTokenFromDevTree(token: string): string | undefined {
-  const source = TOKEN_SOURCES[token];
+  const source = tokenSource(token);
   if (source === undefined) return undefined;
   try {
     const packageRoot = findEvePackageRoot();

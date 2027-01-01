@@ -1,5 +1,5 @@
-import { JsonTraceSerializer } from "#compiled/@opentelemetry/otlp-transformer/index.js";
-import { TraceFlags } from "#compiled/@opentelemetry/api/index.js";
+import { JsonTraceSerializer } from "@opentelemetry/otlp-transformer";
+import { TraceFlags } from "@opentelemetry/api";
 import type { SpanExporter, SpanProcessor } from "./otel-configuration.js";
 
 import { createLogger, formatError } from "#context/logging.js";

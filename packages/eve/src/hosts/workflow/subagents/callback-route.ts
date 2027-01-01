@@ -1,14 +1,20 @@
-import { isRemoteReplyHookToken } from "#execution/callback-hook-tokens.js";
+import { readRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
+import {
+  isRemoteReplyHookToken,
+  parseDirectSessionReplyHookToken,
+} from "#execution/callback-hook-tokens.js";
 import { deliverToHostedHook } from "#execution/hosts.js";
 import { resumeRunnableHook } from "#hosts/workflow/session-inbox/owner.js";
-import { z } from "#compiled/zod/index.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { z } from "zod";
 import type { RouteContext } from "#definitions/authoring/channel.js";
 import type { RuntimeSubagentChildResult } from "#shared/action-types.js";
 import { known } from "#protocol/session-events/common.js";
 import type { ResponseOutcome } from "#protocol/session-events/families/response.js";
-import { interactionSchemas } from "#protocol/session-events/families/interaction.js";
-import { agentTurnOutcomeWithCostSchema } from "#shared/agent-turn-outcome.js";
+import { interactionSchemas } from "#protocol/session-events/families/interaction-schemas.js";
+import type { AgentTurnOutcome, AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import { jsonValueSchema } from "#shared/json-schemas.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import {
   parseProtocolTwoInputCallback,
   PROTOCOL_TWO_INPUT_CALLBACK_KINDS,
@@ -68,6 +74,34 @@ const sessionInteractionCallbackSchema = z.object({
   ),
 });
 
+const tokenUsageWithCostSchema: z.ZodType<TokenUsage> = z.object({
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  costUsd: z.number().finite().nonnegative().optional(),
+  inputTokens: z.number().int().nonnegative(),
+  marketCostUsd: z.number().finite().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative(),
+});
+
+const agentTurnResultSchema: z.ZodType<AgentTurnResult> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("succeeded"), output: jsonValueSchema }),
+  z.strictObject({ error: jsonValueSchema, kind: z.literal("failed") }),
+  z.strictObject({ kind: z.literal("cancelled") }),
+]);
+
+const agentTurnOutcomeWithCostSchema: z.ZodType<AgentTurnOutcome> = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("parked"),
+    result: agentTurnResultSchema,
+    usageDelta: tokenUsageWithCostSchema,
+  }),
+  z.strictObject({
+    kind: z.literal("terminal"),
+    result: agentTurnResultSchema,
+    usageDelta: tokenUsageWithCostSchema,
+  }),
+]);
+
 const sessionResultCallbackSchema = z.discriminatedUnion("kind", [
   z.object({
     callId: z.string().min(1),
@@ -112,8 +146,33 @@ export async function handleSessionCallbackRequest(
 
   try {
     const payload = forwarded ?? { kind: "runtime-action-result", results: [result] };
-    if (!(await deliverToHostedHook(token, payload))) {
-      await resumeRunnableHook(token, payload);
+    let targetToken = token;
+    const direct = parseDirectSessionReplyHookToken(token);
+    if (direct !== undefined) {
+      const { parentSessionId, secret } = direct;
+      const binding = await readRemoteReplySecret(parentSessionId, secret);
+      if (binding === undefined) return callbackNotPending();
+      if (forwarded !== undefined) {
+        const isInteraction =
+          Reflect.get(forwarded, "kind") === "subagent-interaction" &&
+          typeof Reflect.get(forwarded, "callId") === "string" &&
+          typeof Reflect.get(forwarded, "childSessionId") === "string";
+        if (!isInteraction) return callbackNotPending();
+        const interaction = forwarded as SubagentInteractionHookPayload;
+        if (interaction.callId !== binding.callId) return callbackNotPending();
+        if (
+          binding.childSessionId !== undefined &&
+          interaction.childSessionId !== binding.childSessionId
+        ) {
+          return callbackNotPending();
+        }
+      } else if (result === undefined || result.callId !== binding.callId) {
+        return callbackNotPending();
+      }
+      targetToken = sessionInboxHookToken(sessionCommandHookToken(parentSessionId));
+    }
+    if (!(await deliverToHostedHook(targetToken, payload))) {
+      await resumeRunnableHook(targetToken, payload);
     }
   } catch {
     return callbackNotPending();

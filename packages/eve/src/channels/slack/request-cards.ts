@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   interaction as interactionOf,
   type Interaction,
@@ -6,12 +7,17 @@ import {
 } from "#channel/interaction-prompts.js";
 import { responderOf } from "#protocol/session-projection/ui-selectors.js";
 import { createLogger, logError } from "#context/logging.js";
-import { slackSessionTargetOf } from "#channels/slack/api.js";
+import {
+  isSlackThreadlessPlaceholderToken,
+  slackSessionTargetOf,
+  slackSessionToken,
+} from "#channels/slack/api.js";
 import { sessionTables } from "#protocol/session-projection/session-view.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { ChannelEventContext } from "#definitions/authoring/channel.js";
 import { slackUserIdForPrincipal, slackUserIdFromAuthContext } from "#channels/slack/auth.js";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
+import type { SlackHitlRoute } from "#channels/slack/hitl.js";
 import { SLACK_MAX_BLOCKS_PER_MESSAGE, truncateMessageText } from "#channels/slack/limits.js";
 import {
   deliverEphemeralInteraction,
@@ -84,6 +90,76 @@ interface CardPart {
   readonly message: SlackCardMessage;
 }
 
+const SLACK_MAX_ACTION_ID_LENGTH = 255;
+const HITL_TOKEN_ACTION_PREFIX_LENGTH = "eve_input:tok:".length;
+const MAX_HITL_ACTION_SUFFIX_LENGTH = ":button:99".length;
+
+function worstCaseSlackActionIdLength(
+  base: ReturnType<typeof slackSessionTargetOf>,
+  token: string,
+  requests: readonly Interaction[],
+): number {
+  const threadPart =
+    base.codeChannel === true ? "-" : base.threadTs.length > 0 ? base.threadTs : "_";
+  let maxRequestIdentityLength = 0;
+  for (const request of requests) {
+    const len =
+      (request.request.kind === "approval" ? "tool-approval:".length : 0) +
+      request.interactionId.length;
+    if (len > maxRequestIdentityLength) maxRequestIdentityLength = len;
+  }
+  return (
+    HITL_TOKEN_ACTION_PREFIX_LENGTH +
+    base.channelId.length +
+    1 +
+    threadPart.length +
+    1 +
+    encodeURIComponent(token).length +
+    1 +
+    maxRequestIdentityLength +
+    MAX_HITL_ACTION_SUFFIX_LENGTH
+  );
+}
+
+function compactSlackRouteToken(
+  channel: RequestCardContext["channel"],
+  base: ReturnType<typeof slackSessionTargetOf>,
+  activeToken: string,
+  requests: readonly Interaction[],
+): string {
+  if (worstCaseSlackActionIdLength(base, activeToken, requests) <= SLACK_MAX_ACTION_ID_LENGTH) {
+    return activeToken;
+  }
+  const compact = `k:${createHash("sha256").update(activeToken).digest("hex").slice(0, 24)}`;
+  channel.continuation?.alias(compact);
+  return compact;
+}
+
+function routeForChannel(
+  channel: RequestCardContext["channel"],
+  requests: readonly Interaction[],
+  forceRoute: boolean,
+) {
+  const base = slackSessionTargetOf(channel.slack);
+  const activeToken = channel.continuation?.token;
+  const isDefaultThreadlessPlaceholder =
+    base.codeChannel !== true &&
+    base.threadTs === "" &&
+    activeToken !== undefined &&
+    isSlackThreadlessPlaceholderToken(activeToken, base.channelId);
+  if (
+    activeToken !== undefined &&
+    activeToken !== slackSessionToken(base) &&
+    !isDefaultThreadlessPlaceholder
+  ) {
+    return {
+      ...base,
+      continuationToken: compactSlackRouteToken(channel, base, activeToken, requests),
+    };
+  }
+  return forceRoute || channel.slack.codeChannel ? base : undefined;
+}
+
 async function postThreadCards(
   requests: readonly Interaction[],
   ctx: RequestCardContext,
@@ -99,10 +175,10 @@ async function postThreadCards(
     });
     return;
   }
-  const route = channel.slack.codeChannel ? slackSessionTargetOf(channel.slack) : undefined;
+  const route = routeForChannel(channel, requests, false);
   const entries = requests.map((request): CardEntry => ({
     interactionId: request.interactionId,
-    ...renderRequestCard(chain, cardOf(request, "thread", ctx), route),
+    ...renderRequestCard(chain, cardOf(request, "thread", ctx, route)),
   }));
   const post = async (message: SlackCardMessage) =>
     (await channel.thread.post({ blocks: [...message.blocks], text: message.text })).id;
@@ -205,8 +281,8 @@ async function postPrivateCard(
     });
     return;
   }
-  const route = slackSessionTargetOf(channel.slack);
-  const card = renderRequestCard(chain, cardOf(request, destination, ctx), route);
+  const route = routeForChannel(channel, [request], true)!;
+  const card = renderRequestCard(chain, cardOf(request, destination, ctx, route));
   let announcementTs: string | undefined;
   let delivery: PrivateInteractionDelivery;
   if (destination === "ephemeral") {
@@ -279,10 +355,10 @@ async function repostEphemeralCard(
   const interaction = interactionOf(sessionTables(ctx.view), interactionId);
   const reviewer = reviewerOf(ctx);
   if (interaction === undefined || !reviewer) return record;
-  const card = cardOf(interaction, "ephemeral", ctx);
+  const card = cardOf(interaction, "ephemeral", ctx, record.route);
   if (card.interaction.answer !== undefined) return record;
   const delivery = await deliverEphemeralInteraction({
-    card: renderRequestCard(chain, card, record.route),
+    card: renderRequestCard(chain, card),
     channelId: record.channelId,
     reviewer,
     thread: ctx.channel.thread,
@@ -376,8 +452,7 @@ async function writeRequests(
     if (interaction === undefined) return [];
     const card = renderRequestCard(
       chain,
-      cardOf(interaction, record.destination, ctx),
-      record.route,
+      cardOf(interaction, record.destination, ctx, record.route),
     );
     const fallback = card.fallback.controls;
     return [
@@ -477,6 +552,7 @@ function cardOf(
   interaction: Interaction,
   destination: SlackApprovalChannel,
   ctx: RequestCardContext,
+  route?: SlackHitlRoute,
 ): SlackInteractionCard {
   const tables = sessionTables(ctx.view);
   const standing = standingOf(tables, interaction);
@@ -492,6 +568,7 @@ function cardOf(
       ? undefined
       : slackUserIdForPrincipal(ctx.channel.state, responderOf(tables, standing.responseId)?.id);
   if (answeredBy !== undefined) card.answeredBy = answeredBy;
+  if (route !== undefined) card.route = route;
   return card;
 }
 

@@ -58,7 +58,7 @@ export interface HarnessBundle {
 export const REASONING_LEVELS = ["low", "medium", "high"] as const;
 export type ReasoningLevel = (typeof REASONING_LEVELS)[number];
 
-/** Conversation compaction strategies an eve agent under test can run, named as eve/experimental/compaction exports them. */
+/** Conversation compaction strategies an eve agent under test can run. */
 export const COMPACTION_STRATEGIES = [
   "default",
   "text",

@@ -9,6 +9,7 @@ const DEFAULT_GATEWAY_MODEL_IDS = [
   "zai/glm-5.2",
   "openai/gpt-5.6-luna-fast",
   "openai/gpt-6-luna-fast",
+  "google/gemini-helium",
   "spacexai/grok-4.7",
   "openai/gpt-5.4",
   "openai/gpt-5.4-mini",

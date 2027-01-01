@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { toAiSdkMessages } from "#execution/model-port/message-codec.js";
 import { estimateTokens } from "#execution/model-port/token-estimate.js";
 import { CompactionOverLimitError } from "#shared/compaction-over-limit-error.js";
-import type { CompactionContext } from "#shared/compaction-strategy.js";
-import type { StoredHistoryMessage } from "#shared/history-message.js";
+import type { EveModelMessage } from "#shared/eve-message.js";
+import type { Harness, HarnessCompactContext } from "#shared/harness-definition.js";
 
 import {
   assertThreshold,
@@ -23,12 +24,19 @@ describe("thresholdTokens", () => {
     expect(thresholdTokens(1_001, 0.5)).toBe(500);
   });
 
-  it("is 100k tokens for a model whose window it doesn't know", () => {
-    expect(thresholdTokens(undefined, 0.9)).toBe(100_000);
+  it("is 200k tokens for a model whose window it doesn't know", () => {
+    expect(thresholdTokens(undefined, 0.9)).toBe(200_000);
   });
 
   it("is at least one token", () => {
     expect(thresholdTokens(1_000, 0)).toBe(1);
+  });
+
+  it("combines thresholdTokens ceiling with window fraction", () => {
+    expect(thresholdTokens(1_000_000, 0.9, 400_000)).toBe(400_000);
+    expect(thresholdTokens(200_000, 0.9, 400_000)).toBe(180_000);
+    expect(thresholdTokens(undefined, 0.9, 40_000)).toBe(40_000);
+    expect(thresholdTokens(undefined, 0.9, 400_000)).toBe(200_000);
   });
 });
 
@@ -37,12 +45,19 @@ describe("budgetAt", () => {
     expect(budgetAt(1_000_000, 0.9)).toEqual({ target: 500_000, threshold: 900_000 });
   });
 
-  it("never aims above the threshold", () => {
-    expect(budgetAt(200_000, 0.4)).toEqual({ target: 80_000, threshold: 80_000 });
+  it("keeps the target strictly below the threshold for thresholds at or below half the window", () => {
+    expect(budgetAt(200_000, 0.4)).toEqual({ target: 48_000, threshold: 80_000 });
+    expect(budgetAt(20_000, 0.45)).toEqual({ target: 5_400, threshold: 9_000 });
+    expect(budgetAt(20_000, 0.5)).toEqual({ target: 6_000, threshold: 10_000 });
   });
 
-  it("aims for 50k tokens when the window is unknown", () => {
-    expect(budgetAt(undefined, 0.9)).toEqual({ target: 50_000, threshold: 100_000 });
+  it("caps threshold and target when thresholdTokens is below the window share", () => {
+    expect(budgetAt(1_000_000, 0.9, 400_000)).toEqual({ target: 240_000, threshold: 400_000 });
+    expect(budgetAt(200_000, 0.9, 400_000)).toEqual({ target: 100_000, threshold: 180_000 });
+  });
+
+  it("aims for 100k tokens when the window is unknown", () => {
+    expect(budgetAt(undefined, 0.9)).toEqual({ target: 100_000, threshold: 200_000 });
   });
 });
 
@@ -82,14 +97,14 @@ describe("belowThreshold", () => {
 });
 
 describe("historyBudget", () => {
-  it("takes the fixed part out of the threshold and the target", () => {
+  it("scales the target proportionally from the remaining threshold after subtracting the fixed part", () => {
     expect(
       historyBudget(
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 1, fixedTokens: 1_000, summaryRatio: 1 },
       ),
     ).toEqual({
-      target: 4_000,
+      target: 4_500,
       threshold: 9_000,
     });
   });
@@ -100,7 +115,7 @@ describe("historyBudget", () => {
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 2, fixedTokens: 1_000, summaryRatio: 2 },
       ),
-    ).toEqual({ target: 1_500, threshold: 4_000 });
+    ).toEqual({ target: 2_000, threshold: 4_000 });
   });
 
   it("budgets the threshold in estimator units, like the target", () => {
@@ -121,13 +136,22 @@ describe("historyBudget", () => {
     ).toEqual({ target: 3_125, threshold: 10_000 });
   });
 
-  it("keeps the target at one token when the fixed part outweighs it at the summary's ratio", () => {
+  it("keeps the target proportional instead of collapsing to one token under high fixedTokens and summaryRatio", () => {
     expect(
       historyBudget(
         { target: 5_000, threshold: 10_000 },
         { estimateRatio: 1, fixedTokens: 2_600, summaryRatio: 2 },
       ),
-    ).toEqual({ target: 1, threshold: 7_400 });
+    ).toEqual({ target: 1_850, threshold: 7_400 });
+
+    const highFixed = historyBudget(budgetAt(200_000, 0.45), {
+      estimateRatio: 1,
+      fixedTokens: 60_000,
+      summaryRatio: 1.6,
+    });
+    expect(highFixed).toEqual({ target: 11_250, threshold: 30_000 });
+    expect(highFixed.target).toBeGreaterThan(1);
+    expect(highFixed.target).toBeLessThan(highFixed.threshold);
   });
 
   it("throws when the fixed part alone reaches the threshold", () => {
@@ -149,12 +173,12 @@ describe("historyBudget", () => {
   });
 });
 
-const user = (text: string): StoredHistoryMessage => ({
+const user = (text: string): EveModelMessage => ({
   content: text,
   kind: "user",
   role: "user",
 });
-const answer = (text: string): StoredHistoryMessage => ({
+const answer = (text: string): EveModelMessage => ({
   content: [{ text, type: "text" }],
   role: "assistant",
 });
@@ -164,28 +188,40 @@ const history = [
   user("Now."),
 ];
 
-function context(overrides: Partial<CompactionContext> & { window?: number | null } = {}) {
+const run = (harness: Harness, ctx: HarnessCompactContext) =>
+  harness.layers[0]!.compact!(ctx, async () => undefined);
+
+function context(overrides: Partial<HarnessCompactContext> & { window?: number | null } = {}) {
   const { window = 10_000, ...rest } = overrides;
   const call = vi.fn(async () => ({
     finishReason: "stop",
     messages: [answer("SUMMARY")],
     text: "SUMMARY",
   }));
-  const ctx: CompactionContext = {
+  const ctx: HarnessCompactContext = {
     abortSignal: new AbortController().signal,
     call,
-    estimate: estimateTokens,
+    channel: { kind: "unknown", metadata: {} },
+    estimate: (messages) => estimateTokens(toAiSdkMessages(messages)),
     fixedTokens: 0,
-    history,
+    getHistory: async () => history,
+    getInstructions: async () => [],
+    getPromptMessages: async () => undefined,
+    getTasks: async () => undefined,
+    getTools: async () => ({}),
+    input: "",
     model: {
-      modelId: "gpt-5",
+      id: "gpt-5",
       provider: "openai.responses",
       ...(window !== null && { contextWindowTokens: window }),
     },
+    now: new Date(0),
     overflow: false,
     requested: false,
-    session: { id: "session" },
+    session: { id: "session" } as never,
     tokens: 9_500,
+    turn: null,
+    view: {} as never,
     ...rest,
   };
   return { call, ctx };
@@ -195,44 +231,44 @@ describe("textCompaction() budget", () => {
   it("makes no model call while the request is within the threshold", async () => {
     const { call, ctx } = context({ tokens: 9_000 - COMPACTION_PROMPT_OVERHEAD_TOKENS });
 
-    expect(await textCompaction()(ctx)).toBeUndefined();
+    expect(await run(textCompaction(), ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("compacts past the threshold", async () => {
     const { call, ctx } = context();
 
-    expect(await textCompaction()(ctx)).toBeDefined();
+    expect(await run(textCompaction(), ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("compacts against the whole window when the fixed part exceeds the threshold but not the window", async () => {
-    const { call, ctx } = context({ fixedTokens: 9_500, tokens: 9_900 });
+    const { call, ctx } = context({ fixedTokens: 9_200, tokens: 9_900 });
 
-    expect(await textCompaction()(ctx)).toBeDefined();
+    expect(await run(textCompaction(), ctx)).toBeDefined();
     expect(call).toHaveBeenCalledOnce();
   });
 
   it("throws when the fixed part leaves no room in the window either", async () => {
     const { call, ctx } = context({ fixedTokens: 10_000, tokens: 10_500 });
 
-    await expect(textCompaction()(ctx)).rejects.toThrow(
+    await expect(run(textCompaction(), ctx)).rejects.toThrow(
       /leave no room for the conversation in this model's ~10000-token context window/,
     );
     expect(call).not.toHaveBeenCalled();
   });
 
-  it("sends the request as it is when the window is unknown and the fixed part exceeds 100k", async () => {
-    const { call, ctx } = context({ fixedTokens: 100_000, tokens: 101_000, window: null });
+  it("sends the request as it is when the window is unknown and the fixed part exceeds 200k", async () => {
+    const { call, ctx } = context({ fixedTokens: 200_000, tokens: 201_000, window: null });
 
-    expect(await textCompaction()(ctx)).toBeUndefined();
+    expect(await run(textCompaction(), ctx)).toBeUndefined();
     expect(call).not.toHaveBeenCalled();
   });
 
   it("throws for a requested compaction instead of falling back to the window", async () => {
     const { call, ctx } = context({ fixedTokens: 9_500, requested: true });
 
-    await expect(textCompaction()(ctx)).rejects.toThrow(CompactionOverLimitError);
+    await expect(run(textCompaction(), ctx)).rejects.toThrow(CompactionOverLimitError);
     expect(call).not.toHaveBeenCalled();
   });
 

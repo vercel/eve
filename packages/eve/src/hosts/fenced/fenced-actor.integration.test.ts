@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession } from "#embed/core-session.js";
 import { sqlite } from "#embed/core-sqlite.js";
-import { defineBuiltinDurableTool } from "#hosts/fenced/durable-tools.js";
+import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { parseSessionRecord, sessionStorageKey } from "#hosts/fenced/session-record.js";
 import { createSqliteStorage } from "#hosts/fenced/sqlite-storage.js";
@@ -110,8 +110,8 @@ describe("FencedActor with node:sqlite persistence", () => {
             : {
                 toolCall: {
                   id: "disk-sub-1",
-                  input: { prompt: "Fetch order 99", target: "worker" },
-                  name: "agent",
+                  input: { prompt: "Fetch order 99" },
+                  name: "worker",
                 },
               },
         { chunkDelayInMs: null },
@@ -133,16 +133,20 @@ describe("FencedActor with node:sqlite persistence", () => {
           ).model,
           modelContextWindowTokens: 128_000,
           tools: {
-            fetch_order: defineBuiltinDurableTool({
+            fetch_order: defineResumableTool<
+              { readonly orderId: string },
+              { readonly id: string; readonly run: number }
+            >({
               description: "Fetch once then sleep.",
               inputSchema: z.object({ orderId: z.string() }),
-              run: async ({ orderId }: { readonly orderId: string }, ctx) => {
-                const record = await ctx.step("fetch", () => {
-                  fetchRuns += 1;
-                  return { id: orderId, run: fetchRuns };
-                });
-                await ctx.sleep(5_000);
-                return record;
+              onSteer: "keep",
+              resume: (record) => ({ done: record }),
+              start: ({ orderId }, ctx) => {
+                fetchRuns += 1;
+                return {
+                  state: { id: orderId, run: fetchRuns },
+                  wait: { wakeAt: ctx.now() + 5_000 },
+                };
               },
             }),
           },
@@ -150,25 +154,31 @@ describe("FencedActor with node:sqlite persistence", () => {
       },
     });
 
+    const opened: ReturnType<typeof sqlite>[] = [];
+    const openSqlite = () => {
+      const store = sqlite(dbPath);
+      opened.push(store);
+      return store;
+    };
     try {
       const session1 = createCoreSession({
         agent: makeAgent(),
         now: () => clock,
         sessionId: "sqlite-sub-parent",
-        storage: sqlite(dbPath),
+        storage: openSqlite(),
       });
       const parked = await session1.send("Process order 99");
       expect(parked.status).toBe("parked");
       expect(parked.wakeAt).toBe(10_000);
       expect(fetchRuns).toBe(1);
-      session1.close();
+      await session1.close();
 
       clock = 10_000;
       const session2 = createCoreSession({
         agent: makeAgent(),
         now: () => clock,
         sessionId: "sqlite-sub-parent",
-        storage: sqlite(dbPath),
+        storage: openSqlite(),
       });
       expect(await session2.scanDueAlarms(10_000)).toContain("sqlite-sub-parent");
       const finished = await session2.wake();
@@ -176,8 +186,9 @@ describe("FencedActor with node:sqlite persistence", () => {
       expect(finished?.settledTurn?.output).toBe("Disk subagent finished order 99.");
       expect(fetchRuns).toBe(1);
       expect(await session2.scanDueAlarms(10_000)).toEqual([]);
-      session2.close();
+      await session2.close();
     } finally {
+      for (const store of opened) await store.close?.();
       rmSync(dir, { force: true, recursive: true });
     }
   }, 90_000);
@@ -189,8 +200,11 @@ describe("FencedActor with node:sqlite persistence", () => {
     let asked = 0;
     const said = (opts: { readonly prompt: unknown }, marker: string) =>
       JSON.stringify(opts.prompt).includes(marker);
-    const open = () =>
-      createCoreSession({
+    const opened: ReturnType<typeof sqlite>[] = [];
+    const open = () => {
+      const store = sqlite(dbPath);
+      opened.push(store);
+      return createCoreSession({
         agent: {
           model: createScriptedModel(
             (opts) =>
@@ -199,8 +213,8 @@ describe("FencedActor with node:sqlite persistence", () => {
                 : {
                     toolCall: {
                       id: "relay-sub-1",
-                      input: { prompt: "Deploy safely", target: "worker" },
-                      name: "agent",
+                      input: { prompt: "Deploy safely" },
+                      name: "worker",
                     },
                   },
             { chunkDelayInMs: null },
@@ -229,12 +243,16 @@ describe("FencedActor with node:sqlite persistence", () => {
                   },
                   inputSchema: z.object({}),
                 }),
-                pick_region: defineBuiltinDurableTool({
+                pick_region: defineResumableTool({
                   description: "Ask for a region.",
                   inputSchema: z.object({}),
-                  run: async (_input, ctx) => {
+                  onSteer: "keep",
+                  resume: (_state, event) => ({
+                    done: { region: event.kind === "answer" ? (event.answer.text ?? "") : "" },
+                  }),
+                  start: () => {
                     asked += 1;
-                    return { region: (await ctx.ask({ prompt: "Which region?" })).text ?? "" };
+                    return { state: null, wait: { ask: { prompt: "Which region?" } } };
                   },
                 }),
               },
@@ -242,15 +260,16 @@ describe("FencedActor with node:sqlite persistence", () => {
           },
         },
         sessionId: "sqlite-relay-parent",
-        storage: sqlite(dbPath),
+        storage: store,
       });
+    };
 
     try {
       const first = open();
       expect((await first.send("Deploy")).status).toBe("parked");
       const [approval] = await first.pending();
       expect(approval?.request.kind).toBe("approval");
-      first.close();
+      await first.close();
 
       const second = open();
       expect(await second.pending()).toEqual([approval]);
@@ -262,7 +281,7 @@ describe("FencedActor with node:sqlite persistence", () => {
         interactionId: "relay-sub-1~turn_0:pick-1:ask:0",
         request: { kind: "question", prompt: "Which region?" },
       });
-      second.close();
+      await second.close();
 
       const third = open();
       expect(await third.pending()).toEqual([question]);
@@ -270,10 +289,11 @@ describe("FencedActor with node:sqlite persistence", () => {
       expect(finished.status).toBe("idle");
       expect(finished.settledTurn?.output).toBe("Parent final: deployed to eu-west.");
       expect(ran).toBe(1);
-      expect(asked).toBe(2);
+      expect(asked).toBe(1);
       expect(await third.pending()).toEqual([]);
-      third.close();
+      await third.close();
     } finally {
+      for (const store of opened) await store.close?.();
       rmSync(dir, { force: true, recursive: true });
     }
   }, 90_000);
@@ -293,8 +313,8 @@ describe("FencedActor with node:sqlite persistence", () => {
           return {
             toolCall: {
               id: "disk-stream-sub-1",
-              input: { prompt: "Write a note", target: "helper" },
-              name: "agent",
+              input: { prompt: "Write a note" },
+              name: "helper",
             },
           };
         },
@@ -311,17 +331,23 @@ describe("FencedActor with node:sqlite persistence", () => {
       },
     });
 
+    const opened: ReturnType<typeof sqlite>[] = [];
+    const openSqlite = () => {
+      const store = sqlite(dbPath);
+      opened.push(store);
+      return store;
+    };
     try {
       const session1 = createCoreSession({
         agent: makeAgent(),
         sessionId,
-        storage: sqlite(dbPath),
+        storage: openSqlite(),
       });
       const first = await session1.send("First turn");
       expect(first.settledTurn?.output).toBe("First reply with subagent note.");
-      session1.close();
+      await session1.close();
 
-      const disk = sqlite(dbPath);
+      const disk = openSqlite();
       const cut = new Error("Worker stopped after committing the terminal record");
       let crashed = false;
       const session2 = createCoreSession({
@@ -371,7 +397,7 @@ describe("FencedActor with node:sqlite persistence", () => {
       const session3 = createCoreSession({
         agent: makeAgent(),
         sessionId,
-        storage: sqlite(dbPath),
+        storage: openSqlite(),
       });
       try {
         const allTypes: string[] = [];
@@ -382,9 +408,10 @@ describe("FencedActor with node:sqlite persistence", () => {
           value: "closed",
         });
       } finally {
-        session3.close();
+        await session3.close();
       }
     } finally {
+      for (const store of opened) await store.close?.();
       rmSync(dir, { force: true, recursive: true });
     }
   }, 90_000);

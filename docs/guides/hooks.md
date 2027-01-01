@@ -30,9 +30,9 @@ export default defineHook({
 
 The hook's name is its path without the extension: `agent/hooks/audit.ts` is `"audit"`, and `agent/hooks/auth/load-profile.ts` is `"auth/load-profile"`. `defineHook`, `HookDefinition`, and `HookContext` come from `eve/hooks`.
 
-The `events` map keys each handler by event type, and `*` matches every event. Any event in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming) works, such as `session.started`, `turn.settled`, `content.completed`, and `call.settled`. Progress events (`content.delta`, `call.input`, and `call.progress`) reach only handlers keyed on their exact type, never `*`.
+The `events` map keys each handler by event type, and `*` matches every hookable fact. Almost every event in [Sessions, runs and streaming](../concepts/sessions-runs-and-streaming) works as a named key—such as `session.started`, `turn.settled`, `content.completed`, and `call.settled`. `data.emitted` never triggers hooks (including `*`), and `child.sent` is not available as a named hook key (though `*` still receives it). Progress events (`content.delta`, `call.input`, and `call.progress`) reach only handlers keyed on their exact type, never `*`.
 
-`session.ended` reaches hooks only when a turn fails in a way that ends the session: a model call fails terminally, model selection fails, or a session that can't prompt for input reaches its [usage limit](/docs/agent-config#runtime-limits). When a hook calls [`ctx.end()`](#end-the-session-from-a-hook), or the session expires, is reset or closed, or its workflow fails, eve records `session.ended` on the stream and, when it can restore the session, delivers it to channel handlers and [instrumentation](../observability/instrumentation), but hooks don't run: the ending session may not restore, and no turn remains to run your code in. Ending a [stranded session](../concepts/execution-model-and-durability#stranded-sessions) runs none of your code, so only the stream records its `session.ended`. Recording `session.ended` on either path is best effort. To observe every session end, read the session stream.
+`session.ended` reaches hooks only when a turn fails in a way that ends the session: a model call fails terminally, model selection fails, or a session reaches its [usage limit](/docs/agent-config#runtime-limits) with `onExceed: "fail"` or without being able to prompt for input. When a hook calls [`ctx.end()`](#end-the-session-from-a-hook), or the session expires, is reset or closed, or its workflow fails, eve records `session.ended` on the stream and, when it can restore the session, delivers it to channel handlers and [instrumentation](../observability/instrumentation), but hooks don't run: the ending session may not restore, and no turn remains to run your code in. Ending a [stranded session](../concepts/execution-model-and-durability#stranded-sessions) runs none of your code, so only the stream records its `session.ended`. Recording `session.ended` on either path is best effort. To observe every session end, read the session stream.
 
 Handlers can call external services, [cancel the running turn](#cancel-the-running-turn-from-a-hook), [continue a finished turn](#continue-a-turn-from-a-hook), [end the session](#end-the-session-from-a-hook), and [emit custom data events](#emit-custom-data-events). They can't add text to the model's context. To add model context at runtime, use `defineDynamic` and `defineInstructions` in `agent/instructions/`.
 
@@ -52,12 +52,18 @@ interface HookContinue {
 
 interface HookBaseContext extends SessionContext {
   readonly agent: { readonly name: string; readonly nodeId?: string };
-  readonly channel: { readonly kind?: string; readonly continuationToken?: string };
+  readonly channel: {
+    readonly kind: InstrumentationChannelKind;
+    readonly continuationToken?: string;
+    readonly metadata: Readonly<Record<string, unknown>>;
+  };
+  readonly conversation?: ConversationContext;
   /** Where the event sits on the stream: its line, and its index in that line. */
   readonly position: { readonly line: number; readonly index: number };
   /** Immutable session snapshot as of the whole commit the event is in. */
   readonly view: SessionView;
   readonly turn: DynamicTurn | null;
+  readonly parentSessionId?: string;
   readonly now: Date;
   readonly occurrence: { readonly idempotencyKey: string; readonly abortSignal: AbortSignal };
   readonly memo: Memo;
@@ -236,7 +242,7 @@ export default defineHook({
 
 - Pass `{ id }` to reconcile updates in place by `(scope, kind, id)` so reconnecting clients read the latest value from `latestData(view, kind)` or `data(view, { kind?, turnId? })` (from `eve/events`), while live subscribers receive each update via `useEveAgent({ onData })`.
 - Delivery/session hooks default to session scope, tools and in-turn hooks default to turn scope (and project items inline into `EveMessage.parts` as `{ type: "data", kind, id?, value }`), and server session handles (`session.emitData` / `sessions.emitData`) always emit session-scoped data. In hooks and tools, pass `{ scope: "session" | "turn" }` to override.
-- Custom data events never trigger authored hooks, including `*` handlers.
+- Custom data events (`data.emitted`) never trigger authored hooks, including `*` handlers.
 
 ## Hook vs tool vs provider
 

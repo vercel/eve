@@ -1,11 +1,6 @@
-import {
-  type ConnectionIdentity,
-  type ConnectionProtocol,
-  connectionEntries,
-  connectionProtocols,
-} from "#compiled/@eve/catalog/index.js";
+import { type ConnectionIdentity, connectionEntries, connectionProtocols } from "@eve/catalog";
 
-export type { ConnectionProtocol };
+export type ConnectionProtocol = "mcp" | "openapi";
 
 export const SUPPORTED_PROTOCOLS: readonly ConnectionProtocol[] = ["mcp"];
 

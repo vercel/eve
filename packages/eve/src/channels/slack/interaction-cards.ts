@@ -1,5 +1,5 @@
-import { sendSlackResponseUrl } from "#compiled/@chat-adapter/slack/api.js";
-import { escapeSlackText } from "#compiled/@chat-adapter/slack/format.js";
+import { sendSlackResponseUrl } from "@chat-adapter/slack/api";
+import { escapeSlackText } from "@chat-adapter/slack/format";
 import { callSlackApi } from "#channels/slack/api.js";
 import { buildAnsweredBlocks, isHitlAction } from "#channels/slack/hitl.js";
 import { SLACK_CARD_SUBTEXT_MAX_LENGTH, truncateCardSubtext } from "#channels/slack/limits.js";
@@ -159,6 +159,7 @@ export async function settleHitlCard(
   if (!hitlAction?.messageTs) return;
 
   await updateSettledCard({
+    ...(interaction.appId !== undefined && { appId: interaction.appId }),
     blocks: buildSettledHitlMessageBlocks({
       actionId: hitlAction.actionId,
       card,
@@ -175,6 +176,7 @@ export async function settleHitlCard(
 }
 
 export async function settleFreeformCard(input: {
+  readonly appId?: string;
   readonly card: SettledCard;
   readonly channelId: string;
   readonly deps: InteractionHandlerDeps;
@@ -194,6 +196,7 @@ export async function settleFreeformCard(input: {
 }
 
 async function updateSettledCard(input: {
+  readonly appId?: string;
   readonly blocks: unknown[];
   readonly card: SettledCard;
   readonly channelId: string;
@@ -215,7 +218,10 @@ async function updateSettledCard(input: {
   await callSlackApi({
     api: input.deps.api,
     botToken: input.deps.config.credentials?.botToken,
-    context: { teamId: input.installationTeamId },
+    context: {
+      ...(input.appId !== undefined && { appId: input.appId }),
+      teamId: input.installationTeamId,
+    },
     operation: "chat.update",
     body: {
       channel: input.channelId,

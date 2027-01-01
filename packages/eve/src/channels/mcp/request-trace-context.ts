@@ -4,7 +4,7 @@ import {
   TraceFlags,
   type Context,
   type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
+} from "@opentelemetry/api";
 
 import { isObject } from "#shared/guards.js";
 

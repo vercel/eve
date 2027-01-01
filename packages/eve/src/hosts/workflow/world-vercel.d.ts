@@ -1,3 +1,3 @@
-declare module "#compiled/@workflow/world-vercel/index.js" {
+declare module "@workflow/world-vercel" {
   export function createWorld(options?: Record<string, unknown>): unknown;
 }

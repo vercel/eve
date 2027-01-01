@@ -58,6 +58,7 @@ export const docsRedirects: DocsRedirect[] = [
   ...createDocsRedirects("/dynamic-capabilities", "/guides/dynamic-capabilities"),
   ...createDocsRedirects("/patterns/dynamic-scheduling", "/dynamic-schedules"),
   ...createDocsRedirects("/experimental/dynamic-schedules", "/dynamic-schedules"),
+  ...createDocsRedirects("/experimental/compaction", "/concepts/default-harness"),
   ...createDocsRedirects("/guides/state", "/concepts/state"),
   ...createDocsRedirects("/dynamic-workflows", "/concepts/built-in-tools"),
   ...createDocsRedirects("/guides/dynamic-workflows", "/concepts/built-in-tools"),

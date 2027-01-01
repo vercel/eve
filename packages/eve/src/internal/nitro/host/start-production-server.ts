@@ -295,6 +295,16 @@ async function spawnBuiltServer(input: {
         closing = true;
         await terminate(child);
       },
+      forceClose() {
+        closing = true;
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+        }
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      },
       url,
       async wait() {
         await wait;

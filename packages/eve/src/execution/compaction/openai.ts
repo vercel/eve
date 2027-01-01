@@ -32,6 +32,15 @@ function holdsRecord(message: ModelMessage): boolean {
   );
 }
 
+function isStandaloneRecord(message: ModelMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    Array.isArray(message.content) &&
+    message.content.length > 0 &&
+    message.content.every(isRecordPart)
+  );
+}
+
 function lastRecordIndex(messages: readonly ModelMessage[]): number {
   return messages.findLastIndex(holdsRecord);
 }
@@ -55,13 +64,14 @@ export const openaiNativeCompaction: NativeCompactionProfile = createNativeCompa
     const last = messages.at(-1);
     if (last === undefined || !holdsRecord(last)) {
       throw new Error(
-        `${ctx.model.provider} ${ctx.model.modelId} answered the compaction request without a compaction record.`,
+        `${ctx.model.provider ?? "unknown"} ${ctx.model.id} answered the compaction request without a compaction record.`,
       );
     }
   },
   gatewayOnlyError: (configured) =>
     `OpenAI compaction, a compaction request or a stored record, only works on OpenAI, and this agent's gateway.only (${configured.join(", ")}) excludes openai, so eve did not send the history.`,
   gatewayVendor: "openai",
+  isStandaloneRecord,
   isTrigger: (providerOptions) => providerOptions?.openai?.compactionTrigger === true,
   recordAt: lastRecordIndex,
   triggerOptions: () => ({ openai: { compactionTrigger: true } }),

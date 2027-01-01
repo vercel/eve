@@ -1,4 +1,3 @@
-import type { EveAttributeValue } from "#shared/normalize-attributes.js";
 import type { Fact, Progress } from "#protocol/session-events/facts.js";
 import type { ConsumedDelivery } from "#harness/session-machine/transitions.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
@@ -7,22 +6,22 @@ import type { MessageContent } from "#shared/message-content.js";
 
 import type { ModelMessage, SystemModelMessage, TelemetryOptions } from "ai";
 
-import type { SessionAuthContext, SessionCapabilities } from "#shared/session-types.js";
-import type { RuntimeIdentity, TraceContext } from "#protocol/session-events/families/session.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
+import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { RuntimeActionResult } from "#shared/runtime-action-types.js";
-import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { Answer } from "#shared/input.js";
 import type { SandboxState } from "#shared/sandbox-session.js";
 import type { JsonObject } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { Principal } from "#protocol/session-events/envelope.js";
-import type { SessionUsageLimit } from "#shared/agent-definition.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { TurnPosition } from "#harness/session-machine/view.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 import type { TurnPrincipalPolicy } from "#kernel/principal.js";
+import type { ContinuationWakePayload } from "#kernel/continuation.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export type SessionStateMap = Readonly<Record<string, unknown>>;
 
@@ -74,6 +73,7 @@ export interface StepInput {
   readonly message?: MessageContent;
   readonly context?: readonly string[];
   readonly history?: readonly SessionHistoryMessage[];
+  readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
 }
 
@@ -93,14 +93,17 @@ export interface HarnessStepInput extends Omit<StepInput, "answers"> {
   readonly answers?: readonly SubmittedAnswer[];
   readonly auth?: SessionAuthContext | null;
   readonly authorizationCallbacks?: readonly AuthorizationCallbackInput[];
+  readonly continuationWakes?: readonly ContinuationWakePayload[];
   readonly initiator?: SessionAuthContext | null;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly runtimeActionResults?: readonly RuntimeActionResult[];
   readonly delegatedUsage?: Readonly<Record<string, TokenUsage>>;
   readonly deliveries?: readonly ConsumedDelivery[];
+  readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: TurnPrincipalPolicy;
   readonly turnPolicy?: "steer" | "queue";
   readonly uploadPolicy?: UploadPolicy;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export interface SettledTurn {
@@ -129,7 +132,9 @@ export type StepFn = (session: HarnessSession, input?: HarnessStepInput) => Prom
 
 export type HarnessToolMap = ReadonlyMap<string, HarnessToolDefinition>;
 
-export type HarnessToolLookup = Pick<HarnessToolMap, "get">;
+export type HarnessToolLookup = Pick<HarnessToolMap, "get"> & {
+  readonly directory?: import("#shared/harness-definition.js").ToolDirectory;
+};
 
 export interface ToolCallLike {
   readonly input: unknown;
@@ -247,37 +252,4 @@ export interface SessionInstrumentation {
     },
     execute: (scope: StepInstrumentation<TSession>) => Promise<TResult>,
   ) => Promise<TResult>;
-}
-
-export interface KernelConfig {
-  readonly steeringSignal?: AbortSignal;
-  readonly abortSignal?: AbortSignal;
-  readonly capabilities?: SessionCapabilities;
-  readonly checkpoint?: (session: HarnessSession) => Promise<void>;
-  readonly continuations?: readonly import("#execution/core/continuation-driver.js").ContinuationDriver[];
-  readonly ctx: import("#context/container.js").AlsContext;
-  readonly now?: () => number;
-  readonly environment?: string;
-  readonly eveVersion?: string;
-  readonly sessionUsageLimit?: SessionUsageLimit;
-  readonly externalUsage?: (
-    sessionId: string,
-  ) => Promise<import("#shared/token-usage.js").TokenUsage | undefined>;
-  readonly control?: (
-    runtime: import("#execution/core/step-session.js").StepRuntime,
-    store: import("#execution/core/step-session.js").SessionStore,
-  ) => Promise<StepResult>;
-  readonly controlDelivery?: ControlDelivery;
-  readonly defaultSettings?: import("#execution/core/effective-agent-config.js").AgentSettings;
-  readonly deferCallerSteeredClear?: boolean;
-  readonly eagerToolExecution?: boolean;
-  readonly handleEvent?: HandleEventFn;
-  readonly harness: import("#definitions/harness/stack.js").HarnessStack;
-  readonly hostPorts?: import("#context/core-host.js").HostPorts;
-  readonly instrumentation?: SessionInstrumentation;
-  readonly setAttributes?: (attributes: Record<string, EveAttributeValue>) => Promise<void>;
-  readonly signInCompletions?: SignInCompletions;
-  readonly typedAnswers?: boolean;
-  readonly resolveModel: (reference: RuntimeModelReference) => Promise<RuntimeModel>;
-  readonly runtimeIdentity?: RuntimeIdentity;
 }

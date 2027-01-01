@@ -1,5 +1,5 @@
-import { trace, type Attributes } from "#compiled/@opentelemetry/api/index.js";
-import { getStepMetadata, getWorkflowMetadata } from "#compiled/@workflow/core/index.js";
+import { trace, type Attributes } from "@opentelemetry/api";
+import { getStepMetadata, getWorkflowMetadata } from "@workflow/core";
 
 export function traceSessionHandover(
   phase: "forwarding_started" | "part_submitted" | "final_submitted" | "inbox_unblocked",

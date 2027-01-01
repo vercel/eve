@@ -1,17 +1,37 @@
 import {
-  emptyTwilioResponse,
-  escapeXml,
-  gatherSpeechTwilioResponse,
-  sayTwilioResponse,
-  twilioResponse,
-  type TwilioGatherSpeechResponseOptions,
-} from "#compiled/@chat-adapter/twilio/voice.js";
+  emptyTwilioResponse as emptyPrimitiveResponse,
+  escapeXml as escapePrimitiveXml,
+  gatherSpeechTwilioResponse as gatherSpeechPrimitiveResponse,
+  sayTwilioResponse as sayPrimitiveResponse,
+} from "@chat-adapter/twilio/voice";
 
 /** Options for rendering a Twilio `<Gather input="speech">` TwiML response. */
-export type TwilioGatherTwimlOptions = TwilioGatherSpeechResponseOptions;
+export interface TwilioGatherTwimlOptions {
+  actionOnEmptyResult?: boolean;
+  actionUrl: string;
+  hints?: readonly string[] | string;
+  language?: string;
+  method?: "GET" | "POST";
+  profanityFilter?: boolean;
+  prompt: string;
+  speechModel?: string;
+  speechTimeout?: "auto" | string;
+  timeoutSeconds?: number;
+  voice?: string;
+}
 
-export { emptyTwilioResponse, escapeXml, gatherSpeechTwilioResponse, sayTwilioResponse };
+export function emptyTwilioResponse(): Response {
+  return emptyPrimitiveResponse();
+}
 
-export function twimlResponse(twiml: string): Response {
-  return twilioResponse(twiml);
+export function escapeXml(value: string): string {
+  return escapePrimitiveXml(value);
+}
+
+export function gatherSpeechTwilioResponse(options: TwilioGatherTwimlOptions): Response {
+  return gatherSpeechPrimitiveResponse(options);
+}
+
+export function sayTwilioResponse(message: string): Response {
+  return sayPrimitiveResponse(message);
 }

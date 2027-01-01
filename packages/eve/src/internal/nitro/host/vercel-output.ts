@@ -16,7 +16,7 @@ import { copyJustBashSandboxTemplates } from "#internal/just-bash-template-stagi
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import type { HostRouteTable } from "#internal/nitro/host/host-routes.js";
 import { VERCEL_SCHEDULES_FUNCTION_ROUTE } from "#internal/nitro/host/vercel-build-output-config.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isErrnoCode } from "#shared/guards.js";
 
 const SHARED_SERVER_FUNCTION = "eve/__server";

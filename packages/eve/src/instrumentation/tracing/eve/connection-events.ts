@@ -1,27 +1,22 @@
 import { formatTraceparent } from "#protocol/traceparent.js";
-import {
-  context,
-  ROOT_CONTEXT,
-  trace,
-  type Context,
-  type SpanContext,
-} from "#compiled/@opentelemetry/api/index.js";
-import { otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
+import { context, ROOT_CONTEXT, trace, type Context, type SpanContext } from "@opentelemetry/api";
+import { otelTelemetry } from "@vercel/agent-runs";
 import {
   activeTraceOperation,
   truncateTelemetryText,
   withErrorContent,
-} from "#compiled/@vercel/agent-runs/otel.js";
+} from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
-import { SessionIdKey } from "#context/keys.js";
+import { AgentIdentityKey, ParentSessionKey, SessionIdKey } from "#context/keys.js";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import { readInstrumentationSessionContext } from "#instrumentation/session-context.js";
 import { createLogger, logError } from "#context/logging.js";
-import { SessionAgentKey } from "#runtime/sessions/session-agent-key.js";
+import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import { resolveTracePolicy } from "#shared/trace-policy.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import { withChannelAudience } from "#instrumentation/tracing/eve/channel-audience-context.js";
+import { withOperationTraceContext } from "#instrumentation/tracing/eve/conversation-context.js";
 import { eveOutputMapping } from "#instrumentation/tracing/eve/profile.js";
 
 const log = createLogger("connection.events");
@@ -99,6 +94,18 @@ export function connectionEventError(error: unknown): Error {
   return summary;
 }
 
+export function connectionEventErrorFields(error: Error): Record<string, string | number> {
+  const candidate = error as { code?: unknown; statusCode?: unknown };
+  return {
+    ...(typeof candidate.code === "string" || typeof candidate.code === "number"
+      ? { errorCode: candidate.code }
+      : undefined),
+    ...(typeof candidate.statusCode === "number"
+      ? { statusCode: candidate.statusCode }
+      : undefined),
+  };
+}
+
 type EventOperation =
   | "catalog"
   | "subscribe"
@@ -133,8 +140,10 @@ export async function withConnectionEventSpan<T>(
       try {
         return await execute(reference);
       } catch (error) {
-        logError(log, "connection event operation failed", connectionEventError(error), {
+        const sanitized = connectionEventError(error);
+        logError(log, "connection event operation failed", sanitized, {
           ...attributes,
+          ...connectionEventErrorFields(sanitized),
           operation: input.operation,
         });
         throw error;
@@ -143,15 +152,17 @@ export async function withConnectionEventSpan<T>(
     const host = sideSpanHost(input.ctx, connectionEventTraceContext(input.requestTraceContext));
     if (host === undefined) return telemetry.suppressed!(() => run());
     const name = `agent.connection.event.${input.operation}`;
-    const span = telemetry.startSpan(
-      {
-        type: "step",
-        operationId: name,
-        name,
-        kind: input.operation.startsWith("on") ? "CONSUMER" : "INTERNAL",
-        attributes: { ...attributes, "operation.name": name, "resource.name": name },
-      },
-      { context: host },
+    const span = context.with(host, () =>
+      telemetry.startSpan(
+        {
+          type: "step",
+          operationId: name,
+          name,
+          kind: input.operation.startsWith("on") ? "CONSUMER" : "INTERNAL",
+          attributes: { ...attributes, "operation.name": name, "resource.name": name },
+        },
+        { context: host },
+      ),
     );
     try {
       const result = await telemetry.run(
@@ -202,14 +213,14 @@ export function sideSpanHost(
   const settings = getInstrumentationRuntime()?.otelSettings;
   if (settings === undefined) return undefined;
   const sessionId = ctx.require(SessionIdKey);
-  const saved = new ContextAgentTraceStateStore().get("session", sessionId);
+  const saved = new ContextAgentTraceStateStore(ctx).get("session", sessionId);
   const session = readInstrumentationSessionContext(ctx);
   const decision =
     session.traceSeed?.decision ??
     saved?.decision ??
     resolveTracePolicy(settings.tracePolicy, {
       ...session.conversation,
-      agentName: ctx.get(SessionAgentKey)?.name ?? "eve",
+      agentName: ctx.get(AgentIdentityKey)?.name ?? ctx.get(SessionAgentKey)?.name ?? "eve",
     });
   const active = activeTraceOperation();
   const reference = requestTraceContext ?? active?.reference ?? saved?.context;
@@ -226,6 +237,13 @@ export function sideSpanHost(
       ? context.active()
       : trace.setSpan(ROOT_CONTEXT, trace.wrapSpanContext(reference));
   return markAgentTraceContext(
-    withErrorContent(withChannelAudience(parent, session.audience), false),
+    withOperationTraceContext(
+      withErrorContent(withChannelAudience(parent, session.audience), false),
+      {
+        rootSessionId: saved?.rootSessionId ?? ctx.get(ParentSessionKey)?.rootSessionId,
+        sessionId,
+        traceSessionId: saved?.traceSessionId,
+      },
+    ),
   );
 }

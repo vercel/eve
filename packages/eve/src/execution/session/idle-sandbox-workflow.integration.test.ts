@@ -8,7 +8,7 @@ import { getWorld } from "#hosts/workflow/runtime/runtime.js";
 import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
-import { textStreamResult, toolCallsStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
 import { startSessionOwner } from "#testing/workflow-test-helpers.js";

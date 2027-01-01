@@ -1,5 +1,13 @@
 import { isPlainRecord } from "#shared/guards.js";
 
+export function definedFields<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) out[k] = v;
+  }
+  return out as T;
+}
+
 export function mergeObjects(
   base: Readonly<Record<string, unknown>>,
   overrides: Readonly<Record<string, unknown>> | undefined,

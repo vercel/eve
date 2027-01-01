@@ -76,6 +76,7 @@ interface StreamActionEmissionOptions {
   readonly sessionCall: (callId: string) => CallRow | undefined;
   readonly tools: HarnessToolLookup;
   readonly interruptSignal?: AbortSignal;
+  readonly onProviderToolResult?: (toolResult: TypedToolResult<ToolSet>) => void;
   readonly onToolCall?: (toolCall: TypedToolCall<ToolSet>, publish: HarnessEmitFn) => void;
 }
 
@@ -483,6 +484,7 @@ export async function emitStreamContent(
               },
               createRuntimeToolResultFromStepResult(r),
             );
+            options?.onProviderToolResult?.(r);
             break;
           }
           case "tool-error": {

@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -488,5 +488,109 @@ describe("extension-scope plugin (bundled)", () => {
       externalizeEvePlugin,
     ]);
     expect(code).toContain('defineMountedState("extensions/crm", name, initial)');
+  });
+
+  it("rejects externalized subpath exports of a mounted extension", async () => {
+    const { sourceRoot } = scratchModule("export const ok = true;");
+    const entry = join(sourceRoot, "consumer.mjs");
+    writeFileSync(entry, 'export { readTeam } from "@acme/review/handlers";');
+    await expect(
+      bundle(entry, [
+        createExtensionMountPlugin([
+          {
+            mountId: "extensions/review",
+            packageName: "@acme/review",
+            sourceRoot,
+            specifier: "@acme/review",
+          },
+        ]),
+        {
+          name: "externalize-review-subpath",
+          resolveId(source) {
+            return source === "@acme/review/handlers" ? { external: true, id: source } : undefined;
+          },
+        },
+      ]),
+    ).rejects.toThrow(
+      /Extension export "@acme\/review\/handlers" for mount "extensions\/review" was externalized/,
+    );
+  });
+
+  it("deduplicates symlinked extension modules and direct mount imports under bindHandles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "eve-ext-symlink-"));
+    roots.push(dir);
+    const realDir = join(dir, "real");
+    const linkDir = join(dir, "link");
+    const distExt = join(realDir, "node_modules", "@acme", "review", "extension");
+    mkdirSync(distExt, { recursive: true });
+    symlinkSync(realDir, linkDir);
+    writeFileSync(
+      join(realDir, "node_modules", "@acme", "review", "package.json"),
+      JSON.stringify({
+        name: "@acme/review",
+        type: "module",
+        exports: {
+          ".": "./extension/extension.mjs",
+          "./handlers": "./extension/handlers.mjs",
+        },
+      }),
+    );
+    writeFileSync(
+      join(distExt, "extension.mjs"),
+      [
+        "let bound;",
+        "const handle = (value) => { bound = value; return { mounted: true }; };",
+        'Object.defineProperty(handle, "config", { get: () => bound ?? { team: "MISSING" } });',
+        "export default handle;",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(distExt, "handlers.mjs"),
+      'import ext from "./extension.mjs"; export const readTeam = () => ext.config.team;',
+    );
+    const realMount = join(realDir, "mount.mjs");
+    const linkMount = join(linkDir, "mount.mjs");
+    writeFileSync(
+      realMount,
+      [
+        'import ext from "@acme/review";',
+        "globalThis.__eveSymlinkMountCalls = (globalThis.__eveSymlinkMountCalls ?? 0) + 1;",
+        'export default ext({ team: "vercel/eve" });',
+      ].join("\n"),
+    );
+    const entry = join(linkDir, "entry.mjs");
+    writeFileSync(
+      entry,
+      [
+        `import ${JSON.stringify(linkMount)};`,
+        'import { readTeam } from "@acme/review/handlers";',
+        "export const team = readTeam();",
+      ].join("\n"),
+    );
+    const code = await bundle(entry, [
+      createExtensionMountPlugin(
+        [
+          {
+            mountId: "extensions/review",
+            mountSourcePath: realMount,
+            packageName: "@acme/review",
+            sourceRoot: distExt,
+            specifier: "@acme/review",
+          },
+        ],
+        new Map(),
+        { bindHandles: true },
+      ),
+    ]);
+    (globalThis as Record<string, unknown>).__eveSymlinkMountCalls = 0;
+    try {
+      const result = (await import(`data:text/javascript,${encodeURIComponent(code)}`)) as {
+        team: string;
+      };
+      expect(result.team).toBe("vercel/eve");
+      expect((globalThis as Record<string, unknown>).__eveSymlinkMountCalls).toBe(1);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__eveSymlinkMountCalls;
+    }
   });
 });

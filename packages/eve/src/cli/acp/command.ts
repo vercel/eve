@@ -1,4 +1,4 @@
-import { Command } from "#compiled/commander/index.js";
+import { Command } from "commander";
 import type { CliApplicationContext } from "#cli/application-command.js";
 import { agentCommand } from "#cli/agent-command.js";
 import { loadDevelopmentEnvironmentFiles } from "#cli/dev/environment.js";

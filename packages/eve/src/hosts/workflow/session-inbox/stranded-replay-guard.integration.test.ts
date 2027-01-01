@@ -1,8 +1,8 @@
 // @linux-only: stranded replay guard logic
 import { describe, expect, it, vi } from "vitest";
 
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
-import type { World } from "#compiled/@workflow/world/index.js";
+import { HookNotFoundError } from "@workflow/errors";
+import type { World } from "@workflow/world";
 import { EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import {
   SESSION_TIMEOUT_WORKFLOW_NAME,

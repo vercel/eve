@@ -1,11 +1,13 @@
+import { resolvedCoreHost, type WebSearchProviderPort } from "#context/core-host.js";
+import type { ContextReader } from "#context/key.js";
 import { mintClearance, requireClearance, type Clearance } from "#harness/clearance.js";
+import type { ToolDirectory } from "#shared/harness-definition.js";
 import type { ToolSet } from "ai";
 
-import type { ModelProfile } from "#execution/model-port/model-profile.js";
+import type { ModelProfile } from "#execution/model-port/prompt-cache.js";
 import { isObject } from "#shared/guards.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { resolveApprovalPolicy } from "#approval/definition.js";
-import { resolvedCoreHost } from "#context/core-host.js";
 import type { HarnessToolMap } from "#harness/types.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
 import { isAuthorizationSignal } from "#harness/authorization.js";
@@ -16,11 +18,9 @@ import { normalizeToolJsonOutput } from "#shared/tool-output-serialization.js";
 import { createLogger } from "#context/logging.js";
 import type { ToolExecuteOptions } from "#tools/definition.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
-import type { JsonObject } from "#shared/json.js";
-import { isTaskPromotion, readTaskPromotionCancel } from "#tools/task-handoff.js";
 import { snapshotValue } from "#shared/value-delta.js";
 
-const log = createLogger("harness.tools");
+const log = /*#__PURE__*/ createLogger("harness.tools");
 
 export function buildToolSet(input: {
   readonly describe: (definition: HarnessToolDefinition) => string;
@@ -95,20 +95,6 @@ async function normalizeToolExecuteOutput(
   options: ToolExecuteOptions,
 ): Promise<unknown> {
   if (isAuthorizationSignal(output)) return output;
-  if (isTaskPromotion(output)) {
-    try {
-      const handoff = normalizeToolJsonOutput({
-        boundary: "execute",
-        output: output.handoff,
-        toolCallId: options.toolCallId,
-        toolName,
-      }) as JsonObject;
-      return { ...output, handoff };
-    } catch (error) {
-      await Promise.resolve(readTaskPromotionCancel(output)?.()).catch(() => {});
-      throw error;
-    }
-  }
   return normalizeToolJsonOutput({
     boundary: "execute",
     output,
@@ -122,6 +108,7 @@ export async function buildToolSetWithProviderTools(input: {
   readonly disabledProviderTools?: ReadonlySet<string>;
   readonly profile: ModelProfile;
   readonly tools: HarnessToolMap;
+  readonly webSearchProvider?: WebSearchProviderPort;
 }): Promise<ToolSet> {
   const disabled = input.disabledProviderTools;
   const tools: ToolSet = { ...buildToolSet(input) };
@@ -129,7 +116,8 @@ export async function buildToolSetWithProviderTools(input: {
   for (const definition of input.tools.values()) {
     const handling = definition.behavior?.handling;
     if (handling?.kind === "provider-tool" && !disabled?.has(definition.name)) {
-      const { webSearchProvider } = resolvedCoreHost();
+      const webSearchProvider =
+        input.webSearchProvider ?? resolvedCoreHost().provider.webSearchProvider;
       const backend = webSearchProvider.resolveWebSearchBackend(input.profile, handling);
       if (backend === null) {
         log.debug("model has no web search backend; leaving the tool out", {
@@ -140,7 +128,10 @@ export async function buildToolSetWithProviderTools(input: {
         });
         delete tools[definition.name];
       } else if (definition.execute === undefined) {
-        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(backend);
+        tools[definition.name] = await webSearchProvider.resolveWebSearchProviderTool(
+          backend,
+          handling,
+        );
       }
     }
   }
@@ -148,12 +139,56 @@ export async function buildToolSetWithProviderTools(input: {
   return tools;
 }
 
+const APPROVAL_TOOL_DIRECTORY: unique symbol = Symbol.for("eve.approval-tool-directory");
+const APPROVAL_CONTEXT_CONTAINER: unique symbol = Symbol.for("eve.approvalContextContainer");
+
+export function attachApprovalToolDirectory<T extends object>(
+  target: T,
+  directory: ToolDirectory | undefined,
+): T {
+  if (directory !== undefined) {
+    Object.defineProperty(target, APPROVAL_TOOL_DIRECTORY, {
+      enumerable: true,
+      value: directory,
+    });
+  }
+  return target;
+}
+
+export function approvalToolDirectoryOf(value: object | undefined): ToolDirectory | undefined {
+  return value === undefined
+    ? undefined
+    : (Reflect.get(value, APPROVAL_TOOL_DIRECTORY) as ToolDirectory | undefined);
+}
+
+export function attachApprovalContext<T extends object>(
+  target: T,
+  ctx: ContextReader | undefined,
+): T {
+  if (ctx !== undefined) {
+    Object.defineProperty(target, APPROVAL_CONTEXT_CONTAINER, {
+      configurable: true,
+      enumerable: true,
+      value: ctx,
+    });
+  }
+  return target;
+}
+
+export function approvalContextOf(value: object | undefined): ContextReader | undefined {
+  return value === undefined
+    ? undefined
+    : (Reflect.get(value, APPROVAL_CONTEXT_CONTAINER) as ContextReader | undefined);
+}
+
 interface ApprovalCall {
   readonly callId: string;
+  readonly ctx?: ContextReader;
   readonly input: unknown;
   readonly abortSignal?: AbortSignal;
   readonly approvalMemory?: ApprovalMemory;
   readonly recheck?: boolean;
+  readonly toolDirectory?: ToolDirectory;
 }
 
 export interface GateDecision extends ApprovalDecision {
@@ -169,17 +204,23 @@ export async function decideApproval(
       ? { denied: false }
       : await evaluateApproval(
           resolveApprovalPolicy(definition.approval),
-          {
-            ...buildCallbackContext(),
-            abortSignal: call.abortSignal ?? new AbortController().signal,
-            callId: call.callId,
-            toolInput: isObject(call.input)
-              ? call.recheck === true || Object.isFrozen(call.input)
-                ? snapshotValue(call.input)
-                : call.input
-              : undefined,
-            toolName: definition.name,
-          },
+          attachApprovalContext(
+            attachApprovalToolDirectory(
+              {
+                ...buildCallbackContext(call.ctx),
+                abortSignal: call.abortSignal ?? new AbortController().signal,
+                callId: call.callId,
+                toolInput: isObject(call.input)
+                  ? call.recheck === true || Object.isFrozen(call.input)
+                    ? snapshotValue(call.input)
+                    : call.input
+                  : undefined,
+                toolName: definition.name,
+              },
+              call.toolDirectory,
+            ),
+            call.ctx,
+          ),
           { memory: call.approvalMemory, recheck: call.recheck },
         );
   if (decision.denied || decision.awaitsPerson === true) return decision;

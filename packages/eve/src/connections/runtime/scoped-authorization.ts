@@ -1,5 +1,4 @@
-import { randomUUID } from "node:crypto";
-
+import { CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME } from "#context/key-names.js";
 import {
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
@@ -53,10 +52,15 @@ import {
   type TokenResult,
 } from "#shared/connection-types.js";
 
-type InFlightTokenMap = Map<string, Promise<TokenResult>>;
+interface InFlightTokenEntry {
+  readonly promise: Promise<TokenResult>;
+  readonly rejectedToken?: string;
+}
+
+type InFlightTokenMap = Map<string, InFlightTokenEntry>;
 
 const ConnectionAuthorizationInFlightTokensKey = new ContextKey<InFlightTokenMap>(
-  "eve.connectionAuthorizationInFlightTokens",
+  CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME,
 );
 
 function inFlightTokenMap(ctx: AlsContext): InFlightTokenMap {
@@ -79,7 +83,7 @@ function authorizationKey(input: ScopedAuthorization): string {
   if (provider === undefined) return base;
   let key = providerKeys.get(provider);
   if (key === undefined) {
-    key = randomUUID();
+    key = crypto.randomUUID();
     providerKeys.set(provider, key);
   }
   return `${base}\0${key}\0${input.connection.url}`;
@@ -265,6 +269,20 @@ async function* handleIterable(output: AsyncIterable<unknown>): AsyncIterable<un
 }
 
 export async function resolveScopedToken(input: ScopedAuthorization): Promise<TokenResult> {
+  return await resolveScopedTokenInternal(input);
+}
+
+export async function refetchScopedToken(
+  input: ScopedAuthorization,
+  rejectedToken: string,
+): Promise<TokenResult> {
+  return await resolveScopedTokenInternal(input, rejectedToken);
+}
+
+async function resolveScopedTokenInternal(
+  input: ScopedAuthorization,
+  rejectedToken?: string,
+): Promise<TokenResult> {
   const { authorization, connection } = input;
   const cacheScope = authorizationKey(input);
 
@@ -272,25 +290,49 @@ export async function resolveScopedToken(input: ScopedAuthorization): Promise<To
   const principal = resolveScopedPrincipal(input, ctx);
 
   if (ctx === undefined) {
+    if (rejectedToken !== undefined) {
+      try {
+        await authorization.evict?.({ connection, principal });
+      } catch {}
+    }
     return await authorization.getToken({ connection, principal });
   }
 
   const key = principalKey(principal);
   const cached = readCachedToken(ctx, cacheScope, key);
-  if (cached !== undefined) return cached;
+  if (cached !== undefined && (rejectedToken === undefined || cached.token !== rejectedToken)) {
+    return cached;
+  }
 
   const inflight = inFlightTokenMap(ctx);
   const flightKey = inFlightTokenKey(cacheScope, key);
   const existing = inflight.get(flightKey);
-  if (existing !== undefined) return await existing;
+  if (
+    existing !== undefined &&
+    (rejectedToken === undefined || existing.rejectedToken === rejectedToken)
+  ) {
+    return await existing.promise;
+  }
 
+  if (rejectedToken !== undefined) {
+    evictCachedToken(ctx, cacheScope, key);
+  }
   const flight = Promise.withResolvers<TokenResult>();
-  inflight.set(flightKey, flight.promise);
+  const entry: InFlightTokenEntry =
+    rejectedToken === undefined
+      ? { promise: flight.promise }
+      : { promise: flight.promise, rejectedToken };
+  inflight.set(flightKey, entry);
   try {
+    if (rejectedToken !== undefined) {
+      try {
+        await authorization.evict?.({ connection, principal });
+      } catch {}
+    }
     const result = await authorization.getToken({ connection, principal });
     if (
       ctx.get(ConnectionAuthorizationInFlightTokensKey) === inflight &&
-      inflight.get(flightKey) === flight.promise
+      inflight.get(flightKey) === entry
     ) {
       writeCachedToken(ctx, cacheScope, key, result);
     }
@@ -303,30 +345,38 @@ export async function resolveScopedToken(input: ScopedAuthorization): Promise<To
   } finally {
     if (
       ctx.get(ConnectionAuthorizationInFlightTokensKey) === inflight &&
-      inflight.get(flightKey) === flight.promise
+      inflight.get(flightKey) === entry
     ) {
       inflight.delete(flightKey);
     }
   }
 }
 
-export async function evictScopedToken(input: ScopedAuthorization): Promise<void> {
+export async function evictScopedToken(
+  input: ScopedAuthorization,
+  matches?: (token: string) => boolean,
+): Promise<boolean> {
   const { authorization, connection } = input;
   const cacheScope = authorizationKey(input);
   const ctx = contextStorage.getStore();
-  if (ctx === undefined) return;
+  if (ctx === undefined) return false;
   let principal;
   try {
     principal = resolveScopedPrincipal(input, ctx);
     const key = principalKey(principal);
+    if (matches !== undefined) {
+      const cached = readCachedToken(ctx, cacheScope, key);
+      if (cached === undefined || !matches(cached.token)) return false;
+    }
     ctx.get(ConnectionAuthorizationInFlightTokensKey)?.delete(inFlightTokenKey(cacheScope, key));
     evictCachedToken(ctx, cacheScope, key);
   } catch {
-    return;
+    return false;
   }
   try {
     await authorization.evict?.({ connection, principal });
   } catch {}
+  return true;
 }
 
 export async function completeScopedAuthorization(

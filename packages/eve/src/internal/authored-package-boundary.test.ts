@@ -16,6 +16,7 @@ import {
   createGenerationPackageBoundaryPlugin,
   createRuntimeLoaderPackageBoundaryPlugin,
 } from "#internal/authored-package-boundary.js";
+import { collectExtensionBundleSpecifiers } from "#internal/bundler/extension-mount-plugin.js";
 
 async function resolveThrough(
   plugin: Plugin,
@@ -82,7 +83,7 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     });
   });
 
-  it("externalizes #compiled imports to the eve/internal/compiled export in a portable build", async () => {
+  it("externalizes framework contract imports to frozen v1 eve/internal/compiled exports in a portable build", async () => {
     const plugin = createGenerationPackageBoundaryPlugin({
       externalDependencies: [],
       packageRoot: join(PACKAGE_ROOT, "test/consumer-app"),
@@ -93,9 +94,14 @@ describe("createGenerationPackageBoundaryPlugin", () => {
     };
     const importer = join(PACKAGE_ROOT, "dist/src/self-modification/extension/config-schema.js");
 
-    await expect(
-      resolveThrough(plugin, resolve, "#compiled/zod/index.js", importer),
-    ).resolves.toEqual({ external: true, id: "eve/internal/compiled/zod/index.js" });
+    await expect(resolveThrough(plugin, resolve, "zod", importer)).resolves.toEqual({
+      external: true,
+      id: "eve/internal/compiled/zod/index.js",
+    });
+    await expect(resolveThrough(plugin, resolve, "@opentelemetry/api", importer)).resolves.toEqual({
+      external: true,
+      id: "eve/internal/compiled/@opentelemetry/api/index.js",
+    });
     await expect(resolveThrough(plugin, resolve, "#shared/git.js", importer)).rejects.toThrow(
       /Cannot compile a portable bundle/,
     );
@@ -176,6 +182,118 @@ describe("createGenerationPackageBoundaryPlugin", () => {
         resolveThrough(plugin, resolve, specifier, join(PACKAGE_ROOT, "agent/tools/probe.ts")),
       ).resolves.toBeUndefined();
     }
+  });
+
+  it("auto-externalizes native .node binary imports", async () => {
+    const resolvedAddon = join(PACKAGE_ROOT, "node_modules/@acme/zstd/zstd.linux-x64-gnu.node");
+    const resolve: PluginContext["resolve"] = async (source) =>
+      source === "./zstd.linux-x64-gnu.node" || source === "@acme/zstd-linux-x64-gnu"
+        ? ({ id: resolvedAddon } as ResolvedId)
+        : null;
+    const directPlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+    });
+
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "./zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: resolvedAddon });
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "./missing-platform.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "./missing-platform.node" });
+    await expect(
+      resolveThrough(
+        directPlugin,
+        resolve,
+        "@acme/zstd/zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/zstd/zstd.linux-x64-gnu.node" });
+
+    const portablePlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      portable: true,
+    });
+    await expect(
+      resolveThrough(
+        portablePlugin,
+        resolve,
+        "./zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        portablePlugin,
+        resolve,
+        "@acme/zstd/zstd.linux-x64-gnu.node",
+        join(PACKAGE_ROOT, "node_modules/@acme/zstd/index.js"),
+        "require-call",
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/zstd/zstd.linux-x64-gnu.node" });
+
+    const externalPackageRoots = new Set<string>();
+    const hostPlugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: PACKAGE_ROOT,
+      hostBundle: { tracedDependencies: [], externalPackageRoots },
+    });
+    await expect(
+      resolveThrough(
+        hostPlugin,
+        resolve,
+        "@acme/zstd-linux-x64-gnu",
+        join(PACKAGE_ROOT, "agent/tools/probe.ts"),
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: normalizeEsmImportSpecifier(resolvedAddon),
+    });
+  });
+
+  it("keeps mounted extension package subpaths in the bundle without matching sibling packages", async () => {
+    const plugin = createGenerationPackageBoundaryPlugin({
+      externalDependencies: ["@acme/review", "@acme/review-other"],
+      extensionSpecifiers: new Set(["@acme/review"]),
+      packageRoot: PACKAGE_ROOT,
+    });
+    const resolve: PluginContext["resolve"] = async (source) =>
+      ({ id: join(PACKAGE_ROOT, "node_modules", source, "index.mjs") }) as ResolvedId;
+
+    await expect(
+      resolveThrough(plugin, resolve, "@acme/review", join(PACKAGE_ROOT, "agent/channels/gh.ts")),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review/handlers",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review-other",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toEqual({ external: true, id: "@acme/review-other" });
   });
 });
 
@@ -289,6 +407,62 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
     },
   );
 
+  it("externalizes installed CommonJS modules and native .node addons when imported outside the package root", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: [],
+      packageRoot: "/workspace/ext",
+    });
+    const resolved: Record<string, string> = {
+      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
+      "@acme/zstd-linux": "/workspace/db/node_modules/@acme/zstd-linux/zstd.node",
+      "./local.node": "/workspace/db/native/local.node",
+    };
+    const resolve: PluginContext["resolve"] = async (source) =>
+      resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
+
+    await expect(
+      resolveThrough(plugin, resolve, "cjs-pkg", "/workspace/db/src/index.ts", "import-statement"),
+    ).resolves.toEqual({
+      id: "\0eve-cjs-external:/workspace/db/node_modules/cjs-pkg/index.cjs.proxy",
+    });
+    await expect(
+      resolveThrough(plugin, resolve, "cjs-pkg", "/workspace/db/src/index.ts", "require-call"),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/node_modules/cjs-pkg/index.cjs",
+    });
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/zstd-linux",
+        "/workspace/db/src/index.ts",
+        "require-call",
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/node_modules/@acme/zstd-linux/zstd.node",
+    });
+    await expect(
+      resolveThrough(plugin, resolve, "./local.node", "/workspace/db/src/index.ts", "require-call"),
+    ).resolves.toEqual({
+      external: true,
+      id: "/workspace/db/native/local.node",
+    });
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "./missing-platform.node",
+        "/workspace/db/src/index.ts",
+        "require-call",
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: "./missing-platform.node",
+    });
+  });
+
   it("leaves workspace, virtual, non-JS, and unresolved packages bundled when imported outside the package root", async () => {
     const plugin = createRuntimeLoaderPackageBoundaryPlugin({
       externalDependencies: [],
@@ -297,8 +471,8 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
     const resolved: Record<string, string> = {
       "@acme/shared": "/workspace/shared/src/index.mjs",
       "virtual:probe": "\0virtual:/workspace/db/node_modules/probe/index.mjs",
-      "cjs-pkg": "/workspace/db/node_modules/cjs-pkg/index.cjs",
       "ts-pkg": "/workspace/db/node_modules/ts-pkg/index.ts",
+      "json-pkg": "/workspace/db/node_modules/json-pkg/data.json",
     };
     const resolve: PluginContext["resolve"] = async (source) =>
       resolved[source] === undefined ? null : ({ id: resolved[source] } as ResolvedId);
@@ -308,5 +482,62 @@ describe("createRuntimeLoaderPackageBoundaryPlugin", () => {
         resolveThrough(plugin, resolve, specifier, "/workspace/db/src/index.ts"),
       ).resolves.toBeUndefined();
     }
+  });
+
+  it("keeps mounted extension package subpaths in the bundle without matching sibling packages", async () => {
+    const plugin = createRuntimeLoaderPackageBoundaryPlugin({
+      externalDependencies: ["@acme/review", "@acme/review-other"],
+      extensionSpecifiers: new Set(["@acme/review"]),
+      packageRoot: PACKAGE_ROOT,
+    });
+    const resolve: PluginContext["resolve"] = async (source) =>
+      ({ id: join(PACKAGE_ROOT, "node_modules", source, "index.mjs") }) as ResolvedId;
+
+    await expect(
+      resolveThrough(plugin, resolve, "@acme/review", join(PACKAGE_ROOT, "agent/channels/gh.ts")),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review/handlers",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      resolveThrough(
+        plugin,
+        resolve,
+        "@acme/review-other",
+        join(PACKAGE_ROOT, "agent/channels/gh.ts"),
+      ),
+    ).resolves.toEqual({
+      external: true,
+      id: normalizeEsmImportSpecifier(
+        join(PACKAGE_ROOT, "node_modules/@acme/review-other/index.mjs"),
+      ),
+    });
+  });
+});
+
+describe("collectExtensionBundleSpecifiers", () => {
+  it("collects package specifiers, relative mount package names, and programmatic specifiers without widening built-in eve mounts", () => {
+    expect([
+      ...collectExtensionBundleSpecifiers([
+        { packageName: "@acme/review", specifier: "@acme/review" },
+        { packageName: "@acme/local", specifier: "../packages/local" },
+        { packageName: "eve", specifier: "eve/extensions/code" },
+        {
+          packageName: "eve",
+          programmaticImport: { specifier: "eve/extensions/self-modification/local" },
+          specifier: "eve/extensions/self-modification/local",
+        },
+      ]),
+    ]).toEqual([
+      "@acme/review",
+      "@acme/local",
+      "eve/extensions/code",
+      "eve/extensions/self-modification/local",
+    ]);
   });
 });

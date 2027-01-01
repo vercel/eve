@@ -23,6 +23,8 @@ export {
   type TelegramHandle,
   type TelegramInboundResult,
   type TelegramReceiveTarget,
+  type TelegramSessionKeyContext,
+  type TelegramSessionKeyResolver,
 } from "#channels/telegram/telegramChannel.js";
 
 export {

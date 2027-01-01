@@ -108,6 +108,7 @@
         "outputSchema": { "type": "object" },
         "answers": { "type": "array" },
         "authorizationCallbacks": { "type": "array" },
+        "continuationWakes": { "type": "array" },
         "runtimeActionResults": { "type": "array" },
         "delegatedUsage": { "type": "object" },
         "deliveries": { "type": "array" },
@@ -121,8 +122,25 @@
           "type": "array",
           "items": { "$ref": "#/$defs/SessionAuthContextV1" }
         },
+        "preserveAuthAttributes": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "urlGrants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string", "minLength": 1 },
+              "tool": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "principalPolicy": { "enum": ["match", "retain"] },
         "turnPolicy": { "enum": ["steer", "queue"] },
+        "metadata": { "type": "object" },
         "uploadPolicy": { "$ref": "#/$defs/UploadPolicyV1" },
         "channelMeta": { "$ref": "#/$defs/ChannelDeliveryMetaV1" }
       }

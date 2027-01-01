@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 
 import { createCoreSession, type CoreSessionHandle } from "#embed/core-session.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -238,8 +238,8 @@ async function runSeed(seed: number) {
         return {
           toolCall: {
             id: callId,
-            input: { prompt: `work:${id}`, target: "worker" },
-            name: "agent",
+            input: { prompt: `work:${id}` },
+            name: "worker",
           },
           usage: { inputTokens: 10, outputTokens: 5 },
         };
@@ -258,15 +258,15 @@ async function runSeed(seed: number) {
           return {
             toolCall: {
               id: subCallId,
-              input: { background: true, prompt: `work:${id}`, target: "worker" },
-              name: "agent",
+              input: { background: true, prompt: `work:${id}` },
+              name: "worker",
             },
             usage: { inputTokens: 10, outputTokens: 5 },
           };
         }
         if (!hasToolResult(opts.prompt, waitCallId)) {
           return {
-            toolCall: { id: waitCallId, input: { taskId: subCallId }, name: "task_wait" },
+            toolCall: { id: waitCallId, input: {}, name: "eve__task_wait" },
             usage: { inputTokens: 10, outputTokens: 5 },
           };
         }
@@ -277,7 +277,7 @@ async function runSeed(seed: number) {
         kind === "hitl" ? `ship:${id}` : kind === "nested" ? `nested:${id}` : `work:${id}`;
       if (!hasToolResult(opts.prompt, subCallId)) {
         return {
-          toolCall: { id: subCallId, input: { prompt, target }, name: "agent" },
+          toolCall: { id: subCallId, input: { prompt }, name: target },
           usage: { inputTokens: 10, outputTokens: 5 },
         };
       }

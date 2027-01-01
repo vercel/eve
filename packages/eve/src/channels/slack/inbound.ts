@@ -1,12 +1,30 @@
-import type {
-  SlackAppMentionPayload,
-  SlackDirectMessagePayload,
-  SlackFile,
-} from "#compiled/@chat-adapter/slack/webhook.js";
-
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { isObject } from "#shared/guards.js";
+
+interface SlackWebhookFile {
+  readonly id: string;
+  readonly type: "audio" | "file" | "image" | "video";
+  readonly url?: string;
+  readonly name?: string;
+  readonly mimeType?: string;
+  readonly size?: number;
+  readonly raw: Record<string, unknown>;
+}
+
+export interface SlackWebhookMessagePayload {
+  readonly kind: "app_mention" | "direct_message";
+  readonly subtype?: string;
+  readonly botId?: string;
+  readonly channelId: string;
+  readonly ts: string;
+  readonly threadTs: string;
+  readonly teamId?: string;
+  readonly userId?: string;
+  readonly text: string;
+  readonly files?: readonly SlackWebhookFile[];
+  readonly raw: Record<string, unknown>;
+}
 
 /**
  * Author metadata for an inbound Slack message. Channel-owned shape;
@@ -263,7 +281,7 @@ function isPostedMessageSubtype(subtype: string | undefined): boolean {
 }
 
 export function slackMessageFromWebhookPayload(
-  payload: SlackAppMentionPayload | SlackDirectMessagePayload,
+  payload: SlackWebhookMessagePayload,
   installationTeamId?: string,
 ): SlackMessage | null {
   if (payload.kind === "direct_message") {
@@ -361,7 +379,7 @@ function toAttachment(file: Record<string, unknown>): SlackAttachment {
   };
 }
 
-function toPayloadAttachment(file: SlackFile): SlackAttachment {
+function toPayloadAttachment(file: SlackWebhookFile): SlackAttachment {
   return {
     id: file.id,
     type: file.type,
@@ -380,9 +398,7 @@ function inferAttachmentType(mimeType: string | undefined): "image" | "file" | "
   return "file";
 }
 
-function parsePayloadAuthor(
-  payload: SlackAppMentionPayload | SlackDirectMessagePayload,
-): SlackAuthor | undefined {
+function parsePayloadAuthor(payload: SlackWebhookMessagePayload): SlackAuthor | undefined {
   if (!payload.userId) return undefined;
   const raw = payload.raw;
   return {
@@ -394,16 +410,16 @@ function parsePayloadAuthor(
   };
 }
 
-function parsePayloadAttachments(files: readonly SlackFile[] | undefined): SlackAttachment[] {
+function parsePayloadAttachments(
+  files: readonly SlackWebhookFile[] | undefined,
+): SlackAttachment[] {
   if (!Array.isArray(files)) return [];
   return files.filter((file) => !isRemoteFile(file.raw)).map(toPayloadAttachment);
 }
 
 /**
- * Verified inbound identity used to attribute a model-visible Slack message.
- *
- * Channel-owned shape so the helper does not depend on the inbound
- * `SlackMessage` and is therefore trivially testable in isolation.
+ * Verified identity and location of an inbound Slack message: the author's ids and profile
+ * fields, the receiving app and whether the message mentions it, and the channel and thread.
  */
 export interface SlackInboundContext {
   readonly botUserId?: string;

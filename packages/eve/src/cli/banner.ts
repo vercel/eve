@@ -1,4 +1,4 @@
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 

@@ -3,11 +3,15 @@ import type { ModelMessage, UserContent } from "ai";
 import type { MessageContent, MessagePart } from "#shared/message-content.js";
 
 import type { Answer } from "#shared/input.js";
+import type { EveMessageOrigin } from "#shared/eve-message.js";
 import type { HistoryMessageKind } from "#shared/history-message.js";
+import { TURN_ANCHOR_KEY, turnAnchorOf } from "#shared/turn-anchor.js";
 import type { HarnessStepInput } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { attachInputText, readInputText } from "#shared/input-text.js";
 import { mediaTypeEssence } from "#shared/attachments/media-metadata.js";
+import { ANONYMOUS_PRINCIPAL, principalOf } from "#kernel/principal.js";
+import type { SessionAuthContext } from "#shared/session-types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
 import type {
   SessionHistoryAssistantPart,
@@ -53,7 +57,7 @@ export function createUserMessage(
 
 export const IMPORTED_MESSAGE_METADATA_KEY = "eve.imported";
 
-const IMPORTED_CALL_ID_PREFIX = "imported_";
+export const IMPORTED_CALL_ID_PREFIX = "imported_";
 
 export function createImportedHistoryMessages(
   history: readonly SessionHistoryMessage[],
@@ -173,7 +177,7 @@ export function createFrameworkUserMessage(
   return createUserMessage(kind, content, metadata);
 }
 
-const TURN_ANCHOR_KEY = "eve.turn";
+export { turnAnchorOf };
 export const MESSAGE_ORIGIN_KEY = "eve.origin";
 export const AUTHOR_KIND_KEY = "eve.kind";
 
@@ -182,18 +186,11 @@ export function anchorToTurn<T extends HarnessModelMessage>(message: T, turnId: 
   return { ...message, metadata: { ...metadata, [TURN_ANCHOR_KEY]: turnId } };
 }
 
-export function turnAnchorOf(message: HarnessModelMessage): string | undefined {
-  const turnId = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
-    TURN_ANCHOR_KEY
-  ];
-  return typeof turnId === "string" ? turnId : undefined;
-}
-
-export function messageOriginOf(message: HarnessModelMessage): "injected" | undefined {
+export function messageOriginOf(message: HarnessModelMessage): EveMessageOrigin | undefined {
   const origin = (message as { readonly metadata?: Record<string, unknown> }).metadata?.[
     MESSAGE_ORIGIN_KEY
   ];
-  return origin === "injected" ? "injected" : undefined;
+  return origin === "injected" || origin === "delegated" ? origin : undefined;
 }
 
 export function isUserMessageKind(value: unknown): value is UserMessageKind {
@@ -204,10 +201,6 @@ export function isUserModelMessage(message: ModelMessage): message is UserModelM
   if (message.role !== "user") return false;
   const { kind } = message as ModelMessage & { readonly kind?: unknown };
   return isUserMessageKind(kind);
-}
-
-export function isFrameworkUserMessage(message: ModelMessage): message is FrameworkUserMessage {
-  return isUserModelMessage(message) && message.kind !== "user";
 }
 
 export function validateHarnessModelMessages(
@@ -292,63 +285,72 @@ export function mergeUploadPolicies(
   };
 }
 
+function coalesceList<T>(
+  a: readonly T[] | undefined,
+  b: readonly T[] | undefined,
+): readonly T[] | undefined {
+  const merged = [...(a ?? []), ...(b ?? [])];
+  return merged.length > 0 ? merged : undefined;
+}
+
+function hasTurnPayload(input: TurnInput): boolean {
+  return (
+    input.message !== undefined ||
+    (input.context !== undefined && input.context.length > 0) ||
+    (input.history !== undefined && input.history.length > 0)
+  );
+}
+
 export function coalesceTurnInputs<T extends TurnInput>(a: T, b: T): T {
-  const answers = coalesceAnswers({
-    a: a.answers,
-    b: b.answers,
-  });
-  const message = coalesceMessage({
-    a: a.message,
-    b: b.message,
-  });
-  const context = coalesceContext({
-    a: a.context,
-    b: b.context,
-  });
-  const history = [...(a.history ?? []), ...(b.history ?? [])];
-  const frameworkMessageKind = coalesceFrameworkMessageKind({ a, b });
-  const ephemeralContext = coalesceContext({
-    a: readClientContext(a),
-    b: readClientContext(b),
-  });
+  const answers = coalesceList(a.answers, b.answers);
+  const aHasPayload = hasTurnPayload(a);
+  const bHasPayload = hasTurnPayload(b);
+  const auth =
+    a.auth === undefined ? b.auth : b.auth === undefined || !bHasPayload ? a.auth : b.auth;
+  const mergedSteeredBy: SessionAuthContext[] = [];
+  const seenPrincipals = new Set<string>();
+  const pushSteered = (candidate: SessionAuthContext | null | undefined) => {
+    if (candidate === undefined || candidate === null) return;
+    const key = principalOf(candidate);
+    if (key === ANONYMOUS_PRINCIPAL || seenPrincipals.has(key)) return;
+    seenPrincipals.add(key);
+    mergedSteeredBy.push(candidate);
+  };
+  for (const entry of a.steeredBy ?? []) pushSteered(entry);
+  if (
+    aHasPayload &&
+    bHasPayload &&
+    a.auth !== undefined &&
+    b.auth !== undefined &&
+    principalOf(a.auth) !== principalOf(b.auth)
+  ) {
+    pushSteered(a.auth);
+  }
+  for (const entry of b.steeredBy ?? []) pushSteered(entry);
+  const steeredBy = mergedSteeredBy.length > 0 ? mergedSteeredBy : undefined;
+  const message = coalesceMessage(a.message, b.message);
+  const context = coalesceList(a.context, b.context);
+  const history = coalesceList(a.history, b.history);
+  const deliveries = coalesceList(a.deliveries, b.deliveries);
+  const frameworkMessageKind = coalesceFrameworkMessageKind(a, b);
+  const ephemeralContext = coalesceList(readClientContext(a), readClientContext(b));
+  const metadata = b.metadata ?? a.metadata;
   const outputSchema = b.outputSchema ?? a.outputSchema;
   const uploadPolicy = mergeUploadPolicies(a.uploadPolicy, b.uploadPolicy);
-
-  const result: {
-    history?: HarnessStepInput["history"];
-    deliveries?: HarnessStepInput["deliveries"];
-    answers?: readonly Answer[];
-    message?: MessageContent;
-    context?: readonly string[];
-    outputSchema?: HarnessStepInput["outputSchema"];
-    uploadPolicy?: HarnessStepInput["uploadPolicy"];
-  } = {};
-  const deliveries = [...(a.deliveries ?? []), ...(b.deliveries ?? [])];
-  if (deliveries.length > 0) result.deliveries = deliveries;
-  if (answers !== undefined) {
-    result.answers = answers;
-  }
-
-  if (message !== undefined) {
-    result.message = message;
-  }
-
-  if (context !== undefined) {
-    result.context = context;
-  }
-
-  if (history.length > 0) {
-    result.history = history;
-  }
-
-  if (outputSchema !== undefined) {
-    result.outputSchema = outputSchema;
-  }
-
-  if (uploadPolicy !== undefined) {
-    result.uploadPolicy = uploadPolicy;
-  }
-
+  const urlGrants = coalesceList(a.urlGrants, b.urlGrants);
+  const result = {
+    ...(deliveries && { deliveries }),
+    ...(answers && { answers }),
+    ...(auth !== undefined && { auth }),
+    ...(steeredBy !== undefined && { steeredBy }),
+    ...(message !== undefined && { message }),
+    ...(context && { context }),
+    ...(history && { history }),
+    ...(metadata !== undefined && { metadata }),
+    ...(outputSchema !== undefined && { outputSchema }),
+    ...(uploadPolicy !== undefined && { uploadPolicy }),
+    ...(urlGrants && { urlGrants }),
+  };
   const inputText =
     normalizeMessage(a.message) === undefined
       ? readInputText(b)
@@ -445,60 +447,22 @@ function extractMessageText(message: ModelMessage): string {
     .join("");
 }
 
-function coalesceAnswers(input: {
-  readonly a?: readonly Answer[];
-  readonly b?: readonly Answer[];
-}): readonly Answer[] | undefined {
-  const a = input.a ?? [];
-  const b = input.b ?? [];
-
-  if (a.length === 0 && b.length === 0) {
-    return undefined;
-  }
-
-  return [...a, ...b];
+function coalesceFrameworkMessageKind(
+  a: TurnInput,
+  b: TurnInput,
+): FrameworkMessageKind | undefined {
+  const ka = frameworkMessageKindForStepInput(a);
+  const kb = frameworkMessageKindForStepInput(b);
+  if (a.message === undefined) return kb;
+  if (b.message === undefined) return ka;
+  return ka === kb ? ka : undefined;
 }
 
-function coalesceContext(input: {
-  readonly a?: readonly string[];
-  readonly b?: readonly string[];
-}): readonly string[] | undefined {
-  const a = input.a ?? [];
-  const b = input.b ?? [];
-
-  if (a.length === 0 && b.length === 0) {
-    return undefined;
-  }
-
-  return [...a, ...b];
-}
-
-function coalesceFrameworkMessageKind(input: {
-  readonly a: TurnInput;
-  readonly b: TurnInput;
-}): FrameworkMessageKind | undefined {
-  const a = frameworkMessageKindForStepInput(input.a);
-  const b = frameworkMessageKindForStepInput(input.b);
-  if (input.a.message === undefined) return b;
-  if (input.b.message === undefined) return a;
-  return a === b ? a : undefined;
-}
-
-function coalesceMessage(input: {
-  readonly a?: MessageContent;
-  readonly b?: MessageContent;
-}): MessageContent | undefined {
-  const a = normalizeMessage(input.a);
-  const b = normalizeMessage(input.b);
-
-  if (a === undefined) {
-    return b;
-  }
-
-  if (b === undefined) {
-    return a;
-  }
-
+function coalesceMessage(rawA?: MessageContent, rawB?: MessageContent): MessageContent | undefined {
+  const a = normalizeMessage(rawA);
+  const b = normalizeMessage(rawB);
+  if (a === undefined) return b;
+  if (b === undefined) return a;
   return appendMessage({ appended: b, existing: a });
 }
 

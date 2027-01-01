@@ -80,7 +80,7 @@ describe("FencedActor SQLite exhaustive every-CAS-write failpoint recovery", () 
           } catch (error) {
             expect(String(error), `${mode} #${crashAtWrite}`).toContain("simulated SQLite crash");
           } finally {
-            first.close();
+            await first.close();
           }
           expect(faulted.crashed(), `${mode} #${crashAtWrite} must trigger crash`).toBe(true);
           const committedBeforeCrash = counters.stepCommitted;
@@ -123,7 +123,8 @@ describe("FencedActor SQLite exhaustive every-CAS-write failpoint recovery", () 
             expect(counters.approveRuns, `${mode} #${crashAtWrite} approve runs`).toBe(1);
             await assertCleanStream(recoveredStorage, SESSION_ID);
           } finally {
-            recovered.close();
+            await recovered.close();
+            await recoveredStorage.close?.();
           }
         });
       }

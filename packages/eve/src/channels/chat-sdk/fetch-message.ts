@@ -1,4 +1,4 @@
-import type { Message } from "#compiled/chat/index.js";
+import type { Message } from "chat";
 
 export interface MessageLookup {
   fetchMessage?(threadId: string, messageId: string): Promise<Message | null>;

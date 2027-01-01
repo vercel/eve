@@ -97,6 +97,7 @@ export function linearContinuationToken({
   return `agent-session:${agentSessionId}`;
 }
 
+/** Parses a verified Linear webhook body and headers into a typed {@link LinearInboundEvent}. */
 export function parseLinearWebhookEvent(input: {
   readonly body: string;
   readonly headers: Headers;

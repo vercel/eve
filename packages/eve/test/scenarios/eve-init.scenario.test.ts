@@ -215,8 +215,8 @@ describe("eve init smoke", () => {
     const packageJson = JSON.parse(await readFile(join(projectDir, "package.json"), "utf8")) as {
       engines?: { node?: string };
     };
-    expect(agentSource).toContain('model: "openai/gpt-6-luna-fast"');
-    expect(agentSource).toContain('reasoning: "high"');
+    expect(agentSource).toContain('model: "google/gemini-helium"');
+    expect(agentSource).toContain('reasoning: "medium"');
     expect(packageJson.engines?.node).toBe("26.x");
     await expect(readFile(join(projectDir, "pnpm-workspace.yaml"), "utf8")).resolves.toContain(
       "minimumReleaseAgeStrict: true",

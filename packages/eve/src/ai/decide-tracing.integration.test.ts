@@ -1,4 +1,5 @@
 // @linux-only: decide spans
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { context, trace, SpanStatusCode } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
@@ -19,7 +20,6 @@ import {
 } from "#context/keys.js";
 import { ensureOtelIntegration } from "#instrumentation/ai-sdk-telemetry.js";
 import {
-  createInstrumentationHooks,
   type InstrumentationEvent,
   type InstrumentationProviderDefinition,
 } from "#instrumentation/lifecycle.js";
@@ -34,8 +34,8 @@ import { ConversationContextKey } from "#context/conversation-context.js";
 import type { TraceCapturePolicy } from "#shared/trace-policy.js";
 import { createAgentOtelInstrumentation } from "#instrumentation/tracing/eve/agent-otel-provider.js";
 import { ContextAgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
-import { AgentSpanIdGenerator, otelTelemetry } from "#compiled/@vercel/agent-runs/index.js";
-import { withCapture } from "#compiled/@vercel/agent-runs/otel.js";
+import { AgentSpanIdGenerator, otelTelemetry } from "@vercel/agent-runs";
+import { withCapture } from "@vercel/agent-runs/otel";
 import { traceSessionIdFromContext } from "#instrumentation/tracing/eve/conversation-context.js";
 import { InMemoryAgentTraceStateStore } from "#testing/in-memory-agent-trace-state-store.js";
 import type { AgentTraceStateStore } from "#instrumentation/tracing/eve/agent-trace-state.js";

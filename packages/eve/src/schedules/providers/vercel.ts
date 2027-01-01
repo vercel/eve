@@ -2,7 +2,7 @@ import type {
   Schedule as VercelSchedule,
   SchedulesClient,
   UpdateScheduleParams,
-} from "#compiled/@vercel/schedules/index.js";
+} from "@vercel/schedules";
 
 import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
@@ -157,7 +157,7 @@ async function createClient(
   signal: AbortSignal,
 ): Promise<SchedulesClient> {
   assertSupportedVercelEnvironment();
-  const { SchedulesClient } = await import("#compiled/@vercel/schedules/index.js");
+  const { SchedulesClient } = await import("@vercel/schedules");
   signal.throwIfAborted();
   const fetchImpl = options.fetch ?? fetch;
   return new SchedulesClient({

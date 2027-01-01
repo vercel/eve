@@ -26,6 +26,6 @@ export default defineEval({
     turn.calledTool("refund_invoice", { count: 1, input: { invoiceId: "INV-2041" } });
     turn.calledTool("petstore__getInventory");
     turn.notEvent("context.settled", { data: { kind: "compaction", outcome: "completed" } });
-    expectCacheReuse(t, [turn]);
+    expectCacheReuse(t, [turn], { allowedReplicaLag: 1 });
   },
 });

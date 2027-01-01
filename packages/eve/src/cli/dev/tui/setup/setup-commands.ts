@@ -15,7 +15,7 @@ import {
   type InstallVercelCliResult,
   type RegistryFlowDeps,
   type RegistrySessionResult,
-} from "../../tui-setup-actions.js";
+} from "./setup-actions.js";
 
 import { registryCommandOutcome, registryItemProgress } from "./registry-result-message.js";
 import type { PromptCommandOutcome } from "../contracts.js";

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
+if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_EVENT_NAME" != pull_request_review ]]; then
   echo "relevant=true" >> "$GITHUB_OUTPUT"
   exit 0
 fi

@@ -1,12 +1,10 @@
-import {
-  createInstrumentationHooks,
-  type InstrumentationEvent,
-} from "#instrumentation/lifecycle.js";
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
+import { type InstrumentationEvent } from "#instrumentation/lifecycle.js";
 import { requestAuthorization } from "#harness/authorization.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ApprovalPolicy } from "#approval/definition.js";
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
+import { composeCatalogEntry } from "#approval/agent.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { shutdownActiveSandboxConnections } from "#sandbox/runtime/active-connections.js";
 import { invokeTool, type InvokeToolRuntime } from "#execution/invoke-tool.js";
@@ -14,8 +12,8 @@ import { createToolExecuteWithAuth } from "#execution/tool-auth.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import { mockSandbox } from "#testing/mocks/mock-sandbox.js";
 import { defineSandbox } from "#definitions/authoring/sandbox.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { RuntimeSandboxRegistry } from "#runtime/sandbox/registry.js";
+import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineSandboxProvider, type SandboxConnection } from "#sandbox/provider.js";
 import type { ToolContext } from "#tools/definition.js";
 import { offloadContent } from "#tools/offload-content.js";
@@ -23,7 +21,7 @@ import { readFile } from "#tools/provided/read-file.js";
 import { defineJsonSchema } from "#tools/schema.js";
 import { pngBytes } from "#testing/channel-fixtures/media-fixtures.js";
 
-vi.mock("#runtime/sandbox/prepared-artifacts.js", () => ({
+vi.mock("#sandbox/prepared-artifacts.js", () => ({
   loadSandboxPreparedArtifact: vi.fn(async () => null),
 }));
 
@@ -334,7 +332,12 @@ describe("invokeTool", () => {
         : toolName === "release"
           ? "approved"
           : undefined;
-    const governed = { ...runtime, tools: withAgentApprovalOnEntries(runtime.tools, agent) };
+    const governed = {
+      ...runtime,
+      tools: new Map(
+        [...runtime.tools].map(([name, def]) => [name, composeCatalogEntry(def, agent)]),
+      ),
+    };
 
     expect(await invokeTool(governed, "deploy", {}, { auth: alice })).toMatchObject({
       outcome: "rejected",

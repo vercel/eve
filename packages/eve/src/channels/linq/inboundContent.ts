@@ -1,6 +1,6 @@
 import type { MessageContent } from "#shared/message-content.js";
 
-import type { Attachment, Message } from "#compiled/chat/index.js";
+import type { Attachment, Message } from "chat";
 import { requestPublicUrl } from "#execution/web-fetch/request.js";
 import { ResponseTooLargeError } from "#execution/public-destination.js";
 import { overLimit } from "#attachments/limited-read.js";

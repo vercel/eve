@@ -6,7 +6,7 @@ const { serializeRequest } = vi.hoisted(() => ({
   serializeRequest: vi.fn(() => new TextEncoder().encode('{"resourceSpans":[]}')),
 }));
 
-vi.mock("#compiled/@opentelemetry/otlp-transformer/index.js", () => ({
+vi.mock("@opentelemetry/otlp-transformer", () => ({
   JsonTraceSerializer: { serializeRequest },
 }));
 

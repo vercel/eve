@@ -390,3 +390,89 @@ it("propagates an error thrown by beforeResult during cleared execution without 
   expect(beforeResult).toHaveBeenNthCalledWith(2, { failure: boom, invoked: true });
   expect(publish).toHaveBeenCalledTimes(1);
 });
+
+it("publishes call.progress events emitted via options.onProgress before call.settled and ignores late progress", async () => {
+  const events: import("#protocol/session-event.js").SessionEvent[] = [];
+  let savedOnProgress: ((partial: unknown) => void) | undefined;
+  await executeToolCall(
+    { callId: "call-progress", input: {}, toolName: "sync" },
+    {
+      abortSignal: undefined,
+      ctx: new ContextContainer(),
+      definition: {
+        description: "Sync items",
+        execute: async (_input, options) => {
+          savedOnProgress = options.onProgress;
+          options.onProgress?.({ message: "Step 1", progress: 1, total: 2 });
+          options.onProgress?.({ message: "Step 2", progress: 2, total: 2 });
+          return "synced";
+        },
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "sync",
+      },
+      messages: [],
+      publish: async (publication) => {
+        events.push(...eventsOf(publication));
+      },
+    },
+    "evaluate",
+  );
+  savedOnProgress?.({ message: "Too late", progress: 3, total: 2 });
+
+  expect(events.map((event) => event.type)).toEqual([
+    "call.started",
+    "call.progress",
+    "call.progress",
+    "call.settled",
+  ]);
+  expect(events[1]?.data).toEqual({
+    callId: "call-progress",
+    output: { message: "Step 1", progress: 1, total: 2 },
+  });
+  expect(events[2]?.data).toEqual({
+    callId: "call-progress",
+    output: { message: "Step 2", progress: 2, total: 2 },
+  });
+});
+
+it("coalesces bursty onProgress updates while publish is in flight and discards backlog on abort", async () => {
+  const published: unknown[] = [];
+  const firstPublish = Promise.withResolvers<void>();
+  let progressCalls = 0;
+
+  await executeToolCall(
+    { callId: "call-burst", input: {}, toolName: "burst" },
+    {
+      abortSignal: undefined,
+      ctx: new ContextContainer(),
+      definition: {
+        description: "Burst progress",
+        execute: async (_input, options) => {
+          for (let i = 1; i <= 50; i += 1) {
+            options.onProgress?.({ progress: i, total: 50 });
+          }
+          firstPublish.resolve();
+          return "done";
+        },
+        inputSchema: jsonSchema({ type: "object" }),
+        name: "burst",
+      },
+      messages: [],
+      publish: async (publication) => {
+        for (const event of eventsOf(publication)) {
+          if (event.type === "call.progress") {
+            progressCalls += 1;
+            if (progressCalls === 1) await firstPublish.promise;
+            published.push(event.data.output);
+          }
+        }
+      },
+    },
+    "evaluate",
+  );
+
+  expect(published).toEqual([
+    { progress: 1, total: 50 },
+    { progress: 50, total: 50 },
+  ]);
+});

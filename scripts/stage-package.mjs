@@ -38,6 +38,11 @@ try {
     ...resolvedManifest,
     files: [...new Set([...manifest.files, "!dist/CHANGELOG.md", "CHANGELOG.md"])],
   };
+  if (manifest.name === "eve") {
+    const skill = "skills/eve/SKILL.md";
+    await cp(new URL(`../${skill}`, import.meta.url), join(staging, skill));
+    stagedManifest.files.push(skill);
+  }
   stagedManifest.publishConfig = { ...manifest.publishConfig };
   delete stagedManifest.publishConfig.directory;
   delete stagedManifest.publishConfig.linkDirectory;

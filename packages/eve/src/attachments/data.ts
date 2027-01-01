@@ -1,4 +1,5 @@
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
+import { estimateBase64ByteLength } from "#shared/bytes.js";
 
 export type FileData =
   | { readonly kind: "bytes"; readonly bytes: Buffer }
@@ -131,18 +132,4 @@ function computeStringByteLength(value: string): number | null {
   } catch {
     return Buffer.byteLength(body, "utf8");
   }
-}
-
-function estimateBase64ByteLength(base64: string): number {
-  const trimmed = base64.trimEnd();
-  if (trimmed.length === 0) {
-    return 0;
-  }
-  let padding = 0;
-  if (trimmed.endsWith("==")) {
-    padding = 2;
-  } else if (trimmed.endsWith("=")) {
-    padding = 1;
-  }
-  return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }

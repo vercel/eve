@@ -7,8 +7,8 @@ import {
 import type { CreateRuntime } from "#execution/node-step.js";
 import type { AuthorizationCallbackPayload } from "#execution/session-inbox/inbox.js";
 import type { SessionLineStore } from "#shared/session-line-store.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import type { SubscriptionOwners } from "#runtime/subscriptions/owners.js";
+import type { RuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import type { SubscriptionOwners } from "#execution/subscriptions/owners.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { HookNotFoundError, isRunNotFound, isRunTargetGone } from "#shared/run-errors.js";
 
@@ -121,17 +121,13 @@ export function installedDurableHost(): DurableHost | undefined {
   return hosts().durable;
 }
 
-const IN_PROCESS_SUBSCRIPTIONS_SYMBOL = Symbol.for("eve.in-process-subscriptions");
-
 export function registerInProcessSubscriptions(owners: SubscriptionOwners): () => void {
   const registry = hosts();
   const previous = registry.subscriptions;
   registry.subscriptions = owners;
-  (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = owners;
   return () => {
     if (registry.subscriptions === owners) {
       registry.subscriptions = previous;
-      (globalThis as Record<PropertyKey, unknown>)[IN_PROCESS_SUBSCRIPTIONS_SYMBOL] = previous;
     }
   };
 }

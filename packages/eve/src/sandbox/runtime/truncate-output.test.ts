@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  capLineLength,
   MAX_LINE_LENGTH,
   MAX_OUTPUT_BYTES,
   MAX_OUTPUT_LINES,
@@ -41,6 +42,18 @@ describe("truncateTail", () => {
     const lines = result.output.split("\n");
     expect(lines[1]?.length).toBeLessThanOrEqual(MAX_LINE_LENGTH + 20);
     expect(lines[1]).toContain("[truncated]");
+  });
+
+  it("never splits surrogate pairs or grapheme clusters when capping line length", () => {
+    const boundaryEmoji = "a".repeat(MAX_LINE_LENGTH - 1) + "😀tail";
+    const capped = capLineLength(boundaryEmoji);
+    expect(capped).toBe("a".repeat(MAX_LINE_LENGTH - 1) + " [truncated]");
+    expect(capped.isWellFormed()).toBe(true);
+
+    const familyEmoji = "a".repeat(MAX_LINE_LENGTH - 3) + "👨‍👩‍👧‍👦tail";
+    const cappedFamily = capLineLength(familyEmoji);
+    expect(cappedFamily).toBe("a".repeat(MAX_LINE_LENGTH - 3) + " [truncated]");
+    expect(cappedFamily.isWellFormed()).toBe(true);
   });
 
   it("keeps all MAX_OUTPUT_LINES when the input ends with a trailing newline", () => {

@@ -16,7 +16,7 @@ import { ScheduleIdKey } from "#context/keys.js";
 import type { RunHandle, Runtime, SessionAuthContext } from "#channel/types.js";
 import { slackChannel } from "#channels/slack/slackChannel.js";
 import { isScheduleAuth } from "#public/schedules/index.js";
-import type { ResolvedChannelDefinition } from "#runtime/types.js";
+import type { ResolvedChannelDefinition } from "#compiler/types.js";
 import {
   defineDynamicSchedules,
   type DynamicSchedulesRunArgs,
@@ -29,7 +29,7 @@ import { PermanentScheduleMessageError } from "#schedules/internal/verify-delive
 import { captureLogRecords } from "#testing/log-records.js";
 import type { MessageContent } from "#shared/message-content.js";
 import { createScheduleCollectionPayload } from "#schedules/runtime/payload.js";
-import { z } from "#compiled/zod/index.js";
+import { z } from "zod";
 import { defineChannel } from "#definitions/authoring/channel.js";
 
 function createMockRunHandle(): RunHandle {

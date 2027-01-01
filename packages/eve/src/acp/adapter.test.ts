@@ -1,4 +1,4 @@
-import type { AgentContext } from "#compiled/@agentclientprotocol/sdk/index.js";
+import type { AgentContext } from "@agentclientprotocol/sdk";
 import { describe, expect, it, vi } from "vitest";
 
 import { EveAcpAdapter } from "#acp/adapter.js";

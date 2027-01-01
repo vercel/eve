@@ -475,4 +475,61 @@ describe("activity", () => {
     );
     expect(waiting(orphaned, "turn_0")).toMatchObject({ on: "work" });
   });
+
+  it("exposes DeliveryObservation.metadata, DeliverySource.channelName, subscription guards, and RunObservation.step", async () => {
+    const {
+      delivery: readDelivery,
+      isConnectionEventDelivery,
+      isSubscriptionDelivery,
+      runs: readRuns,
+    } = await import("#public/events/index.js");
+    const view = viewOf(
+      [
+        { data: {}, type: "session.started" },
+        {
+          data: {
+            deliveryId: "d_sub",
+            metadata: { ticketId: "ENG-7" },
+            source: { channel: "channel-subscriptions", channelName: "github" },
+          },
+          type: "delivery.admitted",
+        },
+        {
+          data: {
+            deliveryId: "d_mcp",
+            source: { channel: "mcp-events", channelName: "linear" },
+          },
+          type: "delivery.admitted",
+        },
+      ],
+      [turn("turn_0", "d_sub"), run("run_0", "turn_0"), runSettled("run_0", "turn_0")],
+      [
+        {
+          data: { changeId: "c_0", kind: "compaction" },
+          scope: { changeId: "c_0", turnId: "turn_0" },
+          type: "context.started",
+        },
+        {
+          data: { owner: { changeId: "c_0" }, runId: "run_compact" },
+          scope: { changeId: "c_0", runId: "run_compact", turnId: "turn_0" },
+          type: "model.requested",
+        },
+      ],
+    );
+
+    const { snapshotOf } = await import("#protocol/session-projection/session-view.js");
+    const pub = snapshotOf(view);
+    const sub = readDelivery(pub, "d_sub");
+    const mcp = readDelivery(pub, "d_mcp");
+    expect(sub?.metadata).toEqual({ ticketId: "ENG-7" });
+    expect(sub?.source).toEqual({ channel: "channel-subscriptions", channelName: "github" });
+    expect(isSubscriptionDelivery(sub)).toBe(true);
+    expect(isConnectionEventDelivery(sub)).toBe(false);
+    expect(isConnectionEventDelivery(mcp)).toBe(true);
+    expect(isSubscriptionDelivery(mcp)).toBe(false);
+
+    const projectedRuns = readRuns(pub, { turnId: "turn_0" });
+    expect(projectedRuns.find((entry) => entry.runId === "run_0")?.step).toBe(0);
+    expect(projectedRuns.find((entry) => entry.runId === "run_compact")?.step).toBeUndefined();
+  });
 });

@@ -2,11 +2,29 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { writeFile } from "node:fs/promises";
+import { totalmem } from "node:os";
 import { Writable } from "node:stream";
 
 const CAPTURE_LIMIT_BYTES = 16 * 1024 * 1024;
 const LOG_LIMIT_BYTES = 64 * 1024 * 1024;
 const LOG_TRUNCATED_LINE = "[eve-bench] log truncated at 64 MiB\n";
+const HOST_MEMORY_HEADROOM_MB = 1536;
+const MIN_CONTAINER_MEMORY_MB = 512;
+
+/**
+ * Clamps a task's container memory limit below the host VM's physical RAM so runaway container
+ * workloads hit the container cgroup OOM killer instead of OOM-killing dockerd or sandbox-worker.
+ */
+export function effectiveContainerMemoryMb(
+  requestedMb: number | undefined,
+  hostTotalBytes = totalmem(),
+): number | undefined {
+  if (requestedMb === undefined) return undefined;
+  const hostMb = Math.floor(hostTotalBytes / (1024 * 1024));
+  if (hostMb <= MIN_CONTAINER_MEMORY_MB) return requestedMb;
+  const maxForContainer = Math.max(MIN_CONTAINER_MEMORY_MB, hostMb - HOST_MEMORY_HEADROOM_MB);
+  return Math.min(requestedMb, maxForContainer);
+}
 
 export interface ProcessResult {
   readonly exitCode: number | null;
@@ -94,7 +112,8 @@ export class Container implements Environment {
       "sh",
     ];
     if (options.cpus !== undefined) args.push("--cpus", String(options.cpus));
-    if (options.memoryMb !== undefined) args.push("--memory", `${options.memoryMb}m`);
+    const memoryMb = effectiveContainerMemoryMb(options.memoryMb);
+    if (memoryMb !== undefined) args.push("--memory", `${memoryMb}m`);
     if (!options.network) args.push("--network", "none");
     for (const [key, value] of Object.entries(options.env ?? {}))
       args.push("--env", `${key}=${value}`);
@@ -218,7 +237,8 @@ export function createComposeOverride(options: ComposeEnvironmentOptions): strin
   main.command = ["sh", "-c", "sleep infinity"];
   main.labels = labels;
   if (options.cpus !== undefined) main.cpus = options.cpus;
-  if (options.memoryMb !== undefined) main.mem_limit = `${options.memoryMb}m`;
+  const memoryMb = effectiveContainerMemoryMb(options.memoryMb);
+  if (memoryMb !== undefined) main.mem_limit = `${memoryMb}m`;
   Object.assign(main, composeNetwork(options.allowInternet, options.networkMode));
   const services: Record<string, unknown> = { main };
   for (const service of new Set(options.serviceNames)) {
@@ -239,15 +259,33 @@ function composeArgs(options: ComposeEnvironmentOptions): string[] {
 }
 
 async function killExec(prefix: readonly string[], pidFile: string): Promise<void> {
-  await docker(
-    [
-      ...prefix,
-      "sh",
-      "-c",
-      `pid=$(cat ${pidFile} 2>/dev/null); [ -n "$pid" ] && { kill -KILL -- -$pid 2>/dev/null; kill -KILL $pid 2>/dev/null; }; true`,
-    ],
-    { timeoutMs: 10_000 },
-  );
+  const script = [
+    `pid=$(cat ${pidFile} 2>/dev/null)`,
+    'if [ -n "$pid" ]; then',
+    '  kill -STOP "$pid" 2>/dev/null || true',
+    '  tree="$pid"',
+    "  changed=1",
+    '  while [ "$changed" = 1 ]; do',
+    "    changed=0",
+    "    for f in /proc/[0-9]*/stat; do",
+    '      [ -r "$f" ] || continue',
+    "      p=${f#/proc/}; p=${p%/stat}",
+    '      case " $tree " in *" $p "*) continue ;; esac',
+    '      rest=$(cat "$f" 2>/dev/null) || continue',
+    "      ppid=$(printf '%s' \"${rest##*) }\" | cut -d' ' -f2)",
+    '      case " $tree " in *" $ppid "*)',
+    '        kill -STOP "$p" 2>/dev/null || true',
+    '        tree="$tree $p"',
+    "        changed=1",
+    "      ;; esac",
+    "    done",
+    "  done",
+    '  kill -KILL -- -"$pid" 2>/dev/null || true',
+    "  kill -KILL $tree 2>/dev/null || true",
+    "fi",
+    `rm -f ${pidFile} 2>/dev/null || true`,
+  ].join("\n");
+  await docker([...prefix, "sh", "-c", script], { timeoutMs: 10_000 });
 }
 
 export async function assertDockerAvailable(): Promise<void> {

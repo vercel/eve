@@ -419,12 +419,27 @@ export interface ConnectionToolMetadata {
   readonly outputSchema?: Record<string, unknown>;
 }
 
+export interface ConnectionToolProgress {
+  readonly message?: string;
+  readonly progress: number;
+  readonly total?: number;
+}
+
 export interface ConnectionToolExecuteOptions {
   readonly abortSignal?: AbortSignal;
+  readonly approval?: ApprovedCall;
   readonly callId: string;
+  readonly onProgress?: (progress: ConnectionToolProgress) => void;
+}
+
+export interface ConnectionSkillMetadata {
+  readonly name: string;
+  readonly description: string;
 }
 
 export interface ConnectionClient {
+  listSkills?(): Promise<readonly ConnectionSkillMetadata[]>;
+  readSkill?(name: string, path: string | undefined, signal: AbortSignal): Promise<string>;
   readonly eventActions?: ConnectionEventActionHandler;
   readonly toolMetadataFromCache?: boolean;
   close(): Promise<void>;

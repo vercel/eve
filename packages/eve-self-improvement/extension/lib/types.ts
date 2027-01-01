@@ -1,3 +1,5 @@
+import type { RecoveryRound, RecoveryPanel } from "./recovery.js";
+import type { FollowUp } from "./follow-ups.js";
 import type { TranscriptLabel } from "./transcripts.js";
 import type { SandboxSession } from "eve/sandbox";
 import type { AgentReasoningDefinition, AgentStaticModelDefinition } from "eve";
@@ -54,8 +56,11 @@ export interface Observation {
   outcome?: string;
   durationMs?: number;
   fingerprint?: string;
+  repeatBlocked?: true;
+  diagnostic?: { field: "code" | "error.code"; key: string; status?: number; conflicting?: true };
   classification?: "resolved" | "unresolved" | "changed" | "unchanged" | "lost";
   transcript?: TranscriptLabel;
+  followUp?: FollowUp;
   feedback?: "correction" | "success" | "failure";
   confidence?: number;
   revision?: string;
@@ -164,16 +169,53 @@ export interface FailureCoverage {
   }[];
   remaining: number;
 }
+/** Cross-tool failure counts grouped by error category or specific error code. */
+export interface FailureTheme {
+  theme: string;
+  failures: number;
+  tools: number;
+  principals: number;
+  topTools: string[];
+}
 /** Window-wide tool, turn, feedback and run counts the analyst reads beside a finding. */
 export interface TelemetryOverview {
   window: Window;
   failureCoverage?: FailureCoverage;
+  failureThemes?: FailureTheme[];
   tools: { target: string; calls: number; failures: number; delegated: number }[];
   turns: Record<string, number>;
   rejectedCalls: number;
   feedback: Record<string, number>;
   runs: Record<string, number>;
   telemetryGaps: number;
+}
+/** Durable per-finding investigation memory across cycles and base commits. */
+export interface InvestigationRecord {
+  findingId: string;
+  target: string;
+  metric: Metric;
+  createdAt?: number;
+  updatedAt?: number;
+  lastCheckedAt: number;
+  lastBase: string;
+  lastOutcome:
+    | "no-action"
+    | "rejected"
+    | "proposed"
+    | "merged"
+    | "shipped"
+    | "blocked"
+    | "rolled-back";
+  consecutiveRejections: number;
+  totalInvestigations: number;
+  lastFinding: Pick<Finding, "count" | "samples" | "principals">;
+  lastReason?: string;
+}
+/** One candidate finding triaged during the current cycle before coding or stopping. */
+export interface TriageEntry {
+  finding: Finding;
+  outcome: "no-action";
+  reason: string;
 }
 /** What the analyst receives with a new finding, kept on the experiment until analysis ends. */
 export interface AnalysisContext {
@@ -187,6 +229,27 @@ export interface AnalysisContext {
   overview: TelemetryOverview;
   otherFindings: Finding[];
   history: { id: string; finding: Finding; status: Experiment["status"]; reason?: string }[];
+  priorInvestigation?: InvestigationRecord;
+}
+/** Aggregated, pseudonymous per-turn attribution for explicitly corrected or reported root turns. */
+export interface CorrectionAttribution {
+  turns: number;
+  sessions: number;
+  principals: number;
+  concentration: { topSessionShare: number; topPrincipalShare: number };
+  outcomes: { completed: number; failed: number; cancelled: number; unknown: number };
+  revisions: { revision: string; turns: number; corrections: number; principals: number }[];
+  tools: {
+    target: string;
+    turns: number;
+    failedTurns: number;
+    principals: number;
+    totalTurns: number;
+  }[];
+  failures: { key: string; turns: number; principals: number }[];
+  transcripts: Record<string, number>;
+  targets: { target: string; turns: number }[];
+  baseline?: { turns: number; corrections: number; principals: number };
 }
 /** Aggregated, pseudonymous evidence behind one finding, for the analyst and the ledger. */
 export interface FindingEvidence {
@@ -205,10 +268,32 @@ export interface FindingEvidence {
   attributes: Record<string, { value: string; calls: number; failures: number }[]>;
   concentration: { topSessionShare: number; topPrincipalShare: number };
   turnImpact: Record<string, number>;
-  recovery: { recoveredInTurn: number; retriedSameInput: number; unrecovered: number };
+  recovery: {
+    /** When false, retry counts are unavailable and unrecovered is an upper bound. */
+    available?: boolean;
+    recoveredInTurn: number;
+    retriedSameInput: number;
+    unrecovered: number;
+    repeatedFailures?: number;
+    blockedRepeats?: number;
+    selfHealedAdjusted?: number;
+    recoveredAfterHuman?: number;
+  };
+  /** One recurring failure family. Probes are synthetic and a candidate is never a confirmed category. */
+  failureCase?: {
+    unknowns: number;
+    roots: number;
+    repeatedFailures: number;
+    recovered: number;
+    priorUnknowns?: number;
+    probes?: { example: Record<string, unknown>; control: Record<string, unknown> };
+    candidate?: { category: string; trainingRoots: number; validationRoots: number };
+  };
   revisions: { revision: string; calls: number; failures: number }[];
   latencyMs?: { p50: number; p95: number; max: number };
   feedback: { corrections: number; failures: number; successes: number };
+  /** Per-turn breakdown of explicitly corrected or reported root turns, omitted on partial windows. */
+  correctionAttribution?: CorrectionAttribution;
   baseline?: { window: Window; samples: number; failures: number };
   signatures: {
     signature: string;
@@ -242,6 +327,8 @@ export interface TranscriptInsights {
   reviewed: number;
   unavailable: number;
   sessions: number;
+  /** Repeated inferred signals by distinct enrolled people, separate from ranked findings. */
+  followUps?: { patterns: { pattern: string; people: number; measured: number }[] };
   patterns: Finding[];
 }
 /** An aggregate issue with its supporting sample and principal counts. */
@@ -379,10 +466,14 @@ export interface Experiment {
   base: string;
   finding: Finding;
   evidence?: FindingEvidence;
+  recoveryRounds?: RecoveryRound[];
   traces?: TraceInsights;
   transcripts?: TranscriptInsights;
   failureCoverage?: Report["failureCoverage"];
+  correctionOutcomes?: Report["correctionOutcomes"];
   context?: AnalysisContext;
+  triage?: TriageEntry[];
+  queue?: { finding: Finding; evidence?: FindingEvidence }[];
   hypothesis?: Hypothesis;
   attempts: number;
   candidate?: Candidate;
@@ -429,8 +520,22 @@ export interface Report {
     | "interrupted";
   checks: Check[];
   findings: Finding[];
+  /** Earlier candidates triaged as no-action in this cycle before coding or stopping. */
+  triage?: TriageEntry[];
+  /** Distinct turns with explicit negative feedback by execution outcome. Completion does not imply task success. */
+  correctionOutcomes?: { completed: number; failed: number; cancelled: number; unknown: number };
   /** Failed tool calls and same-call classification changes, without individual error fingerprints. */
-  failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison">;
+  failureCoverage?: Pick<FailureCoverage, "failures" | "uncategorized" | "comparison"> & {
+    /** Per-window counts. Candidates are hypotheses, never credited as classifications. Missing for partial evidence. */
+    learning?: {
+      recurring: number;
+      candidates: number;
+      retried: number;
+      repeatedFailures: number;
+      recovered: number;
+      blocked: number;
+    };
+  };
   transcripts?: TranscriptInsights;
   experiment?: Pick<
     Experiment,
@@ -517,6 +622,17 @@ export interface SelfImprovementOptions {
     /** Auth is attached only after Vercel confirms the exact deployment identity. */
     authHeaders?: (environment: "production" | "preview") => Promise<Record<string, string>>;
     smoke?: { message: string; toolName: string; expectedOutput: unknown };
+    /** Trusted independent evaluation for learned proposals. Return a frozen roster before evaluating. */
+    recovery?: (input: {
+      baseline: string;
+      head: string;
+      /** Fully qualified tool. Successes are retained per tool in the current installation. */
+      target: string;
+      previousHeads: readonly string[];
+      /** Last sealed roster for this tool, including any earlier experiments within ledger retention. */
+      previous?: { head: string; seal: string; count: number };
+      preview: Deployment;
+    }) => Promise<RecoveryPanel>;
     change?: (input: {
       baseline: string;
       candidate: Candidate;
@@ -554,12 +670,14 @@ export interface SelfImprovementOptions {
     traces?: { maxRuns?: number; concurrency?: number };
     /**
      * Review completed text exchanges with an eve decision model at turn settlement. Off unless
-     * set. Sends the request and final reply to the model and retains only a fixed label.
+     * set. Sends the request and final reply to the model and retains only fixed labels.
      * `sampleRate` is the fraction of eligible turns to review (default 1).
      */
     transcripts?: {
       model: string;
       sampleRate?: number;
+      /** Opt in private callers to bounded follow-up classification and aggregate reporting to cycle readers. */
+      includeFollowUps?: FrictionOptions["include"];
       /** Strip channel wrappers or skip the review by returning undefined. Runs locally before model I/O. */
       selectRequest?: (input: {
         channel: string;

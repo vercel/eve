@@ -4,12 +4,10 @@ import {
   postSlackMessage,
   resolveSlackBotToken as resolveSlackBotTokenPrimitive,
   uploadSlackFiles,
-  type SlackApiOptions,
-  type SlackApiResponse as SlackPrimitiveApiResponse,
   type SlackFileUpload,
   type SlackMessageOptions,
-} from "#compiled/@chat-adapter/slack/api.js";
-import { isCardElement } from "#compiled/chat/index.js";
+} from "@chat-adapter/slack/api";
+import { isCardElement } from "chat";
 import type { CardElement, FileUpload } from "#channels/slack/cards.js";
 
 import { createLogger, logError } from "#context/logging.js";
@@ -17,7 +15,7 @@ import { isObject } from "#shared/guards.js";
 import { cardToBlocks, cardToFallbackText } from "#channels/slack/blocks.js";
 import { resolveSlackInboundMrkdwn } from "#channels/slack/inbound-content.js";
 import { slackThreadTsParam } from "#channels/slack/code-channel.js";
-import { setSlackSessionStatus } from "#channels/slack/session-status.js";
+import { setSlackSessionStatus, type SlackSessionStatus } from "#channels/slack/session-status.js";
 import { truncateTypingStatus } from "#channels/slack/limits.js";
 import { slackMrkdwnToGfm } from "#channels/slack/mrkdwn.js";
 import { compareSlackTs } from "#channels/slack/thread.js";
@@ -25,6 +23,8 @@ import {
   callSlackApiTrackingResponse,
   SLACK_UPLOAD_TIMEOUT_MS,
   slackApiOptions,
+  type SlackApiRequestOptions,
+  type SlackApiResponse,
   type SlackTransportOptions,
 } from "#channels/slack/transport.js";
 import type { SlackSessionTarget } from "#channels/slack/types.js";
@@ -32,8 +32,11 @@ import type { SlackSessionTarget } from "#channels/slack/types.js";
 const log = createLogger("slack.api");
 const MISSING_THREAD = Object.freeze({ ok: false, error: "message_not_found" });
 
-/** Slack app installation workspace available when eve resolves a bot token. */
+/** Slack app installation identity available when eve resolves a bot token. */
 export interface SlackBotTokenContext {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
+  /** Slack workspace id where the app is installed, when known. */
   readonly teamId?: string;
 }
 
@@ -68,6 +71,18 @@ export function slackCodeChannelContinuationToken(channelId: string): string {
   return `code:${channelId}`;
 }
 
+const SLACK_THREADLESS_SUFFIX_RE =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|key-[0-9a-f]{32})$/iu;
+
+export function isSlackThreadlessPlaceholderToken(
+  token: string,
+  channelId: string,
+  prefix = "",
+): boolean {
+  const head = `${prefix}${channelId}:`;
+  return token.startsWith(head) && SLACK_THREADLESS_SUFFIX_RE.test(token.slice(head.length));
+}
+
 export function slackSessionTargetOf(
   slack: Pick<SlackHandle, "channelId" | "codeChannel" | "threadTs">,
 ): SlackSessionTarget {
@@ -77,6 +92,9 @@ export function slackSessionTargetOf(
 }
 
 export function slackSessionToken(target: SlackSessionTarget): string {
+  if (target.continuationToken !== undefined && target.continuationToken.length > 0) {
+    return target.continuationToken;
+  }
   return target.codeChannel === true
     ? slackCodeChannelContinuationToken(target.channelId)
     : slackContinuationToken({ channelId: target.channelId, threadTs: target.threadTs });
@@ -96,12 +114,7 @@ export async function resolveSlackBotToken(
   return resolveSlackBotTokenPrimitive(source);
 }
 
-/**
- * Slack Web API JSON response envelope. `ok` signals success, `error`
- * carries Slack's error code on failure, and method-specific fields pass
- * through verbatim. Callers inspect `ok` themselves.
- */
-export type SlackApiResponse = SlackPrimitiveApiResponse;
+export type { SlackApiResponse };
 
 /**
  * Low-level POST to a Slack Web API method, signed with the bot token
@@ -118,11 +131,16 @@ export async function callSlackApi(input: {
   readonly context?: SlackBotTokenContext;
   readonly operation: string;
   readonly body: unknown;
+  readonly signal?: AbortSignal;
 }): Promise<SlackApiResponse> {
   return callSlackApiTrackingResponse(
     input.operation,
     normalizeSlackApiBody(input.body),
-    slackApiOptions(input.api, () => resolveSlackBotToken(input.botToken, input.context)),
+    slackApiOptions(
+      input.api,
+      () => resolveSlackBotToken(input.botToken, input.context),
+      input.signal !== undefined ? { signal: input.signal } : undefined,
+    ),
   );
 }
 
@@ -347,6 +365,8 @@ export interface SlackThread {
  * (`ctx.thread`).
  */
 export interface SlackHandle {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
   /** Slack channel id. */
   readonly channelId: string;
   /**
@@ -356,6 +376,8 @@ export interface SlackHandle {
   readonly threadTs: string;
   /** Whether the session serves a Slack code channel. */
   readonly codeChannel: boolean;
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id, when the inbound event carried one. */
   readonly teamId: string | undefined;
 
@@ -389,6 +411,10 @@ export interface SlackHandle {
  * workspace identity and the raw Web API escape hatch.
  */
 export interface SlackWorkspaceHandle {
+  /** Receiving Slack app id (`api_app_id`), when known. */
+  readonly appId?: string;
+  /** Slack workspace id where the app is installed, when known. */
+  readonly installationTeamId?: string;
   /** Slack team id carried by the Events API envelope, when present. */
   readonly teamId: string | undefined;
 
@@ -401,13 +427,19 @@ export interface SlackWorkspaceHandle {
 
 export function buildSlackWorkspaceHandle(input: {
   readonly api?: SlackTransportOptions;
+  readonly appId?: string;
   readonly botToken: SlackBotToken | undefined;
   readonly installationTeamId?: string;
   readonly teamId: string | undefined;
 }): SlackWorkspaceHandle {
   return {
+    ...(input.appId !== undefined && { appId: input.appId }),
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
-    request: createSlackRequester(input.api, input.botToken, { teamId: input.installationTeamId }),
+    request: createSlackRequester(input.api, input.botToken, {
+      ...(input.appId !== undefined && { appId: input.appId }),
+      teamId: input.installationTeamId,
+    }),
   };
 }
 
@@ -437,8 +469,9 @@ export function slackThreadCacheKey(
   teamId: string | undefined,
   channelId: string,
   threadTs: string,
+  appId?: string,
 ): string {
-  return `${teamId ?? ""}:${channelId}:${threadTs}`;
+  return `${appId ?? ""}:${teamId ?? ""}:${channelId}:${threadTs}`;
 }
 
 export function createSlackThreadCache(options?: {
@@ -534,12 +567,16 @@ export function buildSlackBinding(input: {
   readonly installationTeamId?: string;
   readonly teamId: string | undefined;
   readonly onThreadTsChanged?: (ts: string) => void;
+  readonly onSessionStatus?: (status: SlackSessionStatus) => void;
   readonly threadRootGone?: () => Promise<boolean>;
   readonly onPosted?: () => void;
   readonly threadCache?: SlackThreadCache;
   readonly unfurls?: SlackUnfurlOptions;
 }): SlackBinding {
-  const context = { teamId: input.installationTeamId };
+  const context: SlackBotTokenContext = {
+    ...(input.appId !== undefined && { appId: input.appId }),
+    teamId: input.installationTeamId,
+  };
   const token = () => resolveSlackBotToken(input.botToken, context);
   const apiOptions = slackApiOptions(input.api, token);
   const send = createSlackRequester(input.api, input.botToken, context);
@@ -609,6 +646,15 @@ export function buildSlackBinding(input: {
       threadTs: slackThreadTsParam(threadTs),
     });
     if (bound) recordThreadPost("files.completeUploadExternal", result.raw);
+    if (
+      result.raw.ok &&
+      result.fileIds.length > 0 &&
+      hasSessionThread() &&
+      channelId === input.channelId &&
+      threadTs === postThreadTs()
+    ) {
+      threadHasReplies = true;
+    }
     return result;
   }
 
@@ -717,6 +763,7 @@ export function buildSlackBinding(input: {
         input.installationTeamId ?? input.teamId,
         input.channelId,
         currentThreadTs,
+        input.appId,
       );
       const cached = input.threadCache?.get(cacheKey);
       const cachedStartTs = cached?.windowStartTs;
@@ -880,7 +927,8 @@ export function buildSlackBinding(input: {
     async startTyping(status) {
       if (!input.channelId) return;
       if (codeChannel) {
-        await setSlackSessionStatus(
+        const nextStatus: SlackSessionStatus = status ? "processing" : "active";
+        const result = await setSlackSessionStatus(
           {
             channelId: input.channelId,
             codeChannel: true,
@@ -888,9 +936,10 @@ export function buildSlackBinding(input: {
             teamId: input.teamId,
             threadTs: "",
           },
-          status ? "processing" : "active",
+          nextStatus,
           input.installationTeamId ?? input.teamId,
         );
+        if (result === "ok") input.onSessionStatus?.(nextStatus);
         return;
       }
       if (!currentThreadTs) return;
@@ -923,11 +972,13 @@ export function buildSlackBinding(input: {
   };
 
   const slack: SlackHandle = {
+    ...(input.appId !== undefined && { appId: input.appId }),
     channelId: input.channelId,
     get threadTs() {
       return currentThreadTs;
     },
     codeChannel,
+    installationTeamId: input.installationTeamId,
     teamId: input.teamId,
     request,
     uploadFiles,
@@ -948,7 +999,7 @@ function buildPostMessageOptions(
   message: SlackPostInput,
   channelId: string,
   threadTs: string,
-  apiOptions: SlackApiOptions,
+  apiOptions: SlackApiRequestOptions,
   unfurls?: {
     readonly unfurlLinks: boolean | undefined;
     readonly unfurlMedia: boolean | undefined;

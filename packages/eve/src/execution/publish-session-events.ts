@@ -1,10 +1,10 @@
-import { installedDurableHost } from "#execution/hosts.js";
+import { hasSessionLineStore, installedDurableHost } from "#execution/hosts.js";
+import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import {
   publishTerminalSessionEventWithHost,
   type TerminalSessionEventInput,
 } from "#execution/session-events/terminal-events.js";
-import { isOwnerDeploymentDeletedError } from "#hosts/workflow/runtime/owner-deployment-deleted.js";
-import { getWorld } from "#hosts/workflow/world.js";
+import { workflowStorage } from "#hosts/runtime/workflow-host.js";
 
 export { commitSessionStep } from "#execution/session-events/commit-session-step.js";
 export {
@@ -50,9 +50,12 @@ export async function publishTerminalSessionEvent(input: TerminalSessionEventInp
 }
 
 async function assertSessionAnchorKeyAvailable(sessionId: string): Promise<void> {
-  if (sessionId.length === 0 || installedDurableHost()?.name !== "workflow") return;
-  const world = await getWorld();
-  if (world.getEncryptionKeyForRun === undefined) return;
-  const { deploymentId } = await world.runs.get(sessionId, { resolveData: "none" });
-  await world.getEncryptionKeyForRun(sessionId, { deploymentId });
+  if (
+    sessionId.length === 0 ||
+    hasSessionLineStore(sessionId) ||
+    installedDurableHost()?.name !== "workflow"
+  ) {
+    return;
+  }
+  await workflowStorage.assertSessionAnchorKeyAvailable(sessionId);
 }

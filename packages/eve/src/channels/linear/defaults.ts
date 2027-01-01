@@ -66,13 +66,14 @@ interface LinearDefaultEventOptions {
 }
 
 export function createDefaultEvents(options: LinearDefaultEventOptions = {}): LinearChannelEvents {
-  async function showPrompt(channel: LinearEventContext, request: Interaction): Promise<void> {
-    await postActivity(
+  async function showPrompt(channel: LinearEventContext, request: Interaction): Promise<boolean> {
+    const posted = await postActivity(
       channel,
       options,
       { body: renderLinearInteractions([request]), type: "elicitation" },
       linearInteractionSignal([request]),
     );
+    return posted.success;
   }
 
   const prompts = promptQueue(showPrompt);

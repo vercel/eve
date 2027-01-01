@@ -1,4 +1,4 @@
-import type { World } from "#compiled/@workflow/world/index.js";
+import type { World } from "@workflow/world";
 import {
   EVE_DIRECT_REPLY_ATTRIBUTE,
   EVE_VERSION_ATTRIBUTE,

@@ -21,7 +21,7 @@ import { recordLateSpend } from "#harness/session-machine/runs.js";
 import { receive } from "#harness/session-machine/transitions.js";
 import type { HarnessSession, HarnessStepInput, SessionPublication } from "#harness/types.js";
 import { attachClientContext, readClientContext } from "#shared/client-context.js";
-import { defineHarness, type Harness } from "#shared/harness-definition.js";
+import type { HarnessMount } from "#shared/harness-definition.js";
 
 const ALICE = {
   attributes: {},
@@ -38,7 +38,7 @@ const BOB = {
 };
 
 async function createIntakeHarness(options: {
-  readonly harness?: Harness;
+  readonly harness?: HarnessMount;
   readonly sessionUsageLimit?: () => boolean;
   readonly requester?: typeof ALICE;
   readonly responder?: typeof ALICE;
@@ -154,7 +154,7 @@ describe("HITL intake and security boundary below extends: false", () => {
       message: "approve",
     };
 
-    for (const harness of [undefined, defineHarness({ extends: false })]) {
+    for (const harness of [undefined, false as const]) {
       const setup = await createIntakeHarness({ askApproval: true, harness });
       const admitted = await setup.admit(input);
       expect(admitted.kind).toBe("run");
@@ -188,7 +188,7 @@ describe("HITL intake and security boundary below extends: false", () => {
       deliveries: [{ deliveryId: "d-stale", parts: [] }],
     };
 
-    for (const harness of [undefined, defineHarness({ extends: false })]) {
+    for (const harness of [undefined, false as const]) {
       const setup = await createIntakeHarness({ askApproval: false, harness });
       const result = await setup.admit(staleInput);
       expect(result.kind).toBe("run");
@@ -286,7 +286,7 @@ describe("HITL intake and security boundary below extends: false", () => {
   });
 
   it("enforces the session budget below every harness layer, even one that answers within budget", async () => {
-    const makeWithSpend = async (harness?: Harness, reached = true) => {
+    const makeWithSpend = async (harness?: HarnessMount, reached = true) => {
       const setup = await createIntakeHarness({
         harness,
         sessionUsageLimit: () => reached,
@@ -297,19 +297,19 @@ describe("HITL intake and security boundary below extends: false", () => {
       return setup;
     };
 
-    for (const harness of [undefined, defineHarness({ extends: false })]) {
+    for (const harness of [undefined, false as const]) {
       const setup = await makeWithSpend(harness);
       expect(await enforceBudget(setup.runtime, setup.store, [])).toBeDefined();
     }
 
-    const uncapped = await makeWithSpend(defineHarness({ extends: false }), false);
+    const uncapped = await makeWithSpend(false, false);
     expect(await enforceBudget(uncapped.runtime, uncapped.store, [])).toBeUndefined();
   });
 
-  it("keeps responder authorization unconditionally enforced even under extends: false", async () => {
+  it("keeps responder authorization unconditionally enforced even under harness: false", async () => {
     const setup = await createIntakeHarness({
       askApproval: true,
-      harness: defineHarness({ extends: false }),
+      harness: false,
       requester: ALICE,
       responder: BOB,
     });

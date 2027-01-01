@@ -1,5 +1,90 @@
 # @eve/self-improvement
 
+## 0.10.0
+
+Released 2026-12-30 · [Compare with 0.9.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.9.1...%40eve%2Fself-improvement%400.10.0)
+
+### Features
+
+- Add per-turn correction attribution to `FindingEvidence.correctionAttribution` so cycle analysis can see which revisions, root tools, failure signatures, transcript labels and prior-window rates align with explicitly corrected turns. ([#8336](https://github.com/vercel/eve/pull/8336))
+- Expand self-improvement cycles into an automated Sentry-style triage loop: rank up to 10 diversified findings weighted by distinct callers affected, split recurring named tool failure signatures into separate issues, surface adjusted-input self-healing, later-turn human recovery, and cross-tool failure themes, advance through queued findings in the same cycle on `no-action`, and persist per-finding investigation memory with cross-base rejection cooldowns (`2`, `4`, then `7` days unless a finding spikes). ([#8336](https://github.com/vercel/eve/pull/8336))
+
+### Dependencies
+
+- Updated eve to 1.31.0.
+
+## 0.9.1
+
+Released 2026-12-25 · [Compare with 0.9.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.9.0...%40eve%2Fself-improvement%400.9.1)
+
+### Features
+
+- Upgrade vendored runtime dependencies (`@vercel/sandbox` 5.4.1, `@vercel/connect` 3.0.8, `@vercel/oidc` 6.0.8, `@vercel/queue` 0.12.1, `@modelcontextprotocol/server` 2.6.0, `chat` 4.49.0, and `ai` 7.1.20) to shrink duplicate runtime bundles, adopt native `McpServer.registerResource()` registration (including the `skill://{+path}` resource template) and structured MCP SDK logging, support named Vercel Drive snapshot mounts (`VercelSandboxMount`), add `CardText` `color` support, and align `@eve/self-improvement` and `@eve/video` with the updated SDKs. ([#8322](https://github.com/vercel/eve/pull/8322))
+
+### Dependencies
+
+- Updated eve to 1.28.0.
+
+## 0.9.0
+
+Released 2026-12-22 · [Compare with 0.8.2](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.2...%40eve%2Fself-improvement%400.9.0)
+
+### Features
+
+- Self-improvement reports now show how corrected turns ended and can identify recurring follow-up requests from consenting users without retaining prior messages. ([#8198](https://github.com/vercel/eve/pull/8198))
+
+### Dependencies
+
+- Updated eve to 1.25.0.
+
+## 0.8.2
+
+Released 2026-12-21 · [Compare with 0.8.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.1...%40eve%2Fself-improvement%400.8.2)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.1` so vendored and bundled Blob SDK builds drop `undici` and other removed runtime dependencies.
+  Also removes the obsolete `undici` replacement rule and `scripts/shims/fetch.mjs` from `eve`'s vendor policy, along with the removed transitive license notices from `@eve/self-improvement`. ([#8138](https://github.com/vercel/eve/pull/8138))
+
+### Dependencies
+
+- Updated eve to 1.22.0.
+
+## 0.8.1
+
+Released 2026-12-19 · [Compare with 0.8.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.8.0...%40eve%2Fself-improvement%400.8.1)
+
+### Features
+
+- Update `@vercel/blob` to `3.0.0` and `@vercel/oidc` to `6.0.5` for DPoP local OIDC token refresh support and aligned vendored OIDC copies. ([#8068](https://github.com/vercel/eve/pull/8068))
+
+### Dependencies
+
+- Updated eve to 1.21.0.
+
+## 0.8.0
+
+Released 2026-12-18 · [Compare with 0.7.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.7.0...%40eve%2Fself-improvement%400.8.0)
+
+### Features
+
+- Group recurring tool failures, test possible causes against later sessions and let tools reject repeated invalid input before execution.
+  Use `toolFailure` and `guardToolInput` from `@eve/self-improvement/telemetry` for deterministic input validation. The guard is opt-in. `Report.failureCoverage.learning` separates blocked calls, unsuccessful retries and observed recoveries. A recovery now requires the next non-overlapping attempt with the same tool, caller and input to succeed in the same turn. Do not compare these counts with earlier same-tool success counts.
+  A trusted `verification.recovery` challenge now checks proposals based on inferred associations and later fixes for the same tool. Within ledger retention, each new experiment must preserve earlier wins across base changes and solve fresh cases. The host can supply an independent reference so the proposal must beat both alternatives. These changes still require human review. ([#8009](https://github.com/vercel/eve/pull/8009))
+
+## 0.7.0
+
+Released 2026-12-17 · [Compare with 0.6.0](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.6.0...%40eve%2Fself-improvement%400.7.0)
+
+### Features
+
+- Classify failed tool calls from structured diagnostics and rank recurring gaps in failure attribution.
+  Use `toolFailureCategory` from `@eve/self-improvement/telemetry` to label failures before a tool adapter replaces the original error. Cycle reports now include `failureCoverage` counts when tools fail. The comparison measures how often the structured and message-based classifiers disagree on the same calls. A `classification` finding can prompt an investigation of a missing diagnostic without treating an unknown cause as a tool defect. ([#7986](https://github.com/vercel/eve/pull/7986))
+
+### Dependencies
+
+- Updated eve to 1.19.0.
+
 ## 0.6.0
 
 Released 2026-12-16 · [Compare with 0.5.1](https://github.com/vercel/eve/compare/%40eve%2Fself-improvement%400.5.1...%40eve%2Fself-improvement%400.6.0)

@@ -21,23 +21,28 @@ you included, can act on it.
   check worth running on a schedule.
 
 Not a one-off (a typo, a network call that failed once), and not what the thread's repo should
-fix: that's an issue on that repo. Look for it in the rsi channel before you post (`vb read <the
-rsi channel> --text "<a few words of it>"`, which searches every message there).
+fix: that's an issue on that repo. Look for it in the rsi channel before you post
+(`board__read({ channel: "<the rsi channel>", text: "<a few words of it>" })`, which searches one
+channel's latest page of threads).
 
 When it's already a thread there, reply in it with one line saying where it happened again.
 Something that keeps happening matters more than something new.
 
 ## Write it
 
-One thread per thing:
+One thread per thing via `board__post`:
 
-```bash
-vb post <the rsi channel> "<what happened>. <what it cost>. <what would fix it>." --label kind=feedback
+```json
+{
+  "channel": "<the rsi channel>",
+  "text": "<what happened>. <what it cost>. <what would fix it>.",
+  "labels": { "kind": "feedback" }
+}
 ```
 
 - **What happened first, then what would fix it.** Three lines at most: people read these
   between other things.
-- **Link where it happened,** so nobody has to ask. `vb sync <id>` prints a thread's Slack link.
+- **Name where it happened** (thread ID, PR, or URL), so nobody has to ask.
 - **Leave out what was private there.** This channel may be read by people that thread wasn't.
   No customer's name, no amount, no key: say what about the factory, not what about the customer.
 - **Say what fixes it and how big that is:** a line in your instructions, a new skill, a setting

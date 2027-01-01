@@ -1,16 +1,24 @@
-import { defineWorkflowTool, type WorkflowExecuteToolDefinition } from "#public/tools/index.js";
+import { defineResumableTool, SLEEP_SPEC } from "#public/internal/index.js";
+import type { ToolDefinition } from "#public/tools/index.js";
+import { toInterruptibleModelOutput, type InterruptedOutput } from "#tools/provided/interrupted.js";
 import {
-  INTERRUPTED_OUTPUT_SCHEMA,
-  toInterruptibleModelOutput,
-  type InterruptedOutput,
-} from "#tools/provided/interrupted.js";
-import { executeSleepTool } from "#hosts/workflow/tools/provided/sleep-workflow.js";
-import { defineJsonSchema } from "#tools/schema.js";
+  createSleepDescription,
+  createSleepSchema,
+  defineJsonSchema,
+  PORTABLE_BUILTIN_TOOL,
+  PORTABLE_SLEEP_MAX_SECONDS,
+  SLEEP_OUTPUT_SCHEMA_DATA,
+  SLEEP_SCHEMA,
+  SLEEP_TOOL_DESCRIPTION,
+  validateMaxSleepSeconds,
+} from "#tools/schema.js";
+import { frameworkTool, interactionOnly } from "./framework-tool.js";
 
-const MAX_SLEEP_SECONDS = Math.floor(Number.MAX_SAFE_INTEGER / 1_000);
-
-const SLEEP_TOOL_DESCRIPTION =
-  "Wait for a specified amount of time before continuing. Use this when a process or condition needs time to change before it is useful to check its progress or status again.";
+/** Options for {@link createSleep}. */
+export interface SleepToolOptions {
+  /** Maximum duration in seconds that a single `sleep` call may wait. */
+  readonly maxSeconds?: number;
+}
 
 /** Input to the `sleep` tool: how many seconds to wait. */
 export interface SleepToolInput {
@@ -23,31 +31,36 @@ export interface SleepToolInput {
  */
 export type SleepToolOutput = { waitedSeconds: number } | InterruptedOutput;
 
-export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>({
-  type: "object",
-  properties: {
-    seconds: {
-      type: "number",
-      exclusiveMinimum: 0,
-      maximum: MAX_SLEEP_SECONDS,
-      description: "How long to wait, in seconds.",
-    },
-  },
-  required: ["seconds"],
-  additionalProperties: false,
-});
+export const SLEEP_INPUT_SCHEMA = defineJsonSchema<SleepToolInput>(SLEEP_SCHEMA);
 
-const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
-  oneOf: [
+const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>(SLEEP_OUTPUT_SCHEMA_DATA);
+
+function buildSleepTool(maxSeconds?: number): ToolDefinition<SleepToolInput, SleepToolOutput> {
+  return Object.assign(
+    frameworkTool(
+      defineResumableTool<SleepToolInput, { readonly seconds: number }, SleepToolOutput>({
+        builtinId: "eve:sleep",
+        description:
+          maxSeconds === undefined ? SLEEP_TOOL_DESCRIPTION : createSleepDescription(maxSeconds),
+        inputSchema:
+          maxSeconds === undefined
+            ? SLEEP_INPUT_SCHEMA
+            : defineJsonSchema<SleepToolInput>(createSleepSchema(maxSeconds)),
+        onSteer: "cancel",
+        outputSchema: SLEEP_OUTPUT_SCHEMA,
+        toModelOutput: toInterruptibleModelOutput,
+        ...SLEEP_SPEC,
+      }),
+    ),
     {
-      type: "object",
-      properties: { waitedSeconds: { type: "number", exclusiveMinimum: 0 } },
-      required: ["waitedSeconds"],
-      additionalProperties: false,
+      execute: interactionOnly(async (): Promise<SleepToolOutput> => {
+        throw new Error('The "sleep" tool requires the eve runtime.');
+      }),
+      [PORTABLE_BUILTIN_TOOL]: "sleep" as const,
+      ...(maxSeconds !== undefined && { [PORTABLE_SLEEP_MAX_SECONDS]: maxSeconds }),
     },
-    INTERRUPTED_OUTPUT_SCHEMA,
-  ],
-});
+  );
+}
 
 /**
  * Defines the opt-in durable `sleep` tool.
@@ -63,13 +76,21 @@ const SLEEP_OUTPUT_SCHEMA = defineJsonSchema<SleepToolOutput>({
  * Each call runs as a durable workflow, so the wait does not hold an
  * application runtime open. A new message ends the wait early.
  */
-export const sleep: WorkflowExecuteToolDefinition<SleepToolInput, SleepToolOutput> = frameworkTool(
-  defineWorkflowTool({
-    description: SLEEP_TOOL_DESCRIPTION,
-    execute: interactionOnly(executeSleepTool),
-    inputSchema: SLEEP_INPUT_SCHEMA,
-    outputSchema: SLEEP_OUTPUT_SCHEMA,
-    toModelOutput: toInterruptibleModelOutput,
-  }),
-);
-import { frameworkTool, interactionOnly } from "./framework-tool.js";
+export const sleep: ToolDefinition<SleepToolInput, SleepToolOutput> = buildSleepTool();
+
+/**
+ * Defines a durable `sleep` tool with optional configuration such as a per-call `maxSeconds` cap.
+ */
+export function createSleep(
+  options: SleepToolOptions = {},
+): ToolDefinition<SleepToolInput, SleepToolOutput> {
+  if (typeof options !== "object" || options === null || Array.isArray(options)) {
+    throw new TypeError("createSleep options must be an object.");
+  }
+  const unknownKeys = Object.keys(options).filter((key) => key !== "maxSeconds");
+  if (unknownKeys.length > 0) {
+    throw new TypeError(`createSleep options do not support ${unknownKeys.join(", ")}.`);
+  }
+  if (options.maxSeconds === undefined) return sleep;
+  return buildSleepTool(validateMaxSleepSeconds(options.maxSeconds));
+}

@@ -123,37 +123,47 @@ export const TERMINAL_OUTCOMES: { readonly [TType in TerminalType]: readonly str
   "turn.settled": TURN_OUTCOMES,
 };
 
+const desc = (family: Family, idField: string, role: FactRole): FactDescriptor => ({
+  family,
+  idField,
+  role,
+});
+const I: FactRole = "introduces";
+const U: FactRole = "updates";
+const T: FactRole = "terminal";
+const R: FactRole = "record";
+
 /** Every fact type the session stream records, mapped to its {@link FactDescriptor}. */
 export const FACT_CATALOG: { readonly [TType in Fact["type"]]: FactDescriptor } = {
-  "call.requested": { family: "call", idField: "callId", role: "introduces" },
-  "call.settled": { family: "call", idField: "callId", role: "terminal" },
-  "call.started": { family: "call", idField: "callId", role: "updates" },
-  "child.opened": { family: "child", idField: "sessionId", role: "introduces" },
-  "child.sent": { family: "child", idField: "sessionId", role: "record" },
-  "content.completed": { family: "content", idField: "partId", role: "complete" },
-  "context.settled": { family: "context", idField: "changeId", role: "terminal" },
-  "context.started": { family: "context", idField: "changeId", role: "introduces" },
-  "data.emitted": { family: "data", idField: "", role: "record" },
-  "delivery.admitted": { family: "delivery", idField: "deliveryId", role: "introduces" },
-  "delivery.consumed": { family: "delivery", idField: "deliveryId", role: "updates" },
-  "delivery.settled": { family: "delivery", idField: "deliveryId", role: "terminal" },
-  "interaction.opened": { family: "interaction", idField: "interactionId", role: "introduces" },
-  "interaction.settled": { family: "interaction", idField: "interactionId", role: "terminal" },
-  "model.requested": { family: "model", idField: "runId", role: "introduces" },
-  "model.retried": { family: "model", idField: "runId", role: "updates" },
-  "model.settled": { family: "model", idField: "runId", role: "terminal" },
-  "model.started": { family: "model", idField: "runId", role: "updates" },
-  "response.admitted": { family: "response", idField: "responseId", role: "updates" },
-  "response.settled": { family: "response", idField: "responseId", role: "terminal" },
-  "response.submitted": { family: "response", idField: "responseId", role: "introduces" },
-  "session.ended": { family: "session", idField: "", role: "terminal" },
-  "session.started": { family: "session", idField: "", role: "introduces" },
-  "task.ended": { family: "task", idField: "taskId", role: "terminal" },
-  "task.started": { family: "task", idField: "taskId", role: "introduces" },
-  "turn.paused": { family: "turn", idField: "turnId", role: "updates" },
-  "turn.settled": { family: "turn", idField: "turnId", role: "terminal" },
-  "turn.started": { family: "turn", idField: "turnId", role: "introduces" },
-  "usage.recorded": { family: "usage", idField: "", role: "record" },
+  "call.requested": desc("call", "callId", I),
+  "call.settled": desc("call", "callId", T),
+  "call.started": desc("call", "callId", U),
+  "child.opened": desc("child", "sessionId", I),
+  "child.sent": desc("child", "sessionId", R),
+  "content.completed": desc("content", "partId", "complete"),
+  "context.settled": desc("context", "changeId", T),
+  "context.started": desc("context", "changeId", I),
+  "data.emitted": desc("data", "", R),
+  "delivery.admitted": desc("delivery", "deliveryId", I),
+  "delivery.consumed": desc("delivery", "deliveryId", U),
+  "delivery.settled": desc("delivery", "deliveryId", T),
+  "interaction.opened": desc("interaction", "interactionId", I),
+  "interaction.settled": desc("interaction", "interactionId", T),
+  "model.requested": desc("model", "runId", I),
+  "model.retried": desc("model", "runId", U),
+  "model.settled": desc("model", "runId", T),
+  "model.started": desc("model", "runId", U),
+  "response.admitted": desc("response", "responseId", U),
+  "response.settled": desc("response", "responseId", T),
+  "response.submitted": desc("response", "responseId", I),
+  "session.ended": desc("session", "", T),
+  "session.started": desc("session", "", I),
+  "task.ended": desc("task", "taskId", T),
+  "task.started": desc("task", "taskId", I),
+  "turn.paused": desc("turn", "turnId", U),
+  "turn.settled": desc("turn", "turnId", T),
+  "turn.started": desc("turn", "turnId", I),
+  "usage.recorded": desc("usage", "", R),
 };
 
 /** How a progress record type maps to its family and the field naming the entity it previews. */
@@ -182,7 +192,7 @@ export function isProgressType(type: unknown): type is ProgressType {
 }
 
 export function isTerminalType(type: unknown): type is TerminalType {
-  return typeof type === "string" && Object.hasOwn(TERMINAL_OUTCOMES, type);
+  return isFactType(type) && FACT_CATALOG[type].role === "terminal";
 }
 
 export function isKnownOutcome(type: TerminalType, outcome: unknown): boolean {

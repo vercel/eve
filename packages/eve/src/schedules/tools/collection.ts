@@ -1,5 +1,4 @@
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
-import { z } from "#compiled/zod/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import { isDeepStrictEqual } from "node:util";
 import {
   resolveApprovalPolicy,
@@ -21,63 +20,94 @@ import type {
   DefinedDynamicSchedules,
   DynamicSchedulesDefinition,
   ScheduleCreateApproval,
+  ScheduleTiming,
 } from "#schedules/subscription.js";
 import type { PreparedScheduleWrite } from "#schedules/runtime/collection-client.js";
 import { turnSteeredMessage } from "#connections/runtime/identity-hold.js";
 import { scheduleDisplayName } from "#schedules/runtime/record.js";
 import { MAX_SCHEDULE_DELAY_MINUTES } from "#schedules/runtime/validation.js";
 import { isObject } from "#shared/guards.js";
+import type { JsonObject } from "#shared/json.js";
 import { scheduleCollectionToolPrefix } from "#shared/schedule-collection-tools.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool, type ToolDefinition } from "#tools/definition.js";
-import type { DynamicToolEntry } from "#tools/dynamic.js";
 import { rebaseLocalJsonSchemaRefs } from "#tools/json-schema-refs.js";
-import { serializeInputSchema, type ToolSchema } from "#tools/schema.js";
+import { defineJsonSchema, serializeInputSchema, type ToolSchema } from "#tools/schema.js";
 
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
 );
-const nameSchema = z
-  .string()
-  .min(1)
-  .max(256)
-  .regex(/^[0-9A-Za-z][0-9A-Za-z._-]*$/)
-  .describe("Readable display label; it may repeat. Creation returns a unique management name.");
-const nameInput = z
-  .object({
-    name: z
-      .string()
-      .min(1)
-      .max(256)
-      .describe("Exact unique management name returned by create/get/list, not the display label."),
-  })
-  .strict();
-const timezoneSchema = z
-  .string()
-  .describe("IANA timezone; omission means UTC. Delays need no timezone.");
-const expressionSchema = z.discriminatedUnion("type", [
-  z
-    .object({
-      type: z.literal("cron"),
-      cron: z.string().describe("Five-field cron: minute hour day-of-month month day-of-week."),
-      timezone: timezoneSchema.optional(),
-      jitter: z.number().int().min(1).max(15).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("single"),
-      at: z.string().describe("Local YYYY-MM-DDTHH:mm, without offset or fractions."),
-      timezone: timezoneSchema.optional(),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("delay"),
-      minutes: z.number().int().min(1).max(MAX_SCHEDULE_DELAY_MINUTES),
-    })
-    .strict(),
-]);
+const nameProperty: JsonObject = {
+  type: "string",
+  minLength: 1,
+  maxLength: 256,
+  pattern: "^[0-9A-Za-z][0-9A-Za-z._-]*$",
+  description: "Readable display label; it may repeat. Creation returns a unique management name.",
+};
+const managementNameProperty: JsonObject = {
+  type: "string",
+  minLength: 1,
+  maxLength: 256,
+  description: "Exact unique management name returned by create/get/list, not the display label.",
+};
+const timezoneProperty: JsonObject = {
+  type: "string",
+  description: "IANA timezone; omission means UTC. Delays need no timezone.",
+};
+const expressionProperty: JsonObject = {
+  anyOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "cron"],
+      properties: {
+        type: { const: "cron", type: "string" },
+        cron: {
+          type: "string",
+          description: "Five-field cron: minute hour day-of-month month day-of-week.",
+        },
+        timezone: timezoneProperty,
+        jitter: { type: "integer", minimum: 1, maximum: 15 },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "at"],
+      properties: {
+        type: { const: "single", type: "string" },
+        at: {
+          type: "string",
+          description: "Local YYYY-MM-DDTHH:mm, without offset or fractions.",
+        },
+        timezone: timezoneProperty,
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["type", "minutes"],
+      properties: {
+        type: { const: "delay", type: "string" },
+        minutes: { type: "integer", minimum: 1, maximum: MAX_SCHEDULE_DELAY_MINUTES },
+      },
+    },
+  ],
+};
+
+interface CreateScheduleToolInput {
+  readonly scope?: string;
+  readonly name: string;
+  readonly expression: ScheduleTiming;
+  readonly payload: unknown;
+}
+
+interface UpdateScheduleToolInput {
+  readonly scope?: string;
+  readonly name: string;
+  readonly expression?: ScheduleTiming;
+  readonly payload?: unknown;
+}
 const timingGuidance =
   "For relative requests use expression { type: 'delay', minutes: 1 }; eve resolves timing after approval and rounds up to minute precision (up to 59 seconds later). Do not guess the clock or ask for a timezone for delays.";
 
@@ -90,10 +120,12 @@ export interface ScheduleToolsMember {
 
 type ReadOrStateOperation = "get" | "list" | "enable" | "disable" | "invoke" | "delete";
 
+type ScheduleToolEntry = Pick<ToolDefinition, "description" | "inputSchema">;
+
 export function scheduleCollectionTools<TInput, TPrepared = TInput>(
   definition: DynamicSchedulesDefinition<TInput, StandardSchemaV1<unknown, TInput>, TPrepared>,
   collection: string,
-): Record<string, DynamicToolEntry> | null {
+): Record<string, ScheduleToolEntry> | null {
   if (definition.tool === false) return null;
   return scheduleTools([{ definition, collection }], scheduleCollectionToolPrefix(collection));
 }
@@ -101,7 +133,7 @@ export function scheduleCollectionTools<TInput, TPrepared = TInput>(
 export function scheduleScopesTools(
   scopes: readonly (ScheduleToolsMember & { readonly scope: string })[],
   slug: string,
-): Record<string, DynamicToolEntry> {
+): Record<string, ScheduleToolEntry> {
   if (scopes.length === 0) throw new Error(`Schedule tools "${slug}" have no scopes.`);
   return scheduleTools(scopes, slug);
 }
@@ -109,7 +141,7 @@ export function scheduleScopesTools(
 function scheduleTools(
   members: readonly ScheduleToolsMember[],
   slug: string,
-): Record<string, DynamicToolEntry> {
+): Record<string, ScheduleToolEntry> {
   const first = members[0]!;
   const named = first.scope !== undefined;
   const memberOf = (input: unknown): ScheduleToolsMember => {
@@ -130,47 +162,89 @@ function scheduleTools(
     bindScheduleCollection(member.definition as DefinedDynamicSchedules<any, any, any>);
   const client = (member: ScheduleToolsMember) =>
     schedules(member.definition as DefinedDynamicSchedules<any, any, any>);
-  const scopeShape = named
+  const scopeProperties: JsonObject = named
     ? {
-        scope: z
-          .enum(members.map((member) => member.scope!) as [string, ...string[]])
-          .describe(
-            `Which schedules the call acts on. ${members
-              .map((member) =>
-                member.description === undefined
-                  ? `"${member.scope}"`
-                  : `"${member.scope}": ${member.description}`,
-              )
-              .join(" ")}`,
-          ),
+        scope: {
+          type: "string",
+          enum: members.map((member) => member.scope!),
+          description: `Which schedules the call acts on. ${members
+            .map((member) =>
+              member.description === undefined
+                ? `"${member.scope}"`
+                : `"${member.scope}": ${member.description}`,
+            )
+            .join(" ")}`,
+        },
       }
     : {};
+  const scopeRequired = named ? ["scope"] : [];
   const prefix = `${slug}__`;
   const keyFor = (operation: "create" | "update", callId: string) =>
     `${prefix}${operation}:${callId}`;
   const payload: StandardSchemaV1 = first.definition.inputSchema;
-  const nativePayload = payload instanceof z.ZodType ? payload : undefined;
-  const createFields = z
-    .object({
-      ...scopeShape,
-      name: nameSchema,
-      expression: expressionSchema,
-      payload: nativePayload ?? z.unknown(),
-    })
-    .strict();
-  const updateFields = createFields
-    .partial({ expression: true, payload: true })
-    .extend({ name: nameInput.shape.name })
-    .refine((input) => input.expression !== undefined || input.payload !== undefined, {
-      message: "Schedule update requires an expression or replacement payload.",
-    });
-  const createSchema = nativePayload
-    ? createFields
-    : withPayloadSchema(createFields, payload, true);
-  const updateSchema = nativePayload
-    ? updateFields
-    : withPayloadSchema(updateFields, payload, false);
-  const namedSchema = z.object({ ...scopeShape, name: nameInput.shape.name }).strict();
+  const createFields = defineJsonSchema<CreateScheduleToolInput>({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ...scopeProperties,
+      name: nameProperty,
+      expression: expressionProperty,
+      payload: {},
+    },
+    required: [...scopeRequired, "name", "expression"],
+  });
+  const updateFields = defineJsonSchema<UpdateScheduleToolInput>(
+    {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        ...scopeProperties,
+        name: managementNameProperty,
+        expression: expressionProperty,
+        payload: {},
+      },
+      required: [...scopeRequired, "name"],
+    },
+    (input) =>
+      input.expression !== undefined || input.payload !== undefined
+        ? undefined
+        : "Schedule update requires an expression or replacement payload.",
+  );
+  const createSchema = withPayloadSchema(createFields, payload, true);
+  const updateSchema = withPayloadSchema(updateFields, payload, false);
+  const namedSchema = defineJsonSchema({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ...scopeProperties,
+      name: managementNameProperty,
+    },
+    required: [...scopeRequired, "name"],
+  });
+  const listSchema = defineJsonSchema({
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      ...scopeProperties,
+      cursor: { type: "string" },
+      limit: { type: "integer", minimum: 1, maximum: 100 },
+    },
+    ...(named && { required: scopeRequired }),
+  });
+  const parseToolInput = async <T>(schema: ToolSchema<T>, input: unknown): Promise<T> => {
+    if (named) memberOf(input);
+    const result = await schema["~standard"].validate(input);
+    if (result.issues === undefined) return result.value;
+    const detail = result.issues
+      .map((issue) => {
+        const path = issue.path
+          ?.map((segment) => String(typeof segment === "object" ? segment.key : segment))
+          .join(".");
+        return path !== undefined && path.length > 0 ? `${path}: ${issue.message}` : issue.message;
+      })
+      .join("; ");
+    throw new Error(detail || "Invalid schedule tool input.");
+  };
   const canReadPayload = members.some(
     ({ definition }) => definition.provider.getPayload !== undefined,
   );
@@ -225,7 +299,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("create", callId),
     async (input) => {
-      const parsed = await createFields.parseAsync(input);
+      const parsed = await parseToolInput(createFields, input);
       return (await bind(memberOf(parsed))).prepareCreate(withoutScope(parsed));
     },
     (prepared) => prepared.envelope.payload,
@@ -236,7 +310,7 @@ function scheduleTools(
     (context, input) => memberPolicy(context, input, () => undefined).context,
     (callId) => keyFor("update", callId),
     async (input) => {
-      const parsed = await updateFields.parseAsync(input);
+      const parsed = await parseToolInput(updateFields, input);
       const { name, expression, payload } = parsed;
       const bound = await bind(memberOf(parsed));
       return expression === undefined
@@ -264,7 +338,7 @@ function scheduleTools(
       },
       execute,
     });
-    return tool as DynamicToolEntry;
+    return tool as ScheduleToolEntry;
   };
   const takeApproved = (key: string) => {
     const ctx = loadContext();
@@ -323,13 +397,7 @@ function scheduleTools(
     [`${prefix}list`]: define(
       "List schedules",
       "List identity, timing/state, and timestamps; payload is not returned.",
-      z
-        .object({
-          ...scopeShape,
-          cursor: z.string().optional(),
-          limit: z.number().int().min(1).max(100).optional(),
-        })
-        .strict(),
+      listSchema,
       async (input) => await (await client(memberOf(input))).list(withoutScope(input)),
       operationApproval("list"),
     ),
@@ -369,11 +437,11 @@ function scheduleTools(
   };
 }
 
-function withPayloadSchema(
-  fields: z.ZodType<{ payload?: unknown }>,
+function withPayloadSchema<T extends { readonly payload?: unknown }>(
+  fields: ToolSchema<T>,
   payload: StandardSchemaV1,
   required: boolean,
-): ToolSchema {
+): ToolSchema<T> {
   const emit = () => {
     const schema = serializeInputSchema(fields);
     const properties = isObject(schema.properties) ? schema.properties : {};
@@ -381,7 +449,16 @@ function withPayloadSchema(
       serializeInputSchema(payload),
       "#/properties/payload",
     );
-    return { ...schema, properties: { ...properties, payload: payloadSchema } };
+    const baseRequired = Array.isArray(schema.required) ? schema.required : [];
+    const nextRequired =
+      required && payloadSchema.default === undefined && !baseRequired.includes("payload")
+        ? [...baseRequired, "payload"]
+        : baseRequired;
+    const updatedProperties = { ...properties, payload: payloadSchema };
+    if (nextRequired.length > 0) {
+      return { ...schema, properties: updatedProperties, required: nextRequired };
+    }
+    return { ...schema, properties: updatedProperties };
   };
   return {
     "~standard": {

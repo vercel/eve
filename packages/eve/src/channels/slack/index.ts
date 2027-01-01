@@ -1,7 +1,27 @@
 export {
+  attachSlackFiles,
+  slackAttachFilesTool,
+  type SlackAttachFileInput,
+  type SlackAttachFilesOptions,
+  type SlackAttachFilesResult,
+  type SlackAttachFilesToolOptions,
+} from "#channels/slack/attach-files.js";
+
+export {
   openCodeChannel,
   type SlackCodeChannelOpenResult,
 } from "#channels/slack/open-code-channel.js";
+
+export {
+  createSlackThreadFacade,
+  type SlackParsedAction,
+  type SlackThreadDeliverInput,
+  type SlackThreadDeliverResult,
+  type SlackThreadFacade,
+  type SlackThreadFacadeOptions,
+  type SlackThreadReactOptions,
+  type SlackThreadUpdateInput,
+} from "#channels/slack/thread-facade.js";
 
 export { slackChannel } from "#channels/slack/slackChannel.js";
 
@@ -45,8 +65,12 @@ export type {
   SlackShortcutContext,
   SlackShortcutMessage,
   SlackMentionResult,
+  SlackMessageKind,
   SlackModalView,
   SlackReceiveTarget,
+  SlackSessionKeyContext,
+  SlackSessionKeyResolver,
+  SlackSessionKeySource,
   SlackSessionTarget,
   SlackRespondOptions,
   SlackSendOptions,
@@ -93,6 +117,12 @@ export { defaultSlackAuth } from "#channels/slack/defaults.js";
 export { type SlackUserInfo } from "#channels/slack/user-info.js";
 
 export {
+  slackModelTurn,
+  type SlackModelTurn,
+  type SlackModelTurnOptions,
+} from "#channels/slack/model-context.js";
+
+export {
   postCompletedSlackReply,
   type SlackCompletedReply,
 } from "#channels/slack/reply-delivery.js";
@@ -106,7 +136,12 @@ export {
   type SlackRendererEvents,
   type SlackRenderHandler,
   type SlackRenderNext,
+  type SlackStatus,
+  type SlackStatusContext,
+  type SlackStatusPhase,
 } from "#channels/slack/renderers.js";
+
+export type { SlackSessionStatus } from "#channels/slack/session-status.js";
 
 export type { TaskCard } from "#channel/task-card.js";
 
@@ -122,9 +157,14 @@ export {
   answerFromSlackAction,
   ANSWER_ACTION_PREFIX,
   renderInteractionBlocks,
+  renderInteractionControls,
   type DerivedHitlResponse,
   type SlackHitlAction,
   type SlackHitlRoute,
+  type SlackInteractionActionsBlock,
+  type SlackInteractionControlElement,
+  type SlackInteractionControlOptions,
+  type SlackInteractionOptionOverride,
 } from "#channels/slack/hitl.js";
 
 export {

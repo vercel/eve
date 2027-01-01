@@ -218,7 +218,7 @@ describe("eve/server in a standalone Workflow deployment", () => {
 
   it("reports missing history without first loading the Workflow runtime", async () => {
     const { getRun } = await import("#hosts/workflow/runtime/runtime.js");
-    const { WorkflowRunNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { WorkflowRunNotFoundError } = await import("@workflow/errors");
     const missing = new WorkflowRunNotFoundError("wrun_missing");
     vi.mocked(getRun).mockImplementationOnce(() => {
       throw missing;
@@ -231,7 +231,7 @@ describe("eve/server in a standalone Workflow deployment", () => {
 
   it("reports an inactive session without first loading the Workflow runtime", async () => {
     const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
-    const { WorkflowRunNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { WorkflowRunNotFoundError } = await import("@workflow/errors");
     getWorldMock.mockResolvedValue({});
     vi.mocked(resumeHook).mockRejectedValueOnce(new WorkflowRunNotFoundError("wrun_missing"));
 

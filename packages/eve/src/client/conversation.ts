@@ -104,6 +104,17 @@ export class Conversation {
     this.#through = this.#committedThrough;
   }
 
+  discardUnacceptedAnswers(): void {
+    let changed = false;
+    for (const [id, pending] of this.#pendingAnswers) {
+      if (pending.deliveryId === undefined) {
+        this.#pendingAnswers.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.#answersChanged();
+  }
+
   answer(answers: readonly Answer[]) {
     const entries = answers.map((answer) => ({
       answer,
@@ -232,7 +243,7 @@ export class Conversation {
       if (this.#holdUnconfirmedMessages && message === undefined && submissionId === undefined)
         continue;
       if (message === undefined) {
-        message = userMessage(row);
+        message = userMessage(row, this.view.turns[row.turnId]?.metadata);
         if (message === undefined) continue;
         this.#users.set(row.deliveryId, message);
       }
@@ -323,7 +334,9 @@ function touchedTurns(
   previews: SessionPreviews,
   event: SessionStreamEvent,
 ): readonly string[] {
-  const scope = (event as { readonly scope?: { readonly turnId?: string } }).scope;
+  const scope = (
+    event as { readonly scope?: { readonly turnId?: string; readonly runId?: string } }
+  ).scope;
   const data = (event.data ?? {}) as {
     readonly turnId?: unknown;
     readonly runId?: unknown;
@@ -337,6 +350,7 @@ function touchedTurns(
     if (turnId !== undefined) turns.add(turnId);
   };
   add(scope?.turnId);
+  if (typeof scope?.runId === "string") add(runTurn(view, scope.runId));
   if (typeof data.turnId === "string") add(data.turnId);
   const runId =
     typeof data.runId === "string"
@@ -345,7 +359,11 @@ function touchedTurns(
         ? (view.parts[data.partId]?.runId ?? previews.parts[data.partId]?.runId)
         : undefined;
   if (runId !== undefined) add(runTurn(view, runId));
-  if (typeof data.callId === "string") add(callPlace(view, data.callId)?.turnId);
+  if (typeof data.callId === "string") {
+    add(callPlace(view, data.callId)?.turnId);
+    const previewRunId = previews.calls[data.callId]?.runId;
+    if (previewRunId !== undefined) add(runTurn(view, previewRunId));
+  }
   const interactionId =
     typeof data.interactionId === "string"
       ? data.interactionId

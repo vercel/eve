@@ -5,6 +5,7 @@ import type { Plugin, PluginContext } from "rolldown";
 
 import { escapeRegex, prefixRegex } from "#internal/bundler/filters.js";
 import { parseWithRolldownModule } from "#internal/bundler/rolldown.js";
+import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 
 const MOUNT_QUERY = "?eve-mount=";
 const MOUNT_BIND_PREFIX = "\0eve-mount-bind:";
@@ -181,6 +182,60 @@ function findReexportedBindingOrigin(
   return undefined;
 }
 
+export interface ExtensionSpecifierMount {
+  readonly packageName?: string;
+  readonly programmaticImport?: {
+    readonly specifier: string;
+  };
+  readonly specifier?: string;
+}
+
+function isRelativeOrPathSpecifier(specifier: string): boolean {
+  return specifier.startsWith(".") || specifier.startsWith("/") || specifier.startsWith("file:");
+}
+
+export function collectExtensionBundleSpecifiers(
+  mounts: readonly ExtensionSpecifierMount[],
+): Set<string> {
+  const specifiers = new Set<string>();
+  for (const mount of mounts) {
+    if (
+      mount.specifier !== undefined &&
+      mount.specifier.length > 0 &&
+      !isRelativeOrPathSpecifier(mount.specifier)
+    ) {
+      specifiers.add(mount.specifier);
+    } else if (
+      mount.packageName !== undefined &&
+      mount.packageName.length > 0 &&
+      mount.packageName !== EVE_PACKAGE_NAME
+    ) {
+      specifiers.add(mount.packageName);
+    }
+    const programmatic = mount.programmaticImport?.specifier;
+    if (
+      programmatic !== undefined &&
+      programmatic.length > 0 &&
+      !isRelativeOrPathSpecifier(programmatic)
+    ) {
+      specifiers.add(programmatic);
+    }
+  }
+  return specifiers;
+}
+
+export function matchesExtensionSpecifier(
+  specifiers: ReadonlySet<string> | undefined,
+  source: string,
+): boolean {
+  if (specifiers === undefined || specifiers.size === 0) return false;
+  if (specifiers.has(source)) return true;
+  for (const specifier of specifiers) {
+    if (source.startsWith(`${specifier}/`)) return true;
+  }
+  return false;
+}
+
 export function createExtensionMountPlugin(
   mounts: readonly Mount[],
   overridePaths: ReadonlyMap<string, string> = new Map(),
@@ -197,7 +252,11 @@ export function createExtensionMountPlugin(
     }
     return canonicalPath;
   };
-  const roots = mounts.map((mount) => ({ ...mount, root: canonical(mount.sourceRoot) }));
+  const roots = mounts.map((mount) => ({
+    ...mount,
+    bundleSpecifiers: collectExtensionBundleSpecifiers([mount]),
+    root: canonical(mount.sourceRoot),
+  }));
   const declarationPaths = new Map<string, (typeof roots)[number][]>();
   for (const mount of roots) {
     if (mount.mountSourcePath === undefined || mount.programmaticImport !== undefined) continue;
@@ -324,10 +383,20 @@ export function createExtensionMountPlugin(
       );
       if (resolved === null || resolved.id.startsWith("\0")) return resolved;
       if (resolved.external) {
-        if (sourceMount === undefined) return resolved;
-        throw new Error(
-          `Extension export "${cleanSource}" for mount "${mountId}" was externalized; it must be bundled to isolate its configuration.`,
+        if (sourceMount !== undefined) {
+          throw new Error(
+            `Extension export "${cleanSource}" for mount "${mountId}" was externalized; it must be bundled to isolate its configuration.`,
+          );
+        }
+        const externalMount = roots.find((root) =>
+          matchesExtensionSpecifier(root.bundleSpecifiers, cleanSource),
         );
+        if (externalMount !== undefined) {
+          throw new Error(
+            `Extension export "${cleanSource}" for mount "${externalMount.mountId}" was externalized; it must be bundled to isolate its configuration.`,
+          );
+        }
+        return resolved;
       }
       if (!/\.(?:[cm]?[jt]sx?|json)$/.test(resolved.id)) return resolved;
       const path = canonical(resolved.id);
@@ -361,10 +430,10 @@ export function createExtensionMountPlugin(
           )
         ) {
           return {
-            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${resolved.id}${MOUNT_BIND_SUFFIX}`,
+            id: `${MOUNT_BIND_PREFIX}${encodeURIComponent(targetMount.mountId)}:${path}${MOUNT_BIND_SUFFIX}`,
           };
         }
-        const taggedId = tagExtensionMountId(resolved.id, targetMount.mountId);
+        const taggedId = tagExtensionMountId(path, targetMount.mountId);
         return preserveSideEffects
           ? { id: taggedId, moduleSideEffects: "no-treeshake" as const }
           : { id: taggedId };
@@ -392,7 +461,7 @@ export function createExtensionMountPlugin(
         if (owner !== undefined)
           return await tagTarget(owner, false, fromMountBind || isMountDeclaration);
         return fromMountBind || isMountDeclaration
-          ? { id: resolved.id, moduleSideEffects: "no-treeshake" as const }
+          ? { id: path, moduleSideEffects: "no-treeshake" as const }
           : resolved;
       }
       const applicationOwners = owners.filter(
@@ -404,7 +473,10 @@ export function createExtensionMountPlugin(
           `Import "${source}" from "${importer}" refers to multiple extension mounts (${candidates.map((owner) => owner.mountId).join(", ")}). Import it from an owned mount or contribution instead.`,
         );
       }
-      return candidates.length === 1 ? await tagTarget(candidates[0]!, false, false) : undefined;
+      if (candidates.length === 1) return await tagTarget(candidates[0]!, false, false);
+      return isMountDeclaration
+        ? { id: path, moduleSideEffects: "no-treeshake" as const }
+        : undefined;
     },
     load: {
       filter: { id: loadFilter },

@@ -30,7 +30,7 @@ import {
   resolveTracePolicy,
   resolveTracePolicyDecision,
 } from "#shared/trace-policy.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
 import { getInstrumentationRuntime } from "#instrumentation/runtime-global.js";
 import type { InstrumentationRuntime } from "#instrumentation/runtime.js";
 

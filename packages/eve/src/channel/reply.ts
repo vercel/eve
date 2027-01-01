@@ -3,6 +3,12 @@ import type { ErrorInfo } from "#protocol/session-events/envelope.js";
 import type { ContentCompletedData } from "#protocol/session-events/families/content.js";
 import { formatErrorHint } from "#context/logging.js";
 
+const sessionEndingTurnEndings = new WeakSet<object>();
+
+export function markTurnFailureFollowedBySessionEnd(data: object): void {
+  sessionEndingTurnEndings.add(data);
+}
+
 export function replyTextOf(part: ContentCompletedData): string | undefined {
   if (part.kind !== "text" || contentPhase(part.phase) !== "reply") return undefined;
   return typeof part.value === "string" && part.value.length > 0 ? part.value : undefined;
@@ -31,6 +37,7 @@ export function failureNotice(
   options?: FailureNoticeOptions,
 ): string | undefined {
   if (ending.outcome !== "failed") return undefined;
+  if (scope === "turn" && sessionEndingTurnEndings.has(ending)) return undefined;
   const [opening, next] =
     scope === "turn"
       ? [

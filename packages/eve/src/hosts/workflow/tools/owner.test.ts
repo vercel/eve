@@ -10,7 +10,7 @@ import type { WorkflowToolRunInput } from "#execution/tools/workflow/types.js";
 
 const mocks = vi.hoisted(() => ({ resumeHookStep: vi.fn(async () => {}) }));
 
-vi.mock("#compiled/@workflow/core/index.js", () => ({
+vi.mock("@workflow/core", () => ({
   createHook: () => ({ [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }) }),
 }));
 vi.mock("#hosts/workflow/tools/resume-hook-step.js", () => ({

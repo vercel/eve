@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canCoalesceFollowup,
+  canCoalesceSteering,
   cancelsRunningTurn,
   classifyRepeatedStaleAnswers,
   isSteeringDelivery,
@@ -60,21 +61,64 @@ describe("kernel/admission", () => {
     expect(isSteeringMessage(delivery({ auth: bob, principalPolicy: "match" }), turn)).toBe(false);
   });
 
-  it("coalesces consecutive deliveries only for matching non-anonymous principal and callId", () => {
+  it("coalesces consecutive deliveries only for matching full auth context and callId", () => {
+    const aliceWithAttrs: PrincipalAuth = {
+      ...alice,
+      attributes: { action_token: "tok-1", ref: "a" },
+      subject: "sub-1",
+    };
     expect(
-      canCoalesceFollowup(principalOf(alice), "call_1", {
+      canCoalesceFollowup(alice, "call_1", {
         auth: alice,
         caller: { callId: "call_1" },
       }),
     ).toBe(true);
     expect(
-      canCoalesceFollowup(principalOf(alice), "call_1", {
+      canCoalesceFollowup(alice, "call_1", {
         auth: alice,
         caller: { callId: "call_2" },
       }),
     ).toBe(false);
-    expect(canCoalesceFollowup(principalOf(alice), "call_1", { auth: bob })).toBe(false);
-    expect(canCoalesceFollowup("anonymous", undefined, { auth: null })).toBe(false);
+    expect(canCoalesceFollowup(alice, "call_1", { auth: bob })).toBe(false);
+    expect(canCoalesceFollowup(null, undefined, { auth: null })).toBe(false);
+    expect(
+      canCoalesceFollowup(aliceWithAttrs, undefined, {
+        auth: { ...aliceWithAttrs, attributes: { action_token: "tok-1", ref: "b" } },
+      }),
+    ).toBe(false);
+    expect(
+      canCoalesceFollowup(aliceWithAttrs, undefined, {
+        auth: { ...aliceWithAttrs, subject: "sub-2" },
+      }),
+    ).toBe(false);
+    expect(
+      canCoalesceFollowup(aliceWithAttrs, undefined, {
+        auth: { ...aliceWithAttrs, attributes: { ref: "a" } },
+      }),
+    ).toBe(false);
+    expect(
+      canCoalesceFollowup(aliceWithAttrs, undefined, {
+        auth: { ...aliceWithAttrs, attributes: { ref: "a" } },
+        preserveAuthAttributes: ["action_token"],
+      }),
+    ).toBe(true);
+    expect(
+      canCoalesceSteering(
+        { auth: aliceWithAttrs },
+        { auth: { ...aliceWithAttrs, attributes: { action_token: "tok-1", ref: "b" } } },
+        turn,
+      ),
+    ).toBe(false);
+    expect(
+      canCoalesceSteering(
+        { auth: aliceWithAttrs },
+        {
+          auth: { ...aliceWithAttrs, attributes: { ref: "a" } },
+          preserveAuthAttributes: ["action_token"],
+        },
+        turn,
+      ),
+    ).toBe(true);
   });
 
   it("decides turn cancellation for reset, clear, control turns, and targeted turnId cancels", () => {

@@ -9,11 +9,23 @@ import { commitSessionStep } from "#execution/publish-session-events.js";
 import { type SessionStateTransition } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
 import type { WorkflowToolRunControlMessage } from "#execution/tools/workflow/messages.js";
-import { ignoreGoneTarget } from "#hosts/workflow/tasks/workflow-target.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import type { Relay } from "#harness/hitl/relays.js";
 import { finishRun } from "#harness/session-machine/transitions.js";
+import { isRunTargetGone } from "#shared/run-errors.js";
+
+async function ignoreGoneTarget(pending: Promise<unknown>): Promise<void> {
+  try {
+    await pending;
+  } catch (error) {
+    if (isRunTargetGone(error)) return;
+    const status =
+      typeof error === "object" && error !== null ? Reflect.get(error, "status") : undefined;
+    if (status === 404 || status === 409 || status === 410) return;
+    throw error;
+  }
+}
 
 export async function withdrawWorkflowToolRunQuestionStep(
   input: WithdrawQuestionInput,

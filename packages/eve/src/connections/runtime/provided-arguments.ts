@@ -1,10 +1,12 @@
 import { buildConnectionCallbackContext } from "#connections/runtime/approval-scope.js";
 import type { ProvidedArgumentContext } from "#definitions/authoring/connections/tool-call.js";
-import type { ResolvedConnectionDefinition } from "#runtime/types.js";
+import type { ResolvedConnectionDefinition } from "#compiler/types.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonValue, type JsonValue } from "#shared/json.js";
+import type { ApprovedCall } from "#tools/definition.js";
 
 export async function resolveProvidedArguments(input: {
+  readonly approval?: ApprovedCall;
   readonly args: unknown;
   readonly callId: string;
   readonly connection: ResolvedConnectionDefinition;
@@ -24,7 +26,7 @@ export async function resolveProvidedArguments(input: {
   let context: ProvidedArgumentContext | undefined;
   const getContext = () =>
     (context ??= {
-      ...buildConnectionCallbackContext(),
+      ...buildConnectionCallbackContext(input.approval),
       callId: input.callId,
       toolName: input.toolName,
     });

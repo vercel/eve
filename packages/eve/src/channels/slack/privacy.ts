@@ -30,6 +30,7 @@ export interface SlackConversationKind {
 }
 
 export type SlackConversationKindReader = (input: {
+  readonly appId?: string;
   readonly channelId: string;
   readonly raw: Readonly<Record<string, unknown>> | undefined;
   readonly request: (operation: string, body: unknown) => Promise<SlackApiResponse>;
@@ -50,7 +51,7 @@ export function createSlackConversationKindReader(now?: () => number): SlackConv
     const fromEvent = readEventConversationKind(input.raw);
     if (fromEvent !== undefined) return Promise.resolve(fromEvent);
 
-    const key = `${input.teamId ?? ""}:${input.channelId}`;
+    const key = `${input.appId ?? ""}:${input.teamId ?? ""}:${input.channelId}`;
     return cache.getOrLoad(key, async () => {
       const value = await fetchSlackConversationKind(input.channelId, input.request);
       return { failed: value.visibility === undefined, value };

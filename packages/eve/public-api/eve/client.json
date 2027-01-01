@@ -62,6 +62,7 @@
   "MessageTextPart",
   "PrepareSend",
   "ReconnectOptions",
+  "ReplaceSessionOptions",
   "RespondTurnOptions",
   "SendTurnInput",
   "SendTurnOptions",

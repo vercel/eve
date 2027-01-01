@@ -1,4 +1,4 @@
-import { createHook, sleep, type HookOptions } from "#compiled/@workflow/core/index.js";
+import { createHook, sleep, type HookOptions } from "@workflow/core";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
 import { parseJsonObject } from "#shared/json.js";
@@ -35,7 +35,7 @@ import {
   type SubscriptionEvent,
   type SubscriptionKeySource,
   type SubscriptionOwnerMessage,
-} from "#runtime/subscriptions/state.js";
+} from "#execution/subscriptions/state.js";
 
 const FIRST_CLOSE_RETRY_MS = 5_000;
 const LAST_CLOSE_RETRY_MS = 3_600_000;

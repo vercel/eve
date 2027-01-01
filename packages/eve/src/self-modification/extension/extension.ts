@@ -1,6 +1,6 @@
 import { defineExtension } from "eve/extension";
 
-import type { StandardSchemaV1 } from "#compiled/@standard-schema/spec/index.js";
+import type { StandardSchemaV1 } from "#shared/standard-schema.js";
 import type { SelfModificationExtensionConfig } from "../config.js";
 import { selfModificationConfigSchema } from "./config-schema.js";
 

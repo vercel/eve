@@ -7,12 +7,14 @@ const WORLD_BLOB_CHUNK_BYTES = 64 * 1024;
 const STREAM_PAGE = 1000;
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/** Content-addressed pointer returned by {@link PlatformBlobStore.put}. */
 export interface BlobRef {
   readonly id: string;
   readonly sha256: string;
   readonly bytes: number;
 }
 
+/** Session and context metadata supplied to {@link PlatformBlobStore} operations. */
 export interface BlobMeta {
   readonly runId?: string;
   readonly sessionId: string;
@@ -24,6 +26,7 @@ export interface BlobCipher {
   open(bytes: Uint8Array): Promise<Uint8Array>;
 }
 
+/** Pluggable binary blob store used for spilling large session payloads and attachments. */
 export interface PlatformBlobStore {
   put(bytes: Uint8Array, meta: BlobMeta): Promise<BlobRef>;
   get(ref: BlobRef, meta: BlobMeta): Promise<Uint8Array>;

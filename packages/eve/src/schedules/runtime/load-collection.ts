@@ -1,15 +1,19 @@
+import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
+import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { DynamicSchedulesDefinition } from "#schedules/subscription.js";
-import type { AgentNodeBundle } from "#runtime/graph.js";
-import { declared } from "#runtime/types.js";
 
 export class ScheduleCollectionNotDeployedError extends Error {}
 
 export async function loadScheduleCollectionDefinition(
-  bundle: Pick<AgentNodeBundle, "resolvedAgent">,
+  agentConfig: RuntimeAgentDefinition | undefined,
   collection: string,
   options: { readonly providerKind?: string } = {},
 ): Promise<DynamicSchedulesDefinition<unknown>> {
-  const live = declared(bundle.resolvedAgent, "schedules").find(
+  const collections = resolveInlineScheduleCollections(
+    agentConfig?.schedules,
+    agentConfig?.name ?? agentConfig?.id ?? "agent",
+  );
+  const live = collections.find(
     (item) =>
       item.name === collection &&
       (options.providerKind === undefined ||

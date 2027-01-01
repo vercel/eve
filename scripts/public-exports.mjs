@@ -1,20 +1,26 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { createTsProgram, ts } from "./guard-ast.mjs";
+import * as ts from "typescript/ast";
+import { API, SymbolFlags } from "typescript/sync";
+import { createTsProgram, declarationsOf } from "./guard-ast.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const eve = join(root, "packages/eve");
 const snapshots = join(eve, "public-api");
 
-export async function checkPublicExports({
-  write = false,
-  sourceFileCache,
-  skipVendorCompiled = false,
-} = {}) {
-  if (!skipVendorCompiled) {
-    execFileSync(process.execPath, [join(eve, "scripts/vendor-compiled.mjs")], {
+/**
+ * @param {{
+ *   api: import("typescript/sync").API;
+ *   write?: boolean;
+ *   skipSyncExtensions?: boolean;
+ * }} options
+ */
+export async function checkPublicExports({ api, write = false, skipSyncExtensions = false }) {
+  if (!skipSyncExtensions) {
+    execFileSync(process.execPath, [join(eve, "scripts/sync-extensions.mjs")], {
       cwd: eve,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -30,20 +36,15 @@ export async function checkPublicExports({
     const implementation = source.replace(/\.d\.ts$/, ".ts");
     const entry = key === "." ? "eve" : `eve${key.slice(1)}`;
     if (key === "./internal" || key.startsWith("./internal/")) {
-      if (ts.sys.fileExists(implementation)) internalEntries.set(entry, implementation);
+      if (existsSync(implementation)) internalEntries.set(entry, implementation);
       continue;
     }
-    entries.set(entry, ts.sys.fileExists(implementation) ? implementation : source);
+    entries.set(entry, existsSync(implementation) ? implementation : source);
   }
-  const build = ts.getParsedCommandLineOfConfigFile(join(eve, "tsconfig.build.json"), undefined, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic(diagnostic) {
-      throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
-    },
-  });
+  const build = api.parseConfigFile(join(eve, "tsconfig.build.json"));
   const emitted = new Set(build.fileNames);
-  const program = createTsProgram([...entries.values(), ...emitted], { sourceFileCache });
-  const checker = program.getTypeChecker();
+  using program = createTsProgram(api, [...entries.values(), ...emitted]);
+  const { checker } = program.getProject();
   const issues = [];
   const expectedPaths = new Set();
   for (const [entry, source] of entries) {
@@ -114,22 +115,25 @@ export async function checkPublicExports({
 export function findInternalExports(checker, program, entries, emitted) {
   const issues = [];
   // A variable's doc comment sits on its statement, which is what `stripInternal` drops.
-  const isStripped = (node) =>
-    ts.isInternalDeclaration(
-      ts.isVariableDeclaration(node) ? node.parent.parent : node,
-      node.getSourceFile(),
+  const isStripped = (node) => {
+    const text = node.getSourceFile().text;
+    const host = ts.isVariableDeclaration(node) ? node.parent.parent : node;
+    return (ts.getLeadingCommentRanges(text, host.pos) ?? []).some((range) =>
+      text.slice(range.pos, range.end).includes("@internal"),
     );
+  };
   for (const [entry, source] of entries) {
     const sourceFile = program.getSourceFile(source);
     const module = sourceFile && checker.getSymbolAtLocation(sourceFile);
     if (module === undefined) continue;
     for (const exported of checker.getExportsOfModule(module)) {
       const symbol =
-        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+        exported.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+      const all = declarationsOf(symbol);
       // Declaration emit drops an overload implementation, so only the signatures count, and an
       // export survives as long as one of them is kept.
-      const declarations = (symbol.declarations ?? []).filter(
-        (node) => !(ts.isFunctionDeclaration(node) && node.body && symbol.declarations.length > 1),
+      const declarations = all.filter(
+        (node) => !(ts.isFunctionDeclaration(node) && node.body && all.length > 1),
       );
       if (
         declarations.length === 0 ||
@@ -154,7 +158,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (process.argv.slice(2).some((arg) => arg !== "--write"))
     throw new Error("Usage: node scripts/public-exports.mjs [--write]");
   const write = process.argv.includes("--write");
-  const issues = await checkPublicExports({ write });
+  using api = new API();
+  const issues = await checkPublicExports({ api, write });
   if (issues.length > 0) {
     for (const issue of issues)
       process.stderr.write(

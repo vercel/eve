@@ -49,4 +49,46 @@ describe("failure notices", () => {
     expect(turn).toContain("I hit an error while handling your request");
     expect(session).toContain("Start a new thread to continue");
   });
+
+  it("posts only the session-ended notice when a single committed line ends both the turn and session", async () => {
+    const { createAdapterEventDispatcher } = await import("#channel/adapter.js");
+    const { emptySessionView } = await import("#protocol/session-projection/fold.js");
+    const post = vi.fn(async (_text: string) => undefined);
+    const startTyping = vi.fn(async () => undefined);
+    const ctx = { channel: { state: {}, thread: { post, startTyping } } } as never;
+    const view = emptySessionView();
+    const dispatcher = createAdapterEventDispatcher({
+      adapter: { kind: "slack" } as never,
+      async invoke(event) {
+        if ("facts" in event) return;
+        if (event.type === "turn.settled") await defaultEvents["turn.settled"]!(event, ctx);
+        if (event.type === "session.ended") await defaultEvents["session.ended"]!(event, ctx);
+      },
+    });
+
+    await dispatcher.deliver([
+      {
+        event: {
+          data: { error: keyRejected, outcome: "failed", turnId: "turn_0" },
+          type: "turn.settled",
+        } as never,
+        position: { index: 0, line: 3 },
+        progress: false,
+        view,
+      },
+      {
+        event: {
+          data: { cause: { turnId: "turn_0" }, error: keyRejected, outcome: "failed" },
+          type: "session.ended",
+        } as never,
+        position: { index: 1, line: 3 },
+        progress: false,
+        view,
+      },
+    ]);
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]?.[0]).toContain("Start a new thread to continue");
+    expect(post.mock.calls[0]?.[0]).not.toContain("Please try again");
+  });
 });

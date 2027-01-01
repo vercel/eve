@@ -926,4 +926,68 @@ describe("the conversation", () => {
     observe(exchange("4", null, "Q5"), conversation);
     expect(shown(conversation)).toEqual(["user: Q5", "assistant: Re: Q5", "user: Q4"]);
   });
+
+  it("surfaces turn metadata on TurnObservation and EveMessageMetadata", async () => {
+    const { turn } = await import("#protocol/session-projection/public-view.js");
+    const conversation = observe([
+      {
+        data: {
+          deliveryId: "d_meta",
+        },
+        type: "delivery.admitted",
+      },
+      {
+        data: {
+          cause: { deliveryId: "d_meta" },
+          follows: null,
+          metadata: { source: "dashboard", trace: 42 },
+          turnId: "turn_meta",
+        },
+        scope: { turnId: "turn_meta" },
+        type: "turn.started",
+      },
+      {
+        data: {
+          deliveryId: "d_meta",
+          parts: [{ kind: "text" as const, text: "Hello with metadata" }],
+          turnId: "turn_meta",
+        },
+        scope: { turnId: "turn_meta" },
+        type: "delivery.consumed",
+      },
+      {
+        data: { owner: { turnId: "turn_meta" }, runId: "run_meta" },
+        scope: { runId: "run_meta", turnId: "turn_meta" },
+        type: "model.requested",
+      },
+      {
+        data: { kind: "text", partId: "p_meta", phase: "reply", value: "Hi back" },
+        scope: { runId: "run_meta", turnId: "turn_meta" },
+        type: "content.completed",
+      },
+      {
+        data: { outcome: "completed", runId: "run_meta" },
+        scope: { runId: "run_meta", turnId: "turn_meta" },
+        type: "model.settled",
+      },
+      {
+        data: { outcome: "completed", turnId: "turn_meta" },
+        scope: { turnId: "turn_meta" },
+        type: "turn.settled",
+      },
+    ]);
+
+    expect(turn(conversation.state.view, "turn_meta")?.metadata).toEqual({
+      source: "dashboard",
+      trace: 42,
+    });
+    expect(conversation.state.messages[0]?.metadata?.turnMetadata).toEqual({
+      source: "dashboard",
+      trace: 42,
+    });
+    expect(conversation.state.messages[1]?.metadata?.turnMetadata).toEqual({
+      source: "dashboard",
+      trace: 42,
+    });
+  });
 });

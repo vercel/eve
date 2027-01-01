@@ -5,7 +5,7 @@ import {
   hydrateStepReturnValue,
   prepareReplayPayload,
   stateSourceId,
-} from "#compiled/@workflow/core/serialization.js";
+} from "@workflow/core/serialization";
 import { applySessionStateDelta, type SessionStateValues } from "#execution/session/state-delta.js";
 import type { TurnStepInput, TurnStepResult } from "#execution/session/turn-step-types.js";
 import { getWorld } from "#hosts/workflow/runtime/runtime.js";
@@ -88,7 +88,10 @@ export async function waitForParkedTurnStep(runId: string, count = 1): Promise<v
           globalThis,
           resolver.revivers,
         );
-        if (result.action === "parked" || (result.action === "paused" && result.on === "calls")) {
+        if (
+          result.action === "parked" ||
+          (result.action === "paused" && result.on === "continuations")
+        ) {
           parkedSteps++;
         }
       }

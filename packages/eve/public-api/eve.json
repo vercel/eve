@@ -12,6 +12,7 @@
   "AgentToolExposure",
   "AgentWorkflowDefinition",
   "AgentWorkflowRetentionDefinition",
+  "AgentWorkflowVmDefinition",
   "AgentWorkflowWorldDefinition",
   "ApprovalContext",
   "ApprovalPolicy",

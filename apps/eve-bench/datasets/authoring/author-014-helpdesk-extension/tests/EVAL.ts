@@ -225,9 +225,11 @@ const newTicket = { customerEmail: "ada@example.com", subject: "Refund", body: "
  */
 async function runCall(name: string, input: unknown): Promise<unknown> {
   await import(pathToFileURL(resolve(mountFile())).href);
-  const registry = (globalThis as Record<symbol, WeakMap<object, unknown> | undefined>)[
-    Symbol.for("eve.resolved-definition-sources")
-  ];
+  const globals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
+  const registry = (globals?.get("eve.resolved-definition-sources") ??
+    (globalThis as Record<symbol, unknown>)[Symbol.for("eve.resolved-definition-sources")]) as
+    | WeakMap<object, unknown>
+    | undefined;
   for (const tool of eveInfo().tools as string[]) {
     if (!tool.startsWith(`${mount().namespace}__`)) continue;
     registry?.set(await load(await toolSource(tool)), { kind: "tool", names: new Set([tool]) });
@@ -324,12 +326,11 @@ async function runTool(tool: any, input: unknown, session = new SessionState()):
  */
 async function sessionStorage(): Promise<AsyncLocalStorage<{ context: SessionState }>> {
   await importProjectEve("./context");
-  const key = Symbol.for("eve.context-storage");
-  const global = globalThis as Record<
-    symbol,
-    AsyncLocalStorage<{ context: SessionState }> | undefined
-  >;
-  const storage = global[key];
+  const globals = (globalThis as { __eve_globals__?: Map<string, unknown> }).__eve_globals__;
+  const storage = (globals?.get("eve.context-storage") ??
+    (globalThis as Record<symbol, unknown>)[Symbol.for("eve.context-storage")]) as
+    | AsyncLocalStorage<{ context: SessionState }>
+    | undefined;
   if (!storage) throw new Error("eve context storage is missing after loading eve/context.");
   return storage;
 }

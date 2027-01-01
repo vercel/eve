@@ -8,7 +8,9 @@ The bundled workflow program runtime is run, Copyright 2023 Vercel, Inc.,
 licensed under the Apache License, Version 2.0.
 
 run embeds devalue 5.8.2, quickjs-wasi 3.6.0, and QuickJS under the MIT
-License. Their notices follow.
+License. eve also vendors quickjs-wasi 3.10.0 (Copyright (c) 2026 Vercel, Inc.)
+for @workflow/core's experimental QuickJS workflow engine under the MIT License.
+Their notices follow.
 
 devalue
 Copyright (c) 2018-19 devalue contributors

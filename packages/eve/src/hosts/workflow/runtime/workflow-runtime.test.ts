@@ -3,16 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { context as apiContext } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 
-import {
-  ROOT_CONTEXT,
-  context as otelContext,
-  trace as otelTrace,
-} from "#compiled/@opentelemetry/api/index.js";
-import {
-  HookNotFoundError,
-  StreamError,
-  WorkflowRunNotFoundError,
-} from "#compiled/@workflow/errors/index.js";
+import { ROOT_CONTEXT, context as otelContext, trace as otelTrace } from "@opentelemetry/api";
+import { HookNotFoundError, StreamError, WorkflowRunNotFoundError } from "@workflow/errors";
 import type { ChannelAdapter } from "#channel/adapter.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ChannelRequestIdKey, SessionIdKey, SessionTitleKey } from "#context/keys.js";
@@ -32,13 +24,17 @@ import {
 } from "#hosts/workflow/runtime/workflow-references.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
 import { registerInstrumentationRuntime } from "#instrumentation/runtime.js";
-import { AgentSpanIdGenerator } from "#compiled/@vercel/agent-runs/index.js";
-import type { RuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
-import { getCompiledRuntimeAgentBundle } from "#runtime/sessions/compiled-agent-cache.js";
-import "#runtime/sessions/compiled-session-agent.js";
+import { AgentSpanIdGenerator } from "@vercel/agent-runs";
+import {
+  resolveSessionAgentFromSource,
+  type RuntimeCompiledArtifactsSource,
+} from "#execution/session/runtime-artifacts-source.js";
+import { sessionAgentFromConfig } from "#hosts/runtime/lower-agent-config.js";
 import { markAgentTraceContext } from "#instrumentation/tracing/eve/agent-trace-context.js";
 import type { TraceCaptureContext, TraceCapturePolicy } from "#shared/trace-policy.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
+import { withSessionLineStream } from "#testing/session-line-stream.js";
 import { captureLogRecords } from "#testing/log-records.js";
 
 const OWNER_RUN_ID = "wrun_owner-run";
@@ -56,7 +52,7 @@ const resumeHookMock = vi.fn();
 const cancelRunMock = vi.fn();
 const startMock = vi.fn();
 
-vi.mock("#compiled/@workflow/core/runtime.js", () => ({
+vi.mock("@workflow/core/runtime", () => ({
   cancelRun: (...args: unknown[]) => cancelRunMock(...args),
   getHookByToken: (...args: unknown[]) => getHookByTokenMock(...args),
   getRun: (...args: unknown[]) => getRunMock(...args),
@@ -65,8 +61,9 @@ vi.mock("#compiled/@workflow/core/runtime.js", () => ({
   start: (...args: unknown[]) => startMock(...args),
 }));
 
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: vi.fn(),
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: vi.fn(),
 }));
 
 beforeEach(() => {
@@ -86,7 +83,7 @@ afterEach(() => {
   resumeHookMock.mockReset();
   cancelRunMock.mockReset();
   startMock.mockReset();
-  vi.mocked(getCompiledRuntimeAgentBundle).mockReset();
+  vi.mocked(resolveSessionAgentFromSource).mockReset();
   vi.unstubAllEnvs();
 });
 
@@ -228,7 +225,7 @@ describe("createWorkflowRuntime command dispatch", () => {
 
   it("does not report an accepted command as missing when metadata hydration fails", async () => {
     const logs = captureLogRecords();
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockResolvedValue({
       runId: "owner",
       get metadata() {
@@ -307,7 +304,7 @@ describe("createWorkflowRuntime command dispatch", () => {
       status: "no_active_session",
     },
   ])("maps a missing $command.kind target to $status", async ({ command, status }) => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockRejectedValue(new HookNotFoundError(NOT_FOUND_TOKEN));
 
     await expect(
@@ -354,7 +351,7 @@ describe("createWorkflowRuntime command dispatch", () => {
 
   it("maps missing and terminal targets to 'no_active_turn'", async () => {
     const { EntityConflictError, HookNotFoundError, RunExpiredError, WorkflowRunNotFoundError } =
-      await import("#compiled/@workflow/errors/index.js");
+      await import("@workflow/errors");
     const errors = [
       new HookNotFoundError(sessionCommandHookToken("session-1")),
       new WorkflowRunNotFoundError("turn-run"),
@@ -390,7 +387,7 @@ describe("createWorkflowRuntime command dispatch", () => {
   });
 
   it("waits for reset to release the stable command inbox", async () => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     resumeHookMock.mockResolvedValue(currentSessionHook("eve:token", "session-1"));
     getHookByTokenMock
       .mockResolvedValueOnce(currentSessionHook(sessionInboxHookToken("eve:token"), "session-1"))
@@ -511,8 +508,135 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
     expect(getHookByTokenMock).toHaveBeenCalledWith(sessionInboxHookToken("slack:C1"));
   });
 
+  it("isolates continuation lookups across multi-agent runtimes sharing one world via agentId", async () => {
+    const { HookNotFoundError } = await import("@workflow/errors");
+    getHookByTokenMock.mockImplementation(async (token: string) => {
+      if (token === sessionInboxHookToken("slack@alpha:C1:1700.001")) {
+        return currentSessionHook("slack@alpha:C1:1700.001", "alpha-session");
+      }
+      throw new HookNotFoundError(token);
+    });
+
+    const alpha = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        agentId: "alpha",
+        kind: "bundled",
+      },
+    });
+    const beta = createWorkflowRuntime({
+      compiledArtifactsSource: {
+        agentId: "beta",
+        kind: "bundled",
+      },
+    });
+
+    await expect(alpha.resolveContinuation("slack:C1:1700.001")).resolves.toEqual({
+      sessionId: "alpha-session",
+    });
+    await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+  });
+
+  it("preserves pre-1.28 unscoped continuations for send, cancel, and reset while isolating other agents and overrides", async () => {
+    const legacySessionId = "wrun_legacy_slack_alpha";
+    const legacyHookToken = sessionInboxHookToken("slack:C1:1700.001");
+    await withSessionLineStream(
+      legacySessionId,
+      [
+        {
+          data: { runtime: { agentId: "alpha", agentName: "alpha", eveVersion: "1.27.0" } },
+          type: "session.started",
+        },
+      ],
+      async () => {
+        let released = false;
+        getHookByTokenMock.mockImplementation(async (token: string) => {
+          if (!released && token === legacyHookToken) {
+            return currentSessionHook("slack:C1:1700.001", legacySessionId);
+          }
+          throw new HookNotFoundError(token);
+        });
+        resumeHookMock.mockImplementation(async (token: string, payload: { kind?: string }) => {
+          if (!released && token === legacyHookToken) {
+            if (payload?.kind === "reset") released = true;
+            return currentSessionHook("slack:C1:1700.001", legacySessionId);
+          }
+          throw new HookNotFoundError(token);
+        });
+        getRunRecordMock.mockResolvedValue({
+          attributes: {
+            [EVE_TYPE_ATTRIBUTE]: "session",
+            [EVE_VERSION_ATTRIBUTE]: "1.27.0",
+          },
+          runId: legacySessionId,
+          status: "running",
+        });
+
+        const alpha = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "route:/eve/alpha",
+            kind: "bundled",
+            legacyAgentNames: ["alpha"],
+          },
+        });
+        const beta = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "route:/eve/beta",
+            kind: "bundled",
+            legacyAgentNames: ["beta"],
+          },
+        });
+        const override = createWorkflowRuntime({
+          compiledArtifactsSource: {
+            agentId: "ref:served",
+            kind: "bundled",
+          },
+        });
+
+        await expect(alpha.resolveContinuation("slack:C1:1700.001")).resolves.toEqual({
+          sessionId: legacySessionId,
+        });
+        await expect(beta.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+        await expect(override.resolveContinuation("slack:C1:1700.001")).resolves.toBeUndefined();
+
+        resumeHookMock.mockClear();
+        await expect(
+          beta.dispatchContinuation({
+            command: { auth: null, kind: "send", payload: { message: "hello" } },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ status: "session_not_active" });
+        await expect(
+          beta.dispatchContinuation({
+            command: { deliveryId: "d_cancel_beta", kind: "cancel" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ status: "no_active_turn" });
+        expect(resumeHookMock).not.toHaveBeenCalledWith(legacyHookToken, expect.anything());
+
+        await expect(
+          alpha.dispatchContinuation({
+            command: { auth: null, kind: "send", payload: { message: "follow up" } },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ sessionId: legacySessionId, status: "accepted" });
+        await expect(
+          alpha.dispatchContinuation({
+            command: { deliveryId: "d_cancel_alpha", kind: "cancel" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ sessionId: legacySessionId, status: "accepted" });
+        await expect(
+          alpha.dispatchContinuation({
+            command: { deliveryId: "d_reset_alpha", kind: "reset" },
+            continuationToken: "slack:C1:1700.001",
+          }),
+        ).resolves.toMatchObject({ previousSessionId: legacySessionId, status: "reset" });
+      },
+    );
+  });
+
   it("returns undefined for an unknown token", async () => {
-    const { HookNotFoundError } = await import("#compiled/@workflow/errors/index.js");
+    const { HookNotFoundError } = await import("@workflow/errors");
     getHookByTokenMock.mockRejectedValue(new HookNotFoundError("test:token"));
 
     await expect(buildRuntime().resolveContinuation("test:token")).resolves.toBeUndefined();
@@ -539,16 +663,6 @@ describe("createWorkflowRuntime#resolveContinuation", () => {
 describe("createWorkflowRuntime#createSession", () => {
   const adapter: ChannelAdapter = { kind: "http" };
 
-  function createTestTurnAgent() {
-    return {
-      id: "test-agent",
-      instructions: [],
-      model: { id: "openai/gpt-5.5" },
-      tools: [],
-      workspaceSpec: { rootEntries: [] },
-    } as const;
-  }
-
   function buildRuntime(compiledArtifactsSource: RuntimeCompiledArtifactsSource) {
     return createWorkflowRuntime({ compiledArtifactsSource });
   }
@@ -557,15 +671,17 @@ describe("createWorkflowRuntime#createSession", () => {
     compiledArtifactsSource: RuntimeCompiledArtifactsSource,
     sessionTimeoutMs?: number | false,
   ): void {
-    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
-      compiledArtifactsSource,
-      resolvedAgent: {
-        config: {
-          limits: sessionTimeoutMs === undefined ? undefined : { sessionTimeoutMs },
+    vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(
+      sessionAgentFromConfig(
+        {
+          id: "test-agent",
+          ...(sessionTimeoutMs !== undefined && { limits: { sessionTimeoutMs } }),
+          model: "openai/gpt-5.4",
+          name: "test-agent",
         },
-      },
-      turnAgent: createTestTurnAgent(),
-    } as never);
+        { compiledArtifactsSource },
+      ),
+    );
     getHookByTokenMock.mockResolvedValue({ runId: "owner-run" });
     getRunMock.mockReturnValue({
       getReadable: () =>
@@ -672,6 +788,33 @@ describe("createWorkflowRuntime#createSession", () => {
 
     expect(startMock.mock.calls[0]?.[2]).toMatchObject({
       attributes: { "$eve.session_agent": "tenant-1/alpha" },
+    });
+  });
+
+  it("scopes continuation hooks and stamps $eve.session_agent when bundled agentId is set", async () => {
+    vi.stubEnv("VERCEL_DEPLOYMENT_ID", "dpl_current");
+    const compiledArtifactsSource = {
+      agentId: "alpha",
+      kind: "bundled",
+    } satisfies RuntimeCompiledArtifactsSource;
+    mockBundleAndRun(compiledArtifactsSource);
+    startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
+
+    await buildRuntime(compiledArtifactsSource).createSession({
+      adapter,
+      auth: null,
+      continuationToken: "slack:C1:1700.001",
+      input: { message: "hello" },
+    });
+
+    expect(startMock.mock.calls[0]?.[2]).toMatchObject({
+      attributes: {
+        "$eve.session_address": "slack:C1:1700.001",
+        "$eve.session_agent": "alpha",
+      },
+      hook: {
+        token: sessionInboxHookToken("slack@alpha:C1:1700.001"),
+      },
     });
   });
 
@@ -895,11 +1038,14 @@ describe("createWorkflowRuntime#createSession", () => {
 
   it("rejects creating a dynamic subagent session without a selected config", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
-    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
-      compiledArtifactsSource,
-      resolvedAgent: { config: {} },
-      turnAgent: { ...createTestTurnAgent(), configResolver: true },
-    } as never);
+    const baseAgent = sessionAgentFromConfig(
+      { id: "test-agent", model: "openai/gpt-5.4", name: "test-agent" },
+      { compiledArtifactsSource },
+    );
+    vi.mocked(resolveSessionAgentFromSource).mockResolvedValue({
+      ...baseAgent,
+      configResolver: true,
+    });
 
     await expect(
       createWorkflowRuntime({
@@ -997,12 +1143,19 @@ describe("createWorkflowRuntime#createSession", () => {
 
   it("seeds subagent lineage attributes when starting a delegated session", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
-    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
-      compiledArtifactsSource,
-      nodeId: "researcher",
-      resolvedAgent: { config: {} },
-      turnAgent: createTestTurnAgent(),
-    } as never);
+    vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(
+      sessionAgentFromConfig(
+        {
+          id: "test-agent",
+          model: "openai/gpt-5.4",
+          name: "test-agent",
+          subagents: {
+            researcher: { description: "Research", model: "openai/gpt-5.4", name: "researcher" },
+          },
+        },
+        { compiledArtifactsSource, nodeId: "researcher" },
+      ),
+    );
     startMock.mockResolvedValue({ runId: OWNER_RUN_ID });
     getHookByTokenMock.mockResolvedValue({ runId: "subagent-run" });
 
@@ -1090,11 +1243,12 @@ describe("createWorkflowRuntime#createSession", () => {
 
   it("does not open the workflow event stream until the events stream is read", async () => {
     const compiledArtifactsSource = {} as RuntimeCompiledArtifactsSource;
-    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
-      compiledArtifactsSource,
-      resolvedAgent: { config: {} },
-      turnAgent: createTestTurnAgent(),
-    } as never);
+    vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(
+      sessionAgentFromConfig(
+        { id: "test-agent", model: "openai/gpt-5.4", name: "test-agent" },
+        { compiledArtifactsSource },
+      ),
+    );
     const bytes = new TextEncoder().encode(
       `${JSON.stringify({ at: "2026-09-02T00:00:00.000Z", facts: [{ data: {}, type: "session.started" }] })}\n`,
     );
@@ -1155,17 +1309,17 @@ describe("createWorkflowRuntime#createSession trace seed allocation", () => {
   }
 
   function mockBundleAndRun(retention?: AgentWorkflowRetentionDefinition): void {
-    vi.mocked(getCompiledRuntimeAgentBundle).mockResolvedValue({
-      compiledArtifactsSource: {},
-      resolvedAgent: { config: { experimental: { workflow: { retention } } } },
-      turnAgent: {
-        id: "test-agent",
-        instructions: [],
-        model: { id: "openai/gpt-5.5" },
-        tools: [],
-        workspaceSpec: { rootEntries: [] },
-      },
-    } as never);
+    vi.mocked(resolveSessionAgentFromSource).mockResolvedValue(
+      sessionAgentFromConfig(
+        {
+          experimental: { workflow: { retention } },
+          id: "test-agent",
+          model: "openai/gpt-5.5",
+          name: "test-agent",
+        },
+        { compiledArtifactsSource: { kind: "bundled" } },
+      ),
+    );
     getHookByTokenMock.mockResolvedValue({ runId: "owner-run" });
     getRunMock.mockReturnValue({
       getReadable: () =>

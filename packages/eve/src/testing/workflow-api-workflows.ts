@@ -1,4 +1,4 @@
-import { createHook, FatalError, RetryableError } from "#compiled/@workflow/core/index.js";
+import { createHook, FatalError, RetryableError } from "@workflow/core";
 
 export async function hookRegistrationWorkflow(token: string, hold = false) {
   "use workflow";

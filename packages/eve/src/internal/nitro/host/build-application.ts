@@ -40,7 +40,7 @@ import {
 } from "#internal/nitro/host/prepare-application-host.js";
 import { createProductionNitroArtifactsConfig } from "#internal/nitro/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/nitro/host/vercel-build-prewarm.js";
-import { prewarmAppSandboxes } from "#runtime/sandbox/prewarm.js";
+import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 import type {
   ApplicationBuildOptions,
   PreparedApplicationHost,
@@ -50,7 +50,7 @@ import { toErrorMessage } from "#shared/errors.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
 import { resolveEveServicePrefixByRoot } from "#framework/adapters/vercel/vercel-service-config-operations.js";
 import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
-import { createDiskRuntimeCompiledArtifactsSource } from "#runtime/compiled-artifacts-source.js";
+import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
@@ -330,9 +330,10 @@ async function buildApplicationInWorkspace(
         });
     if (compiledArtifactsSource !== undefined) {
       const prewarmInput = {
+        agentConfig: preparedHost.compileResult.agentConfig,
         appRoot: preparedHost.appRoot,
         compiledArtifactsSource,
-        loadAgentGraph: async () => preparedHost.compileResult.graph,
+        hostMetadata: preparedHost.compileResult.hostMetadata,
         log(message: string) {
           console.log(message);
         },
@@ -345,7 +346,12 @@ async function buildApplicationInWorkspace(
           await prewarmAppSandboxes(prewarmInput);
         }
       });
-      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir);
+    }
+    if (compiledArtifactsSource !== undefined || spec.agentId !== undefined) {
+      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir, {
+        hostedAgentId: spec.agentId,
+        hostedLegacyAgentNames: spec.legacyAgentNames,
+      });
     }
     await buildNitroOutput(nitro, profiler, "nitro");
     if (servicePrefix !== undefined) {
@@ -373,7 +379,7 @@ async function buildApplicationInWorkspace(
     }
     await measureBuildPhase(profiler, "agent-summary.emit", () =>
       emitVercelAgentSummary({
-        graph: preparedHost.compileResult.graph,
+        agentConfig: preparedHost.compileResult.agentConfig,
         hostMetadata: preparedHost.compileResult.hostMetadata,
         outputPath: workspace.publication.summary.stagedPath,
         publicRoutePrefix,
@@ -381,9 +387,9 @@ async function buildApplicationInWorkspace(
     );
     await measureBuildPhase(profiler, "connect-manifest.emit", () =>
       emitConnectManifest({
+        agentConfig: preparedHost.compileResult.agentConfig,
         appRoot: preparedHost.appRoot,
         generatorVersion: resolveInstalledPackageInfo().version,
-        graph: preparedHost.compileResult.graph,
         outputDirectory: workspace.publication.output.stagedDir,
         publicRoutePrefix,
       }),

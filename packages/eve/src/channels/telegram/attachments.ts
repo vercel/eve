@@ -131,9 +131,20 @@ export function createTelegramFileUrl(input: {
 function toTelegramFilePart(attachment: TelegramAttachment, index: number): MessageFilePart | null {
   const mediaType =
     attachment.mediaType ??
-    (attachment.kind === "photo" ? "image/jpeg" : "application/octet-stream");
+    (attachment.kind === "photo"
+      ? "image/jpeg"
+      : attachment.kind === "video" || attachment.kind === "video_note"
+        ? "video/mp4"
+        : "application/octet-stream");
   const filename =
-    attachment.fileName ?? (attachment.kind === "photo" ? `photo-${index}.jpg` : `file-${index}`);
+    attachment.fileName ??
+    (attachment.kind === "photo"
+      ? `photo-${index}.jpg`
+      : attachment.kind === "video"
+        ? `video-${index}.mp4`
+        : attachment.kind === "video_note"
+          ? `video-note-${index}.mp4`
+          : `file-${index}`);
 
   return {
     data: createTelegramFileUrl({

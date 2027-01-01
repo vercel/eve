@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MockLanguageModelV4 } from "ai/test";
+import { defineDynamic } from "#dynamic/definition.js";
+import { defineModel } from "#models/definition.js";
 import { createFakePrompter } from "#testing/fake-prompter.js";
 import { WizardCancelledError } from "#setup/step.js";
 const mocks = vi.hoisted(() => ({
@@ -82,8 +85,8 @@ beforeEach(() => {
         root: {
           agent: {
             config: {
-              model: { id: "openai/gpt-6-luna-fast" },
-              modelRouting: { kind: "gateway", target: "openai" },
+              model: { id: "google/gemini-helium" },
+              modelRouting: { kind: "gateway", target: "google" },
             },
           },
         },
@@ -95,9 +98,9 @@ beforeEach(() => {
   vi.stubEnv("EVE_MODEL_CONNECTION", undefined);
   mocks.session.mockResolvedValue({ accessToken: "access", teamId: "team_123", teamName: "Alice" });
   mocks.readSession.mockResolvedValue({ refreshToken: "refresh" });
-  mocks.authored.mockResolvedValue("openai/gpt-6-luna-fast");
+  mocks.authored.mockResolvedValue("google/gemini-helium");
   mocks.oauth.mockResolvedValue({ teamId: "team_123", teamName: "Alice" });
-  mocks.catalog.mockResolvedValue([{ id: "openai/gpt-6-luna-fast", type: "language" }]);
+  mocks.catalog.mockResolvedValue([{ id: "google/gemini-helium", type: "language" }]);
   mocks.change.mockResolvedValue({ kind: "changed" });
   mocks.readSecret.mockResolvedValue("stored-key");
   mocks.models.mockResolvedValue({
@@ -136,7 +139,7 @@ describe("model login", () => {
     if (selected === "chatgpt") expect(mocks.chatgpt).toHaveBeenCalledOnce();
   });
   it.each(["vercel", "ai-gateway-key"])(
-    "selects Luna Fast when switching from ChatGPT to %s",
+    "selects Gemini Helium when switching from ChatGPT to %s",
     async (selected) => {
       mocks.authored.mockResolvedValue("chatgpt/gpt-5.6-luna-fast");
       const fake = createFakePrompter({ single: () => selected, password: () => "new-key" });
@@ -148,7 +151,7 @@ describe("model login", () => {
       expect(fake.selectMessages).toEqual(["Choose a connection"]);
       expect(mocks.change).toHaveBeenCalledWith({
         appRoot: "/agent",
-        slug: "openai/gpt-6-luna-fast",
+        slug: "google/gemini-helium",
       });
     },
   );
@@ -388,7 +391,7 @@ it("overlaps Gateway catalog loading with OAuth and does not validate the return
   mocks.oauth.mockReturnValue(oauth.promise);
   mocks.catalog.mockImplementation(async () => {
     catalogStarted.resolve();
-    return [{ id: "openai/gpt-6-luna-fast", type: "language" }];
+    return [{ id: "google/gemini-helium", type: "language" }];
   });
   const result = runModelLogin({
     appRoot: "/agent",
@@ -479,7 +482,7 @@ it("changes teams without recompiling an unchanged Gateway model", async () => {
     kind: "ready",
     reload: false,
     model: {
-      id: "openai/gpt-6-luna-fast",
+      id: "google/gemini-helium",
       endpoint: { kind: "gateway", connected: true, credential: "oauth", team: "Alice" },
     },
   });
@@ -487,3 +490,36 @@ it("changes teams without recompiling an unchanged Gateway model", async () => {
   expect(mocks.change).not.toHaveBeenCalled();
   expect(withConnectionUpdate).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["defineDynamic()", defineDynamic(() => "openai/gpt-5.4")],
+  ["plain function", () => "openai/gpt-5.4"],
+  ["omitted", undefined],
+  [
+    "defineModel()",
+    defineModel({
+      auth: { getToken: async () => ({ token: "t" }) },
+      authKey: "custom",
+      create: () => new MockLanguageModelV4({ modelId: "gpt-5.4", provider: "openai.responses" }),
+      id: "openai/gpt-5.4",
+    }),
+  ],
+  [
+    "AI SDK LanguageModel",
+    new MockLanguageModelV4({ modelId: "claude-sonnet-4-5", provider: "anthropic.messages" }),
+  ],
+] as const)(
+  "handles %s in compiled agentConfig without throwing when authored source has no literal model",
+  async (_label, model) => {
+    mocks.authored.mockResolvedValue(undefined);
+    mocks.inspect.mockResolvedValue({ compiledState: { agentConfig: { model } } });
+    const fake = createFakePrompter({
+      single: (question) =>
+        question.options.some((o) => o.value === "vercel")
+          ? "vercel"
+          : (question.options[0]?.value ?? "google/gemini-helium"),
+    });
+    const result = await runModelLogin({ appRoot: "/agent", prompter: fake.prompter });
+    expect(result).toMatchObject({ kind: "ready" });
+  },
+);

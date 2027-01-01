@@ -8,6 +8,7 @@ minimumReleaseAgeExclude:
   - "@vercel/connect"
   - ai
   - "@ai-sdk/*"
+  - nitro@3.0.26123000
 
 permissions:
   esbuild:

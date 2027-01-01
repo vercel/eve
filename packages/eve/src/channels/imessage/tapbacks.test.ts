@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { getEmoji, Message, type ReactionEvent } from "#compiled/chat/index.js";
+import { getEmoji, Message, type ReactionEvent } from "chat";
 import {
   dispatchIMessageTapbacks,
   iMessageTapbackText,
   iMessageTapbackTool,
   toIMessageTapback,
 } from "#channels/imessage/tapbacks.js";
-import { ChannelKey } from "#runtime/sessions/runtime-context-keys.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 
 const author = { fullName: "Alice", isBot: false, isMe: false, userId: "alice", userName: "alice" };
 

@@ -31,7 +31,7 @@ export interface TelegramAttachment {
   readonly fileName?: string;
   readonly fileUniqueId?: string;
   readonly height?: number;
-  readonly kind: "document" | "photo";
+  readonly kind: "document" | "photo" | "video" | "video_note";
   readonly mediaType?: string;
   readonly size?: number;
   readonly width?: number;
@@ -220,6 +220,12 @@ function parseAttachments(value: Record<string, unknown>): TelegramAttachment[] 
   const document = parseDocument(value.document);
   if (document !== null) attachments.push(document);
 
+  const video = parseVideo(value.video);
+  if (video !== null) attachments.push(video);
+
+  const videoNote = parseVideoNote(value.video_note);
+  if (videoNote !== null) attachments.push(videoNote);
+
   return attachments;
 }
 
@@ -259,6 +265,35 @@ function parseDocument(value: unknown): TelegramAttachment | null {
     kind: "document",
     mediaType: typeof value.mime_type === "string" ? value.mime_type : undefined,
     size: typeof value.file_size === "number" ? value.file_size : undefined,
+  };
+}
+
+function parseVideo(value: unknown): TelegramAttachment | null {
+  if (!isObject(value) || !isNonEmptyString(value.file_id)) return null;
+  return {
+    fileId: value.file_id,
+    fileName: typeof value.file_name === "string" ? value.file_name : undefined,
+    fileUniqueId: typeof value.file_unique_id === "string" ? value.file_unique_id : undefined,
+    height: typeof value.height === "number" ? value.height : undefined,
+    kind: "video",
+    mediaType: typeof value.mime_type === "string" ? value.mime_type : "video/mp4",
+    size: typeof value.file_size === "number" ? value.file_size : undefined,
+    width: typeof value.width === "number" ? value.width : undefined,
+  };
+}
+
+function parseVideoNote(value: unknown): TelegramAttachment | null {
+  if (!isObject(value) || !isNonEmptyString(value.file_id)) return null;
+  const diameter = typeof value.length === "number" ? value.length : undefined;
+  return {
+    fileId: value.file_id,
+    fileName: "video_note.mp4",
+    fileUniqueId: typeof value.file_unique_id === "string" ? value.file_unique_id : undefined,
+    height: diameter,
+    kind: "video_note",
+    mediaType: "video/mp4",
+    size: typeof value.file_size === "number" ? value.file_size : undefined,
+    width: diameter,
   };
 }
 

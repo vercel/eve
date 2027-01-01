@@ -1,4 +1,4 @@
-import { decodeJwt } from "#compiled/jose/index.js";
+import { decodeJwt } from "jose";
 import { isObject } from "#shared/guards.js";
 
 export function readCodexJwtExpirationMs(token: string | undefined): number | undefined {

@@ -1,4 +1,8 @@
 import { createHmac } from "node:crypto";
+import { EventEmitter } from "node:events";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import https from "node:https";
+import { Readable } from "node:stream";
 
 import { linqChannel } from "#channels/linq/index.js";
 import {
@@ -30,6 +34,21 @@ interface LinqMessageBody {
   readonly text?: string;
 }
 
+const FORWARDED_HTTPS_REQUESTS = new WeakMap<typeof https.request, typeof https.request>();
+
+function patchHttpsRequest(
+  build: (forward: typeof https.request) => typeof https.request,
+): () => void {
+  const current = https.request;
+  const forward = FORWARDED_HTTPS_REQUESTS.get(current) ?? current;
+  const patched = build(forward);
+  FORWARDED_HTTPS_REQUESTS.set(patched, forward);
+  https.request = patched;
+  return () => {
+    if (https.request === patched) https.request = forward;
+  };
+}
+
 export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): ChannelDriver {
   const group = surface === "shared";
   nextChat += 1;
@@ -37,6 +56,7 @@ export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): Chan
   let messageId = 0;
   let outbound = 0;
   let restoreFetch: (() => void) | undefined;
+  let restoreHttpsRequest: (() => void) | undefined;
   const uploads = new Map<string, SentFile>();
 
   function signedMessage(text: string, files: readonly SentFile[] = []): Request {
@@ -122,12 +142,64 @@ export function linqDriver(surface: Exclude<Surface, "public"> = "shared"): Chan
         }
         return forward(input, init);
       });
+      restoreHttpsRequest = patchHttpsRequest(
+        (forward) =>
+          ((...args: Parameters<typeof https.request>) => {
+            const first = args[0];
+            const url =
+              first instanceof URL
+                ? first
+                : typeof first === "string"
+                  ? (URL.parse(first) ?? undefined)
+                  : undefined;
+            if (url?.hostname !== CDN_HOST) {
+              return forward.apply(https, args);
+            }
+            const onResponse =
+              typeof args[1] === "function"
+                ? args[1]
+                : typeof args[2] === "function"
+                  ? args[2]
+                  : undefined;
+            const req = Object.assign(new EventEmitter(), {
+              destroyed: false,
+              destroy() {
+                this.destroyed = true;
+                return this;
+              },
+              end() {
+                void fakeFetch(url.href)
+                  .then(async (response) => {
+                    const body = Buffer.from(await response.arrayBuffer());
+                    const rawHeaders: string[] = [];
+                    response.headers.forEach((value, key) => {
+                      rawHeaders.push(key, value);
+                    });
+                    const res = Object.assign(Readable.from(body.byteLength > 0 ? [body] : []), {
+                      complete: true,
+                      rawHeaders,
+                      statusCode: response.status,
+                      statusMessage: response.statusText,
+                    }) as IncomingMessage;
+                    onResponse?.(res);
+                  })
+                  .catch((error: Error) => {
+                    req.emit("error", error);
+                  });
+                return this;
+              },
+            }) as ClientRequest;
+            return req;
+          }) as typeof https.request,
+      );
       return linqChannel({
         baseURL: BASE_URL,
         credentials: { apiKey: API_KEY, signingSecret: SIGNING_SECRET },
       });
     },
     dispose() {
+      restoreHttpsRequest?.();
+      restoreHttpsRequest = undefined;
       restoreFetch?.();
       restoreFetch = undefined;
     },

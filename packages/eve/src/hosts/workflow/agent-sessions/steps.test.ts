@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readAgentToolModels } from "#tools/agent-models.js";
 
 import { NonRetryableError } from "#shared/run-errors.js";
-import { HookNotFoundError } from "#compiled/@workflow/errors/index.js";
+import { HookNotFoundError } from "@workflow/errors";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import { agent } from "#public/tools/agent.js";
 import { agentSessionsOver } from "#execution/agent-sessions/sessions-over.js";
@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
   targetKind: "local" as "local" | "remote",
 }));
 
-vi.mock("#compiled/@workflow/core/index.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("#compiled/@workflow/core/index.js")>()),
+vi.mock("@workflow/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@workflow/core")>()),
   getStepMetadata: () => ({ stepId: "step_0" }),
   getWorkflowMetadata: () => ({ url: "https://parent.example", workflowRunId: "run_0" }),
 }));
@@ -52,8 +52,44 @@ vi.mock("#hosts/workflow/session-inbox/resume.js", async (importOriginal) => ({
   resolveSessionInbox: mocks.resolveSessionInbox,
   resumeSessionStartHook: mocks.resumeSessionStartHook,
 }));
-vi.mock("#runtime/sessions/compiled-agent-cache.js", () => ({
-  getCompiledRuntimeAgentBundle: async () => mocks.bundle,
+vi.mock("#execution/session/runtime-artifacts-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/session/runtime-artifacts-source.js")>()),
+  resolveSessionAgentFromSource: async () => {
+    const { agentConfigRoster } = await import("#execution/agent-sessions/roster.js");
+    const b = mocks.bundle as {
+      readonly compiledArtifactsSource?: unknown;
+      readonly graph?: unknown;
+      readonly modelMetadata?: () => Promise<unknown>;
+      readonly nodeId?: string;
+      readonly resolvedAgent?: { readonly tools?: readonly unknown[] };
+      readonly subagentRegistry?: unknown;
+    };
+    return {
+      roster: (dynamicSelections: unknown) =>
+        agentConfigRoster(
+          {
+            graph: b.graph as never,
+            modelMetadata: b.modelMetadata as never,
+            nodeId: b.nodeId,
+            resolveChildRuntime: (target, overrides) => ({
+              agentSessionRuntimeOverrides: overrides,
+              compiledArtifactsSource: b.compiledArtifactsSource as never,
+              dynamicSubagentAgentConfig: target.dynamicSubagentAgentConfig,
+              nodeId: target.action.nodeId,
+            }),
+            subagentRegistry: (b.subagentRegistry ?? {
+              dynamicNodeIds: new Set(),
+              dynamicResolvers: [],
+              preparedTools: [],
+              subagentsByName: new Map(),
+              subagentsByNodeId: new Map(),
+            }) as never,
+            tools: b.resolvedAgent?.tools as never,
+          },
+          dynamicSelections as never,
+        ),
+    };
+  },
 }));
 vi.mock("#execution/agent-sessions/target.js", () => {
   const action = { callId: "call-1", name: "reviewer", nodeId: "reviewer" };
@@ -584,11 +620,13 @@ describe("commands to a session that opened without waiting", () => {
     );
   });
 
-  it("fails a message to a session that ended", async () => {
+  it("fails a message to a session that ended with a NonRetryableError", async () => {
     mocks.dispatch.mockResolvedValue({ status: "session_not_active" });
     mocks.resolveSessionInbox.mockRejectedValue(new HookNotFoundError("child-continuation"));
 
-    await expect(sendAgentSessionMessageStep(message)).rejects.toThrow(
+    const error = await sendAgentSessionMessageStep(message).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(NonRetryableError);
+    expect((error as Error).message).toBe(
       'Agent "reviewer" can no longer receive messages; its session ended.',
     );
     expect(mocks.dispatch).toHaveBeenCalledOnce();

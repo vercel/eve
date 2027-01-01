@@ -1,21 +1,33 @@
-import type { ModelMessage } from "ai";
-
 import type { AlsContext } from "#context/container.js";
-import { resolveKey, type ContextKey } from "#context/key.js";
+import { ContextKey, resolveKey } from "#context/key.js";
 import {
   ParentSessionKey,
   ScheduleIdKey,
   SessionCallbackKey,
+  SessionKey,
   SessionPredecessorKey,
 } from "#context/keys.js";
+import { LiveStepScopeKey } from "#context/live-step-scope.js";
 import {
   DefinitionFailedError,
-  evaluateStepValues,
   isDynamicModelSelectionError,
+  resolveStep,
+  type CallInput,
+  type HarnessStepDraft,
+  type ModelChoice,
   type StepSource,
 } from "#definitions/harness/stack.js";
-import { resolveCoreHost, resolvedCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
-import { inspectContinuations } from "#execution/core/continuation-driver.js";
+import { CoreHostKey, resolveCoreHost, type ResolvedCoreHost } from "#context/core-host.js";
+import {
+  hasQueuedTurnInput,
+  parkSession,
+  waitFactsOf,
+  waitOf,
+  workingTaskIdsOf,
+  type KernelConfig,
+  type SessionStore,
+  type StepRuntime,
+} from "#execution/core/step-wait.js";
 import { withClientContext, type Prompt } from "#execution/step/prompt.js";
 import { type HarnessModelMessage, validateHarnessModelMessages } from "#harness/messages.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
@@ -24,70 +36,51 @@ import {
   dropClosedRecords,
   type Publish,
   sessionView,
-  type Transition,
   unchangedBy,
 } from "#harness/session-machine/commit.js";
 import { recordAppliedSession, type StepProjection } from "#harness/session-machine/current.js";
 import { fail, receive } from "#harness/session-machine/transitions.js";
-import {
-  activeTurnId,
-  ownOpenRequestIds,
-  runtimeWait,
-  type SessionView,
-  turnPosition,
-  type TurnPosition,
-} from "#harness/session-machine/view.js";
+import { activeTurnId, turnPosition } from "#harness/session-machine/view.js";
 import { isTurnCancellation, throwIfTurnAborted } from "#harness/turn-cancellation.js";
 import type {
-  Commit,
   HarnessEmitFn,
   HarnessSession,
   HarnessStepInput,
-  KernelConfig,
-  SessionPublication,
   StepInstrumentation,
   StepResult,
 } from "#harness/types.js";
-import { hasWakingTurnInput } from "#shared/client-context.js";
 import { createErrorId, createLogger } from "#context/logging.js";
-import { sessionWait, type SessionWait, type WaitFacts } from "#kernel/wait.js";
 import { activeTurnIdOf } from "#protocol/session-projection.js";
 import { toErrorMessage } from "#shared/errors.js";
 
-const log = createLogger("harness.step");
+const log = /*#__PURE__*/ createLogger("harness.step");
 
-export interface SessionStore {
-  readonly session: () => HarnessSession;
-  readonly view: () => SessionView;
-  readonly position: () => TurnPosition;
-  setSession(next: HarnessSession): void;
-  apply(change: Transition | Commit, messages?: readonly ModelMessage[]): Promise<void>;
-  publish(publication: SessionPublication, messages?: readonly ModelMessage[]): Promise<void>;
-}
-
-export interface StepRuntime {
-  readonly config: KernelConfig;
-  readonly consumeDeferCallerSteeredClear: () => boolean;
-  readonly ctx: AlsContext;
-  readonly emit: HarnessEmitFn | undefined;
-  readonly endsTurn: boolean;
-  readonly finalReplyOnly: boolean;
-  readonly hasDelegatedCaller: boolean;
-  readonly hostPorts: ResolvedCoreHost;
-  readonly instrumentation: StepInstrumentation | undefined;
-  readonly setFrameworkTools: (names: ReadonlySet<string>) => void;
-  readonly isFrameworkTool: (name: string) => boolean;
-}
+export {
+  hasQueuedTurnInput,
+  parkSession,
+  waitFactsOf,
+  waitOf,
+  workingTaskIdsOf,
+  type KernelConfig,
+  type SessionStore,
+  type StepRuntime,
+};
 
 export function stepSourceOf(
-  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly">,
+  runtime: Pick<StepRuntime, "config" | "ctx" | "endsTurn" | "finalReplyOnly" | "hostPorts">,
   store: Pick<SessionStore, "session" | "view">,
-): StepSource & { readonly config: KernelConfig; readonly session: HarnessSession } {
+): StepSource & {
+  readonly config: KernelConfig;
+  readonly hostPorts: ResolvedCoreHost;
+  readonly session: HarnessSession;
+} {
+  const { config, ctx, endsTurn, finalReplyOnly, hostPorts } = runtime;
   return {
-    config: runtime.config,
-    ctx: runtime.ctx,
-    endsTurn: runtime.endsTurn,
-    finalReplyOnly: runtime.finalReplyOnly,
+    config,
+    ctx,
+    endsTurn,
+    finalReplyOnly,
+    hostPorts,
     get session() {
       return store.session();
     },
@@ -130,6 +123,9 @@ export function createStepRuntimeAndStore(input: {
     publish: input.publish,
   };
 
+  const hostPorts = resolveCoreHost(input.config.hostPorts ?? {});
+  if (ctx !== undefined) ctx.setVirtualContext(CoreHostKey, hostPorts);
+
   const runtime: StepRuntime = {
     config: input.config,
     consumeDeferCallerSteeredClear: input.consumeDeferCallerSteeredClear ?? (() => false),
@@ -138,70 +134,15 @@ export function createStepRuntimeAndStore(input: {
     endsTurn: !hasDelegatedCaller && input.session.outputSchema === undefined,
     finalReplyOnly: hasDelegatedCaller || ctx?.get(ScheduleIdKey) !== undefined,
     hasDelegatedCaller,
-    hostPorts:
-      input.config.hostPorts === undefined
-        ? resolvedCoreHost()
-        : resolveCoreHost(input.config.hostPorts),
+    hostPorts,
     instrumentation: input.instrumentation,
     isFrameworkTool: input.isFrameworkTool,
     setFrameworkTools: input.setFrameworkTools,
   };
 
+  if (ctx !== undefined) ctx.setVirtualContext(LiveStepScopeKey, { runtime, store });
+
   return { runtime, store };
-}
-
-export function hasQueuedTurnInput(view: SessionView): boolean {
-  return hasWakingTurnInput(view.turn.queued);
-}
-
-export function waitFactsOf(view: SessionView, state: HarnessSession["state"]): WaitFacts {
-  return {
-    activeTurnId: activeTurnIdOf(view.projection),
-    hasQueuedTurnInput: hasQueuedTurnInput(view),
-    hasOtherPersonWait: view.signIns.length > 0,
-    ownOpenRequestIds: ownOpenRequestIds(view),
-    taskCallIds: runtimeWait(state)?.callIds ?? [],
-    tables: view.projection.view,
-  };
-}
-
-export function waitOf(
-  runtime: StepRuntime,
-  store: SessionStore,
-  facts?: Partial<WaitFacts>,
-): SessionWait {
-  const view = store.view();
-  return sessionWait(
-    { ...waitFactsOf(view, store.session().state), ...facts },
-    runtime.config.now?.() ?? Date.now(),
-    inspectContinuations(runtime, store, activeTurnIdOf(view.projection)),
-  );
-}
-
-export function parkSession(
-  runtime: StepRuntime,
-  store: SessionStore,
-  wakeAt?: number,
-): StepResult {
-  const wait = waitOf(runtime, store);
-  if (
-    wait.kind === "runnable" &&
-    (wait.continuation !== undefined || hasQueuedTurnInput(store.view()))
-  )
-    return { outcome: { kind: "continue" }, session: store.session() };
-  const due = [wakeAt, wait.kind === "waiting" ? wait.wakeAt : undefined].filter(
-    (at) => at !== undefined,
-  );
-  const earliest = due.length === 0 ? undefined : Math.min(...due);
-  return {
-    outcome: {
-      kind: "waiting",
-      ...(wait.kind === "waiting" &&
-        wait.reasons.includes("person") && { hold: { kind: "request" } }),
-      ...(earliest !== undefined && { wakeAt: earliest }),
-    },
-    session: store.session(),
-  };
 }
 
 export async function openTurn(
@@ -210,6 +151,7 @@ export async function openTurn(
   opened: {
     readonly input: readonly HarnessModelMessage[];
     readonly message?: HarnessStepInput["message"];
+    readonly metadata?: HarnessStepInput["metadata"];
     readonly deliveries?: HarnessStepInput["deliveries"];
   },
 ): Promise<StepResult | undefined> {
@@ -227,6 +169,7 @@ export async function openTurn(
     await store.apply(
       receive(store.view(), {
         deliveries: opened.deliveries,
+        ...(opened.metadata !== undefined && { metadata: opened.metadata }),
         predecessor: ctx?.get(SessionPredecessorKey),
         runtime: config.runtimeIdentity,
         trace,
@@ -237,7 +180,21 @@ export async function openTurn(
     failure = { error };
   }
   if (failure !== undefined) return failBoundaryEvent(runtime, store, failure.error);
-  runtime.instrumentation?.setTurnId(store.position().turnId);
+  const openedTurnId = store.position().turnId;
+  const persistedMeta =
+    openedTurnId !== undefined
+      ? store.view().projection.view.turns[openedTurnId]?.metadata
+      : undefined;
+  if (persistedMeta !== undefined && ctx !== undefined) {
+    const curSession = ctx.get(SessionKey);
+    if (curSession !== undefined) {
+      ctx.setVirtualContext(SessionKey, {
+        ...curSession,
+        turn: { ...curSession.turn, metadata: persistedMeta },
+      });
+    }
+  }
+  runtime.instrumentation?.setTurnId(openedTurnId);
   return undefined;
 }
 
@@ -246,24 +203,31 @@ export async function prepareModelCall(
   store: SessionStore,
   preview: Prompt,
   onTurnContext?: (messages: readonly EveModelMessage[]) => void,
-): Promise<StepResult | undefined> {
+  options?: {
+    readonly call?: CallInput;
+    readonly onModelChosen?: (choice: ModelChoice | undefined) => void;
+  },
+): Promise<{ readonly draft: HarnessStepDraft } | { readonly failed: StepResult }> {
   throwIfTurnAborted(runtime.config.abortSignal);
   const conversation = validateHarnessModelMessages(withClientContext(preview));
+  const step = stepSourceOf(runtime, store);
+  const evaluate = {
+    abortSignal: runtime.config.abortSignal,
+    conversation,
+  };
   try {
-    const turnContext = await evaluateStepValues(
-      stepSourceOf(runtime, store),
-      {
-        abortSignal: runtime.config.abortSignal,
-        conversation,
-      },
-      { evaluateTurnContext: onTurnContext !== undefined },
-    );
+    const { draft, turnContext } = await resolveStep(step, {
+      ...(options?.call !== undefined && { call: options.call }),
+      evaluate,
+      evaluateTurnContext: onTurnContext !== undefined,
+      ...(options?.onModelChosen !== undefined && { onModelChosen: options.onModelChosen }),
+    });
     onTurnContext?.(turnContext);
+    return { draft };
   } catch (error) {
     if (!(error instanceof DefinitionFailedError)) throw error;
-    return failTurn(runtime, store, error, "REACTION_FAILED");
+    return { failed: await failTurn(runtime, store, error, "REACTION_FAILED") };
   }
-  return undefined;
 }
 
 export async function failTurnForEffect(
@@ -292,6 +256,29 @@ export async function failTurnForEffect(
   return failTurn(runtime, store, new Error(failure.reason), "HOOK_FAILED");
 }
 
+async function applyFailure(
+  runtime: StepRuntime,
+  store: SessionStore,
+  error: unknown,
+  code: string,
+  logMsg: string,
+  message: string,
+  terminal?: true,
+): Promise<void> {
+  runtime.instrumentation?.recordError(error);
+  const errorId = createErrorId();
+  log.error(logMsg, {
+    ...(!terminal && { code }),
+    error,
+    errorId,
+    sessionId: store.session().sessionId,
+    turnId: activeTurnId(store.position()),
+  });
+  await store.apply(
+    fail(store.view(), { code, details: { errorId }, message, ...(terminal && { terminal }) }),
+  );
+}
+
 export async function failTurn(
   runtime: StepRuntime,
   store: SessionStore,
@@ -300,16 +287,10 @@ export async function failTurn(
   message = toErrorMessage(error),
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
-  runtime.instrumentation?.recordError(error);
-  const errorId = createErrorId();
-  log.error("turn failed", {
-    code,
-    error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
-  await store.apply(fail(store.view(), { code, details: { errorId }, message }));
+  if (store.session().outputSchema !== undefined) {
+    store.setSession({ ...store.session(), outputSchema: undefined });
+  }
+  await applyFailure(runtime, store, error, code, "turn failed", message);
   return {
     outcome: { kind: "settled", turn: { isError: true, output: message } },
     session: store.session(),
@@ -333,28 +314,23 @@ export async function failModelSelection(
 ): Promise<StepResult> {
   throwIfTurnAborted(runtime.config.abortSignal);
   if (isTurnCancellation(error)) throw error;
-  runtime.instrumentation?.recordError(error);
-  if (runtime.emit === undefined) throw error;
-
-  const errorId = createErrorId();
+  if (runtime.emit === undefined) {
+    runtime.instrumentation?.recordError(error);
+    throw error;
+  }
   const message = toErrorMessage(error);
-  log.error("model selection failed terminally", {
+  await applyFailure(
+    runtime,
+    store,
     error,
-    errorId,
-    sessionId: store.session().sessionId,
-    turnId: activeTurnId(store.position()),
-  });
-  await store.apply(
-    fail(store.view(), {
-      code: "MODEL_SELECTION_FAILED",
-      details: { errorId },
-      message,
-      terminal: true,
-    }),
+    "MODEL_SELECTION_FAILED",
+    "model selection failed terminally",
+    message,
+    true,
   );
   return {
     outcome: runtime.hasDelegatedCaller
-      ? { kind: "ended", isError: true, output: message }
+      ? { isError: true, kind: "ended", output: message }
       : { kind: "ended", output: "" },
     session: store.session(),
   };

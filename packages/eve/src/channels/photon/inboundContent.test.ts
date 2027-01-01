@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Message } from "#compiled/chat/index.js";
+import { Message } from "chat";
 import { photonInboundContent, photonQuotedMessage } from "#channels/photon/inboundContent.js";
 
 function message(

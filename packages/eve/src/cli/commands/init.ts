@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rename, rm } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { isCodingAgentLaunch } from "#cli/agent-detection.js";
 import { EVE_INIT_INPUT_ENV, EVE_INIT_QUEUED_INPUT_ENV } from "#cli/dev/command-options.js";

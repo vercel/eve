@@ -5,6 +5,7 @@ export {
   type ApprovalResponder,
   type ApprovedCall,
   type ToolLabelDefinition,
+  type ToolAnnotations,
   type ToolAuthOptions,
   type ToolAuthProvider,
   type ToolDefinition,

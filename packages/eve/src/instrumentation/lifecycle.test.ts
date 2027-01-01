@@ -1,12 +1,12 @@
+import { createInstrumentationHooks as createUnboundInstrumentationHooks } from "#instrumentation/hooks.js";
 import { instrumentationScope } from "#instrumentation/scope.js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { deserializeContext, serializeContext } from "#runtime/sessions/serialize-context.js";
+import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 import {
   actionIdempotencyKey,
   attemptIdempotencyKey,
-  createInstrumentationHooks as createUnboundInstrumentationHooks,
   inputIdempotencyKey,
   modelCallIdempotencyKey,
   sessionIdempotencyKey,
@@ -41,7 +41,23 @@ vi.mock("#context/logging.js", () => ({
 function createInstrumentationHooks(
   ...args: Parameters<typeof createUnboundInstrumentationHooks>
 ): ReturnType<typeof createUnboundInstrumentationHooks> {
-  return createUnboundInstrumentationHooks(...args).forTrace!(traceContext());
+  const unbound = createUnboundInstrumentationHooks(...args);
+  const trace = traceContext();
+  const base = unbound.forTrace!(trace);
+  const boundByStore = new WeakMap<object, ReturnType<typeof createUnboundInstrumentationHooks>>();
+  return {
+    ...base,
+    publish: (event) => {
+      const store = contextStorage.getStore();
+      if (store === undefined) return base.publish(event);
+      let bound = boundByStore.get(store);
+      if (bound === undefined) {
+        bound = unbound.forTrace!(trace, { ctx: store });
+        boundByStore.set(store, bound);
+      }
+      return bound.publish(event);
+    },
+  };
 }
 
 const scope: InstrumentationScope = instrumentationScope(
@@ -127,10 +143,13 @@ describe("provider state lifecycle", () => {
       },
     ]);
 
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish(started);
       await hooks.publish(completed);
-      expect(instrumentationStateSlot("sink", started.idempotencyKey).get()).toBeUndefined();
+      expect(
+        instrumentationStateSlot("sink", started.idempotencyKey, {}, ctx).get(),
+      ).toBeUndefined();
     });
     expect(observed).toEqual({ rowId: "row-1" });
   });
@@ -139,10 +158,13 @@ describe("provider state lifecycle", () => {
     const hooks = createInstrumentationHooks([
       { events: { "turn.started": (_event, ctx) => ctx.state.set("open") }, name: "sink" },
     ]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish(started);
       await hooks.publish(completed);
-      expect(instrumentationStateSlot("sink", started.idempotencyKey).get()).toBeUndefined();
+      expect(
+        instrumentationStateSlot("sink", started.idempotencyKey, {}, ctx).get(),
+      ).toBeUndefined();
     });
   });
 
@@ -151,10 +173,13 @@ describe("provider state lifecycle", () => {
       { events: { "turn.started": (_event, ctx) => ctx.state.set("open") }, name: "removed" },
     ]);
     const terminals = createInstrumentationHooks([]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await starts.publish(started);
       await terminals.publish(completed);
-      expect(instrumentationStateSlot("removed", started.idempotencyKey).get()).toBeUndefined();
+      expect(
+        instrumentationStateSlot("removed", started.idempotencyKey, {}, ctx).get(),
+      ).toBeUndefined();
     });
   });
 
@@ -203,7 +228,7 @@ describe("provider state lifecycle", () => {
         scope,
         type: "interaction.settled",
       });
-      expect(instrumentationStateSlot("sink", key).get()).toBeUndefined();
+      expect(instrumentationStateSlot("sink", key, {}, restored).get()).toBeUndefined();
     });
     expect(observed).toEqual([{ rowId: "input-1" }]);
   });
@@ -216,7 +241,8 @@ describe("provider state lifecycle", () => {
         name: "sink",
       },
     ]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish({
         idempotencyKey: modelKey,
         input: { messages: [] },
@@ -230,7 +256,7 @@ describe("provider state lifecycle", () => {
         scope,
         type: "model.settled",
       });
-      expect(instrumentationStateSlot("sink", modelKey).get()).toBeUndefined();
+      expect(instrumentationStateSlot("sink", modelKey, {}, ctx).get()).toBeUndefined();
     });
   });
 
@@ -243,7 +269,8 @@ describe("provider state lifecycle", () => {
       },
     ]);
     const terminals = createInstrumentationHooks([]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await starts.publish({
         idempotencyKey: modelKey,
         input: { messages: [] },
@@ -257,7 +284,7 @@ describe("provider state lifecycle", () => {
         scope,
         type: "model.settled",
       });
-      expect(instrumentationStateSlot("removed", modelKey).get()).toBeUndefined();
+      expect(instrumentationStateSlot("removed", modelKey, {}, ctx).get()).toBeUndefined();
     });
   });
 
@@ -269,7 +296,8 @@ describe("provider state lifecycle", () => {
         name: "sink",
       },
     ]);
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish({
         callId: "call-1",
         idempotencyKey: actionKey,
@@ -286,7 +314,7 @@ describe("provider state lifecycle", () => {
         scope,
         type: "model.settled",
       });
-      expect(instrumentationStateSlot("sink", actionKey).get()).toBe("open");
+      expect(instrumentationStateSlot("sink", actionKey, {}, ctx).get()).toBe("open");
     });
   });
 });
@@ -397,13 +425,14 @@ describe("provider handler deadlines", () => {
       ],
       { handlerTimeoutMs: 1 },
     );
-    await contextStorage.run(new ContextContainer(), async () => {
+    const ctx = new ContextContainer();
+    await contextStorage.run(ctx, async () => {
       await hooks.publish(started);
       await hooks.publish(completed);
       resume();
       await continued;
       await Promise.resolve();
-      expect(instrumentationStateSlot("slow", key).get()).toBeUndefined();
+      expect(instrumentationStateSlot("slow", key, {}, ctx).get()).toBeUndefined();
     });
   });
 });
@@ -778,7 +807,8 @@ describe("provider dispatch groups", () => {
     );
 
     try {
-      await contextStorage.run(new ContextContainer(), async () => {
+      const ctx = new ContextContainer();
+      await contextStorage.run(ctx, async () => {
         const publication = hooks.publish(started);
         await vi.advanceTimersByTimeAsync(10);
         await publication;
@@ -786,7 +816,9 @@ describe("provider dispatch groups", () => {
         continuation.resolve();
         await continuation.promise;
         await Promise.resolve();
-        expect(instrumentationStateSlot("times-out", started.idempotencyKey).get()).toBeUndefined();
+        expect(
+          instrumentationStateSlot("times-out", started.idempotencyKey, {}, ctx).get(),
+        ).toBeUndefined();
       });
     } finally {
       vi.useRealTimers();

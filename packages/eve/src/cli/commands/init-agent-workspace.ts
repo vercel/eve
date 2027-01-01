@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 
-import pc from "#compiled/picocolors/index.js";
+import pc from "picocolors";
 
 import { eveCliBanner } from "#cli/banner.js";
 
@@ -55,7 +55,7 @@ async function writeWorkspaceAgent(
     );
   }
   const { model, reasoning } = resolveInitAgentSettings(options);
-  const files = agentTemplateFiles(model, reasoning);
+  const files = await agentTemplateFiles(model, reasoning);
   await Promise.all(
     Object.entries(files).map(([path, content]) => writeTextFile(join(appRoot, path), content)),
   );

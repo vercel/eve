@@ -9,7 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSession } from "#hosts/local/dev-session.js";
 import { watchAgent } from "#embed/watch-agent.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/approval-resume.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 vi.setConfig({ testTimeout: 60_000 });

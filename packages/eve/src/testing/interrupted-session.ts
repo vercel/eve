@@ -11,9 +11,11 @@ import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import type { StepAttempt } from "#testing/workflow-emulator/step-attempts.js";
-import type { StepFaults } from "#testing/workflow-emulator/step-faults.js";
-import { startInProcessTestSession } from "#testing/in-process-session-host.js";
+import {
+  startInProcessEntry,
+  type StepAttempt,
+  type StepFaults,
+} from "#testing/session-host/in-process-host.js";
 import { deployServiceBody, deployServiceWorkflow } from "#testing/workflow-tool-fixtures.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
@@ -59,7 +61,7 @@ export interface InterruptedSessionOptions {
     readonly name: string;
     readonly approval?: boolean;
     readonly execute?: (ctx: ToolContext) => unknown | Promise<unknown>;
-    readonly program?: true;
+    readonly program?: { readonly exclude?: readonly string[] };
     readonly workflow?: true;
   }[];
   readonly respond: (prompt: string, call: number) => StreamResult;
@@ -123,7 +125,7 @@ export async function withInterruptedSession(
       options.tools.map((tool) => [
         tool.name,
         tool.program
-          ? workflow({ mode: "execute", tools: true })
+          ? workflow({ mode: "execute", tools: true, ...tool.program })
           : tool.workflow
             ? defineWorkflowTool({
                 approval: tool.approval === true ? { request: always() } : undefined,
@@ -147,7 +149,7 @@ export async function withInterruptedSession(
   const continuationToken = `http:${name}`;
   const events: SessionStreamEvent[] = [];
   await runtime.run(async () => {
-    const run = await startInProcessTestSession(
+    const run = await startInProcessEntry(
       {
         input: { message: "Help Alice with her account." },
         kind: "initial",

@@ -1,5 +1,6 @@
 import type { CredentialedModel, ModelCredentialsPort } from "#context/core-host.js";
-import { stopForSignIn } from "#execution/hitl/intake.js";
+import type { ModelChoice } from "#definitions/harness/stack.js";
+import { HitlHandlersRequiredError, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import {
   failModelSelection,
   failTurn,
@@ -8,11 +9,22 @@ import {
   type StepRuntime,
 } from "#execution/core/step-session.js";
 import type { StepResult } from "#harness/types.js";
-import type { RuntimeModelReference } from "#shared/agent-definition.js";
+import type { RuntimeModel, RuntimeModelReference } from "#shared/agent-definition.js";
 import type { ScopedAuthorizationRequiredError } from "#shared/authorization-errors.js";
 
 import { credentialErrorIn, ModelCredentialFailure } from "./errors.js";
 import { resolveEffectiveRuntimeModel } from "./model.js";
+
+type ResolvedRuntimeModel = CredentialedModel & {
+  readonly reference: RuntimeModelReference;
+  readonly sourceModel?: RuntimeModel;
+};
+
+export type ResolvedRuntimeModelResult = ResolvedRuntimeModel | { readonly failed: StepResult };
+
+export type PendingResolvedModel =
+  | { readonly ok: true; readonly value: ResolvedRuntimeModel }
+  | { readonly error: unknown; readonly kind: "credential" | "selection"; readonly ok: false };
 
 export async function credentialedModelOf(
   resolved: unknown,
@@ -23,29 +35,83 @@ export async function credentialedModelOf(
     : { model: resolved as CredentialedModel["model"] };
 }
 
-export async function resolveModel(
+async function loadCredentialedModel(
+  runtime: StepRuntime,
+  select: () => Promise<{ readonly choice: ModelChoice; readonly model: RuntimeModel }>,
+): Promise<PendingResolvedModel> {
+  let selected: { readonly choice: ModelChoice; readonly model: RuntimeModel };
+  try {
+    selected = await select();
+  } catch (error) {
+    return { error, kind: "selection", ok: false };
+  }
+  try {
+    const loaded = await credentialedModelOf(
+      selected.model,
+      runtime.hostPorts.auth?.modelCredentials,
+    );
+    return {
+      ok: true,
+      value: {
+        ...loaded,
+        reference: selected.choice.reference,
+        ...(selected.choice.model !== undefined && { sourceModel: selected.choice.model }),
+      },
+    };
+  } catch (error) {
+    return { error, kind: "credential", ok: false };
+  }
+}
+
+export function prefetchModel(
+  runtime: StepRuntime,
+  choice: ModelChoice | undefined,
+  abortSignal?: AbortSignal,
+): Promise<PendingResolvedModel> {
+  const checkAborted = () => {
+    if (abortSignal?.aborted) throw abortSignal.reason ?? new Error("Model prefetch aborted.");
+  };
+  return loadCredentialedModel(runtime, async () => {
+    checkAborted();
+    if (choice === undefined) {
+      throw new Error(
+        "The dynamic model returned no model, so there's none to call. Return a model from its render or record.",
+      );
+    }
+    const model = choice.model ?? (await runtime.config.resolveModel(choice.reference));
+    checkAborted();
+    return { choice, model };
+  });
+}
+
+export async function settlePrefetchedModel(
   runtime: StepRuntime,
   store: SessionStore,
-): Promise<
-  | (CredentialedModel & { readonly reference: RuntimeModelReference })
-  | { readonly failed: StepResult }
-> {
-  let resolved: Awaited<ReturnType<typeof resolveEffectiveRuntimeModel>>;
-  try {
-    resolved = await resolveEffectiveRuntimeModel(stepSourceOf(runtime, store));
-  } catch (error) {
-    return { failed: await failModelSelection(runtime, store, error) };
+  pending: Promise<PendingResolvedModel>,
+): Promise<ResolvedRuntimeModelResult> {
+  const outcome = await pending;
+  if (outcome.ok) return outcome.value;
+  if (outcome.kind === "selection") {
+    return { failed: await failModelSelection(runtime, store, outcome.error) };
   }
-  const creds = runtime.hostPorts.modelCredentials;
-  try {
-    const loaded = await credentialedModelOf(resolved.model, creds);
-    return { ...loaded, reference: resolved.choice.reference };
-  } catch (error) {
-    const credentialError = credentialErrorIn(error);
-    if (credentialError === undefined) throw error;
-    if (creds === undefined) throw credentialError;
-    return { failed: await handleModelCredentialError(runtime, store, creds, credentialError) };
-  }
+  const credentialError = credentialErrorIn(outcome.error);
+  if (credentialError === undefined) throw outcome.error;
+  const creds = runtime.hostPorts.auth?.modelCredentials;
+  if (creds === undefined) throw credentialError;
+  return { failed: await handleModelCredentialError(runtime, store, creds, credentialError) };
+}
+
+export function resolveModel(
+  runtime: StepRuntime,
+  store: SessionStore,
+): Promise<ResolvedRuntimeModelResult> {
+  return settlePrefetchedModel(
+    runtime,
+    store,
+    loadCredentialedModel(runtime, () =>
+      resolveEffectiveRuntimeModel(stepSourceOf(runtime, store)),
+    ),
+  );
 }
 
 export async function handleModelCredentialError(
@@ -73,5 +139,9 @@ export async function handleModelCredentialError(
     return await fail(cause);
   }
   await beforePark?.();
-  return await stopForSignIn(runtime, store, signIn);
+  const hitl = resolveHitlHandlers(runtime.config);
+  if (hitl === undefined) {
+    throw new HitlHandlersRequiredError("model authorization sign-in");
+  }
+  return await hitl.stopForSignIn(runtime, store, signIn);
 }

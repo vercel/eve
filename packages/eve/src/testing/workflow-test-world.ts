@@ -421,7 +421,7 @@ function lazyHandler(options: TestWorldOptions): Handler {
 
 async function loadFlowRoute({ namespace, outDir }: TestWorldOptions): Promise<Handler> {
   await import(/* @vite-ignore */ join(outDir, "steps.mjs"));
-  const { installWorkflowHost } = await import("#hosts/workflow/host/host.js");
+  const { installWorkflowHost } = await import("#hosts/workflow/runtime/workflow-runtime.js");
   installWorkflowHost();
   const code = await readFile(workflowDriverCodePath(join(outDir, "workflows.mjs")), "utf8");
   return workflowEntrypoint(code, { namespace });

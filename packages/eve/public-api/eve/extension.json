@@ -1,1 +1,7 @@
-["ExtensionHandle", "MountedExtension", "NoConfigExtensionHandle", "defineExtension"]
+[
+  "ExtensionHandle",
+  "MountedExtension",
+  "NoConfigExtensionHandle",
+  "StandardSchemaV1",
+  "defineExtension"
+]

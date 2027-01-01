@@ -57,7 +57,12 @@ export function decodeSessionInboxPayload(value: unknown): DecodedSessionInbox {
         ...(command.principalPolicy !== undefined && {
           principalPolicy: command.principalPolicy,
         }),
+        ...(command.preserveAuthAttributes !== undefined && {
+          preserveAuthAttributes: command.preserveAuthAttributes,
+        }),
         ...(command.steeredBy !== undefined && { steeredBy: command.steeredBy }),
+        ...(command.urlGrants !== undefined &&
+          command.urlGrants.length > 0 && { urlGrants: command.urlGrants }),
         ...(command.reply === true && { reply: true }),
       };
     }

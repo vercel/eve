@@ -143,6 +143,6 @@ export const WEB_APP_TEMPLATE_PACKAGE_JSON = {
     "@types/node": "26",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    typescript: "6.0.3",
+    typescript: "7.1.2",
   },
 } as const;
