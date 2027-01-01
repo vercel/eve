@@ -83,6 +83,73 @@ async function readCliToken(
 const VERCEL_CLI_EXPIRED_MESSAGE = "Vercel CLI access expired. Run /login to reconnect.";
 const VERCEL_CLI_LOCAL_SKIPPED_MESSAGE =
   "Vercel CLI access expired. Run /login to reconnect. (Skipped project-local Vercel CLI in node_modules/.bin; install globally with: npm i -g vercel@latest)";
+const DEFAULT_WINDOWS_PATHEXT = ".com;.exe;.bat;.cmd";
+const WINDOWS_CMD_META_CHARS = /[()%!^"<>&|;,= ]/g;
+const WINDOWS_CMD_TARGET_QUOTE_CHARS = /[()%!^"<>&|;,= ]/;
+const WINDOWS_FORBIDDEN_ARG_CHARS = /[\r\n\0]/;
+const WINDOWS_FORBIDDEN_TARGET_CHARS = /["^%!\r\n\0]/;
+
+function readEnvCaseInsensitive(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  if (process.platform !== "win32") return env[name];
+  const target = name.toLowerCase();
+  let matched: string | undefined;
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === target && typeof value === "string") {
+      matched = value;
+    }
+  }
+  return matched;
+}
+
+function vercelExecutableNames(env: NodeJS.ProcessEnv = process.env): readonly string[] {
+  if (process.platform !== "win32") return ["vercel"];
+  const raw = readEnvCaseInsensitive("PATHEXT", env) ?? DEFAULT_WINDOWS_PATHEXT;
+  const parsed = raw
+    .split(";")
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0)
+    .map((entry) => (entry.startsWith(".") ? entry : `.${entry}`));
+  const extensions = parsed.length > 0 ? parsed : DEFAULT_WINDOWS_PATHEXT.split(";");
+  return [...new Set(extensions)].map((extension) => `vercel${extension}`);
+}
+
+function formatWindowsCmdCommand(target: string, args: readonly string[]): string {
+  if (WINDOWS_FORBIDDEN_ARG_CHARS.test(target) || WINDOWS_FORBIDDEN_TARGET_CHARS.test(target)) {
+    throw new Error("Vercel CLI command contains unsafe Windows shell characters.");
+  }
+  const quotedTarget = WINDOWS_CMD_TARGET_QUOTE_CHARS.test(target) ? `"${target}"` : target;
+  const quotedArgs = args.map((arg) => {
+    if (WINDOWS_FORBIDDEN_ARG_CHARS.test(arg)) {
+      throw new Error("Vercel CLI arguments cannot contain newline or NUL characters.");
+    }
+    const crtQuoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+    const escaped = crtQuoted.replace(WINDOWS_CMD_META_CHARS, "^$&");
+    return escaped.replace(WINDOWS_CMD_META_CHARS, "^$&");
+  });
+  return `"${[quotedTarget, ...quotedArgs].join(" ")}"`;
+}
+
+function resolveRefreshInvocation(
+  commandPath: string,
+  args: readonly string[],
+): {
+  readonly command: string;
+  readonly commandArgs: readonly string[];
+  readonly windowsVerbatimArguments?: boolean;
+} {
+  if (process.platform !== "win32" || /\.(?:exe|com)$/iu.test(commandPath)) {
+    return { command: commandPath, commandArgs: args };
+  }
+  const comSpec = readEnvCaseInsensitive("ComSpec")?.trim() || "cmd.exe";
+  return {
+    command: comSpec,
+    commandArgs: ["/d", "/s", "/c", formatWindowsCmdCommand(commandPath, args)],
+    windowsVerbatimArguments: true,
+  };
+}
 
 export async function refreshVercelCliConnection(): Promise<void> {
   const { executables, skippedLocal } = await resolveTrustedVercelExecutablesWithDiagnostics();
@@ -93,11 +160,13 @@ export async function refreshVercelCliConnection(): Promise<void> {
   }
   const env = buildSanitizedEnv(await sanitizeEnvPath());
   try {
-    await promisify(execFile)(executable.commandPath, ["whoami"], {
+    const invocation = resolveRefreshInvocation(executable.commandPath, ["whoami"]);
+    await promisify(execFile)(invocation.command, invocation.commandArgs, {
       env,
       timeout: 15_000,
       maxBuffer: 65_536,
       windowsHide: true,
+      ...(invocation.windowsVerbatimArguments === true && { windowsVerbatimArguments: true }),
     });
   } catch {
     throw new Error(VERCEL_CLI_EXPIRED_MESSAGE);
@@ -111,11 +180,7 @@ function pathApi() {
 }
 
 function readEnvPath(env: NodeJS.ProcessEnv = process.env): string {
-  if (process.platform !== "win32") return env.PATH ?? "";
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === "path" && typeof value === "string") return value;
-  }
-  return "";
+  return readEnvCaseInsensitive("PATH", env) ?? "";
 }
 
 function buildSanitizedEnv(sanitizedPath: string): NodeJS.ProcessEnv {
@@ -308,7 +373,7 @@ async function hasFileAt(filePath: string): Promise<boolean> {
 
 async function hasSkippedLocalVercelCli(): Promise<boolean> {
   const path = pathApi();
-  const binaryName = process.platform === "win32" ? "vercel.cmd" : "vercel";
+  const binaryNames = vercelExecutableNames();
   const candidateDirs = new Set<string>();
   for (const rawDirectory of readEnvPath().split(path.delimiter)) {
     const directory = stripPathEntryQuotes(rawDirectory);
@@ -328,8 +393,10 @@ async function hasSkippedLocalVercelCli(): Promise<boolean> {
     }
   } catch {}
   for (const directory of candidateDirs) {
-    if (await hasFileAt(path.join(directory, binaryName))) {
-      return true;
+    for (const binaryName of binaryNames) {
+      if (await hasFileAt(path.join(directory, binaryName))) {
+        return true;
+      }
     }
   }
   return false;
@@ -340,40 +407,43 @@ async function resolveTrustedVercelExecutablesWithDiagnostics(): Promise<{
   readonly skippedLocal: boolean;
 }> {
   const path = pathApi();
-  const binaryName = process.platform === "win32" ? "vercel.cmd" : "vercel";
+  const binaryNames = vercelExecutableNames();
   const cwdRoots = resolveCurrentWorkingDirectories();
   const found: { readonly commandPath: string; readonly resolvedPath: string }[] = [];
   let skippedLocal = false;
   for (const rawDirectory of readEnvPath().split(path.delimiter)) {
     const directory = stripPathEntryQuotes(rawDirectory);
     if (!isAllowedPathDirectory(directory, cwdRoots)) continue;
-    try {
-      const commandPath = path.join(directory, binaryName);
-      const resolvedPath = await realpath(commandPath);
-      const resolvedDir = path.dirname(resolvedPath);
-      if (!isAbsoluteNonUncDirectory(resolvedDir)) {
-        continue;
-      }
-      if (hasNodeModulesBinSegment(resolvedDir)) {
-        skippedLocal = true;
-        continue;
-      }
-      if (isInsideCurrentWorkingDirectory(resolvedDir, cwdRoots)) {
-        continue;
-      }
-      if (process.platform !== "win32") {
-        const execInfo = await stat(resolvedPath);
-        if (
-          !execInfo.isFile() ||
-          !isTrustedPosixEntry(execInfo) ||
-          !(await isTrustedPosixDirectoryTree(directory)) ||
-          (resolvedDir !== directory && !(await isTrustedPosixDirectoryTree(resolvedDir)))
-        ) {
+    for (const binaryName of binaryNames) {
+      try {
+        const commandPath = path.join(directory, binaryName);
+        const resolvedPath = await realpath(commandPath);
+        const resolvedDir = path.dirname(resolvedPath);
+        if (!isAbsoluteNonUncDirectory(resolvedDir)) {
           continue;
         }
-      }
-      found.push({ commandPath, resolvedPath });
-    } catch {}
+        if (hasNodeModulesBinSegment(resolvedDir)) {
+          skippedLocal = true;
+          continue;
+        }
+        if (isInsideCurrentWorkingDirectory(resolvedDir, cwdRoots)) {
+          continue;
+        }
+        if (process.platform !== "win32") {
+          const execInfo = await stat(resolvedPath);
+          if (
+            !execInfo.isFile() ||
+            !isTrustedPosixEntry(execInfo) ||
+            !(await isTrustedPosixDirectoryTree(directory)) ||
+            (resolvedDir !== directory && !(await isTrustedPosixDirectoryTree(resolvedDir)))
+          ) {
+            continue;
+          }
+        }
+        found.push({ commandPath, resolvedPath });
+        break;
+      } catch {}
+    }
   }
   return { executables: found, skippedLocal };
 }

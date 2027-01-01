@@ -505,5 +505,27 @@ describe("HostSandbox environment and preparation", () => {
       EVE_SKILLS_DIR: "/tmp/eve-skills",
       TASK_TAG: "build-2",
     });
+
+    const trustedUnset = resolveHostEnvironment({
+      baseEnv: {
+        HOME: "/base/home",
+        PATH: "/base/bin",
+        SSH_AUTH_SOCK: "/tmp/host-agent.sock",
+        VERCEL_OIDC_TOKEN: "host-oidc-secret",
+      },
+      inheritEnv: true,
+      persistedRuntimeEnv: true,
+      runtimeEnv: {
+        SSH_AUTH_SOCK: null,
+        VERCEL_OIDC_TOKEN: null,
+      },
+      skillsDir: "/tmp/eve-skills",
+      trustedPersistedEnv: {
+        VERCEL_OIDC_TOKEN: null,
+      },
+    });
+
+    expect(trustedUnset.VERCEL_OIDC_TOKEN).toBeUndefined();
+    expect(trustedUnset.SSH_AUTH_SOCK).toBe("/tmp/host-agent.sock");
   });
 });

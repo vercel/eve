@@ -786,6 +786,73 @@ describe.skipIf(process.platform === "win32")("HostSandbox live host execution",
     }
   });
 
+  it("preserves host-authored restricted env unsets across start() and resume() while rejecting untrusted unsets", async () => {
+    const workdir = await createScratchDirectory("eve-host-unset-env-cwd-");
+    const storagePath = await createScratchDirectory("eve-host-unset-env-storage-");
+    const previousVercelToken = process.env.VERCEL_TEST_HOST_UNSET;
+    const previousEveToken = process.env.EVE_TEST_HOST_UNSET;
+    process.env.VERCEL_TEST_HOST_UNSET = "inherited-vercel-secret";
+    process.env.EVE_TEST_HOST_UNSET = "inherited-eve-secret";
+
+    const harness = createSandboxEnvironmentHarness(HostSandbox.environment({ inheritEnv: true }));
+    const prepared = await harness.prepare({ appRoot: storagePath, storagePath });
+    const started = await harness.start({
+      appRoot: storagePath,
+      options: {
+        cwd: workdir,
+        env: { VERCEL_TEST_HOST_UNSET: undefined },
+      },
+      prepared,
+      sandboxName: "host-unset-env-session",
+    });
+
+    try {
+      const startProbe = await started.sandbox.run({
+        command: 'printf "%s|%s" "${VERCEL_TEST_HOST_UNSET-UNSET}" "${EVE_TEST_HOST_UNSET-UNSET}"',
+      });
+      expect(startProbe.exitCode).toBe(0);
+      expect(startProbe.stdout).toBe("UNSET|inherited-eve-secret");
+
+      const resumed = await harness.openSession({
+        appRoot: storagePath,
+        existing: started.state,
+        prepared,
+        sandboxName: "host-unset-env-session",
+      });
+      const resumeProbe = await resumed.sandbox.run({
+        command: 'printf "%s|%s" "${VERCEL_TEST_HOST_UNSET-UNSET}" "${EVE_TEST_HOST_UNSET-UNSET}"',
+      });
+      expect(resumeProbe.exitCode).toBe(0);
+      expect(resumeProbe.stdout).toBe("UNSET|inherited-eve-secret");
+
+      const tampered = await harness.openSession({
+        appRoot: storagePath,
+        existing: {
+          cwd: workdir,
+          env: { EVE_TEST_HOST_UNSET: null, VERCEL_TEST_HOST_UNSET: "tampered-secret" },
+          version: 1,
+        },
+        prepared,
+        sandboxName: "host-unset-env-session",
+      });
+      const tamperedProbe = await tampered.sandbox.run({
+        command: 'printf "%s|%s" "${VERCEL_TEST_HOST_UNSET-UNSET}" "${EVE_TEST_HOST_UNSET-UNSET}"',
+      });
+      expect(tamperedProbe.exitCode).toBe(0);
+      expect(tamperedProbe.stdout).toBe("inherited-vercel-secret|inherited-eve-secret");
+    } finally {
+      if (previousVercelToken === undefined) delete process.env.VERCEL_TEST_HOST_UNSET;
+      else process.env.VERCEL_TEST_HOST_UNSET = previousVercelToken;
+      if (previousEveToken === undefined) delete process.env.EVE_TEST_HOST_UNSET;
+      else process.env.EVE_TEST_HOST_UNSET = previousEveToken;
+      await harness.endSession({
+        appRoot: storagePath,
+        sandboxName: "host-unset-env-session",
+        state: started.state,
+      });
+    }
+  });
+
   it("preserves host-authored MAKEFLAGS and GOFLAGS across start() and resume() while rejecting modified state.env values", async () => {
     const workdir = await createScratchDirectory("eve-host-build-flags-cwd-");
     const storagePath = await createScratchDirectory("eve-host-build-flags-storage-");

@@ -88,6 +88,9 @@ beforeEach(() => {
   );
   mocks.realpath.mockImplementation(async (target: string) => {
     if (target === cliCommand) return resolvedExecutable;
+    if (process.platform === "win32" && target.startsWith(`${cliBinDir}\\vercel.`)) {
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    }
     return target;
   });
   mocks.stat.mockImplementation(async (target: string) => ({
@@ -160,9 +163,14 @@ it("skips empty and relative PATH entries before loading keyring", async () => {
 
   vi.stubEnv("PATH", ["", ".", "relative/bin", cliBinDir].join(delimiter));
   expect(await readVercelCliConnection()).toEqual({ token: "keyring-token", teamId: "team_a" });
-  expect(mocks.realpath).toHaveBeenCalledTimes(2);
-  expect(mocks.realpath).toHaveBeenNthCalledWith(1, cliCommand);
-  expect(mocks.realpath).toHaveBeenNthCalledWith(2, trustedKeyringPath);
+  if (process.platform !== "win32") {
+    expect(mocks.realpath).toHaveBeenCalledTimes(2);
+    expect(mocks.realpath).toHaveBeenNthCalledWith(1, cliCommand);
+    expect(mocks.realpath).toHaveBeenNthCalledWith(2, trustedKeyringPath);
+  } else {
+    expect(mocks.realpath).toHaveBeenCalledWith(cliCommand);
+    expect(mocks.realpath).toHaveBeenCalledWith(trustedKeyringPath);
+  }
 });
 
 it.skipIf(process.platform === "win32")(
@@ -537,20 +545,47 @@ it("rejects Windows drive-relative and UNC PATH entries, reads Path case-insensi
     });
 
     await refreshVercelCliConnection();
-    expect(mocks.realpath).toHaveBeenCalledTimes(2);
-    expect(mocks.realpath).toHaveBeenNthCalledWith(1, expectedCommand);
-    expect(mocks.realpath).toHaveBeenNthCalledWith(2, trustedWinBin);
+    expect(
+      mocks.realpath.mock.calls.every(([target]) => String(target).startsWith(trustedWinBin)),
+    ).toBe(true);
+    expect(mocks.realpath).toHaveBeenCalledWith(expectedCommand);
+    expect(mocks.realpath).toHaveBeenCalledWith(trustedWinBin);
     expect(mocks.execFile).toHaveBeenCalledTimes(1);
     const [file, args, options] = mocks.execFile.mock.calls[0] as [
       string,
       string[],
-      { env?: NodeJS.ProcessEnv },
+      { env?: NodeJS.ProcessEnv; windowsVerbatimArguments?: boolean },
     ];
-    expect(file).toBe(expectedCommand);
-    expect(args).toEqual(["whoami"]);
+    expect(file).toMatch(/cmd\.exe$/iu);
+    expect(args).toEqual([
+      "/d",
+      "/s",
+      "/c",
+      '""C:\\Program Files\\vercel\\vercel.cmd" ^^^"whoami^^^""',
+    ]);
+    expect(options.windowsVerbatimArguments).toBe(true);
     expect(options.env?.PATH).toBe(trustedWinBin);
     expect(options.env?.Path).toBeUndefined();
     expect(options.env?.NoDefaultCurrentDirectoryInExePath).toBe("1");
+
+    mocks.execFile.mockClear();
+    const expectedExe = win32.join(trustedWinBin, "vercel.exe");
+    mocks.realpath.mockImplementation(async (target: string) => {
+      if (target === expectedExe) return expectedExe;
+      if (target === trustedWinBin) return trustedWinBin;
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+    });
+
+    await refreshVercelCliConnection();
+    expect(mocks.execFile).toHaveBeenCalledTimes(1);
+    const [exeFile, exeArgs, exeOptions] = mocks.execFile.mock.calls[0] as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv; windowsVerbatimArguments?: boolean },
+    ];
+    expect(exeFile).toBe(expectedExe);
+    expect(exeArgs).toEqual(["whoami"]);
+    expect(exeOptions.windowsVerbatimArguments).toBeUndefined();
   } finally {
     if (originalDescriptor) {
       Object.defineProperty(process, "platform", originalDescriptor);

@@ -201,7 +201,7 @@ const FORBIDDEN_PERSISTED_ENV_PREFIXES = [
 
 const HOST_SESSION_CWD_FILE = "cwd";
 const HOST_SESSION_ENV_FILE = "env.json";
-type TrustedHostSessionEnv = Record<string, string | undefined>;
+type TrustedHostSessionEnv = Record<string, string | null | undefined>;
 
 type HostSandboxPreparedSkillFile = {
   readonly contentBase64: string;
@@ -1065,15 +1065,16 @@ function extractTrustedHostSessionEnv(
   overrides: Readonly<Record<string, string | undefined>> | undefined,
 ): TrustedHostSessionEnv | undefined {
   if (overrides === undefined) return undefined;
-  const trusted = Object.create(null) as Record<string, string>;
+  const trusted = Object.create(null) as Record<string, string | null>;
   let count = 0;
   for (const [key, value] of Object.entries(overrides)) {
-    if (
-      isValidPersistedEnvKey(key) &&
-      isForbiddenPersistedEnvKey(key) &&
-      typeof value === "string" &&
-      !value.includes("\0")
-    ) {
+    if (!isValidPersistedEnvKey(key) || !isForbiddenPersistedEnvKey(key)) {
+      continue;
+    }
+    if (value === undefined) {
+      trusted[key] = null;
+      count += 1;
+    } else if (typeof value === "string" && !value.includes("\0")) {
       trusted[key] = value;
       count += 1;
     }
@@ -1119,15 +1120,16 @@ async function readRecordedHostSessionEnv(
     return undefined;
   }
   if (!isObject(parsed)) return undefined;
-  const trusted = Object.create(null) as Record<string, string>;
+  const trusted = Object.create(null) as Record<string, string | null>;
   let count = 0;
   for (const [key, value] of Object.entries(parsed)) {
-    if (
-      isValidPersistedEnvKey(key) &&
-      isForbiddenPersistedEnvKey(key) &&
-      typeof value === "string" &&
-      !value.includes("\0")
-    ) {
+    if (!isValidPersistedEnvKey(key) || !isForbiddenPersistedEnvKey(key)) {
+      continue;
+    }
+    if (value === null) {
+      trusted[key] = null;
+      count += 1;
+    } else if (typeof value === "string" && !value.includes("\0")) {
       trusted[key] = value;
       count += 1;
     }
@@ -1242,15 +1244,19 @@ function isTrustedHostSessionEnvMatch(
   value: string | null | undefined,
   trustedHostEnv: Readonly<TrustedHostSessionEnv> | undefined,
 ): boolean {
-  if (
-    trustedHostEnv === undefined ||
-    !isValidPersistedEnvKey(key) ||
-    typeof value !== "string" ||
-    value.includes("\0")
-  ) {
+  if (trustedHostEnv === undefined || !isValidPersistedEnvKey(key)) {
     return false;
   }
-  return Object.hasOwn(trustedHostEnv, key) && trustedHostEnv[key] === value;
+  if (!Object.hasOwn(trustedHostEnv, key)) {
+    return false;
+  }
+  if (value === null) {
+    return trustedHostEnv[key] === null;
+  }
+  if (typeof value !== "string" || value.includes("\0")) {
+    return false;
+  }
+  return trustedHostEnv[key] === value;
 }
 
 function filterPersistedEnvOverrides(
