@@ -14,6 +14,7 @@ import {
   resolveWorldContinuationSessionId,
   seedWorldActorFromTransferState,
 } from "#hosts/world/world-actor-io.js";
+import { extractTransferStateFromWorkflowRun } from "#hosts/world/workflow-migration.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -549,6 +550,178 @@ describe("Workflow → WorldActor cross-host handoff", () => {
     } finally {
       if (prevDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
       else process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
+    }
+  });
+
+  it("migrates a pre-#8481 encrypted Workflow run in 1 deploy by reading step state directly from @workflow/world without calling resumeHook", async () => {
+    const { dehydrateStepArguments, dehydrateStepReturnValue } =
+      await import("@workflow/core/serialization");
+    const rawKeyLegacy = new Uint8Array(32).fill(0x55);
+    const rawKeyWorld = new Uint8Array(32).fill(0x66);
+    const aesKeyLegacy = await crypto.subtle.importKey(
+      "raw",
+      rawKeyLegacy,
+      "AES-GCM",
+      false,
+      ["encrypt", "decrypt"],
+    );
+
+    const legacyRunId = "wrun_01PRE8481LEGACY";
+    const physicalToken = sessionInboxHookToken(sessionCommandHookToken(legacyRunId));
+    const baseState = createDurableSessionState({
+      session: {
+        compaction: {},
+        continuationToken: "slack:C777:1700.0042",
+        rootSessionId: legacyRunId,
+        sandboxState: { drive: { id: "drv_01LEGACY" } } as never,
+        sessionId: legacyRunId,
+        state: {},
+      },
+    });
+    const initialHistory = [
+      { content: "Remember codeword: ORCHID-42", kind: "user" as const, role: "user" as const },
+    ];
+    const updatedHistory = [
+      ...initialHistory,
+      { content: [{ text: "Stored ORCHID-42.", type: "text" as const }], role: "assistant" as const },
+    ];
+
+    const encStepInput = await dehydrateStepArguments(
+      [
+        {
+          history: initialHistory,
+          serializedContext: {
+            "eve.auth": {
+              attributes: {},
+              authenticator: "bearer",
+              principalId: "user-owen",
+              principalType: "user",
+            },
+            "eve.channel": { kind: "channel:eve", state: {} },
+          },
+          sessionState: baseState,
+        },
+      ],
+      legacyRunId,
+      aesKeyLegacy,
+    );
+    const encStepResult = await dehydrateStepReturnValue(
+      {
+        stateDelta: {
+          history: { kind: "value", value: updatedHistory },
+        },
+      },
+      legacyRunId,
+      aesKeyLegacy,
+    );
+
+    const sim = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const baseWorld = sim.world as unknown as WorldPort;
+    const cancelledRuns: string[] = [];
+
+    const legacyEvents = [
+      {
+        correlationId: "step_turn_1",
+        eventData: { result: encStepResult },
+        eventId: "evnt_3",
+        eventType: "step_completed",
+      },
+      {
+        correlationId: "step_turn_1",
+        eventData: { input: encStepInput, stepName: "turnStep" },
+        eventId: "evnt_2",
+        eventType: "step_created",
+      },
+    ];
+
+    const worldB: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "run_cancelled") {
+            cancelledRuns.push(runId);
+            return { event: { eventId: "evnt_99", eventType: "run_cancelled" }, events: [], hasMore: false };
+          }
+          return baseWorld.events.create(runId, data, params);
+        },
+        list: async (params) => {
+          if (params.runId === legacyRunId) {
+            return { cursor: null, data: legacyEvents, hasMore: false };
+          }
+          return baseWorld.events.list(params);
+        },
+      },
+      getEncryptionKeyForRun: async (_run, context) =>
+        context?.deploymentId === "dpl_9ymd2vDb" ? rawKeyLegacy : rawKeyWorld,
+      hooks: {
+        getByToken: async (token) => {
+          if (token === physicalToken) return { hookId: "hook_legacy", runId: legacyRunId };
+          return baseWorld.hooks.getByToken(token);
+        },
+      },
+      runs: {
+        ...baseWorld.runs,
+        get: async (runId, params) => {
+          if (runId === legacyRunId) {
+            return { deploymentId: "dpl_9ymd2vDb", runId: legacyRunId, status: "running" };
+          }
+          return baseWorld.runs.get(runId, params);
+        },
+      },
+    };
+
+    const workflowRuntimeMod = await import("#hosts/workflow/runtime/runtime.js");
+    const resumeSpy = vi.spyOn(workflowRuntimeMod, "resumeHook");
+
+    const eveB = createServerAgent(
+      {
+        instructions: "Recall the codeword from history.",
+        model: createScriptedModel((call) =>
+          JSON.stringify(call).includes("ORCHID-42") ? "PRE8481_RECALLED" : "PRE8481_MISSING",
+        ).model,
+        name: "legacy-migrate",
+      },
+      {
+        storage: vercel({
+          lazyWorkflowHandoff: true,
+          queueNamespace: "eveactor6c6567616379",
+          world: worldB,
+        }),
+      },
+    );
+
+    try {
+      const extracted = await extractTransferStateFromWorkflowRun(worldB, legacyRunId);
+      expect(extracted).toBeDefined();
+      const backend = getRuntimeBackend(eveB);
+      const record = await backend.readRecord(legacyRunId);
+      expect(record).toBeDefined();
+      expect(record?.sessionId).toBe(legacyRunId);
+      expect(record?.harnessState?.["eve.runtime.sandboxState"]).toEqual({
+        drive: { id: "drv_01LEGACY" },
+      });
+      // Must have migrated directly without calling resumeHook on the old deployment!
+      expect(resumeSpy).not.toHaveBeenCalled();
+      expect(cancelledRuns).toContain(legacyRunId);
+
+      // Drive Turn 2 on WorldActor and verify codeword recall
+      const channelRuntimeB = createEmbeddedRuntime(eveB);
+      const sent = await channelRuntimeB.dispatchSession({
+        command: { kind: "send", payload: { message: "What was the codeword?" } },
+        sessionId: legacyRunId,
+      });
+      expect(sent.status).toBe("accepted");
+
+      const events: Array<{ readonly type: string }> = [];
+      for await (const event of eveB.session(legacyRunId).stream({ follow: true })) {
+        events.push(event);
+        if (event.type === "turn.settled") break;
+      }
+      expect(JSON.stringify(events)).toContain("PRE8481_RECALLED");
+    } finally {
+      resumeSpy.mockRestore();
+      await eveB.close();
     }
   });
 });

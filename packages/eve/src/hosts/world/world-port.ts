@@ -33,6 +33,10 @@ export type WorldEventCreate =
       readonly specVersion: number;
     }
   | {
+      readonly eventType: "run_cancelled";
+      readonly specVersion: number;
+    }
+  | {
       readonly correlationId: string;
       readonly eventData: { readonly payload: Uint8Array; readonly token: string };
       readonly eventType: "hook_received";

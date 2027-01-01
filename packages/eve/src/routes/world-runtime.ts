@@ -1,3 +1,6 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type { Runtime } from "#channel/types.js";
 import { registerSessionMembersReader } from "#execution/hosts.js";
 import {
@@ -71,8 +74,12 @@ export async function resolveProductionWorldRuntime(
       }
       const agentName = agent.name ?? agent.config.name ?? agent.id ?? "eve";
       const channels = agent.config.channels;
+      const runtimeAppRoot =
+        compiledArtifactsSource.kind === "bundled"
+          ? join(tmpdir(), "eve-world-sandbox", compiledArtifactsSource.sandboxScope ?? "default")
+          : agent.appRoot;
       const agentInput = registerLoadedAgent({
-        ...(agent.appRoot !== undefined && { appRoot: agent.appRoot }),
+        ...(runtimeAppRoot !== undefined && { appRoot: runtimeAppRoot }),
         config: agent.config,
         id: agent.id,
         ...(agent.name !== undefined && { name: agent.name }),

@@ -25,6 +25,7 @@ import {
   resolveWorldContinuationSessionId,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
+import { migrateLegacyWorkflowRunToWorld } from "#hosts/world/workflow-migration.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import {
   createWorldAgentRuntime,
@@ -471,6 +472,19 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         const existingHandle = await io.open(targetSessionId, false);
         if (existingHandle !== undefined && (await io.load(existingHandle)).record !== undefined) {
           return targetSessionId;
+        }
+        // First try direct 1-deploy migration by reading the legacy Workflow run's
+        // latest step state directly from @workflow/world (works for all pre-#8481
+        // Workflow runs without requiring { kind: "handoff-to-world" } on the old deployment).
+        const migrated = await migrateLegacyWorkflowRunToWorld(resolvedWorld, {
+          legacyRunId: holder.runId,
+          ...(options.queueNamespace !== undefined && {
+            queueNamespace: options.queueNamespace,
+          }),
+          targetSessionId,
+        }).catch(() => undefined);
+        if (migrated !== undefined) {
+          return migrated.sessionId;
         }
         try {
           const { resumeHook, setWorld } = await import("#hosts/workflow/runtime/runtime.js");

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -7,6 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { buildApplication } from "#internal/build/host/build-application.js";
 import { EVE_HEALTH_ROUTE_PATH } from "#protocol/routes.js";
+import { normalizeInlineSandbox } from "#sandbox/inline-sandbox.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
 import {
   deriveEveWorldQueueTopic,
   EVE_HOST_ENV,
@@ -119,4 +122,33 @@ describe("buildApplication with --host world", () => {
       status: "ready",
     });
   }, 60_000);
+
+  it("falls back to a writable tmpdir cache when normalizeInlineSandbox isolatedAppRoot is a build-time /vercel path on Vercel", async () => {
+    process.env.VERCEL = "1";
+    let receivedStoragePath: string | undefined;
+    const unwritableAppRoot = "/vercel/path0";
+    const env = defineSandboxProvider({
+      name: "local",
+      environment: () => ({
+        async onSessionEnd() {},
+        async prepare(ctx) {
+          receivedStoragePath = ctx.storagePath;
+          return { templateId: "tmpl-1" };
+        },
+        async resume() {
+          throw new Error("not used");
+        },
+        async start() {
+          throw new Error("not used");
+        },
+      }),
+    }).environment();
+
+    const info = normalizeInlineSandbox(env, "ro-agent", "__root__", unwritableAppRoot);
+    const manifest = await info.prepare();
+    expect(manifest.entries).toHaveLength(1);
+    expect(receivedStoragePath).toBeDefined();
+    expect(receivedStoragePath).toContain(tmpdir());
+    expect(receivedStoragePath).not.toContain("/vercel/path0");
+  });
 });

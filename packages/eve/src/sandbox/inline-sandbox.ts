@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile as readFsFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, posix as pathPosix, resolve } from "node:path";
+
+import { readBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
+import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 import {
   getBoundSandboxEnvironment,
@@ -200,10 +204,23 @@ export function normalizeInlineSandbox(
   let preparedPromise: Promise<SandboxPreparedArtifactsManifest> | undefined;
   const prepare = () => {
     preparedPromise ??= (async () => {
+      const bundledManifest = readBundledCompiledArtifacts()?.sandboxPreparedArtifacts;
+      const bundledEntry = bundledManifest?.entries.find(
+        (entry) => entry.nodeId === nodeId && entry.providerName === provider.providerName,
+      );
+      if (bundledEntry !== undefined) {
+        return createSandboxPreparedArtifactsManifest([bundledEntry]);
+      }
       const skills = (staticSkills?.() ?? []).map((skill) => normalizeSkillPackage(skill));
       const skillsRevision = hashNormalizedSkills(skills);
       const workspaceFiles = await collectWorkspaceSeedFiles(workspaceSourcePaths);
       const workspaceRevision = hashWorkspaceSeedFiles(workspaceFiles);
+      let effectiveAppRoot = isolatedAppRoot;
+      const fallbackRoot = join(
+        tmpdir(),
+        "eve-sandbox-cache",
+        createHash("sha256").update(isolatedAppRoot).digest("hex").slice(0, 16),
+      );
       if (
         provider.providerName === "docker" ||
         provider.providerName === "just-bash" ||
@@ -212,7 +229,22 @@ export function normalizeInlineSandbox(
         skills.length > 0 ||
         workspaceFiles.length > 0
       ) {
-        await mkdir(isolatedAppRoot, { mode: 0o700, recursive: true });
+        if (isVercelEnvironment() && !effectiveAppRoot.startsWith(tmpdir())) {
+          effectiveAppRoot = fallbackRoot;
+          await mkdir(effectiveAppRoot, { mode: 0o700, recursive: true });
+        } else {
+          try {
+            await mkdir(effectiveAppRoot, { mode: 0o700, recursive: true });
+          } catch (error) {
+            const code =
+              error instanceof Error && "code" in error
+                ? (error as NodeJS.ErrnoException).code
+                : undefined;
+            if (code !== "EROFS" && code !== "EACCES" && code !== "EPERM") throw error;
+            await mkdir(fallbackRoot, { mode: 0o700, recursive: true });
+            effectiveAppRoot = fallbackRoot;
+          }
+        }
       }
       const artifact = await provider.implementation.prepare({
         files: createSandboxProviderFiles(sandboxFilesRoot ?? resolve(projectRoot, "sandbox")),
@@ -227,7 +259,7 @@ export function normalizeInlineSandbox(
         },
         resolveProjectPath: (p) => resolve(projectRoot, p),
         resourcesDirectory: async () => undefined,
-        storagePath: join(isolatedAppRoot, ".eve", "sandbox-cache"),
+        storagePath: join(effectiveAppRoot, ".eve", "sandbox-cache"),
         templateKey: (id) =>
           createSandboxProviderIdentity({
             ...id,
