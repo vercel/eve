@@ -213,18 +213,27 @@ describe("resolveVercelInvocation", () => {
 
   test("enforces POSIX ownership and group/world-writable trust rules", () => {
     if (typeof process.getuid !== "function" || typeof process.getgid !== "function") return;
-    const uid = process.getuid();
-    const gid = process.getgid();
+    const uid = 1000;
+    const gid = 1000;
+    const uidSpy = vi.spyOn(process, "getuid").mockReturnValue(uid);
+    const gidSpy = vi.spyOn(process, "getgid").mockReturnValue(gid);
 
     expect(isTrustedPosixEntry({ mode: 0o755, uid, gid }, "linux")).toBe(true);
     expect(isTrustedPosixEntry({ mode: 0o755, uid: 0, gid: 0 }, "linux")).toBe(true);
     expect(isTrustedPosixEntry({ mode: 0o775, uid, gid }, "linux")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: 0 }, "linux")).toBe(true);
     expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: 80 }, "darwin")).toBe(true);
     expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: 80 }, "linux")).toBe(false);
     expect(isTrustedPosixEntry({ mode: 0o777, uid, gid }, "linux")).toBe(false);
     expect(isTrustedPosixEntry({ mode: 0o755, uid: uid + 1, gid }, "linux")).toBe(false);
     expect(isTrustedPosixEntry({ mode: 0o775, uid: 0, gid }, "linux")).toBe(false);
     expect(isTrustedPosixEntry({ mode: 0o775, uid, gid: gid + 1 }, "linux")).toBe(false);
+
+    uidSpy.mockReturnValue(0);
+    gidSpy.mockReturnValue(0);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid: 0, gid: 0 }, "linux")).toBe(true);
+    expect(isTrustedPosixEntry({ mode: 0o775, uid: 0, gid: 1 }, "linux")).toBe(false);
+    expect(isTrustedPosixEntry({ mode: 0o755, uid: 1, gid: 0 }, "linux")).toBe(false);
   });
 
   test("rejects symlinks in a trusted PATH directory that resolve into an untrusted directory", () => {

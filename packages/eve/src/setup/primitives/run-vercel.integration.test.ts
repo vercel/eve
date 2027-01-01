@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, symlink, writeFile } from "node:fs/promises";
+import { chmod, chown, mkdir, stat, symlink, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -165,9 +165,23 @@ describe("run-vercel trusted binary resolution", () => {
       expect(allowed0775).toEqual({ ok: true, stdout: "from-0775-dir\n" });
 
       if (typeof process.getgid === "function") {
-        const gidSpy = vi.spyOn(process, "getgid").mockReturnValue(process.getgid() + 1);
-        expect(resolveVercelInvocation(appRoot, ["whoami"]).executable).toBe("vercel");
-        gidSpy.mockRestore();
+        let entryGid = (await stat(userGroupWritableDir)).gid;
+        if (
+          (entryGid === 0 || (process.platform === "darwin" && entryGid === 80)) &&
+          typeof process.getuid === "function" &&
+          process.getuid() === 0
+        ) {
+          try {
+            await chown(userGroupWritableDir, 0, 1);
+            await chown(userGroupWritableExe, 0, 1);
+            entryGid = (await stat(userGroupWritableDir)).gid;
+          } catch {}
+        }
+        if (entryGid !== 0 && !(process.platform === "darwin" && entryGid === 80)) {
+          const gidSpy = vi.spyOn(process, "getgid").mockReturnValue(entryGid + 1);
+          expect(resolveVercelInvocation(appRoot, ["whoami"]).executable).toBe("vercel");
+          gidSpy.mockRestore();
+        }
       }
       if (typeof process.getuid === "function") {
         const uidSpy = vi.spyOn(process, "getuid").mockReturnValue(process.getuid() + 1);
