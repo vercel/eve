@@ -192,13 +192,13 @@ importers:
     dependencies:
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.32.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)))
+        version: 2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.34.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)))
       ai:
         specifier: ^7.1.4
         version: 7.1.23(zod@4.5.4)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
       just-bash:
         specifier: 3.6.0
         version: 3.6.0
@@ -1632,8 +1632,8 @@ packages:
     resolution: {integrity: sha512-kVscqXk4OCp68SZ0dkgEKVi6/8ij300KBWTJq32P/dYeWTSwK41WyTxalN1eRmA5Z9UU/LX9D7FWSmV9SAYx6g==}
     engines: {node: '>=0.10.0'}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -3474,12 +3474,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.32.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)))':
+  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.5.4))(eve@1.34.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.23(zod@4.5.4)
-      eve: 1.32.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
+      eve: 1.34.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1))
 
   '@vercel/oidc@4.0.9':
     dependencies:
@@ -3728,7 +3728,7 @@ snapshots:
 
   esutils@2.0.3: {}
 
-  eve@1.32.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)):
+  eve@1.34.0(ai@7.1.23(zod@4.5.4))(just-bash@3.6.0)(vite@8.3.8(@types/node@26.6.4)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.5.4)

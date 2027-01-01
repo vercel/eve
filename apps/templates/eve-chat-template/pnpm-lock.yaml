@@ -224,7 +224,7 @@ importers:
         version: 2.0.1(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       '@vercel/connect':
         specifier: ^2.9.3
-        version: 2.9.3(ai@7.1.4(zod@4.6.7))(better-auth@1.7.10(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.32.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
+        version: 2.9.3(ai@7.1.4(zod@4.6.7))(better-auth@1.7.10(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.34.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
       '@vercel/speed-insights':
         specifier: 2.0.0
         version: 2.0.0(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
@@ -247,8 +247,8 @@ importers:
         specifier: 0.45.2
         version: 0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       lucide-react:
         specifier: 1.33.0
         version: 1.33.0(react@19.2.8)
@@ -3201,8 +3201,8 @@ packages:
   estree-util-is-identifier-name@3.0.0:
     resolution: {integrity: sha512-hFtqIDZTIUZ9BXLb8y4pYGyk6+wekIivNVTcmvk8NoOh+VeRn5y6cEHzbURrWbfp1fIqdVipilzj+lfaadNZmg==}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -6105,13 +6105,13 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.4(zod@4.6.7))(better-auth@1.7.10(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.32.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
+  '@vercel/connect@2.9.3(ai@7.1.4(zod@4.6.7))(better-auth@1.7.10(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(eve@1.34.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.4(zod@4.6.7)
       better-auth: 1.7.10(@opentelemetry/api@1.10.0)(drizzle-kit@0.31.10)(drizzle-orm@0.45.2(@neondatabase/serverless@1.1.0)(@opentelemetry/api@1.10.0)(@upstash/redis@1.38.2)(kysely@0.29.5))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
-      eve: 1.32.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+      eve: 1.34.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
 
   '@vercel/oidc@3.2.0': {}
 
@@ -6569,7 +6569,7 @@ snapshots:
 
   estree-util-is-identifier-name@3.0.0: {}
 
-  eve@1.32.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
+  eve@1.34.0(ai@7.1.4(zod@4.6.7))(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.6.6)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.4(zod@4.6.7)

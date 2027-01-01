@@ -196,7 +196,7 @@ importers:
         version: 4.43.0(@opentelemetry/api@1.10.0)(ai@7.1.23(zod@4.6.7))(zod@4.6.7)
       '@github-tools/eve-extension':
         specifier: ^0.13.0
-        version: 0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)
+        version: 0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)
       '@resend/chat-sdk-adapter':
         specifier: ^0.5.0
         version: 0.5.0(@chat-adapter/shared@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(@react-email/render@2.1.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -205,7 +205,7 @@ importers:
         version: 2.8.2
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
+        version: 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
       ai:
         specifier: ^7.1.4
         version: 7.1.23(zod@4.6.7)
@@ -213,8 +213,8 @@ importers:
         specifier: ^4.43.0
         version: 4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1356,8 +1356,8 @@ packages:
     resolution: {integrity: sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw==}
     engines: {node: '>=12'}
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -2562,13 +2562,13 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@github-tools/eve-extension@0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)':
+  '@github-tools/eve-extension@0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)':
     dependencies:
-      '@github-tools/sdk': 1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
+      '@github-tools/sdk': 1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)(zod@4.6.7)
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
+      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
     transitivePeerDependencies:
       - '@ai-sdk/workflow'
       - '@nestjs/common'
@@ -2594,15 +2594,15 @@ snapshots:
       - vite
       - workflow
 
-  '@github-tools/sdk@1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)(zod@4.6.7)':
+  '@github-tools/sdk@1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)(zod@4.6.7)':
     dependencies:
       ai: 7.1.23(zod@4.6.7)
-      evlog: 2.33.1(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)
+      evlog: 2.33.1(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1)
       octokit: 5.0.5
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
+      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
     transitivePeerDependencies:
       - '@nestjs/common'
       - '@nestjs/core'
@@ -3059,12 +3059,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))':
+  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.23(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
 
   '@vercel/oidc@3.8.10':
     dependencies:
@@ -3336,7 +3336,7 @@ snapshots:
 
   escape-string-regexp@5.0.0: {}
 
-  eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1):
+  eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.6.7)
@@ -3349,10 +3349,10 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
-  evlog@2.33.1(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1):
+  evlog@2.33.1(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1))(nitro@3.0.26123000)(react@19.3.1):
     optionalDependencies:
       ai: 7.1.23(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))(chat@4.43.0(ai@7.1.23(zod@4.6.7))(zod@4.6.7))(react@19.3.1)
       nitro: 3.0.26123000
       react: 19.3.1
 
