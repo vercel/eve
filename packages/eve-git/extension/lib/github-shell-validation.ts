@@ -311,21 +311,13 @@ function validateGitRemoteHelperUrls(args: readonly string[]): void {
   }
 }
 
-function validateGitSubcommandFlags(
-  subcommand: string,
-  args: readonly string[],
-  options?: { readonly stopAtDoubleDash?: boolean },
-): void {
-  const stopAtDoubleDash = options?.stopAtDoubleDash ?? true;
+function validateGitSubcommandFlags(subcommand: string, args: readonly string[]): void {
   validateGitRemoteHelperUrls(args);
   const subcommandLongOptions = GIT_SUBCOMMAND_BLOCKED_LONG_OPTIONS.get(subcommand);
   const subcommandShortOptions = GIT_SUBCOMMAND_BLOCKED_SHORT_OPTIONS.get(subcommand);
   let sawSubmoduleAction = false;
   for (const arg of args) {
-    if (arg === "--") {
-      if (stopAtDoubleDash) break;
-      continue;
-    }
+    if (arg === "--") continue;
     if (
       subcommand === "submodule" &&
       !sawSubmoduleAction &&
@@ -516,9 +508,7 @@ function validateGhArgv(argv: readonly string[]): void {
       validateGitRemoteHelperUrls(argv.slice(resolved.actionIndex + 1));
       const separator = argv.indexOf("--", resolved.actionIndex + 1);
       if (separator !== -1) {
-        validateGitSubcommandFlags("clone", argv.slice(separator + 1), {
-          stopAtDoubleDash: false,
-        });
+        validateGitSubcommandFlags("clone", argv.slice(separator + 1));
       }
     }
   }
