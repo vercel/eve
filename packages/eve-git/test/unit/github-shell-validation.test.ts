@@ -157,6 +157,27 @@ test("rejects disallowed git subcommand flags including short bundles and unambi
     ],
     ["git archive --list HEAD", /git archive arguments other than --list \(-l\) are not allowed/u],
     ["git archive -h", /git archive arguments other than --list \(-l\) are not allowed/u],
+    ["git grep -e -- -Osh README.md", /git grep option -O is not allowed/u],
+    [
+      "git grep -e -- --open-files-in-pager=sh README.md",
+      /git grep option --open-files-in-pager is not allowed/u,
+    ],
+    ["git rebase -s -- --exec id HEAD", /git rebase option --exec is not allowed/u],
+    ["git rebase -s -- -x id HEAD", /git rebase option -x is not allowed/u],
+    [
+      "git clone -b -- -c core.sshCommand=id https://github.com/a/b",
+      /git clone option -c is not allowed/u,
+    ],
+    [
+      "git clone -b -- --upload-pack=id https://github.com/a/b",
+      /git option --upload-pack is not allowed/u,
+    ],
+    ["git fetch --depth -- --upload-pack=id origin", /git option --upload-pack is not allowed/u],
+    [
+      "git push --repo -- --receive-pack=id origin main",
+      /git option --receive-pack is not allowed/u,
+    ],
+    ["git submodule --quiet -- foreach id", /git submodule foreach is not allowed/u],
   ] as const) {
     assertDenied(command, expected);
   }
