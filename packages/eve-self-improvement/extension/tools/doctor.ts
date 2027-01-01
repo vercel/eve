@@ -6,6 +6,7 @@ import { checkReadiness } from "../lib/readiness.js";
 
 /** Checks setup and observed provider execution for a caller the host authorizes. */
 export default defineTool({
+  deferred: true,
   description:
     "Verify self-improvement setup against real storage, Vercel Agent Runs and GitHub. Reports passed/failed/unavailable/pending separately; set checkout to also check out the repository in a real Vercel Sandbox, and production for an authenticated production smoke. Only for callers the host authorizes (by default its configured owner).",
   availableInSubagents: false,

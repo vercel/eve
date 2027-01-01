@@ -70,8 +70,10 @@ await writeFile(
 import { mockModel } from "eve/evals";
 export default defineAgent({ defaultTools: false, model: mockModel(({ lastUserMessage, toolResults }) => {
   const last=toolResults.at(-1);
-  if(last?.name==="self-improvement__cycle" && last.output?.status==="delegated") return {toolCalls:[{name:"self-improvement__coordinator",input:{message:"Resume the stored isolated fixture experiment"}}]};
-  return toolResults.length ? "Tool attempt completed" : {toolCalls:[{name:(lastUserMessage??"").startsWith("status") ? "self-improvement__status" : (lastUserMessage??"").startsWith("coordinator") ? "self-improvement__coordinator" : "self-improvement__cycle",input:(lastUserMessage??"").startsWith("coordinator")?{message:"Unauthorized isolated fixture request"}:{}}]};
+  if(last?.name==="eve__tool" && last.output?.status==="delegated") return {toolCalls:[{name:"eve__tool",input:{name:"self-improvement__coordinator",input:{message:"Resume the stored isolated fixture experiment"}}}]};
+  if(toolResults.length) return "Tool attempt completed";
+  const target=(lastUserMessage??"").startsWith("status") ? "self-improvement__status" : (lastUserMessage??"").startsWith("coordinator") ? "self-improvement__coordinator" : "self-improvement__cycle";
+  return {toolCalls:[{name:"eve__tool",input:{name:target,input:target==="self-improvement__coordinator"?{message:"Unauthorized isolated fixture request"}:{}}}]};
 }) });\n`,
 );
 await writeFile(
