@@ -670,7 +670,15 @@ export function turnActivity(view: AgentTUIConversationView, tasks: readonly Tas
     case "compacting":
       return "Compacting";
     case "waiting-on-tasks":
-      return waitingLabel(tasks);
+      return waitingLabel(
+        tasks.length > 0
+          ? tasks
+          : current.tasks.map((task) => ({
+              kind: task.kind === "agent" ? ("agent" as const) : ("tool" as const),
+              name: stripTerminalControls(task.name),
+              toolName: task.name,
+            })),
+      );
     case "waiting-on-interaction": {
       const signIns = current.interactions.flatMap((row) =>
         row.request.signIn === undefined ? [] : [row.request.signIn],

@@ -20,7 +20,10 @@ export interface TaskEntry {
   readonly childTools: Map<string, Block>;
 }
 
-export function waitingLabel(entries: readonly TaskEntry[]): string {
+export function waitingLabel(
+  entries: readonly Pick<TaskEntry, "kind" | "name" | "toolName">[],
+): string {
+  if (entries.length === 0) return "Waiting for tasks";
   if (entries.length === 1 && isSelfModificationAgent(entries[0]!.toolName)) {
     return "Modifying your agent";
   }
@@ -37,7 +40,7 @@ export function signInLabel(names: readonly string[]): string {
   return `Waiting for ${String(unique.length)} sign-ins`;
 }
 
-function taskLabel(entry: TaskEntry): string {
+function taskLabel(entry: Pick<TaskEntry, "kind" | "name">): string {
   if (entry.kind !== "agent") return entry.name;
   return agentTaskLabel(entry.name);
 }
