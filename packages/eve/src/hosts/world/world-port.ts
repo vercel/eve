@@ -47,6 +47,7 @@ export type WorldEventCreate =
 
 export interface WorldRun {
   readonly runId: string;
+  readonly deploymentId?: string;
   readonly status?: string;
   readonly attributes?: Readonly<Record<string, unknown>>;
   readonly encryptionPublicKey?: unknown;
@@ -153,7 +154,10 @@ export interface WorldPort {
   ): (request: Request) => Promise<Response>;
   registerHandler?(prefix: string, handler: (request: Request) => Promise<Response>): void;
   registerRoute?(prefix: string, path: string): void;
-  getEncryptionKeyForRun?(runId: string): Promise<Uint8Array | undefined>;
+  getEncryptionKeyForRun?(
+    run: string | WorldRun,
+    context?: { readonly deploymentId?: string },
+  ): Promise<Uint8Array | undefined>;
   getRuntimeDeadline?(): Promise<Date | undefined>;
   createRunId?(options?: { readonly region?: string }): string;
   close?(): Promise<void> | void;

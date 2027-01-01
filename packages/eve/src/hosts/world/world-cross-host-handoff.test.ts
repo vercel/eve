@@ -395,4 +395,66 @@ describe("Workflow → WorldActor cross-host handoff", () => {
       await eve.close();
     }
   });
+
+  it("forwards existingRun.deploymentId to world.getEncryptionKeyForRun for cross-deployment checkpoint reads", async () => {
+    const keyA = new Uint8Array(32).fill(0xaa);
+    const keyB = new Uint8Array(32).fill(0xbb);
+    const sim = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const baseWorld = sim.world as unknown as WorldPort;
+
+    // Simulate Vercel World: deployment A creates and seals with keyA,
+    // deployment B reads using getEncryptionKeyForRun(runId, { deploymentId })
+    // which returns keyA only when deploymentId === "dpl_workflow_a" (otherwise local keyB).
+    const deploymentByRun = new Map<string, string>();
+    const makeDeploymentWorld = (_localDeploymentId: string, localKey: Uint8Array): WorldPort => ({
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "run_created") {
+            deploymentByRun.set(runId, data.eventData.deploymentId);
+          }
+          return baseWorld.events.create(runId, data, params);
+        },
+      },
+      getEncryptionKeyForRun: async (_run, context) => {
+        const dep = context?.deploymentId;
+        if (dep === "dpl_workflow_a") return keyA;
+        if (dep === "dpl_world_b") return keyB;
+        return localKey;
+      },
+      runs: {
+        ...baseWorld.runs,
+        get: async (runId, params) => {
+          const run = await baseWorld.runs.get(runId, params);
+          return { ...run, deploymentId: deploymentByRun.get(runId) };
+        },
+      },
+    });
+
+    const worldA = makeDeploymentWorld("dpl_workflow_a", keyA);
+    const worldB = makeDeploymentWorld("dpl_world_b", keyB);
+    const prevDeploymentId = process.env.VERCEL_DEPLOYMENT_ID;
+    process.env.VERCEL_DEPLOYMENT_ID = "dpl_workflow_a";
+    try {
+      const transferState = buildTransferState({
+        continuationToken: "eve:cross-deploy",
+        sessionId: "wrun_01CROSSDEPLOY",
+      });
+      await seedWorldActorFromTransferState(worldA, "wrun_01CROSSDEPLOY", transferState, {
+        queueNamespace: "eveactor74657374",
+      });
+
+      process.env.VERCEL_DEPLOYMENT_ID = "dpl_world_b";
+      const ioB = createRunIo({ queueNamespace: "eveactor74657374", world: worldB }, 11);
+      const handleB = (await ioB.open("wrun_01CROSSDEPLOY", false))!;
+      expect(handleB).toBeDefined();
+      const loaded = await ioB.load(handleB);
+      expect(loaded.record?.sessionId).toBe("wrun_01CROSSDEPLOY");
+      expect(loaded.record?.deliveredIds).toEqual(["deliv-1", "deliv-2"]);
+    } finally {
+      if (prevDeploymentId === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+      else process.env.VERCEL_DEPLOYMENT_ID = prevDeploymentId;
+    }
+  });
 });

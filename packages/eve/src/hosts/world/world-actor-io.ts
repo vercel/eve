@@ -403,9 +403,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const handleFor = async (
     sessionId: string,
     runId: string,
-    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+    run: Pick<WorldRun, "deploymentId" | "encryptionPublicKey" | "executionContext"> | undefined,
   ): Promise<RunHandle> => {
-    const key = await encryption.keyOf?.(runId);
+    const key = await encryption.keyOf?.(
+      runId,
+      run?.deploymentId !== undefined ? { deploymentId: run.deploymentId } : undefined,
+    );
     const cipher = await resolveWorldCipher({
       bindRunId: config.bindRunId,
       key,

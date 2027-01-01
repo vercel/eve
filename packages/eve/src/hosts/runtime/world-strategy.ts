@@ -263,6 +263,13 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
             }
+            if (options.lazyWorkflowHandoff === true) {
+              await import("#hosts/workflow/runtime/runtime.js")
+                .then(({ setWorld }) => {
+                  setWorld(resolvedWorld as never);
+                })
+                .catch(() => undefined);
+            }
             return {
               io,
               ...(openEventsChannel !== undefined && { openEventsChannel }),
