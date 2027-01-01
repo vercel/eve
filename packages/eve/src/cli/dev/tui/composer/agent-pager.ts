@@ -81,6 +81,10 @@ export class AgentPager {
     if (agentId !== ROOT_AGENT_ID) this.#cancellingAgents.add(agentId);
   }
 
+  clearCancelling(agentId: string): void {
+    this.#cancellingAgents.delete(agentId);
+  }
+
   clearDraft(agentId: string): void {
     this.#draftByAgent.set(agentId, EMPTY_LINE);
   }

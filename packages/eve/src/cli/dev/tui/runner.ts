@@ -1006,12 +1006,15 @@ export class EveTUIRunner {
           ? focusedStore.cancel()
           : this.#client.sessions.attach(agentId).cancel();
       void cancelPromise.catch((error: unknown) => {
+        this.#renderer.clearCancelRequested?.(agentId);
         this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
       });
       return;
     }
     this.#cancelRequested = true;
     void this.#store.cancel().catch((error: unknown) => {
+      this.#cancelRequested = false;
+      this.#renderer.clearCancelRequested?.(ROOT_AGENT_ID);
       this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
     });
   }

@@ -571,9 +571,16 @@ export class TerminalRenderer implements AgentTUIRenderer {
               this.#paint();
               break;
             }
-            if (working && !cancelling) {
-              cancel();
-              break;
+            if (working) {
+              if (!cancelling) {
+                cancel();
+                break;
+              }
+              if (onRoot) {
+                this.#cancelRequested = false;
+                finish({ type: "interrupt" });
+                break;
+              }
             }
             if (!onRoot) {
               const switched = this.#pager.switchTo(ROOT_AGENT_ID, this.#draft);
@@ -682,6 +689,17 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (this.#pager.openSwitcher()) this.#paint();
   }
 
+  clearCancelRequested(agentId?: string): void {
+    if (agentId === undefined || agentId === ROOT_AGENT_ID) {
+      if (!this.#cancelRequested) return;
+      this.#cancelRequested = false;
+    } else {
+      if (!this.#pager.isCancelling(agentId)) return;
+      this.#pager.clearCancelling(agentId);
+    }
+    this.#paint();
+  }
+
   renderConversation(view: AgentTUIConversationView): void {
     const wasWorking = this.#view?.working === true;
     const wasResuming = this.#view?.resuming === true;
@@ -695,27 +713,29 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (view.working && view.resuming !== true && (!wasWorking || wasResuming)) {
       this.#settledStatus = undefined;
       if (!this.#turnClock.armed) this.#turnClock.arm(view.data.usage);
-    } else if (!view.working && wasWorking) {
+    } else if (!view.working) {
       const cancelled = this.#cancelRequested;
       this.#cancelRequested = false;
-      if (wasResuming || cancelled) {
-        this.#settledStatus = undefined;
-      } else {
-        const latestTurnId = view.data.view.session.latestTurnId;
-        const latestFailure =
-          latestTurnId === undefined
-            ? undefined
-            : view.data.failures.findLast((failure) => failure.turnId === latestTurnId);
-        if (view.data.sessionFailed || latestFailure !== undefined) {
-          const failureMsg =
-            latestFailure?.error.message ?? view.data.failures.at(-1)?.error.message;
-          this.#settledStatus =
-            failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+      if (wasWorking) {
+        if (wasResuming || cancelled) {
+          this.#settledStatus = undefined;
         } else {
-          this.#settledStatus = { state: "done" };
+          const latestTurnId = view.data.view.session.latestTurnId;
+          const latestFailure =
+            latestTurnId === undefined
+              ? undefined
+              : view.data.failures.findLast((failure) => failure.turnId === latestTurnId);
+          if (view.data.sessionFailed || latestFailure !== undefined) {
+            const failureMsg =
+              latestFailure?.error.message ?? view.data.failures.at(-1)?.error.message;
+            this.#settledStatus =
+              failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+          } else {
+            this.#settledStatus = { state: "done" };
+          }
         }
+        if (!wasResuming && this.#inputActive) this.#commitTurnStats();
       }
-      if (!wasResuming && this.#inputActive) this.#commitTurnStats();
     }
     this.#syncActivityTicker();
     this.#syncProgramStatus();

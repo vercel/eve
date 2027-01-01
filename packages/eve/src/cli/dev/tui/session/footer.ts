@@ -243,7 +243,10 @@ export function renderFooter(state: FooterState): string[] {
     if (taskRows.length === 0) rows.push(streamingTurnBar(state));
     if (state.cancelRequested) {
       rows.push(
-        clipVisible(`${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn…")}`, width),
+        clipVisible(
+          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Esc again to stop waiting")}`,
+          width,
+        ),
       );
     }
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");

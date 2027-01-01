@@ -146,6 +146,7 @@ export type AgentTUIRenderer = {
   setFocusedChildView?(agentId: string, view: AgentTUIConversationView | undefined): void;
   onAgentFocusChange?(listener: (agentId: string) => void): void;
   openAgentSwitcher?(): void;
+  clearCancelRequested?(agentId?: string): void;
   renderError?(title: string, message: string): void;
   setSessionId?(sessionId: string): void;
   readToolApproval?(
