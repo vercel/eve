@@ -230,7 +230,7 @@ function createSlowFakeSandbox() {
       }
       const timeout = /eve-bash-timeout:[a-f0-9]+/.exec(command)?.[0];
       if (timeout !== undefined) {
-        return { exitCode: 0, stderr: "", stdout: `${timeout} done 124 8 0 0 0 \nworking\n` };
+        return { exitCode: 0, stderr: "", stdout: `${timeout} done 124 8 0 0 0 0 0 \nworking\n` };
       }
       const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
       if (marker !== undefined) {
@@ -416,7 +416,7 @@ describe("bash timeout mode", () => {
       run: async ({ command }: { readonly command: string }) => {
         const poll = /eve-bash-poll:[a-f0-9]+/.exec(command)?.[0];
         if (poll !== undefined) {
-          return { exitCode: 0, stderr: "", stdout: `${poll} done 0 5 0 0 0 \ndone\n` };
+          return { exitCode: 0, stderr: "", stdout: `${poll} done 0 5 0 0 0 0 0 \ndone\n` };
         }
         const marker = /eve-bash:[a-f0-9]+/.exec(command)?.[0];
         if (marker !== undefined) {

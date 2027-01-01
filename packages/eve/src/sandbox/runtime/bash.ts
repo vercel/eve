@@ -2,12 +2,19 @@ import { randomUUID } from "node:crypto";
 
 import type { SandboxSession } from "#shared/sandbox-session.js";
 import {
-  getSessionIdentity,
   getSessionJobsRoot,
   runInternalCommand,
   spawnBoundedCommand,
 } from "#sandbox/runtime/internal-shell.js";
 import { shellQuote } from "#shared/shell-quote.js";
+import {
+  buildSpillExportShell,
+  buildSpillManagementShell,
+  isValidSpillVarName,
+  MAX_SPILL_ENV_BYTES,
+  MAX_SPILL_FILES,
+  MAX_SPILL_TOTAL_BYTES,
+} from "#sandbox/runtime/bash-spill-registry.js";
 import {
   capLineLength,
   formatHeadTailSlices,
@@ -27,9 +34,7 @@ import { TASK_CANCEL_TOOL_NAME } from "#protocol/task-tools.js";
 export const BASH_YIELD_SECONDS = 120;
 export const BASH_MAX_YIELD_SECONDS = 120;
 
-export const MAX_SPILL_FILES = 32;
-export const MAX_SPILL_TOTAL_BYTES = 64 * 1024 * 1024;
-export const MAX_SPILL_ENV_BYTES = 16 * 1024;
+export { MAX_SPILL_ENV_BYTES, MAX_SPILL_FILES, MAX_SPILL_TOTAL_BYTES };
 
 export function resolveBashYieldSeconds(yieldSeconds: number | undefined): number {
   if (yieldSeconds === undefined || !Number.isFinite(yieldSeconds)) {
@@ -52,21 +57,28 @@ const FALLBACK_KILL_GRACE_MS = 500;
 const FALLBACK_FINISH_GRACE_MS = 2_000;
 const STREAM_HOLD_BACK_CHARS = 384;
 
-const MEASURE_STREAM = `_eve_keep=0
-_eve_measure_stream() {
+const MEASURE_STREAM = `_eve_measure_stream() {
+  _eve_bytes=0
+  _eve_stream_keep=0
+  _eve_stream_oversized=0
   [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ] || return 1
-  _eve_bytes=$(wc -c 2>/dev/null < "$1") || { _eve_bytes=0; _eve_keep=1; }
-  if [ "$_eve_bytes" -gt ${MAX_OUTPUT_BYTES} ]; then
-    _eve_keep=1
-  elif [ "$_eve_keep" -eq 0 ] && [ "$_eve_bytes" -gt ${Math.min(MAX_OUTPUT_LINES, MAX_LINE_LENGTH)} ]; then
-    LC_ALL=C awk 'NR > ${MAX_OUTPUT_LINES} || length($0) > ${MAX_LINE_LENGTH} { exit 1 }' 2>/dev/null < "$1" || _eve_keep=1
+  _eve_bytes=$(($(wc -c 2>/dev/null < "$1"))) || { _eve_bytes=0; _eve_stream_keep=1; return 0; }
+  if [ "$_eve_bytes" -gt ${MAX_SPILL_TOTAL_BYTES} ]; then
+    _eve_stream_oversized=1
+  elif [ "$_eve_bytes" -gt ${MAX_OUTPUT_BYTES} ]; then
+    _eve_stream_keep=1
+  elif [ "$_eve_bytes" -gt ${Math.min(MAX_OUTPUT_LINES, MAX_LINE_LENGTH)} ]; then
+    LC_ALL=C awk 'NR > ${MAX_OUTPUT_LINES} { exit 1 } length($0) > ${MAX_LINE_LENGTH} { s = $0; n4 = gsub(/[\\360-\\367]/, "", s); gsub(/[\\200-\\277]/, "", s); if (length(s) + 2 * n4 > ${MAX_LINE_LENGTH}) exit 1 }' 2>/dev/null < "$1" || _eve_stream_keep=1
   fi
 }`;
 
-function buildLauncherScript(maxSpillFileBytes: number): string {
-  return `_eve_d=$1 _eve_cmd=$2 _eve_meta=$3 _eve_split=$4 _eve_init_body=$5
+const LAUNCHER_SCRIPT = `_eve_d=$1 _eve_cmd=$2 _eve_meta=$3 _eve_split=$4 _eve_init_body=$5
 shift 5
-mkdir -p "$_eve_d" 2>/dev/null || { unset _eve_d _eve_meta _eve_split _eve_init_body; { eval "$_eve_cmd"; } 2>&1; exit $?; }
+_eve_root=$(dirname -- "$_eve_d")
+_eve_job=$(basename -- "$_eve_d")
+mkdir -p "$_eve_d" 2>/dev/null || { unset _eve_d _eve_root _eve_job _eve_meta _eve_split _eve_init_body; { eval "$_eve_cmd"; } 2>&1; exit $?; }
+${buildSpillExportShell()}
+${buildSpillManagementShell()}
 trap 'exit 0' USR1
 echo "\${BASHPID:-$$}" > "$_eve_d/launcher"
 printf '%s' "$_eve_init_body" > "$_eve_d/init.sh" 2>/dev/null || true
@@ -76,7 +88,8 @@ set -m
   (
     _eve_run=$_eve_cmd
     _eve_init="$_eve_d/init.sh"
-    unset _eve_d _eve_cmd _eve_meta _eve_split _eve_init_body
+    _eve_export_spills "$_eve_root"
+    unset _eve_d _eve_root _eve_job _eve_cmd _eve_meta _eve_split _eve_init_body
     if [ -f "$_eve_init" ] && [ ! -L "$_eve_init" ]; then
       BASH_ENV="$_eve_init" exec bash -c -- "$_eve_run"
     else
@@ -102,13 +115,13 @@ if [ -f "$_eve_d/pipestatus" ] && [ ! -L "$_eve_d/pipestatus" ]; then
 fi
 ${MEASURE_STREAM}
 _eve_out_bytes=0
+_eve_keep=0
 _eve_oversized=0
+_eve_out_var=""
 if _eve_measure_stream "$_eve_d/stdout"; then
   _eve_out_bytes=$_eve_bytes
-  if [ "$_eve_out_bytes" -gt ${maxSpillFileBytes} ]; then
-    _eve_keep=0
-    _eve_oversized=1
-  fi
+  _eve_keep=$_eve_stream_keep
+  _eve_oversized=$_eve_stream_oversized
   if [ "$_eve_out_bytes" -gt ${STREAM_TAIL_THRESHOLD_BYTES} ]; then
     if [ "$code" -ne 0 ]; then
       head -c ${STREAM_HEAD_BYTES} "$_eve_d/stdout"
@@ -121,31 +134,30 @@ if _eve_measure_stream "$_eve_d/stdout"; then
     cat "$_eve_d/stdout"
   fi
 fi
-if [ "$_eve_keep" -eq 0 ]; then
-  rm -rf "$_eve_d"
+if [ "$_eve_keep" -eq 1 ] && [ "$_eve_oversized" -eq 0 ]; then
+  if _eve_register_spill "$_eve_root" "$_eve_job" stdout "$_eve_out_bytes"; then
+    _eve_out_var=$_eve_reg_var
+    rm -f "$_eve_d/init.sh" "$_eve_d/pipestatus" "$_eve_d/pid" "$_eve_d/launcher" 2>/dev/null || true
+  else
+    _eve_keep=0
+    _eve_remove_leaf "$_eve_root" "$_eve_job" stdout
+    _eve_cleanup_job_dir_if_unused "$_eve_root" "$_eve_job"
+  fi
 else
-  rm -f "$_eve_d/init.sh" "$_eve_d/pipestatus" "$_eve_d/pid" "$_eve_d/launcher" 2>/dev/null || true
-  [ -f "$_eve_d/stdout" ] && [ ! -L "$_eve_d/stdout" ] && chmod 0444 "$_eve_d/stdout" 2>/dev/null || true
+  _eve_remove_leaf "$_eve_root" "$_eve_job" stdout
+  _eve_cleanup_job_dir_if_unused "$_eve_root" "$_eve_job"
 fi
-printf '%s:%s:%s:%s:%s:%s' "$_eve_meta" "$_eve_keep" "$_eve_out_bytes" "$_eve_oversized" "$_eve_ps" "$_eve_meta"
+printf '%s:%s:%s:%s:%s:%s:%s' "$_eve_meta" "$_eve_keep" "$_eve_out_bytes" "$_eve_oversized" "$_eve_ps" "$_eve_out_var" "$_eve_meta"
 exit "$code"`;
-}
 
 export interface BashInput {
   readonly command: string;
   readonly timeout?: number;
 }
 
-export interface BashSpillLimits {
-  readonly maxEnvBytes: number;
-  readonly maxFiles: number;
-  readonly maxTotalBytes: number;
-}
-
 export interface BashExecutionOptions {
   readonly abortSignal?: AbortSignal;
   readonly onTimeout?: "background" | "kill";
-  readonly spillLimits?: Partial<BashSpillLimits>;
   readonly yieldSeconds?: number;
   readonly yieldSignal?: AbortSignal;
 }
@@ -191,6 +203,7 @@ interface BoundedStream {
   readonly fileRetained: boolean;
   readonly headLines: number;
   readonly headText: string;
+  readonly outVar?: string;
   readonly overflowed: boolean;
   readonly oversized: boolean;
   readonly pipestatus: readonly number[] | null;
@@ -200,22 +213,7 @@ interface BoundedStream {
   readonly totalLogicalLines?: number;
 }
 
-interface SpillEntry {
-  readonly bytes: number;
-  readonly directory: string;
-  readonly id: number;
-  readonly path: string;
-  readonly varName: string;
-}
-
-interface SpillRegistry {
-  readonly entries: SpillEntry[];
-  nextId: number;
-  totalBytes: number;
-}
-
 const bashExecutionMetadata = new WeakMap<object, BashExecutionMetadata>();
-const sessionSpillRegistries = new WeakMap<object, SpillRegistry>();
 
 export function getBashExecutionMetadata(result: unknown): BashExecutionMetadata | undefined {
   if (typeof result !== "object" || result === null) return undefined;
@@ -228,107 +226,6 @@ export function withBashExecutionMetadata<T extends object>(
 ): T {
   bashExecutionMetadata.set(result, metadata);
   return result;
-}
-
-function getSpillRegistry(sandbox: object): SpillRegistry {
-  const root = getSessionIdentity(sandbox);
-  let registry = sessionSpillRegistries.get(root);
-  if (registry === undefined) {
-    registry = { entries: [], nextId: 1, totalBytes: 0 };
-    sessionSpillRegistries.set(root, registry);
-  }
-  return registry;
-}
-
-function resolveSpillLimits(overrides?: Partial<BashSpillLimits>): BashSpillLimits {
-  return {
-    maxEnvBytes: overrides?.maxEnvBytes ?? MAX_SPILL_ENV_BYTES,
-    maxFiles: overrides?.maxFiles ?? MAX_SPILL_FILES,
-    maxTotalBytes: overrides?.maxTotalBytes ?? MAX_SPILL_TOTAL_BYTES,
-  };
-}
-
-function spillEnvBytes(entries: readonly SpillEntry[]): number {
-  let bytes = 0;
-  for (const entry of entries) {
-    bytes += Buffer.byteLength(entry.varName) + 1 + Buffer.byteLength(entry.path) + 1;
-  }
-  return bytes;
-}
-
-export function getBashSpillEnv(sandbox: object): Readonly<Record<string, string>> {
-  const registry = sessionSpillRegistries.get(getSessionIdentity(sandbox));
-  if (registry === undefined || registry.entries.length === 0) return {};
-  const env: Record<string, string> = {};
-  for (const entry of registry.entries) {
-    env[entry.varName] = entry.path;
-  }
-  return env;
-}
-
-async function registerFinalizedSpill(
-  sandbox: SandboxSession,
-  input: {
-    readonly bytes: number;
-    readonly directory: string;
-    readonly limits?: Partial<BashSpillLimits>;
-    readonly path: string;
-  },
-): Promise<{ readonly outPath: string; readonly outVar: string } | undefined> {
-  const limits = resolveSpillLimits(input.limits);
-  if (!Number.isFinite(input.bytes) || input.bytes < 0 || input.bytes > limits.maxTotalBytes) {
-    await cleanupEvictedSpills(sandbox, [input.directory]);
-    return undefined;
-  }
-  const registry = getSpillRegistry(sandbox);
-  const id = registry.nextId++;
-  const varName = `OUT_${id}`;
-  const entry: SpillEntry = {
-    bytes: input.bytes,
-    directory: input.directory,
-    id,
-    path: input.path,
-    varName,
-  };
-  if (spillEnvBytes([entry]) > limits.maxEnvBytes) {
-    await cleanupEvictedSpills(sandbox, [input.directory]);
-    return undefined;
-  }
-  registry.entries.push(entry);
-  registry.totalBytes += entry.bytes;
-  const evictedDirs: string[] = [];
-  while (
-    registry.entries.length > 1 &&
-    (registry.entries.length > limits.maxFiles ||
-      registry.totalBytes > limits.maxTotalBytes ||
-      spillEnvBytes(registry.entries) > limits.maxEnvBytes)
-  ) {
-    const oldest = registry.entries.shift()!;
-    registry.totalBytes -= oldest.bytes;
-    evictedDirs.push(oldest.directory);
-  }
-  await cleanupEvictedSpills(sandbox, evictedDirs);
-  return { outPath: entry.path, outVar: entry.varName };
-}
-
-async function cleanupEvictedSpills(
-  sandbox: SandboxSession,
-  directories: readonly string[],
-): Promise<void> {
-  if (directories.length === 0) return;
-  const quoted = directories.map((dir) => shellQuote(dir)).join(" ");
-  try {
-    await runInternalCommand(
-      sandbox,
-      Object.assign(
-        {
-          command: `rm -rf -- ${quoted}`,
-          maxOutputBytes: MAX_BASH_CONTROL_OUTPUT_BYTES,
-        },
-        { [Symbol.for("eve.sandbox.cleanup")]: true },
-      ),
-    );
-  } catch {}
 }
 
 export function resolveBashTimeoutClamping(
@@ -399,7 +296,6 @@ export async function executeBashOnSandbox(
       options.abortSignal,
       disposition,
       options.yieldSignal,
-      options.spillLimits,
     ),
   );
   logDevelopmentSandboxCommand(
@@ -469,6 +365,7 @@ function buildBoundedFromRaw(
   splitMarker: string | undefined,
   options: {
     readonly fileRetained: boolean;
+    readonly outVar?: string;
     readonly oversized: boolean;
     readonly pipestatus: readonly number[] | null;
   },
@@ -480,6 +377,7 @@ function buildBoundedFromRaw(
         fileRetained: options.fileRetained,
         headLines: 0,
         headText: text.slice(0, idx),
+        ...(options.outVar !== undefined && { outVar: options.outVar }),
         overflowed: true,
         oversized: options.oversized,
         pipestatus: options.pipestatus,
@@ -493,6 +391,7 @@ function buildBoundedFromRaw(
     fileRetained: options.fileRetained,
     headLines: 0,
     headText: "",
+    ...(options.outVar !== undefined && { outVar: options.outVar }),
     overflowed: totalBytes > Buffer.byteLength(text),
     oversized: options.oversized,
     pipestatus: options.pipestatus,
@@ -504,19 +403,18 @@ function buildBoundedFromRaw(
 
 function buildStreamReadCommands(
   marker: string,
-  quotedDir: string,
   codeExpr: string,
   splitMarker: string,
-  maxSpillFileBytes: number,
+  metaMarker: string,
 ): string[] {
   return [
     MEASURE_STREAM,
-    `out_bytes=0; err_bytes=0; _eve_oversized=0; _eve_ps=""`,
+    buildSpillManagementShell(),
+    `out_bytes=0; out_keep=0; out_oversized=0; err_bytes=0; err_keep=0; err_oversized=0; _eve_ps=""`,
     `if [ -f pipestatus ] && [ ! -L pipestatus ]; then _eve_ps=$(head -c 128 pipestatus 2>/dev/null | tr '\\n' ',' | tr -cd '0-9,'); fi`,
-    `_eve_measure_stream stdout && out_bytes=$_eve_bytes`,
-    `_eve_measure_stream stderr && err_bytes=$_eve_bytes`,
-    `if [ "$out_bytes" -gt ${maxSpillFileBytes} ] || [ "$err_bytes" -gt ${maxSpillFileBytes} ]; then _eve_keep=0; _eve_oversized=1; fi`,
-    `printf '%s done %s %d %d %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$_eve_keep" "$_eve_oversized" "$_eve_ps"`,
+    `if _eve_measure_stream stdout; then out_bytes=$_eve_bytes; out_keep=$_eve_stream_keep; out_oversized=$_eve_stream_oversized; fi`,
+    `if _eve_measure_stream stderr; then err_bytes=$_eve_bytes; err_keep=$_eve_stream_keep; err_oversized=$_eve_stream_oversized; fi`,
+    `printf '%s done %s %d %d %s %s %s %s %s\\n' ${marker} ${codeExpr} "$out_bytes" "$err_bytes" "$out_keep" "$out_oversized" "$err_keep" "$err_oversized" "$_eve_ps"`,
     `if [ -f stdout ] && [ ! -L stdout ]; then`,
     `  if [ ${codeExpr} -ne 0 ] && [ "$out_bytes" -gt ${INTERNAL_SPLIT_THRESHOLD_BYTES} ]; then`,
     `    head -c ${INTERNAL_HEAD_SLICE_BYTES} stdout 2>/dev/null`,
@@ -529,13 +427,30 @@ function buildStreamReadCommands(
     `  fi`,
     `fi`,
     `[ -f stderr ] && [ ! -L stderr ] && tail -c ${MAX_OUTPUT_BYTES} stderr >&2 2>/dev/null`,
-    `if [ "$_eve_keep" -eq 0 ]; then`,
-    `  rm -rf ${quotedDir}`,
-    `else`,
-    `  rm -f init.sh pipestatus pid launcher 2>/dev/null || true`,
-    `  [ -f stdout ] && [ ! -L stdout ] && chmod 0444 stdout 2>/dev/null || true`,
-    `  [ -f stderr ] && [ ! -L stderr ] && chmod 0444 stderr 2>/dev/null || true`,
+    `_eve_root=$(dirname -- "$PWD")`,
+    `_eve_job=$(basename -- "$PWD")`,
+    `_eve_out_var=""; _eve_err_var=""`,
+    `if [ "$out_keep" -eq 1 ] && [ "$out_oversized" -eq 0 ]; then`,
+    `  if _eve_register_spill "$_eve_root" "$_eve_job" stdout "$out_bytes"; then _eve_out_var=$_eve_reg_var; else _eve_remove_leaf "$_eve_root" "$_eve_job" stdout; fi`,
+    `elif [ "$out_oversized" -eq 1 ]; then`,
+    `  _eve_remove_leaf "$_eve_root" "$_eve_job" stdout`,
     `fi`,
+    `if [ "$err_keep" -eq 1 ] && [ "$err_oversized" -eq 0 ]; then`,
+    `  if _eve_register_spill "$_eve_root" "$_eve_job" stderr "$err_bytes"; then`,
+    `    _eve_err_var=$_eve_reg_var`,
+    `    if [ -n "$_eve_out_var" ] && [ ! -f "$_eve_root/$_eve_job/stdout" ]; then _eve_out_var=""; fi`,
+    `  else`,
+    `    _eve_remove_leaf "$_eve_root" "$_eve_job" stderr`,
+    `  fi`,
+    `elif [ "$err_oversized" -eq 1 ]; then`,
+    `  _eve_remove_leaf "$_eve_root" "$_eve_job" stderr`,
+    `fi`,
+    `if [ -n "$_eve_out_var" ] || [ -n "$_eve_err_var" ]; then`,
+    `  rm -f init.sh pipestatus pid launcher 2>/dev/null || true`,
+    `else`,
+    `  _eve_cleanup_unregistered_job "$_eve_root" "$_eve_job"`,
+    `fi`,
+    `printf '%s:%s:%s:%s' ${shellQuote(metaMarker)} "$_eve_out_var" "$_eve_err_var" ${shellQuote(metaMarker)}`,
   ];
 }
 
@@ -555,14 +470,14 @@ function parsePipestatus(raw: string | undefined): readonly number[] | null {
   return codes;
 }
 
-async function parseReadStreamsOutput(
-  sandbox: SandboxSession,
+function parseReadStreamsOutput(
   raw: { readonly stdout: string; readonly stderr: string },
   marker: string,
   directory: string,
   splitMarker: string,
-  options: { readonly limits?: Partial<BashSpillLimits>; readonly timedOut: boolean },
-): Promise<
+  metaMarker: string,
+  options: { readonly timedOut: boolean },
+):
   | {
       readonly exitCode: number;
       readonly outPath?: string;
@@ -570,40 +485,60 @@ async function parseReadStreamsOutput(
       readonly pipestatus: readonly number[] | null;
       readonly streams: BashStreams;
     }
-  | undefined
-> {
+  | undefined {
   const match = new RegExp(
-    `(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+)(?: (\\d+) ([^\\n]*))?\\n`,
+    `(?:^|\\n)${marker} done (\\d+) (\\d+) (\\d+) (\\d+)(?: (\\d+) (\\d+) (\\d+)(?: ([^\\n]*))?)?\\n`,
   ).exec(raw.stdout);
   if (match === null) return undefined;
   const rawCode = Number(match[1]);
   const exitCode = Number.isInteger(rawCode) && rawCode >= 0 && rawCode <= 255 ? rawCode : 1;
   const outBytes = Number(match[2]);
   const errBytes = Number(match[3]);
-  const fileRetained = match[4] === "1";
-  const oversized = match[5] === "1";
-  const pipestatus = parsePipestatus(match[6]);
-  const stdoutText = raw.stdout.slice(match.index + match[0].length);
+  const outRetained = match[4] === "1";
+  const outOversized = match[5] === "1";
+  const errRetained = match[6] !== undefined ? match[6] === "1" : outRetained;
+  const errOversized = match[7] === "1";
+  const pipestatus = parsePipestatus(match[8]);
+  let stdoutText = raw.stdout.slice(match.index + match[0].length);
+  let outVar: string | undefined;
+  let errVar: string | undefined;
+  if (stdoutText.endsWith(metaMarker)) {
+    const prefix = `${metaMarker}:`;
+    const searchBefore = stdoutText.length - metaMarker.length - 1;
+    const startIdx = searchBefore >= 0 ? stdoutText.lastIndexOf(prefix, searchBefore) : -1;
+    if (startIdx !== -1 && stdoutText[stdoutText.length - metaMarker.length - 1] === ":") {
+      const payload = stdoutText.slice(
+        startIdx + prefix.length,
+        stdoutText.length - metaMarker.length - 1,
+      );
+      const parts = payload.split(":");
+      if (parts.length >= 2) {
+        if (isValidSpillVarName(parts[0])) outVar = parts[0];
+        if (isValidSpillVarName(parts[1])) errVar = parts[1];
+        stdoutText = stdoutText.slice(0, startIdx);
+      }
+    }
+  }
   const failureMode = exitCode !== 0 || options.timedOut;
 
-  const formatted = await formatFinalizedStreams(
-    sandbox,
+  const formatted = formatFinalizedStreams(
     {
       stderr: buildBoundedFromRaw(raw.stderr, errBytes, undefined, {
-        fileRetained: fileRetained && errBytes > 0,
-        oversized,
+        fileRetained: errRetained && errVar !== undefined && errBytes > 0,
+        ...(errVar !== undefined && { outVar: errVar }),
+        oversized: errOversized,
         pipestatus: null,
       }),
       stdout: buildBoundedFromRaw(stdoutText, outBytes, splitMarker, {
-        fileRetained: fileRetained && outBytes > 0,
-        oversized,
+        fileRetained: outRetained && outVar !== undefined && outBytes > 0,
+        ...(outVar !== undefined && { outVar }),
+        oversized: outOversized,
         pipestatus,
       }),
     },
     {
-      directory: fileRetained ? directory : undefined,
+      directory: outVar !== undefined || errVar !== undefined ? directory : undefined,
       failureMode,
-      limits: options.limits,
     },
   );
   return {
@@ -618,7 +553,6 @@ async function parseReadStreamsOutput(
 export async function pollBashJobOnSandbox(
   sandbox: SandboxSession,
   handoff: BashJobHandoff,
-  options: { readonly spillLimits?: Partial<BashSpillLimits> } = {},
 ): Promise<
   | { readonly status: "running" }
   | { readonly result: BashCompletedResult; readonly status: "completed" }
@@ -627,8 +561,8 @@ export async function pollBashJobOnSandbox(
   const id = randomUUID();
   const marker = `eve-bash-poll:${id.slice(0, 8)}`;
   const splitMarker = `eve-bash-split:${id}`;
+  const metaMarker = `eve-bash-meta:${id}`;
   const quoted = shellQuote(handoff.directory);
-  const limits = resolveSpillLimits(options.spillLimits);
   const raw = await runInternalCommand(sandbox, {
     command: [
       `cd ${quoted} 2>/dev/null || exit 0`,
@@ -644,24 +578,16 @@ export async function pollBashJobOnSandbox(
       `    case "$raw_exit" in 0|[1-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]) code="$raw_exit" ;; esac`,
       `  fi`,
       `fi`,
-      ...buildStreamReadCommands(marker, quoted, '"$code"', splitMarker, limits.maxTotalBytes),
+      ...buildStreamReadCommands(marker, '"$code"', splitMarker, metaMarker),
     ].join("\n"),
     maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
   });
   if (new RegExp(`(?:^|\\n)${marker} running(?:\\n|$)`).test(raw.stdout)) {
     return { status: "running" };
   }
-  const parsed = await parseReadStreamsOutput(
-    sandbox,
-    raw,
-    marker,
-    handoff.directory,
-    splitMarker,
-    {
-      limits: options.spillLimits,
-      timedOut: false,
-    },
-  );
+  const parsed = parseReadStreamsOutput(raw, marker, handoff.directory, splitMarker, metaMarker, {
+    timedOut: false,
+  });
   if (parsed === undefined) {
     return {
       result: withBashExecutionMetadata(
@@ -730,7 +656,6 @@ export async function timeoutBashJobOnSandbox(
     readonly disposition?: "background" | "kill";
     readonly effectiveWaitSeconds?: number;
     readonly requestedTimeoutSeconds?: number;
-    readonly spillLimits?: Partial<BashSpillLimits>;
     readonly timeoutClamped?: boolean;
   } = {},
 ): Promise<BashCompletedResult> {
@@ -738,8 +663,8 @@ export async function timeoutBashJobOnSandbox(
   const id = randomUUID();
   const marker = `eve-bash-timeout:${id.slice(0, 8)}`;
   const splitMarker = `eve-bash-split:${id}`;
+  const metaMarker = `eve-bash-meta:${id}`;
   const quoted = shellQuote(handoff.directory);
-  const limits = resolveSpillLimits(options.spillLimits);
   const disposition = options.disposition ?? "background";
   const effectiveWaitSeconds = options.effectiveWaitSeconds ?? BASH_YIELD_SECONDS;
   const timeoutClamped = options.timeoutClamped ?? false;
@@ -748,18 +673,13 @@ export async function timeoutBashJobOnSandbox(
       command: [
         killProcessGroupShell(pid),
         `cd ${quoted} 2>/dev/null || exit 0`,
-        ...buildStreamReadCommands(marker, quoted, "124", splitMarker, limits.maxTotalBytes),
+        ...buildStreamReadCommands(marker, "124", splitMarker, metaMarker),
       ].join("\n"),
       maxOutputBytes: MAX_BASH_INTERNAL_OUTPUT_BYTES,
     });
-    const parsed = await parseReadStreamsOutput(
-      sandbox,
-      raw,
-      marker,
-      handoff.directory,
-      splitMarker,
-      { limits: options.spillLimits, timedOut: true },
-    );
+    const parsed = parseReadStreamsOutput(raw, marker, handoff.directory, splitMarker, metaMarker, {
+      timedOut: true,
+    });
     if (parsed !== undefined) {
       return withBashExecutionMetadata(
         {
@@ -816,7 +736,6 @@ async function runCommand(
   signal: AbortSignal | undefined,
   onTimeout: "background" | "kill" = "background",
   yieldSignal?: AbortSignal,
-  spillLimits?: Partial<BashSpillLimits>,
 ): Promise<BashResult> {
   signal?.throwIfAborted();
   const waitSeconds = clamping.effectiveWaitSeconds;
@@ -825,7 +744,6 @@ async function runCommand(
   const metaMarker = `eve-bash-meta:${id}`;
   const splitMarker = `eve-bash-split:${id}`;
   const directory = `${getSessionJobsRoot(sandbox) ?? JOB_ROOT}/${jobId}`;
-  const limits = resolveSpillLimits(spillLimits);
   const controller = new AbortController();
   const cancel = () => {
     controller.abort(signal?.reason);
@@ -842,11 +760,9 @@ async function runCommand(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const spillEnv = getBashSpillEnv(sandbox);
     const child = await spawnBoundedCommand(sandbox, {
-      ...(Object.keys(spillEnv).length > 0 && { env: spillEnv }),
       signal: controller.signal,
-      command: launchCommand(command, directory, metaMarker, splitMarker, limits.maxTotalBytes),
+      command: launchCommand(command, directory, metaMarker, splitMarker),
     });
     const finished = Promise.all([
       readBoundedStream(child.stdout, metaMarker, splitMarker),
@@ -856,10 +772,9 @@ async function runCommand(
     const startedAt = Date.now();
     const waited = await waitUpToOrYield(finished, waitSeconds * 1000, yieldSignal);
     if (waited.kind === "done") {
-      return await completed(sandbox, directory, waited.value, {
+      return completed(directory, waited.value, {
         clamping,
         disposition: onTimeout,
-        limits: spillLimits,
       });
     }
     let yielded = waited.kind === "yielded";
@@ -868,10 +783,9 @@ async function runCommand(
       const remainingMs = Math.max(0, waitSeconds * 1000 - (Date.now() - startedAt));
       const finishedAfterYield = await waitUpTo(finished, remainingMs);
       if (finishedAfterYield !== undefined) {
-        return await completed(sandbox, directory, finishedAfterYield, {
+        return completed(directory, finishedAfterYield, {
           clamping,
           disposition: onTimeout,
-          limits: spillLimits,
         });
       }
       yielded = false;
@@ -880,10 +794,9 @@ async function runCommand(
     if (claimed === undefined) {
       const raced = await waitUpTo(finished, FALLBACK_FINISH_GRACE_MS);
       if (raced !== undefined) {
-        return await completed(sandbox, directory, raced, {
+        return completed(directory, raced, {
           clamping,
           disposition: onTimeout,
-          limits: spillLimits,
         });
       }
       const settled = finished.catch(() => undefined);
@@ -896,10 +809,9 @@ async function runCommand(
       if (signal?.aborted) throw signal.reason;
       const timeoutMsg = `Command timed out after ${waitSeconds} seconds.`;
       if (aborted !== undefined) {
-        const formatted = await formatFinalizedStreams(
-          sandbox,
+        const formatted = formatFinalizedStreams(
           { stderr: aborted.stderr, stdout: aborted.stdout },
-          { directory: undefined, failureMode: true, limits: spillLimits },
+          { directory: undefined, failureMode: true },
         );
         return withBashExecutionMetadata(
           {
@@ -953,7 +865,6 @@ async function runCommand(
           ...(clamping.requestedTimeoutSeconds !== undefined && {
             requestedTimeoutSeconds: clamping.requestedTimeoutSeconds,
           }),
-          spillLimits,
           timeoutClamped: clamping.timeoutClamped,
         },
       );
@@ -989,7 +900,6 @@ function launchCommand(
   directory: string,
   metaMarker: string,
   splitMarker: string,
-  maxSpillFileBytes: number,
 ): string {
   const psFile = `${directory}/pipestatus`;
   const trapBody = `{ builtin printf "%s\\n" "\${PIPESTATUS[@]}" >| ${shellQuote(psFile)}; } 2>/dev/null`;
@@ -997,7 +907,7 @@ function launchCommand(
   return [
     `if command -v bash >/dev/null 2>&1 && kill -0 "$$" 2>/dev/null; then`,
     `  set -- ${shellQuote(directory)} ${shellQuote(command)} ${shellQuote(metaMarker)} ${shellQuote(splitMarker)} ${shellQuote(initBody)}`,
-    `  eval ${shellQuote(buildLauncherScript(maxSpillFileBytes))}`,
+    `  eval ${shellQuote(LAUNCHER_SCRIPT)}`,
     `fi`,
     `exec 2>&1`,
     `eval ${shellQuote(command)}`,
@@ -1200,6 +1110,7 @@ async function readBoundedStream(
   let totalBytes: number | undefined;
   let oversized = false;
   let pipestatus: readonly number[] | null = null;
+  let outVar: string | undefined;
 
   if (pending.endsWith(metaMarker)) {
     const prefix = `${metaMarker}:`;
@@ -1217,6 +1128,9 @@ async function readBoundedStream(
         if (Number.isFinite(parsedBytes) && parsedBytes >= 0) totalBytes = parsedBytes;
         oversized = parts[2] === "1";
         pipestatus = parsePipestatus(parts[3]);
+        if (parts.length >= 5 && isValidSpillVarName(parts[4])) {
+          outVar = parts[4];
+        }
         pending = pending.slice(0, startIdx);
       }
     }
@@ -1249,6 +1163,7 @@ async function readBoundedStream(
     fileRetained,
     headLines: headLines.length,
     headText,
+    ...(outVar !== undefined && { outVar }),
     overflowed: effectiveOverflowed,
     oversized,
     pipestatus,
@@ -1306,8 +1221,7 @@ async function waitUpTo<T>(promise: Promise<T>, ms: number): Promise<T | undefin
   }
 }
 
-async function completed(
-  sandbox: SandboxSession,
+function completed(
   directory: string,
   done: {
     readonly exitCode: number;
@@ -1321,17 +1235,17 @@ async function completed(
       readonly timeoutClamped: boolean;
     };
     readonly disposition: "background" | "kill";
-    readonly limits?: Partial<BashSpillLimits>;
   },
-): Promise<BashCompletedResult> {
+): BashCompletedResult {
   const failureMode = done.exitCode !== 0;
-  const formatted = await formatFinalizedStreams(
-    sandbox,
+  const formatted = formatFinalizedStreams(
     { stderr: done.stderr, stdout: done.stdout },
     {
-      directory: done.stdout.fileRetained || done.stderr.fileRetained ? directory : undefined,
+      directory:
+        done.stdout.outVar !== undefined || done.stderr.outVar !== undefined
+          ? directory
+          : undefined,
       failureMode,
-      limits: context.limits,
     },
   );
   return withBashExecutionMetadata(
@@ -1368,19 +1282,17 @@ function formatRunningStreams(
   };
 }
 
-async function formatFinalizedStreams(
-  sandbox: SandboxSession,
+function formatFinalizedStreams(
   streams: { readonly stderr: BoundedStream; readonly stdout: BoundedStream },
   options: {
     readonly directory: string | undefined;
     readonly failureMode: boolean;
-    readonly limits?: Partial<BashSpillLimits>;
   },
-): Promise<{
+): {
   readonly outPath?: string;
   readonly outVar?: string;
   readonly streams: BashStreams;
-}> {
+} {
   let outVar: string | undefined;
   let outPath: string | undefined;
 
@@ -1390,18 +1302,15 @@ async function formatFinalizedStreams(
     stdoutPreview.truncated &&
     streams.stdout.fileRetained &&
     !streams.stdout.oversized &&
+    streams.stdout.outVar !== undefined &&
     options.directory !== undefined
   ) {
-    stdoutSpill = await registerFinalizedSpill(sandbox, {
-      bytes: streams.stdout.totalBytes ?? Buffer.byteLength(streams.stdout.tailText),
-      directory: options.directory,
-      limits: options.limits,
-      path: `${options.directory}/stdout`,
-    });
-    if (stdoutSpill !== undefined) {
-      outVar = stdoutSpill.outVar;
-      outPath = stdoutSpill.outPath;
-    }
+    stdoutSpill = {
+      outPath: `${options.directory}/stdout`,
+      outVar: streams.stdout.outVar,
+    };
+    outVar = stdoutSpill.outVar;
+    outPath = stdoutSpill.outPath;
   }
   const stdoutOutput = prependTruncationNote(
     "output",
@@ -1419,15 +1328,14 @@ async function formatFinalizedStreams(
     stderrPreview.truncated &&
     streams.stderr.fileRetained &&
     !streams.stderr.oversized &&
+    streams.stderr.outVar !== undefined &&
     options.directory !== undefined
   ) {
-    stderrSpill = await registerFinalizedSpill(sandbox, {
-      bytes: streams.stderr.totalBytes ?? Buffer.byteLength(streams.stderr.tailText),
-      directory: options.directory,
-      limits: options.limits,
-      path: `${options.directory}/stderr`,
-    });
-    if (stderrSpill !== undefined && outVar === undefined) {
+    stderrSpill = {
+      outPath: `${options.directory}/stderr`,
+      outVar: streams.stderr.outVar,
+    };
+    if (outVar === undefined) {
       outVar = stderrSpill.outVar;
       outPath = stderrSpill.outPath;
     }
@@ -1441,15 +1349,6 @@ async function formatFinalizedStreams(
         ? "; full output unavailable"
         : "",
   );
-
-  if (
-    options.directory !== undefined &&
-    (streams.stdout.fileRetained || streams.stderr.fileRetained) &&
-    stdoutSpill === undefined &&
-    stderrSpill === undefined
-  ) {
-    await cleanupEvictedSpills(sandbox, [options.directory]);
-  }
 
   return {
     ...(outPath !== undefined && { outPath }),

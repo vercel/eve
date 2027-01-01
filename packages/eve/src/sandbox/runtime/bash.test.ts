@@ -179,7 +179,9 @@ describe("executeBashOnSandbox", () => {
         return {
           kill: async () => {},
           stderr: bufferToStream(new Uint8Array()),
-          stdout: bufferToStream(encoder.encode(`${body}${marker}:1:${body.length}:0::${marker}`)),
+          stdout: bufferToStream(
+            encoder.encode(`${body}${marker}:1:${body.length}:0::OUT_1:${marker}`),
+          ),
           wait: async () => ({ exitCode: 0 }),
         };
       },
@@ -349,7 +351,7 @@ describe("executeBashOnSandbox", () => {
         return {
           exitCode: 0,
           stderr: "",
-          stdout: `${marker} done 2 ${fakeTotalBytes} 0 0 0 \n${tailOnly}`,
+          stdout: `${marker} done 2 ${fakeTotalBytes} 0 0 0 0 0 \n${tailOnly}`,
         };
       },
     };

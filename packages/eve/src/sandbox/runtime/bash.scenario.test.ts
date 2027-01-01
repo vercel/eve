@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 
@@ -17,9 +17,13 @@ import {
   cancelBashJobOnSandbox,
   executeBashOnSandbox,
   getBashExecutionMetadata,
+  MAX_SPILL_ENV_BYTES,
+  MAX_SPILL_FILES,
+  MAX_SPILL_TOTAL_BYTES,
   pollBashJobOnSandbox,
   timeoutBashJobOnSandbox,
 } from "./bash.js";
+import { SPILL_INDEX_FILE } from "./bash-spill-registry.js";
 import { withSessionFastPaths } from "./internal-shell.js";
 import { createConnectionSession } from "./session.js";
 import { MAX_LINE_LENGTH } from "./truncate-output.js";
@@ -85,17 +89,18 @@ describe("executeBashOnSandbox with a real shell", () => {
   });
 
   it("saves truncated output as $OUT_1 / $OUT_2 without a second sandbox call (ASEC-T12)", async () => {
-    const { sandbox } = await createHostSandbox();
-    const runSpy = vi.spyOn(sandbox, "run");
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-basic") });
+    const runSpy = vi.spyOn(session, "run");
 
-    const large = await executeBashOnSandbox(sandbox, {
+    const large = await executeBashOnSandbox(session, {
       command: "seq 1 5000; seq 5000 -1 1 >&2",
     });
-    const huge = await executeBashOnSandbox(sandbox, {
+    const huge = await executeBashOnSandbox(session, {
       command:
         "yes '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' | head -n 9000",
     });
-    const small = await executeBashOnSandbox(sandbox, { command: "echo small" });
+    const small = await executeBashOnSandbox(session, { command: "echo small" });
 
     expect(runSpy).not.toHaveBeenCalled();
     if (large.status !== "completed") throw new Error(`expected completed: ${large.status}`);
@@ -114,30 +119,25 @@ describe("executeBashOnSandbox with a real shell", () => {
     const hugePath = hugeMatch?.[2];
     expect(largePath).toBeDefined();
     expect(hugePath).toBeDefined();
-    try {
-      expect(readFileSync(largePath!, "utf8").split("\n")).toHaveLength(10001);
-      expect(large.stderr).toBe("");
-      expect(large.stdout.endsWith("2\n1\n")).toBe(true);
-      expect(huge.stderr).toBe("");
-      expect(statSync(largePath!).mode & 0o777).toBe(0o444);
-      expect(statSync(hugePath!).mode & 0o777).toBe(0o444);
+    expect(readFileSync(largePath!, "utf8").split("\n")).toHaveLength(10001);
+    expect(large.stderr).toBe("");
+    expect(large.stdout.endsWith("2\n1\n")).toBe(true);
+    expect(huge.stderr).toBe("");
+    expect(statSync(largePath!).mode & 0o777).toBe(0o444);
+    expect(statSync(hugePath!).mode & 0o777).toBe(0o444);
 
-      const wrapped = bindSandboxAbortSignal(sandbox, new AbortController().signal);
-      const reused = await executeBashOnSandbox(wrapped, {
-        command:
-          'printf "%s|%s|%s\\n" "$(head -n 1 "$OUT_1")" "$(wc -l < "$OUT_2" | tr -d " ")" "$OUT_1"',
-      });
-      expect(reused).toMatchObject({
-        exitCode: 0,
-        status: "completed",
-        stderr: "",
-        stdout: `1|9000|${largePath}\n`,
-        truncated: false,
-      });
-    } finally {
-      await rm(join(largePath!, ".."), { force: true, recursive: true });
-      await rm(join(hugePath!, ".."), { force: true, recursive: true });
-    }
+    const wrapped = bindSandboxAbortSignal(session, new AbortController().signal);
+    const reused = await executeBashOnSandbox(wrapped, {
+      command:
+        'printf "%s|%s|%s\\n" "$(head -n 1 "$OUT_1")" "$(wc -l < "$OUT_2" | tr -d " ")" "$OUT_1"',
+    });
+    expect(reused).toMatchObject({
+      exitCode: 0,
+      status: "completed",
+      stderr: "",
+      stdout: `1|9000|${largePath}\n`,
+      truncated: false,
+    });
     expect(small).toMatchObject({ exitCode: 0, truncated: false });
     expect(small.stdout).not.toContain("saved as");
   });
@@ -407,10 +407,11 @@ describe("executeBashOnSandbox with a real shell", () => {
   });
 
   it("keeps the saved output file on disk as read-only $OUT_1 with head+tail when onTimeout kill truncates output", async () => {
-    const { sandbox } = await createHostSandbox();
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-kill-save") });
 
     const result = await executeBashOnSandbox(
-      sandbox,
+      session,
       {
         command: "seq 1 5000; sleep 60",
         timeout: 1,
@@ -430,19 +431,16 @@ describe("executeBashOnSandbox with a real shell", () => {
         result.stdout,
       )?.[1];
     expect(path).toBeDefined();
-    try {
-      expect(existsSync(path!)).toBe(true);
-      expect(statSync(path!).mode & 0o777).toBe(0o444);
-      expect(readFileSync(path!, "utf8")).toContain("5000\n");
-    } finally {
-      await rm(join(path!, ".."), { force: true, recursive: true });
-    }
+    expect(existsSync(path!)).toBe(true);
+    expect(statSync(path!).mode & 0o777).toBe(0o444);
+    expect(readFileSync(path!, "utf8")).toContain("5000\n");
   });
 
   it("reports truncation with $OUT_1 when polled output has 2001 lines without a trailing newline", async () => {
-    const { sandbox } = await createHostSandbox();
+    const { home, sandbox } = await createHostSandbox();
+    const session = withSessionFastPaths(sandbox, { jobsRoot: join(home, "jobs-poll-2001") });
 
-    const started = await executeBashOnSandbox(sandbox, {
+    const started = await executeBashOnSandbox(session, {
       command: "sleep 2; awk 'BEGIN{for(i=1;i<=2000;i++) print i; printf \"2001\"}'",
       timeout: 1,
     });
@@ -452,21 +450,17 @@ describe("executeBashOnSandbox with a real shell", () => {
     const handoff = { directory: started.outputDirectory, pid: started.pid };
     const polled = await vi.waitFor(
       async () => {
-        const next = await pollBashJobOnSandbox(sandbox, handoff);
+        const next = await pollBashJobOnSandbox(session, handoff);
         expect(next.status).toBe("completed");
         return next;
       },
       { interval: 200, timeout: 10_000 },
     );
     if (polled.status !== "completed") return;
-    try {
-      expect(polled.result.truncated).toBe(true);
-      expect(polled.result.stdout).toContain("showing last 2000 lines; saved as $OUT_1");
-      expect(existsSync(join(handoff.directory, "stdout"))).toBe(true);
-      expect(statSync(join(handoff.directory, "stdout")).mode & 0o777).toBe(0o444);
-    } finally {
-      await rm(handoff.directory, { force: true, recursive: true });
-    }
+    expect(polled.result.truncated).toBe(true);
+    expect(polled.result.stdout).toContain("showing last 2000 lines; saved as $OUT_1");
+    expect(existsSync(join(handoff.directory, "stdout"))).toBe(true);
+    expect(statSync(join(handoff.directory, "stdout")).mode & 0o777).toBe(0o444);
   });
 
   it("captures the final merged output when timeoutBashJobOnSandbox kills a running job", async () => {
@@ -667,39 +661,207 @@ describe("executeBashOnSandbox with a real shell", () => {
     const { home, sandbox } = await createHostSandbox();
     const jobsRoot = join(home, "jobs-evict");
     const session = withSessionFastPaths(sandbox, { jobsRoot });
-    const limits = { maxFiles: 2, maxTotalBytes: 250_000 };
 
     const [first, second] = await Promise.all([
-      executeBashOnSandbox(session, { command: "seq 1 3000" }, { spillLimits: limits }),
-      executeBashOnSandbox(session, { command: "seq 10001 13000" }, { spillLimits: limits }),
+      executeBashOnSandbox(session, { command: "seq 1 3000" }),
+      executeBashOnSandbox(session, { command: "seq 10001 13000" }),
     ]);
     const meta1 = getBashExecutionMetadata(first);
     const meta2 = getBashExecutionMetadata(second);
     expect([meta1?.outVar, meta2?.outVar].sort()).toEqual(["OUT_1", "OUT_2"]);
-    const oldestPath = meta1?.outVar === "OUT_1" ? meta1.outPath! : meta2!.outPath!;
-    expect(existsSync(oldestPath)).toBe(true);
+    const out1Path = meta1?.outVar === "OUT_1" ? meta1.outPath! : meta2!.outPath!;
+    const out2Path = meta1?.outVar === "OUT_2" ? meta1.outPath! : meta2!.outPath!;
+    expect(existsSync(out1Path)).toBe(true);
+    expect(existsSync(out2Path)).toBe(true);
 
-    const third = await executeBashOnSandbox(
-      session,
-      { command: "seq 20001 23000" },
-      { spillLimits: limits },
-    );
-    expect(getBashExecutionMetadata(third)?.outVar).toBe("OUT_3");
-    expect(existsSync(oldestPath)).toBe(false);
+    const lines = [
+      `next ${MAX_SPILL_FILES + 1}`,
+      `entry 1 60000 ${out1Path.split("/").slice(-2, -1)[0]!} stdout`,
+      `entry 2 60000 ${out2Path.split("/").slice(-2, -1)[0]!} stdout`,
+    ];
+    for (let i = 3; i <= MAX_SPILL_FILES; i++) {
+      const job = `seed_${i}`;
+      await mkdir(join(jobsRoot, job), { recursive: true });
+      await writeFile(join(jobsRoot, job, "stdout"), `seed-${i}\n`);
+      lines.push(`entry ${i} 60000 ${job} stdout`);
+    }
+    await writeFile(join(jobsRoot, SPILL_INDEX_FILE), `${lines.join("\n")}\n`);
+
+    const spill33 = await executeBashOnSandbox(session, { command: "seq 20001 23000" });
+    expect(getBashExecutionMetadata(spill33)?.outVar).toBe(`OUT_${MAX_SPILL_FILES + 1}`);
+    expect(existsSync(out1Path)).toBe(false);
+    expect(existsSync(out2Path)).toBe(true);
 
     const checkEnv = await executeBashOnSandbox(session, {
-      command: 'printf "1=%s 2=%s 3=%s\\n" "${OUT_1:-}" "${OUT_2:+set}" "${OUT_3:+set}"',
+      command: `printf "1=%s 2=%s 33=%s\\n" "\${OUT_1:-}" "\${OUT_2:+set}" "\${OUT_${MAX_SPILL_FILES + 1}:+set}"`,
     });
-    expect(checkEnv).toMatchObject({ exitCode: 0, stdout: "1= 2=set 3=set\n" });
+    expect(checkEnv).toMatchObject({ exitCode: 0, stdout: "1= 2=set 33=set\n" });
 
-    const oversized = await executeBashOnSandbox(
-      session,
-      { command: "awk 'BEGIN{for(i=1;i<=3000;i++) printf \"%030d\\n\", i}'" },
-      { spillLimits: { maxFiles: 2, maxTotalBytes: 60_000 } },
-    );
+    const oversized = await executeBashOnSandbox(session, {
+      command: `node -e 'require("node:fs").ftruncateSync(1, ${MAX_SPILL_TOTAL_BYTES + 1024})'`,
+    });
     expect(oversized).toMatchObject({ exitCode: 0, truncated: true });
     expect(oversized.stdout).toContain("full output unavailable");
     expect(getBashExecutionMetadata(oversized)?.outVar).toBeUndefined();
+
+    const longRoot = join(home, "a".repeat(160), "b".repeat(160), "c".repeat(160), "jobs-env-cap");
+    await mkdir(longRoot, { recursive: true });
+    const envLines = ["next 32"];
+    for (let i = 1; i <= 31; i++) {
+      const job = `envjob_${String(i).padStart(2, "0")}`;
+      await mkdir(join(longRoot, job), { recursive: true });
+      await writeFile(join(longRoot, job, "stdout"), `env-${i}\n`);
+      envLines.push(`entry ${i} 1024 ${job} stdout`);
+    }
+    await writeFile(join(longRoot, SPILL_INDEX_FILE), `${envLines.join("\n")}\n`);
+    const envSession = withSessionFastPaths(sandbox, { jobsRoot: longRoot });
+    const envSpill = await executeBashOnSandbox(envSession, { command: "seq 1 3000" });
+    expect(getBashExecutionMetadata(envSpill)?.outVar).toBe("OUT_32");
+    expect(existsSync(join(longRoot, "envjob_01", "stdout"))).toBe(false);
+    const remainingEntries = readFileSync(join(longRoot, SPILL_INDEX_FILE), "utf8")
+      .trim()
+      .split("\n")
+      .filter((line) => line.startsWith("entry "));
+    const envBytes = remainingEntries.reduce((sum, line) => {
+      const [, id, , job, stream] = line.split(" ");
+      return sum + Buffer.byteLength(`OUT_${id}=${longRoot}/${job}/${stream}`) + 1;
+    }, 0);
+    expect(envBytes).toBeLessThanOrEqual(MAX_SPILL_ENV_BYTES);
+  });
+
+  it("preserves $OUT_N handles and eviction accounting across fresh SandboxSession and SandboxConnection reconnections, and resets on recreate", async () => {
+    const firstHost = await createHostSandbox();
+    const jobsRoot = join(firstHost.home, "jobs-reconnect");
+    const step1 = withSessionFastPaths(firstHost.sandbox, { jobsRoot });
+
+    const spill1 = await executeBashOnSandbox(step1, { command: "seq 1 3000" });
+    const meta1 = getBashExecutionMetadata(spill1);
+    expect(meta1?.outVar).toBe("OUT_1");
+    expect(meta1?.outPath).toBeDefined();
+
+    const reopenedHost = await createHostSandbox();
+    const step2 = withSessionFastPaths(reopenedHost.sandbox, { jobsRoot });
+
+    const readFromStep2 = await executeBashOnSandbox(step2, {
+      command: 'printf "path=%s lines=%s\\n" "${OUT_1:-missing}" "$(wc -l < "$OUT_1" | tr -d " ")"',
+    });
+    expect(readFromStep2).toMatchObject({
+      exitCode: 0,
+      status: "completed",
+      stdout: `path=${meta1!.outPath} lines=3000\n`,
+    });
+
+    const spill2 = await executeBashOnSandbox(step2, { command: "seq 5001 8000" });
+    expect(getBashExecutionMetadata(spill2)?.outVar).toBe("OUT_2");
+
+    const recreatedHost = await createHostSandbox();
+    const recreated = withSessionFastPaths(recreatedHost.sandbox, {
+      jobsRoot: join(recreatedHost.home, "jobs-fresh-vm"),
+    });
+    const afterRecreate = await executeBashOnSandbox(recreated, {
+      command: 'printf "old=%s\\n" "${OUT_1:-unset}"',
+    });
+    expect(afterRecreate).toMatchObject({ exitCode: 0, stdout: "old=unset\n" });
+    const freshSpill = await executeBashOnSandbox(recreated, { command: "seq 1 3000" });
+    expect(getBashExecutionMetadata(freshSpill)?.outVar).toBe("OUT_1");
+  });
+
+  it("evicts legacy dual-stream spills without deleting retained siblings, handles mixed oversized siblings, and deduplicates repeat polls", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-legacy");
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+
+    const dualDir = join(jobsRoot, "legacy_dual");
+    await mkdir(dualDir, { recursive: true });
+    await writeFile(join(dualDir, "exit"), "0\n");
+    await writeFile(join(dualDir, "stdout"), "dual-stdout-tail\n");
+    await truncate(join(dualDir, "stdout"), 42 * 1024 * 1024);
+    await writeFile(join(dualDir, "stderr"), "dual-stderr-tail\n");
+    await truncate(join(dualDir, "stderr"), 42 * 1024 * 1024);
+
+    const dualPoll = await pollBashJobOnSandbox(session, { directory: dualDir, pid: 999_999 });
+    expect(dualPoll.status).toBe("completed");
+    if (dualPoll.status !== "completed") return;
+    expect(existsSync(join(dualDir, "stdout"))).toBe(false);
+    expect(existsSync(join(dualDir, "stderr"))).toBe(true);
+    expect(dualPoll.result.stdout).toContain("full output unavailable");
+    expect(dualPoll.result.stdout).not.toContain("saved as $OUT_1");
+    expect(dualPoll.result.stderr).toContain("saved as $OUT_2");
+    expect(getBashExecutionMetadata(dualPoll.result)?.outVar).toBe("OUT_2");
+
+    const repeatPoll = await pollBashJobOnSandbox(session, { directory: dualDir, pid: 999_999 });
+    expect(repeatPoll.status).toBe("completed");
+    if (repeatPoll.status !== "completed") return;
+    expect(getBashExecutionMetadata(repeatPoll.result)?.outVar).toBe("OUT_2");
+    expect(existsSync(join(dualDir, "stderr"))).toBe(true);
+
+    const mixedA = join(jobsRoot, "legacy_big_out");
+    await mkdir(mixedA, { recursive: true });
+    await writeFile(join(mixedA, "exit"), "0\n");
+    await writeFile(join(mixedA, "stdout"), "huge\n");
+    await truncate(join(mixedA, "stdout"), MAX_SPILL_TOTAL_BYTES + 1024);
+    await writeFile(join(mixedA, "stderr"), "err-line\n".repeat(7000));
+
+    const mixedAPoll = await pollBashJobOnSandbox(session, { directory: mixedA, pid: 999_998 });
+    expect(mixedAPoll.status).toBe("completed");
+    if (mixedAPoll.status !== "completed") return;
+    expect(existsSync(join(mixedA, "stdout"))).toBe(false);
+    expect(existsSync(join(mixedA, "stderr"))).toBe(true);
+    expect(mixedAPoll.result.stdout).toContain("full output unavailable");
+    expect(mixedAPoll.result.stderr).toContain("saved as $OUT_3");
+
+    const mixedB = join(jobsRoot, "legacy_big_err");
+    await mkdir(mixedB, { recursive: true });
+    await writeFile(join(mixedB, "exit"), "0\n");
+    await writeFile(join(mixedB, "stdout"), "out-line\n".repeat(7000));
+    await writeFile(join(mixedB, "stderr"), "huge\n");
+    await truncate(join(mixedB, "stderr"), MAX_SPILL_TOTAL_BYTES + 1024);
+
+    const mixedBPoll = await pollBashJobOnSandbox(session, { directory: mixedB, pid: 999_997 });
+    expect(mixedBPoll.status).toBe("completed");
+    if (mixedBPoll.status !== "completed") return;
+    expect(existsSync(join(mixedB, "stdout"))).toBe(true);
+    expect(existsSync(join(mixedB, "stderr"))).toBe(false);
+    expect(mixedBPoll.result.stdout).toContain("saved as $OUT_4");
+    expect(mixedBPoll.result.stderr).toContain("full output unavailable");
+  });
+
+  it("ignores tampered or symlinked spill index entries safely", async () => {
+    const { home, sandbox } = await createHostSandbox();
+    const jobsRoot = join(home, "jobs-tamper");
+    await mkdir(jobsRoot, { recursive: true });
+    const markerFile = join(home, "should-not-exist");
+    const protectedFile = join(home, "protected.txt");
+    await writeFile(protectedFile, "keep-me\n");
+    await writeFile(
+      join(jobsRoot, SPILL_INDEX_FILE),
+      [
+        "next 5",
+        `entry 1 100 ../../protected.txt stdout`,
+        `entry 2 100 $(touch_${markerFile}) stdout`,
+        "entry 3 100 ../outside stderr",
+      ].join("\n"),
+    );
+
+    const session = withSessionFastPaths(sandbox, { jobsRoot });
+    const res = await executeBashOnSandbox(session, {
+      command: 'printf "1=%s 2=%s 3=%s\\n" "${OUT_1:-}" "${OUT_2:-}" "${OUT_3:-}"',
+    });
+    expect(res).toMatchObject({ exitCode: 0, stdout: "1= 2= 3=\n" });
+    expect(existsSync(markerFile)).toBe(false);
+    expect(existsSync(protectedFile)).toBe(true);
+
+    const nextSpill = await executeBashOnSandbox(session, { command: "seq 1 3000" });
+    expect(getBashExecutionMetadata(nextSpill)?.outVar).toBe("OUT_5");
+    expect(existsSync(protectedFile)).toBe(true);
+
+    const symlinkRoot = join(home, "jobs-symlink-index");
+    await mkdir(symlinkRoot, { recursive: true });
+    await symlink(protectedFile, join(symlinkRoot, SPILL_INDEX_FILE));
+    const symSession = withSessionFastPaths(sandbox, { jobsRoot: symlinkRoot });
+    const symSpill = await executeBashOnSandbox(symSession, { command: "seq 1 3000" });
+    expect(getBashExecutionMetadata(symSpill)?.outVar).toBeUndefined();
+    expect(readFileSync(protectedFile, "utf8")).toBe("keep-me\n");
   });
 
   it("preserves head+tail when polling a failed background job above 100 KiB", async () => {
@@ -787,10 +949,10 @@ describe("executeBashOnSandbox with a real shell", () => {
     const grewOnTerm = await executeBashOnSandbox(
       session,
       {
-        command: `trap 'awk "BEGIN{for(i=1;i<=2500;i++) printf \\"term-%05d %030d\\\\n\\", i, i}"; exit 143' TERM; echo start; sleep 60 & wait`,
+        command: `trap 'node -e "require(\\"node:fs\\").ftruncateSync(1, ${MAX_SPILL_TOTAL_BYTES + 1024})"; exit 143' TERM; echo start; sleep 60 & wait`,
         timeout: 1,
       },
-      { onTimeout: "kill", spillLimits: { maxTotalBytes: 60_000 } },
+      { onTimeout: "kill" },
     );
     expect(grewOnTerm.status).toBe("completed");
     if (grewOnTerm.status !== "completed") return;
