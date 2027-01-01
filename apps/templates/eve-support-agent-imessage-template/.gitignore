@@ -1,0 +1,10 @@
+node_modules/
+.eve/
+.vercel/
+.output/
+.nitro/
+.env
+.env.local
+.env.*.local
+dist/
+.DS_Store

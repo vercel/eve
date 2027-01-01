@@ -33,7 +33,7 @@ export default defineTool({
     const activeOrder = await loadActiveVerifiedOrder();
     const customerId = await getVerifiedCustomerId(ctx.session.auth.current);
     const caller = extractCallerIdentity(ctx.session.auth.current);
-    const { ticket, created } = await upsertTicket({
+    const { ticket, created, sameOwner } = await upsertTicket({
       orderId: activeOrder?.id ?? null,
       customerId,
       caller,
@@ -44,6 +44,18 @@ export default defineTool({
     });
 
     if (!created) {
+      if (!sameOwner) {
+        return {
+          created: false,
+          alreadyExisted: true,
+          ticket: {
+            ticketId: ticket.ticketId,
+            orderId: ticket.orderId,
+            status: ticket.status,
+          },
+          message: `A support ticket is already open for ${ticket.orderId ?? "this order"}. A support specialist will follow up in the original conversation.`,
+        };
+      }
       return {
         created: false,
         alreadyExisted: true,

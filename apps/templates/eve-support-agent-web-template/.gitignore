@@ -1,0 +1,12 @@
+node_modules
+.eve
+.next
+.output
+.vercel
+apps/web/.next
+apps/web/.vercel
+.env
+.env.local
+.env.*.local
+*.tsbuildinfo
+.DS_Store
