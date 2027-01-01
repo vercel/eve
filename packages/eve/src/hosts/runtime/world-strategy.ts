@@ -14,6 +14,7 @@ import {
   type WorldQueueMeta,
 } from "#hosts/world/world-actor.js";
 import {
+  createEventsChannelPool,
   createRunIo,
   httpQueueHandler,
   queuePrefixOf,
@@ -21,6 +22,7 @@ import {
   requireFencedWorld,
   resolveBareWakeFromRun,
   resolveWorldContinuationSessionId,
+  type EventsChannelPool,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import { migrateLegacyWorkflowRunToWorld } from "#hosts/world/workflow-migration.js";
@@ -202,6 +204,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       let worldInit:
         | Promise<{
             readonly world: WorldPort;
+            readonly channelPool?: EventsChannelPool;
             readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
             readonly specVersion: number;
             readonly prefix: string;
@@ -239,6 +242,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const ensureWorld = () => {
         worldInit ??= (async () => {
           let resolvedWorld: WorldPort;
+          let channelPool: EventsChannelPool | undefined;
           let openEventsChannel: ((runId: string) => (() => void) | undefined) | undefined;
           let release: (() => Promise<void>) | undefined;
           if (options.world !== undefined) {
@@ -246,7 +250,10 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           } else {
             const acquired = await acquireDefaultWorld({ dataDir: options.dataDir });
             resolvedWorld = acquired.world;
-            openEventsChannel = acquired.openEventsChannel;
+            if (acquired.openEventsChannel !== undefined) {
+              channelPool = createEventsChannelPool(acquired.openEventsChannel);
+              openEventsChannel = channelPool.acquire;
+            }
             release = acquired.release;
           }
           try {
@@ -272,6 +279,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                 .catch(() => undefined);
             }
             return {
+              ...(channelPool !== undefined && { channelPool }),
               io,
               ...(openEventsChannel !== undefined && { openEventsChannel }),
               prefix,
@@ -281,6 +289,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
               world: resolvedWorld,
             };
           } catch (error) {
+            channelPool?.close();
             await release?.().catch(() => undefined);
             throw error;
           }
@@ -564,6 +573,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           worldInit = undefined;
           if (pending !== undefined) {
             const resolved = await pending.catch(() => undefined);
+            resolved?.channelPool?.close();
             await resolved?.release?.();
           }
         },
@@ -639,7 +649,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
         async seedHistory(sessionId, history, channel, toolStubs, auth) {
           const pendingState = withPendingHistory(undefined, history);
-          const { io } = await ensureWorld();
+          const { channelPool, io } = await ensureWorld();
           const handle = (await io.open(sessionId, true))!;
           const outcome = await io.cas(handle, (existing) =>
             existing !== undefined
@@ -658,6 +668,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   result: true,
                 },
           );
+          if (outcome.result) channelPool?.warm(handle.runId);
           return outcome.result;
         },
         async handleQueueRequest(request) {

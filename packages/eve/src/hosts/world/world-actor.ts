@@ -985,9 +985,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     }
     async function finalizeRelease(ended: boolean, afterRelease?: Promise<void>) {
       const flush = run.writer!.flush();
-      const flushing = flush.catch((error: unknown) => {
-        log.warn("a released session's stream lines are still unwritten", { error, sessionId });
-      });
+      const flushing = flush
+        .then(() => (ended ? undefined : run.writer!.release()))
+        .catch((error: unknown) => {
+          log.warn("a released session's stream lines are still unwritten", { error, sessionId });
+        });
       local.flushing = afterRelease
         ? Promise.all([flushing, afterRelease.catch(() => undefined)]).then(() => undefined)
         : flushing;
@@ -995,7 +997,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       await scheduler.scheduleAlarm(run.record);
       if (ended) {
         await flush;
-        await world.streams.close(handle.runId, handle.streamName);
+        await run.writer!.closeStream();
         io.endLocalFeed(handle, fence, true);
       }
       return { flushing };
@@ -1532,6 +1534,13 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     if (handle === undefined || signal?.aborted) return;
     let startIndex = options.startIndex ?? 0;
     let loadedRecord: WorldSessionRecord | undefined;
+    if (!verifiedRunIds.has(handle.runId) && startIndex >= 0) {
+      const peeked = io.peekRecord(sessionId);
+      if (peeked !== undefined) {
+        assertAgentKey(peeked, handle.runId);
+        loadedRecord = peeked;
+      }
+    }
     if (!verifiedRunIds.has(handle.runId) || startIndex < 0) {
       const pause = () =>
         new Promise<void>((resolve) => {

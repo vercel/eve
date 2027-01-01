@@ -88,6 +88,13 @@ export interface WorldQueueResult {
     | { readonly status: "not_held" };
 }
 
+export interface WorldStreamWriteSession {
+  write(chunkSeq: number, chunks: (string | Uint8Array)[]): Promise<void>;
+  close(): Promise<void>;
+  release?(): Promise<void> | void;
+  dispose?(): Promise<void> | void;
+}
+
 export interface WorldPort {
   readonly specVersion?: number;
   readonly capabilities?: {
@@ -141,6 +148,11 @@ export interface WorldPort {
   };
   readonly streams: {
     close(runId: string, name: string): Promise<void>;
+    createWriteSession?(
+      runId: string,
+      name: string,
+      options: { readonly writerId: `wrtr_${string}` },
+    ): WorldStreamWriteSession;
     get(runId: string, name: string, startIndex?: number): Promise<ReadableStream<Uint8Array>>;
     getChunks(
       runId: string,

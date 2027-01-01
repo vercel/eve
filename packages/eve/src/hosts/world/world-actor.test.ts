@@ -1938,4 +1938,242 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       trace.filter((entry) => entry.startsWith("create:")).every((e) => e === "create:ws"),
     ).toBe(true);
   });
+
+  it("pools openEventsChannel across warm turns, recovers from self-closed transports, and drains on close()", async () => {
+    const { createEventsChannelPool } = await import("./world-actor-io.js");
+    const transports = new Map<string, { id: number; refs: number; closed: boolean }>();
+    let nextId = 0;
+    const closedIds: number[] = [];
+
+    const rawOpen = (runId: string) => {
+      let transport = transports.get(runId);
+      if (transport === undefined) {
+        transport = { closed: false, id: ++nextId, refs: 0 };
+        transports.set(runId, transport);
+      }
+      const bound = transport;
+      bound.refs += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (bound.closed) return;
+        bound.refs -= 1;
+        if (bound.refs === 0) {
+          bound.closed = true;
+          closedIds.push(bound.id);
+          if (transports.get(runId) === bound) transports.delete(runId);
+        }
+      };
+    };
+
+    const pool = createEventsChannelPool(rawOpen, { idleMs: 60_000, maxEntries: 2 });
+
+    pool.warm("wrun_1");
+    const firstTransport = transports.get("wrun_1")!;
+    expect(firstTransport.refs).toBe(1);
+
+    const rel1 = pool.acquire("wrun_1")!;
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(2);
+    rel1();
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(1);
+    expect(closedIds).toEqual([]);
+
+    const rel2 = pool.acquire("wrun_1")!;
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(2);
+    rel2();
+    expect(firstTransport.refs).toBe(1);
+    expect(nextId).toBe(1);
+
+    firstTransport.closed = true;
+    transports.delete("wrun_1");
+    const rel3 = pool.acquire("wrun_1")!;
+    const secondTransport = transports.get("wrun_1")!;
+    expect(secondTransport.id).toBe(2);
+    expect(secondTransport.refs).toBe(1);
+    rel3();
+    expect(transports.get("wrun_1")).toBe(secondTransport);
+    expect(secondTransport.refs).toBe(1);
+
+    pool.warm("wrun_2");
+    pool.warm("wrun_3");
+    expect(transports.has("wrun_1")).toBe(false);
+    expect(closedIds).toContain(2);
+    expect(transports.has("wrun_2")).toBe(true);
+    expect(transports.has("wrun_3")).toBe(true);
+
+    pool.close();
+    expect(transports.size).toBe(0);
+  });
+
+  it("commits optimistic warm CAS with zero events.list RPCs and falls back cleanly on 412 InBandSupersededError", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const ioA = createRunIo({ world: spiedWorld }, 11);
+    const ioB = createRunIo({ world: spiedWorld }, 11);
+    const runtimeA = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["A1", "A2", "A3"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "optimistic-cas-a",
+      },
+      { io: ioA, world: spiedWorld },
+    );
+    const runtimeB = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["B1"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "optimistic-cas-b",
+      },
+      { io: ioB, world: spiedWorld },
+    );
+
+    const r1 = await runtimeA.deliver("sess-cas-opt", { message: "one" });
+    expect(r1.settledTurn?.output).toBe("A1");
+
+    const listAfterTurn1 = eventsListCalls;
+    const r2 = await runtimeA.deliver("sess-cas-opt", { message: "two" });
+    expect(r2.settledTurn?.output).toBe("A2");
+    expect(eventsListCalls).toBe(listAfterTurn1);
+
+    const rB = await runtimeB.deliver("sess-cas-opt", { message: "concurrent-from-b" });
+    expect(rB.settledTurn?.output).toBe("B1");
+
+    const listBeforeRecovery = eventsListCalls;
+    const r3 = await runtimeA.deliver("sess-cas-opt", { message: "three-after-412" });
+    expect(r3.settledTurn?.output).toBe("A3");
+    expect(eventsListCalls).toBeGreaterThan(listBeforeRecovery);
+  });
+
+  it("uses world.streams.createWriteSession with monotonic chunkSeq, release on turn end, close on session end, and dispose on failure", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const calls: string[] = [];
+    let failNextWrite = false;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        createWriteSession(runId, name, { writerId }) {
+          calls.push(`create:${writerId.startsWith("wrtr_")}`);
+          return {
+            async write(chunkSeq, chunks) {
+              calls.push(`write:${chunkSeq}:${chunks.length}`);
+              if (failNextWrite) {
+                failNextWrite = false;
+                throw new Error("stream write transport broken");
+              }
+              const bytes = chunks.map((chunk) =>
+                typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk,
+              );
+              if (baseWorld.streams.writeMulti !== undefined) {
+                await baseWorld.streams.writeMulti(runId, name, bytes);
+              } else {
+                for (const chunk of bytes) await baseWorld.streams.write(runId, name, chunk);
+              }
+            },
+            async close() {
+              calls.push("close");
+              await baseWorld.streams.close(runId, name);
+            },
+            release() {
+              calls.push("release");
+            },
+            dispose() {
+              calls.push("dispose");
+            },
+          };
+        },
+      },
+    };
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["WS_1", "WS_2"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "stream-ws-session-agent",
+      },
+      { world: spiedWorld },
+    );
+
+    const t1 = await runtime.deliver("sess-stream-ws", { message: "first" });
+    expect(t1.settledTurn?.output).toBe("WS_1");
+    expect(calls.some((entry) => entry === "create:true")).toBe(true);
+    expect(calls.some((entry) => entry.startsWith("write:0:"))).toBe(true);
+    expect(calls).toContain("release");
+
+    calls.length = 0;
+    await runtime.end("sess-stream-ws", "done");
+    expect(calls).toContain("close");
+
+    calls.length = 0;
+    failNextWrite = true;
+    const { createRunIo } = await import("./world-actor-io.js");
+    const io = createRunIo({ world: spiedWorld }, 11);
+    const handle = (await io.open("sess-stream-ws-fail", true))!;
+    const writer = io.createLineWriter(handle, 1, 0, 0);
+    writer.put(0, JSON.stringify({ facts: [], meta: { at: "2026-01-01T00:00:00.000Z" } }));
+    await expect(writer.flush()).rejects.toThrow("stream write transport broken");
+    expect(calls).toContain("dispose");
+  });
+
+  it("reuses io.peekRecord in lines() to avoid a duplicate events.list RPC on warm shared RunIo", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const writerRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Hello"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "peek-lines-agent",
+      },
+      { agentKey: "agent-a", io: sharedIo, world: spiedWorld },
+    );
+    await writerRuntime.deliver("sess-peek-lines", { message: "hi" });
+
+    const readerRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "peek-lines-agent",
+      },
+      { agentKey: "agent-a", io: sharedIo, world: spiedWorld },
+    );
+    const listsBefore = eventsListCalls;
+    const collected: unknown[] = [];
+    for await (const entry of readerRuntime.lines("sess-peek-lines", {
+      follow: false,
+      startIndex: 0,
+    })) {
+      collected.push(entry);
+    }
+    expect(collected.length).toBeGreaterThan(0);
+    expect(eventsListCalls).toBe(listsBefore);
+  });
 });

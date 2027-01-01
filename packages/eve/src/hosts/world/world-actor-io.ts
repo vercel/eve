@@ -24,6 +24,7 @@ import type {
   WorldQueueOptions,
   WorldQueueResult,
   WorldRun,
+  WorldStreamWriteSession,
 } from "./world-port.js";
 import {
   assertSessionRecordV1,
@@ -168,9 +169,156 @@ export interface WorldIoConfig {
 export interface LineWriter {
   put(seq: number, json: string | undefined, committed?: boolean): void;
   flush(): Promise<void>;
+  release(): Promise<void>;
+  closeStream(): Promise<void>;
   confirmed(): number;
   confirmedSeek(): StreamSeek | undefined;
   stop(): void;
+}
+
+export interface EventsChannelPool {
+  acquire(runId: string): (() => void) | undefined;
+  warm(runId: string): void;
+  evict(runId: string): void;
+  close(): void;
+}
+
+export interface EventsChannelPoolOptions {
+  readonly idleMs?: number;
+  readonly maxEntries?: number;
+}
+
+const DEFAULT_EVENTS_CHANNEL_IDLE_MS = 30_000;
+const DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES = 64;
+
+export function createEventsChannelPool(
+  openEventsChannel: (runId: string) => (() => void) | undefined,
+  options: EventsChannelPoolOptions = {},
+): EventsChannelPool {
+  const idleMs = options.idleMs ?? DEFAULT_EVENTS_CHANNEL_IDLE_MS;
+  const maxEntries = options.maxEntries ?? DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES;
+  interface PoolEntry {
+    active: number;
+    idleRelease?: () => void;
+    idleTimer?: ReturnType<typeof setTimeout>;
+  }
+  const entries = new Map<string, PoolEntry>();
+  let closed = false;
+
+  const clearIdle = (entry: PoolEntry) => {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    const release = entry.idleRelease;
+    entry.idleRelease = undefined;
+    release?.();
+  };
+
+  const evictOverflow = (keepRunId: string) => {
+    if (entries.size <= maxEntries) return;
+    for (const [key, entry] of entries) {
+      if (entries.size <= maxEntries) break;
+      if (key === keepRunId || entry.active > 0) continue;
+      entries.delete(key);
+      clearIdle(entry);
+    }
+  };
+
+  const parkIdle = (runId: string, entry: PoolEntry, idleRelease: () => void) => {
+    const previousRelease = entry.idleRelease;
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    entry.idleRelease = idleRelease;
+    previousRelease?.();
+    entries.delete(runId);
+    entries.set(runId, entry);
+    evictOverflow(runId);
+    const timer = setTimeout(() => {
+      if (entry.idleTimer !== timer) return;
+      entry.idleTimer = undefined;
+      const release = entry.idleRelease;
+      entry.idleRelease = undefined;
+      if (entry.active === 0 && entries.get(runId) === entry) {
+        entries.delete(runId);
+      }
+      release?.();
+    }, idleMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  };
+
+  return {
+    acquire(runId) {
+      if (closed) return openEventsChannel(runId);
+      let entry = entries.get(runId);
+      if (entry !== undefined && entry.idleTimer !== undefined) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      const turnRelease = openEventsChannel(runId);
+      if (turnRelease === undefined) return undefined;
+      if (entry === undefined) {
+        entry = { active: 0 };
+      } else {
+        entries.delete(runId);
+      }
+      entry.active += 1;
+      entries.set(runId, entry);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        entry.active = Math.max(0, entry.active - 1);
+        if (entry.active > 0) {
+          turnRelease();
+          return;
+        }
+        if (closed || idleMs <= 0) {
+          if (entries.get(runId) === entry) entries.delete(runId);
+          clearIdle(entry);
+          turnRelease();
+          return;
+        }
+        const freshIdle = openEventsChannel(runId);
+        if (freshIdle === undefined) {
+          if (entries.get(runId) === entry) entries.delete(runId);
+          clearIdle(entry);
+          turnRelease();
+          return;
+        }
+        parkIdle(runId, entry, freshIdle);
+        turnRelease();
+      };
+    },
+    warm(runId) {
+      if (closed || idleMs <= 0) return;
+      const existing = entries.get(runId);
+      if (existing !== undefined && (existing.active > 0 || existing.idleRelease !== undefined)) {
+        return;
+      }
+      const idleRelease = openEventsChannel(runId);
+      if (idleRelease === undefined) return;
+      const entry: PoolEntry = existing ?? { active: 0 };
+      parkIdle(runId, entry, idleRelease);
+    },
+    evict(runId) {
+      const entry = entries.get(runId);
+      if (entry === undefined) return;
+      clearIdle(entry);
+      if (entry.active === 0) entries.delete(runId);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const [key, entry] of entries) {
+        clearIdle(entry);
+        if (entry.active === 0) entries.delete(key);
+      }
+    },
+  };
 }
 
 const slotOf = (event: Pick<WorldEvent, "eventId">) => Number(event.eventId.slice("evnt_".length));
@@ -333,8 +481,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const encryption = resolveWorldEncryption(config, world);
   const blobs = config.blobStore ?? worldStreamBlobs(world);
 
-  const seal = async (handle: RunHandle, value: unknown, context: string): Promise<Uint8Array> => {
-    const sealed = await handle.cipher.seal(utf8.encode(JSON.stringify(value)), context);
+  const sealJson = async (
+    handle: RunHandle,
+    json: string,
+    context: string,
+  ): Promise<Uint8Array> => {
+    const sealed = await handle.cipher.seal(utf8.encode(json), context);
     if (sealed.byteLength <= inlineLimit) return sealed;
     const meta: BlobMeta = { context, runId: handle.runId, sessionId: handle.sessionId };
     const stored = await blobs.put(sealed, meta);
@@ -353,6 +505,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       context,
     );
   };
+
+  const seal = (handle: RunHandle, value: unknown, context: string): Promise<Uint8Array> =>
+    sealJson(handle, JSON.stringify(value), context);
 
   const open = async <T>(handle: RunHandle, payload: unknown, context: string): Promise<T> => {
     if (!(payload instanceof Uint8Array)) {
@@ -695,8 +850,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
         ? undefined
         : diffRecord(cursor.stored, record);
-    const full =
-      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
+    const checkpointJson = JSON.stringify({ inputsThrough, record, v: 1 } satisfies Checkpoint);
+    const deltaJson =
+      delta === undefined
+        ? undefined
+        : JSON.stringify({ delta, inputsThrough, v: 1 } satisfies Delta);
+    const full = deltaJson === undefined || deltaJson.length >= checkpointJson.length;
     const correlationId = `step_${ulid()}`;
     const result = await world.events
       .create(
@@ -707,12 +866,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             attempt: 1,
             inline: true,
             input: full
-              ? await seal(
-                  handle,
-                  { inputsThrough, record, v: 1 } satisfies Checkpoint,
-                  "checkpoint",
-                )
-              : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+              ? await sealJson(handle, checkpointJson, "checkpoint")
+              : await sealJson(handle, deltaJson!, "delta"),
             stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
           },
           eventType: "step_started",
@@ -963,6 +1118,38 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     let scheduled = false;
     let failure: unknown;
     let stopped = false;
+    let writeSession: WorldStreamWriteSession | undefined;
+    let sessionChunkSeq = 0;
+    const writeBatch = async (chunks: Uint8Array[]) => {
+      if (world.streams.createWriteSession !== undefined) {
+        writeSession ??= world.streams.createWriteSession(handle.runId, handle.streamName, {
+          writerId: `wrtr_${ulid()}`,
+        });
+        try {
+          await writeSession.write(sessionChunkSeq, chunks);
+          sessionChunkSeq += chunks.length;
+          return;
+        } catch (error) {
+          const broken = writeSession;
+          writeSession = undefined;
+          void Promise.resolve(broken.dispose?.()).catch(() => undefined);
+          failure = error;
+          return;
+        }
+      }
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await writeChunks(world, handle.runId, handle.streamName, chunks);
+          return;
+        } catch (error) {
+          if (attempt >= STREAM_WRITE_ATTEMPTS || stopped) {
+            failure = error;
+            return;
+          }
+          await pause(attempt * 5);
+        }
+      }
+    };
     const pump = async () => {
       scheduled = false;
       while (!stopped && failure === undefined && queued.has(next)) {
@@ -975,19 +1162,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           );
         }
         const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
-        for (let attempt = 1; ; attempt += 1) {
-          try {
-            await writeChunks(world, handle.runId, handle.streamName, chunks);
-            break;
-          } catch (error) {
-            if (attempt >= STREAM_WRITE_ATTEMPTS || stopped) {
-              failure = error;
-              return;
-            }
-            await pause(attempt * 5);
-          }
-        }
-        if (stopped) return;
+        await writeBatch(chunks);
+        if (failure !== undefined || stopped) return;
         for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
         next += batch.length;
         chunkIndex += batch.length;
@@ -1014,6 +1190,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       chain = chain.then(() => (flushMs > 0 ? pause(flushMs) : undefined)).then(pump);
     };
     return {
+      async closeStream() {
+        const session = writeSession;
+        writeSession = undefined;
+        if (session !== undefined) {
+          await session.close();
+          return;
+        }
+        await world.streams.close(handle.runId, handle.streamName);
+      },
       confirmed: () => next,
       confirmedSeek: () => lastSeek,
       async flush() {
@@ -1032,8 +1217,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         queued.set(seq, json);
         if (queued.has(next)) kick();
       },
+      async release() {
+        const session = writeSession;
+        writeSession = undefined;
+        if (session === undefined) return;
+        await Promise.resolve(session.release?.()).catch(() => undefined);
+      },
       stop() {
         stopped = true;
+        const session = writeSession;
+        writeSession = undefined;
+        void Promise.resolve(session?.dispose?.()).catch(() => undefined);
         endLocalFeed(handle, epoch);
       },
     };
@@ -1135,7 +1329,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         if (signal?.aborted) return;
       }
     }
-    const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
+    const cachedRecord = views.get(handle.runId)?.record;
+    const recordSeek = cachedRecord?.streamSeek ?? fallbackSeek;
+    const localSeek = confirmed.get(handle.runId);
+    const seek =
+      localSeek !== undefined &&
+      cachedRecord !== undefined &&
+      localSeek.epoch === cachedRecord.fence &&
+      cursor >= localSeek.seq &&
+      (recordSeek === undefined || localSeek.seq > recordSeek.seq)
+        ? localSeek
+        : recordSeek;
     const canSeek = follow && seek !== undefined && cursor >= seek.seq;
     const filter = createLineFilter(
       handle.sessionId,
