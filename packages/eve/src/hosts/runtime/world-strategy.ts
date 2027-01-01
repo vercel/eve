@@ -1,3 +1,4 @@
+import { EVE_SESSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { STUB_CONTEXT_KEY } from "#context/key-names.js";
 import { withPendingHistory } from "#execution/session/pending-history.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
@@ -5,6 +6,10 @@ import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
 import { wrapWorldCipherBlobs } from "#hosts/storage/encryption.js";
 import { worldStreamBlobs, type BlobRef, type PlatformBlobStore } from "#hosts/storage/blobs.js";
 import { acquireDefaultWorld } from "#hosts/workflow/default-world.js";
+import {
+  sessionCommandHookToken,
+  sessionInboxHookToken,
+} from "#shared/session-inbox-address.js";
 import {
   isWakeInput,
   scanWorldAlarmEntries,
@@ -17,6 +22,7 @@ import {
   registerWorldQueueHandler,
   requireFencedWorld,
   resolveBareWakeFromRun,
+  resolveWorldContinuationSessionId,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
@@ -116,6 +122,10 @@ export interface VercelStrategyOptions {
   readonly queueConsumerGroup?: string;
   /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
   readonly runInRequest?: boolean;
+  /** Lazily trigger Workflow → WorldActor handoff when a legacy Workflow session still owns the token/sessionId. */
+  readonly lazyWorkflowHandoff?: boolean;
+  /** Timeout in ms to wait for a lazy Workflow → WorldActor export to land. Defaults to 5000. */
+  readonly lazyWorkflowHandoffTimeoutMs?: number;
   /** Platform `waitUntil` hook for detached background work. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
@@ -418,9 +428,70 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
       };
 
+      const waitForSeededSession = async (
+        io: ReturnType<typeof createRunIo>,
+        sessionId: string,
+        timeoutMs: number,
+      ): Promise<boolean> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline && !closeAbort.signal.aborted) {
+          const handle = await io.open(sessionId, false);
+          if (handle !== undefined && (await io.load(handle)).record !== undefined) return true;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 100);
+            timer.unref?.();
+          });
+        }
+        return false;
+      };
+
+      const triggerLegacyWorkflowHandoff = async (
+        hookToken: string,
+        fallbackSessionId?: string,
+      ): Promise<string | undefined> => {
+        if (options.lazyWorkflowHandoff !== true) return undefined;
+        const { io, world: resolvedWorld } = await ensureWorld();
+        const holder = await resolvedWorld.hooks.getByToken(hookToken).catch(() => undefined);
+        if (holder === undefined) return undefined;
+        const run = await resolvedWorld.runs
+          .get(holder.runId, { resolveData: "none" })
+          .catch(() => undefined);
+        const attrSessionId = run?.attributes?.[EVE_SESSION_ATTRIBUTE];
+        const targetSessionId =
+          typeof attrSessionId === "string" && attrSessionId.length > 0
+            ? attrSessionId
+            : (fallbackSessionId ?? holder.runId);
+        const existingHandle = await io.open(targetSessionId, false);
+        if (existingHandle !== undefined && (await io.load(existingHandle)).record !== undefined) {
+          return targetSessionId;
+        }
+        try {
+          const { resumeHook } = await import("#hosts/workflow/runtime/runtime.js");
+          await resumeHook(hookToken, {
+            kind: "handoff-to-world",
+            ...(options.queueNamespace !== undefined && {
+              queueNamespace: options.queueNamespace,
+            }),
+            targetSessionId,
+          });
+        } catch {
+          return undefined;
+        }
+        const seeded = await waitForSeededSession(
+          io,
+          targetSessionId,
+          options.lazyWorkflowHandoffTimeoutMs ?? 5_000,
+        );
+        return seeded ? targetSessionId : undefined;
+      };
+
       const readRecord = async (sid: string) => {
         const { io } = await ensureWorld();
-        const handle = await io.open(sid, false);
+        let handle = await io.open(sid, false);
+        if (handle === undefined && options.lazyWorkflowHandoff === true) {
+          const migrated = await triggerLegacyWorkflowHandoff(sessionCommandHookToken(sid), sid);
+          if (migrated !== undefined) handle = await io.open(migrated, false);
+        }
         if (handle === undefined) return undefined;
         return (await io.load(handle)).record;
       };
@@ -548,6 +619,15 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         async prewarm(sessionId) {
           await cache.runtimeFor(sessionId);
           return { sessionId };
+        },
+        async resolveContinuationAlias(continuationToken) {
+          const { world: resolvedWorld } = await ensureWorld();
+          const aliased = await resolveWorldContinuationSessionId(resolvedWorld, continuationToken);
+          if (aliased !== undefined) return aliased;
+          if (options.lazyWorkflowHandoff === true) {
+            return await triggerLegacyWorkflowHandoff(sessionInboxHookToken(continuationToken));
+          }
+          return undefined;
         },
         readStream: openEventStream,
         session: sessionHandle,

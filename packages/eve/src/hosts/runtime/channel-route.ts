@@ -311,6 +311,21 @@ export function createEmbeddedRuntime(
   };
 
   const locate = async (token: string, key = channelName ?? "http") => {
+    const aliased = backend.channels?.resolveAlias?.(token);
+    if (aliased !== undefined) {
+      const record = await lookup(aliased);
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        return { sessionId: aliased, exists: true };
+      }
+    }
+    const durableAlias = await backend.resolveContinuationAlias?.(token);
+    if (durableAlias !== undefined) {
+      const record = await lookup(durableAlias);
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        backend.channels?.alias?.(token, durableAlias);
+        return { sessionId: durableAlias, exists: true };
+      }
+    }
     const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
     const hashInput = channelName !== undefined ? `${channelName}\0${token}` : token;
     const prefix = channelName !== undefined ? `ch_${safeKey}` : "ch";
@@ -340,6 +355,14 @@ export function createEmbeddedRuntime(
       const record = await lookup(aliased);
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         return aliased;
+      }
+    }
+    const durableAlias = await backend.resolveContinuationAlias?.(token);
+    if (durableAlias !== undefined) {
+      const record = await lookup(durableAlias);
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        backend.channels?.alias?.(token, durableAlias);
+        return durableAlias;
       }
     }
     const { sessionId, exists } = await locate(token);

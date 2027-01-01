@@ -179,6 +179,7 @@ export interface RuntimeBackend {
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
+  resolveContinuationAlias?(continuationToken: string): Promise<string | undefined>;
   readStream?(
     sessionId: string,
     options?: SessionStreamOptions,

@@ -88,6 +88,7 @@ export async function resolveProductionWorldRuntime(
             return isDefinedModel(resolved) ? resolved.id : resolved;
           },
           storage: vercel({
+            lazyWorkflowHandoff: true,
             queueConsumerGroup: "default",
             queueNamespace: deriveEveWorldQueueNamespace(agentName),
             queueRoute: EVE_WORLD_QUEUE_ROUTE_PATH,

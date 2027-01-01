@@ -37,11 +37,18 @@ export type WorldEventCreate =
       readonly eventData: { readonly payload: Uint8Array; readonly token: string };
       readonly eventType: "hook_received";
       readonly specVersion: number;
+    }
+  | {
+      readonly correlationId: string;
+      readonly eventData: { readonly force?: boolean; readonly token: string };
+      readonly eventType: "hook_created";
+      readonly specVersion: number;
     };
 
 export interface WorldRun {
   readonly runId: string;
   readonly status?: string;
+  readonly attributes?: Readonly<Record<string, unknown>>;
   readonly encryptionPublicKey?: unknown;
   readonly executionContext?: Record<string, unknown>;
   readonly startHook?: { readonly token?: string };
@@ -114,7 +121,7 @@ export interface WorldPort {
     >;
   };
   readonly hooks: {
-    getByToken(token: string): Promise<{ readonly runId: string }>;
+    getByToken(token: string): Promise<{ readonly hookId?: string; readonly runId: string }>;
   };
   readonly runs: {
     get(runId: string, params: { readonly resolveData: "none" }): Promise<WorldRun>;

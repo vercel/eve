@@ -31,13 +31,18 @@ import {
   deliveryIdOf,
   activeTurnOf,
   mergeCancelRequested,
+  saveHistoryChunks,
+  splitSessionContext,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import type { SessionTransferState } from "#execution/session/checkpoint.js";
 
 export const WORKFLOW_NAME = "eve/session";
 export const TOKEN_PREFIX = "eve:session:";
+export const CONTINUATION_TOKEN_PREFIX = "eve:cont:";
+const PERSISTED_SANDBOX_STATE_KEY = "eve.runtime.sandboxState";
 const SUBAGENT_MARKER = "::sub::";
 const DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 256 * 1024;
 const DEFAULT_QUEUE_NAMESPACE = "eve";
@@ -1219,6 +1224,124 @@ export async function resolveBareWakeFromRun(
     sessionId,
     ...(route !== undefined && route.length > 0 && { route }),
   };
+}
+
+export interface WorldTransferSeedOptions {
+  readonly actorName?: string;
+  readonly now?: number;
+  readonly queueNamespace?: string;
+}
+
+export interface WorldTransferSeedResult {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly status: "seeded" | "already-seeded";
+}
+
+export async function seedWorldActorFromTransferState(
+  world: WorldPort,
+  sessionId: string,
+  transferState: SessionTransferState,
+  options: WorldTransferSeedOptions = {},
+): Promise<WorldTransferSeedResult> {
+  const specVersion = requireFencedWorld(world);
+  const io = createRunIo(
+    {
+      world,
+      ...(options.queueNamespace !== undefined && { queueNamespace: options.queueNamespace }),
+    },
+    specVersion,
+  );
+  const handle = await io.open(sessionId, true);
+  if (handle === undefined) {
+    throw new Error(`Could not open WorldActor run for session "${sessionId}".`);
+  }
+
+  const session = transferState.sessionState.snapshot.session;
+  const continuationToken = session.continuationToken || `actor:${sessionId}`;
+  const contextSlice = splitSessionContext(transferState.serializedContext);
+  const harnessState: Record<string, unknown> | undefined =
+    session.sandboxState !== undefined
+      ? { ...contextSlice.harnessState, [PERSISTED_SANDBOX_STATE_KEY]: session.sandboxState }
+      : contextSlice.harnessState !== undefined
+        ? { ...contextSlice.harnessState }
+        : undefined;
+
+  const historyChunkIds =
+    transferState.history.length > 0
+      ? await saveHistoryChunks(handle.chunks, sessionId, transferState.history)
+      : [];
+
+  const now = options.now ?? Date.now();
+  const outcome = await io.cas(handle, (existing) => {
+    if (existing !== undefined) {
+      return { kind: "done", result: "already-seeded" as const };
+    }
+    const base = createInitialSessionRecord(sessionId, now, {
+      ...(options.actorName !== undefined && { actorName: options.actorName }),
+      ...(session.rootSessionId !== undefined && { rootSessionId: session.rootSessionId }),
+    });
+    const record: WorldSessionRecord = {
+      ...base,
+      continuationToken,
+      compaction: session.compaction ?? {},
+      historyChunkIds,
+      ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
+      ...(session.state !== undefined && { state: session.state }),
+      ...(transferState.admittedDeliveryKeys.length > 0 && {
+        deliveredIds: [...transferState.admittedDeliveryKeys],
+      }),
+      ...(contextSlice.auth !== undefined && { auth: contextSlice.auth }),
+      ...(harnessState !== undefined && { harnessState }),
+      ...(contextSlice.reactions !== undefined && { reactions: contextSlice.reactions }),
+      ...(contextSlice.userState !== undefined && { userState: contextSlice.userState }),
+    };
+    return { kind: "write", record, result: "seeded" as const };
+  });
+
+  if (continuationToken !== `actor:${sessionId}`) {
+    try {
+      await world.events.create(
+        handle.runId,
+        {
+          correlationId: `hook_cont_${ulid()}`,
+          eventData: {
+            force: true,
+            token: `${CONTINUATION_TOKEN_PREFIX}${continuationToken}`,
+          },
+          eventType: "hook_created",
+          specVersion,
+        },
+        { inBand: false },
+      );
+    } catch (error) {
+      if (!errorNamed(error, "HookConflictError")) throw error;
+    }
+  }
+
+  return {
+    runId: handle.runId,
+    sessionId,
+    status: outcome.result,
+  };
+}
+
+export async function resolveWorldContinuationSessionId(
+  world: WorldPort,
+  continuationToken: string,
+): Promise<string | undefined> {
+  const hook = await world.hooks
+    .getByToken(`${CONTINUATION_TOKEN_PREFIX}${continuationToken}`)
+    .catch((error: unknown) => {
+      if (errorNamed(error, "HookNotFoundError")) return undefined;
+      throw error;
+    });
+  if (hook === undefined) return undefined;
+  const run = await world.runs.get(hook.runId, { resolveData: "none" }).catch(() => undefined);
+  const token = run?.startHook?.token;
+  if (typeof token !== "string" || !token.startsWith(TOKEN_PREFIX)) return undefined;
+  const sessionId = token.slice(TOKEN_PREFIX.length);
+  return sessionId.length > 0 ? sessionId : undefined;
 }
 
 export function httpQueueHandler(

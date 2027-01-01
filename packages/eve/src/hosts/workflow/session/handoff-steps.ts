@@ -14,7 +14,10 @@ import type { SessionOwnerActivation } from "#hosts/workflow/session/handoff.js"
 import {
   SESSION_CHECKPOINT_VERSION,
   type SessionCheckpoint,
+  type SessionTransferState,
 } from "#execution/session/checkpoint.js";
+import { seedWorldActorFromTransferState } from "#hosts/world/world-actor-io.js";
+import type { WorldPort } from "#hosts/world/world-port.js";
 import { createLogger } from "#context/logging.js";
 import { isOwnerDeploymentDeletedError } from "#execution/session-events/owner-deployment-deleted.js";
 import { cancelRun, getWorld, resumeHook } from "#hosts/workflow/runtime/runtime.js";
@@ -100,6 +103,42 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
   return { kind: "started", runId: run.runId };
 }
 startSuccessorStep.maxRetries = 0;
+
+export type ExportSessionToWorldResult =
+  | { readonly kind: "not-idle" }
+  | {
+      readonly kind: "exported";
+      readonly runId: string;
+      readonly sessionId: string;
+      readonly status: "seeded" | "already-seeded";
+    };
+
+export async function exportSessionToWorldStep(input: {
+  readonly queueNamespace?: string;
+  readonly sessionId: string;
+  readonly transferState: SessionTransferState;
+}): Promise<ExportSessionToWorldResult> {
+  "use step";
+  if (!isSessionStateIdleForHandoff(input.transferState)) {
+    return { kind: "not-idle" };
+  }
+  const world = await getWorld();
+  const result = await seedWorldActorFromTransferState(
+    world as unknown as WorldPort,
+    input.sessionId,
+    input.transferState,
+    {
+      ...(input.queueNamespace !== undefined && { queueNamespace: input.queueNamespace }),
+    },
+  );
+  log.info("exported Workflow session to WorldActor checkpoint", {
+    sessionId: result.sessionId,
+    status: result.status,
+    worldRunId: result.runId,
+  });
+  return { kind: "exported", ...result };
+}
+exportSessionToWorldStep.maxRetries = 0;
 
 export async function hasRunEndedStep(input: { readonly runId: string }): Promise<boolean> {
   "use step";
