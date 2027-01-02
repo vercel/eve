@@ -298,7 +298,8 @@ async function runSessionStep(
   let keepLive = false;
   try {
     const result = await runSessionStepBody(input, pendingAttributes, pendingFlush, host);
-    keepLive = result.action === "continue" || result.action === "paused";
+    keepLive =
+      result.action === "continue" || (result.action === "paused" && result.on !== "interaction");
     return result;
   } finally {
     if (!keepLive) forgetSessionLive(input.sessionState.sessionId);

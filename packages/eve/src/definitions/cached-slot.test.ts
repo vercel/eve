@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { ModelMessage } from "ai";
 import { sessionHarness } from "#definitions/agent.js";
 import {
@@ -80,6 +82,17 @@ import {
 } from "#runtime-stack/runtime-effects.js";
 import { toolLayerFor } from "#runtime-stack/tools.js";
 import * as jsonModule from "#shared/json.js";
+
+setFlagsFromString("--expose_gc");
+const gc = runInNewContext("gc") as () => void;
+
+async function collected(ref: WeakRef<object>): Promise<boolean> {
+  for (let attempt = 0; attempt < 50 && ref.deref() !== undefined; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    gc();
+  }
+  return ref.deref() === undefined;
+}
 
 const user = (content: string): ModelMessage => ({ content, role: "user" });
 
@@ -2208,6 +2221,42 @@ describe("dynamic slot scaling and copy-on-write state batching", () => {
     gate.resolve();
     for (let i = 0; i < 6; i += 1) await new Promise<void>((r) => setImmediate(r));
     expect(slotsOf(lateCtx, "instructions")).toEqual([]);
+  });
+
+  it("keeps only the latest live value reachable across evaluations of a slot", async () => {
+    const ctx = new ContextContainer();
+    ctx.set(SessionIdKey, `live-chain-${Math.random()}`);
+    enterSessionProjection(ctx, undefined);
+    const refs: WeakRef<object>[] = [];
+    const evaluateStep = async () => {
+      const where = { history: [user("hi")] };
+      await evaluateDynamic(
+        {
+          container: ctx,
+          getModel: async () => undefined,
+          getTools: async () => ({}),
+          mode: "evaluate",
+          model: undefined,
+          system: [],
+          tools: { connections: [], entries: new Map(), skills: new Map() },
+          where,
+        },
+        { id: "tool::chain", label: "tools/chain.ts" },
+        () => {
+          // A live tool closes over its step, as real tool closures do.
+          const live = { payload: new Array(1_000).fill(0), where };
+          refs.push(new WeakRef(live));
+          return { live, value: "chain" };
+        },
+      );
+    };
+    try {
+      for (let step = 0; step < 4; step++) await evaluateStep();
+      for (const ref of refs.slice(0, -1)) expect(await collected(ref)).toBe(true);
+      expect(refs.at(-1)!.deref()).toBeDefined();
+    } finally {
+      forgetSessionLive(ctx.get(SessionIdKey)!);
+    }
   });
 
   it("supports unbatched direct evaluateDynamic calls, batched restoreStack, and user-to-system announcement clearing", async () => {
