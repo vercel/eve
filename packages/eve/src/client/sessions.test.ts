@@ -411,4 +411,51 @@ describe("Client.sessions", () => {
       vi.useRealTimers();
     }
   });
+
+  it("follows the session stream when awaiting session.end().result()", async () => {
+    const streamUrls: URL[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (request, init) => {
+      const url =
+        request instanceof URL
+          ? request
+          : new URL(typeof request === "string" ? request : request.url);
+      if ((init?.method ?? "GET") === "POST") {
+        return Response.json(
+          { deliveryId: "d_end", ok: true, sessionId: "session_end" },
+          { status: 202 },
+        );
+      }
+      streamUrls.push(url);
+      const events = [
+        {
+          type: "delivery.admitted",
+          data: { deliveryId: "d_end", kind: "control", control: "end" },
+        },
+        {
+          type: "delivery.settled",
+          data: { deliveryId: "d_end", outcome: "handled" },
+        },
+        {
+          type: "session.ended",
+          data: { outcome: "completed" },
+        },
+      ] as const;
+      return new Response(events.map(encodeTestLine).join(""), {
+        headers: { [EVE_STREAM_VERSION_HEADER]: EVE_MESSAGE_STREAM_VERSION },
+        status: 200,
+      });
+    });
+
+    const session = new Client({ baseUrl: "https://eve.test" }).sessions.attach("session_end");
+    const result = await (await session.end({ reason: "fresh start" })).result();
+
+    expect(result).toMatchObject({
+      deliveryId: "d_end",
+      outcome: "handled",
+      sessionId: "session_end",
+      status: "completed",
+    });
+    expect(streamUrls).toHaveLength(1);
+    expect(streamUrls[0]?.searchParams.get("follow")).toBeNull();
+  });
 });

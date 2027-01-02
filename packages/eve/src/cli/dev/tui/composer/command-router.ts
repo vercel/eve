@@ -1,10 +1,11 @@
 import { renderApplicationInfo } from "#cli/commands/info.js";
 import type { CommandLifecycle } from "#cli/shutdown.js";
 import type { SessionStore } from "#client/session-store.js";
-import { activeTurn } from "#protocol/session-projection/public-view.js";
+import { activeTurn, session } from "#protocol/session-projection/public-view.js";
 import type { inspectApplication } from "#services/inspect-application.js";
 import type { Delivery } from "#shared/delivery.js";
 import { toErrorMessage } from "#shared/errors.js";
+import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 
 import type {
   AgentTUIRenderer,
@@ -236,7 +237,13 @@ export class CommandRouter {
   async #resetSession(): Promise<void> {
     const { store, renderer } = this.#options;
     try {
-      if (store.snapshot.session !== undefined) await (await store.end()).result();
+      if (store.snapshot.session !== undefined && session(store.snapshot.view).status !== "ended") {
+        try {
+          await (await store.end()).result();
+        } catch (error) {
+          if (!SessionNotActiveError.is(error) || error.retryable) throw error;
+        }
+      }
       store.newSession();
     } catch (error) {
       this.finishCommand({

@@ -356,35 +356,104 @@ interface PromptLayout {
   readonly caretOffset: number;
 }
 
-export function layoutPromptInput(state: LineState): PromptLayout {
+export function promptInputBudget(width: number): number {
+  return Math.max(1, width - 3);
+}
+
+export function layoutPromptInput(
+  state: LineState,
+  maxWidth = Number.POSITIVE_INFINITY,
+): PromptLayout {
   const rows: PromptLogicalRow[] = [];
   let caretRow = 0;
   let caretOffset = 0;
 
   let start = 0;
-  for (const text of state.text.split("\n")) {
-    if (state.cursor >= start && state.cursor <= start + text.length) {
-      caretRow = rows.length;
-      caretOffset = state.cursor - start;
+  for (const logical of state.text.split("\n")) {
+    for (const row of wrapLogicalLine(logical, start, maxWidth)) {
+      if (state.cursor >= row.start && state.cursor <= row.start + row.text.length) {
+        caretRow = rows.length;
+        caretOffset = state.cursor - row.start;
+      }
+      rows.push(row);
     }
-    rows.push({ text, start });
-    start += text.length + 1;
+    start += logical.length + 1;
   }
 
   return { rows, caretRow, caretOffset };
 }
 
-export function movePromptLine(state: LineState, direction: "up" | "down"): LineState | undefined {
-  const layout = layoutPromptInput(state);
+function wrapLogicalLine(text: string, lineStart: number, maxWidth: number): PromptLogicalRow[] {
+  if (text.length === 0 || !Number.isFinite(maxWidth) || maxWidth <= 0) {
+    return [{ text, start: lineStart }];
+  }
+
+  const segments = graphemes(text);
+  const rows: PromptLogicalRow[] = [];
+  let rowStartIndex = 0;
+
+  while (rowStartIndex < segments.length) {
+    let width = 0;
+    let index = rowStartIndex;
+    let lastBreakIndex = -1;
+    let absorbedTrailingSpace = false;
+
+    while (index < segments.length) {
+      const seg = segments[index]!;
+      const segWidth = inputTextWidth(seg.text);
+      if (width + segWidth > maxWidth && index > rowStartIndex) {
+        if (seg.text === " " && lastBreakIndex <= rowStartIndex) {
+          index += 1;
+          lastBreakIndex = index;
+          absorbedTrailingSpace = true;
+        }
+        break;
+      }
+      width += segWidth;
+      index += 1;
+      if (seg.text === " " || seg.text === "\t") {
+        lastBreakIndex = index;
+      }
+    }
+
+    const rowEndIndex =
+      index < segments.length && lastBreakIndex > rowStartIndex ? lastBreakIndex : index;
+    const startOffset = segments[rowStartIndex]!.start;
+    const endOffset = segments[rowEndIndex]?.start ?? text.length;
+    rows.push({
+      text: text.slice(startOffset, endOffset),
+      start: lineStart + startOffset,
+    });
+    if (absorbedTrailingSpace && rowEndIndex === segments.length) {
+      rows.push({ text: "", start: lineStart + text.length });
+    }
+    rowStartIndex = rowEndIndex;
+  }
+
+  return rows;
+}
+
+export function movePromptLine(
+  state: LineState,
+  direction: "up" | "down",
+  maxWidth?: number,
+): LineState | undefined {
+  const layout = layoutPromptInput(state, maxWidth);
   const targetRow = direction === "up" ? layout.caretRow - 1 : layout.caretRow + 1;
   if (targetRow < 0 || targetRow >= layout.rows.length) return undefined;
 
   const current = layout.rows[layout.caretRow]!;
   const target = layout.rows[targetRow]!;
   const column = inputTextWidth(current.text.slice(0, layout.caretOffset));
+  let offset = offsetAtVisibleColumn(target.text, column);
+  const nextRow = layout.rows[targetRow + 1];
+  const softWrapped = nextRow !== undefined && target.start + target.text.length === nextRow.start;
+  if (softWrapped && offset === target.text.length && target.text.length > 0) {
+    offset = previousGraphemeBoundary(target.text, target.text.length);
+  }
   return {
     text: state.text,
-    cursor: target.start + offsetAtVisibleColumn(target.text, column),
+    cursor: target.start + offset,
   };
 }
 

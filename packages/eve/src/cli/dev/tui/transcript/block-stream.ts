@@ -217,6 +217,8 @@ export class BlockStream {
   reset(): void {
     this.#blocks = [];
     this.#blockById.clear();
+    this.#pendingCommandEcho = undefined;
+    this.#pendingCommittedRows = [];
     this.#committedIds.clear();
     this.#lastCommitted = undefined;
     this.#committedTranscriptRows.length = 0;
