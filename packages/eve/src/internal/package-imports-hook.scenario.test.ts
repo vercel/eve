@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -79,5 +79,51 @@ describe("package imports hook", () => {
       relative: { format: "module" },
     });
     expect(withHook).toEqual(await importResults(root, false));
+  });
+
+  it("loads a symlinked @opentelemetry/api once, from its real path", async () => {
+    const root = await packageWithHook();
+    const store = join(root, "store", "@opentelemetry+api@1.9.0", "api");
+    await mkdir(join(store, "build", "src"), { recursive: true });
+    await writeFile(
+      join(store, "package.json"),
+      JSON.stringify({ name: "@opentelemetry/api", version: "1.9.0", main: "build/src/index.js" }),
+    );
+    await writeFile(
+      join(store, "build", "src", "index.js"),
+      "globalThis.otelLoads = (globalThis.otelLoads ?? 0) + 1;\nexports.marker = {};\n",
+    );
+    const appRoot = join(root, "app");
+    await mkdir(join(appRoot, "node_modules", "@opentelemetry"), { recursive: true });
+    await writeFile(join(appRoot, "package.json"), JSON.stringify({ name: "app" }));
+    await symlink(store, join(appRoot, "node_modules", "@opentelemetry", "api"), "junction");
+    await writeFile(
+      join(root, "dist", "src", "otel-entry.js"),
+      [
+        'import { createRequire } from "node:module";',
+        'import * as viaEve from "@opentelemetry/api";',
+        'const viaApp = createRequire(process.env.APP_MANIFEST)("@opentelemetry/api");',
+        "console.log(JSON.stringify({ loads: globalThis.otelLoads, same: viaEve.marker === viaApp.marker }));",
+      ].join("\n"),
+    );
+
+    const { stdout } = await runFile(
+      process.execPath,
+      [
+        "--import",
+        join(root, "dist", "src", "internal", "package-imports-hook.js"),
+        join(root, "dist", "src", "otel-entry.js"),
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          APP_MANIFEST: join(appRoot, "package.json"),
+          EVE_DEV_WORKER_APP_ROOT: appRoot,
+        },
+      },
+    );
+
+    expect(JSON.parse(stdout)).toEqual({ loads: 1, same: true });
   });
 });
