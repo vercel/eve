@@ -1147,6 +1147,10 @@ function createServerLoweringHooks(
               ),
             );
           } else if (node.kind === "remote" || workflowRuns || durableWorkflow) {
+            if (workflowRuns && node.kind === "subagent") {
+              const child = base.subagents.childConfigs.get(node.nodeId);
+              if (child !== undefined) localSubagents[node.name] = child;
+            }
             if (node.tool === false) continue;
             const definition = createPreparedWorkflowToolHarnessDefinition(
               createPreparedRuntimeSubagentTool(node),
@@ -1274,6 +1278,7 @@ function createServerLoweringHooks(
           { staticToolNames },
         ),
         searchSources: [createSubscriptionsSearchSource({ access: readSubscriptions })],
+        ...(workflowRuns && { skipCoreSubagentTools: true }),
         staticInstructionsSystem: staticSystem,
         staticInstructionsUser: staticUser,
         staticSkills: base.skillsInfo.static,

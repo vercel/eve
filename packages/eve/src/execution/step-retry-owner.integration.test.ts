@@ -80,6 +80,7 @@ async function converse(lost: number | undefined) {
           ({ data }) => deploys.has(data.callId) && data.outcome === "completed",
         ),
       ).toHaveLength(1);
+      await session.waitForIdle();
       await vi.waitFor(() => expect(session.interrupted()).toBe(lost === undefined ? 0 : 1), {
         timeout: 10_000,
       });

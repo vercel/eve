@@ -34,7 +34,7 @@
       "packages/eve/src/self-modification/",
       "packages/eve/src/compiler/",
       "packages/eve/src/embed/",
-      "packages/eve/src/hosts/local/",
+      "packages/eve/src/hosts/runtime/",
       "packages/eve-self-improvement/",
       "apps/docs/registry.json",
       "apps/docs/registry/",

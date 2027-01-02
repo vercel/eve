@@ -1,3 +1,4 @@
+// @linux-only: idle sandbox lifecycle on local Workflow World
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -11,6 +12,7 @@ import { resumeRoutedHook } from "#execution/hosts.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import { applyValueDelta } from "#execution/session/value-delta.js";
 import type { HarnessSession } from "#harness/types.js";
+import { workflowEntry } from "#hosts/workflow/session/entry.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -18,30 +20,17 @@ import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult, toolCallsStreamResult } from "#testing/scripted-model.js";
 import { buildSerializedContext } from "#testing/entry-test-helpers.js";
 import { captureTurnEvents } from "#testing/events.js";
-import { startInProcessEntry, type StepFaults } from "#testing/session-host/in-process-host.js";
+import {
+  installWorkflowStepFaults,
+  type WorkflowStepFaultPlan,
+} from "#testing/session-host/workflow-faults.js";
+import { startSessionOwner } from "#testing/workflow-test-helpers.js";
+import { currentTestWorld } from "#testing/workflow-test-world.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
 
-const stopStep = vi.hoisted(() => ({ calls: 0, rejects: false }));
-
-vi.mock("#hosts/workflow/session/idle-sandbox-step.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("#hosts/workflow/session/idle-sandbox-step.js")>();
-  return {
-    ...actual,
-    stopIdleSessionSandboxStep: async (
-      input: Parameters<typeof actual.stopIdleSessionSandboxStep>[0],
-    ) => {
-      stopStep.calls += 1;
-      if (stopStep.rejects) throw new Error("The idle stop step failed.");
-      return await actual.stopIdleSessionSandboxStep(input);
-    },
-  };
-});
-
 afterEach(() => {
   vi.useRealTimers();
-  stopStep.rejects = false;
 });
 
 type TestAppDescriptor = NonNullable<Parameters<typeof createTestRuntime>[0]>;
@@ -98,7 +87,7 @@ async function withSession(
     readonly hooks?: TestAppDescriptor["hooks"];
     readonly tools?: TestAppDescriptor["tools"];
     readonly sandboxIdle: TestAppDescriptor["sandboxIdle"];
-    readonly stepFaults?: StepFaults;
+    readonly stepFaults?: WorkflowStepFaultPlan;
   },
   body: (session: {
     readonly id: string;
@@ -118,7 +107,11 @@ async function withSession(
     sandboxIdle: options.sandboxIdle,
   });
   await runtime.run(async () => {
-    const run = await startInProcessEntry(
+    const faults =
+      options.stepFaults === undefined
+        ? undefined
+        : installWorkflowStepFaults(currentTestWorld(), options.stepFaults);
+    const run = await startSessionOwner(workflowEntry, [
       {
         kind: "initial",
         ownerDeploymentId: "dpl_inline",
@@ -129,8 +122,7 @@ async function withSession(
           "eve.capabilities": { requestInput: true },
         },
       },
-      options.stepFaults === undefined ? {} : { stepFaults: options.stepFaults },
-    );
+    ]);
     const inbox = sessionInboxHookToken(sessionCommandHookToken(run.runId));
     const stream = captureTurnEvents(run);
     const id = run.runId;
@@ -163,6 +155,7 @@ async function withSession(
         },
       });
     } finally {
+      faults?.restore();
       stream.dispose();
       await run.cancel().catch(() => undefined);
     }
@@ -552,29 +545,51 @@ describe("idle sandbox stop step", () => {
   });
 
   it("keeps the session running when the step rejects, and tries again only after the next turn", async () => {
-    stopStep.calls = 0;
-    stopStep.rejects = true;
-    await withSession(
-      {
-        input: { message: "Alice opens the project notes." },
-        hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
-        name: "idle-stop-rejected",
-        sandboxIdle: { idleTimeoutMs: 0 },
+    const rawStepId: unknown = Reflect.get(stopIdleSessionSandboxStep, "stepId");
+    const stepId = typeof rawStepId === "string" ? rawStepId : undefined;
+    if (stepId === undefined) throw new Error("Expected stopIdleSessionSandboxStep.stepId.");
+    const registeredSteps = (globalThis as Record<PropertyKey, unknown>)[
+      Symbol.for("@workflow/core//registeredSteps")
+    ] as Map<string, (...args: unknown[]) => Promise<unknown>> | undefined;
+    const original = registeredSteps?.get(stepId);
+    if (registeredSteps === undefined || original === undefined) {
+      throw new Error(`Expected registered step "${stepId}".`);
+    }
+    const stopStep = { calls: 0, rejects: true };
+    const wrapped = Object.assign(
+      async (...args: unknown[]) => {
+        stopStep.calls += 1;
+        if (stopStep.rejects) throw new Error("The idle stop step failed.");
+        return await original(...args);
       },
-      async (session) => {
-        await session.nextTurn();
-        await vi.waitFor(() => expect(stopStep.calls).toBe(1));
-
-        await session.cancel();
-        await settle();
-        expect(stopStep.calls).toBe(1);
-
-        stopStep.rejects = false;
-        await session.send("Alice asks for a short greeting.");
-        await session.nextTurn();
-        await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
-        expect(stopStep.calls).toBe(2);
-      },
+      { maxRetries: (original as { readonly maxRetries?: number }).maxRetries ?? 0 },
     );
+    registeredSteps.set(stepId, wrapped);
+    try {
+      await withSession(
+        {
+          input: { message: "Alice opens the project notes." },
+          hooks: { sandbox: sandboxOnTurns((turn) => turn === 1) },
+          name: "idle-stop-rejected",
+          sandboxIdle: { idleTimeoutMs: 0 },
+        },
+        async (session) => {
+          await session.nextTurn();
+          await vi.waitFor(() => expect(stopStep.calls).toBe(1));
+
+          await session.cancel();
+          await settle();
+          expect(stopStep.calls).toBe(1);
+
+          stopStep.rejects = false;
+          await session.send("Alice asks for a short greeting.");
+          await session.nextTurn();
+          await vi.waitFor(() => expect(session.events()).toEqual(["definition", "start", "idle"]));
+          expect(stopStep.calls).toBe(2);
+        },
+      );
+    } finally {
+      registeredSteps.set(stepId, original);
+    }
   });
 });
