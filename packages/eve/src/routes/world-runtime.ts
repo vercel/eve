@@ -2,7 +2,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { Runtime } from "#channel/types.js";
-import { registerSessionMembersReader } from "#execution/hosts.js";
+import { STUB_STATE_CONTEXT_KEY } from "#context/key-names.js";
+import {
+  registerSessionMembersReader,
+  registerToolStubVerificationReader,
+} from "#execution/hosts.js";
 import {
   resolveSessionAgentFromSource,
   type RuntimeCompiledArtifactsSource,
@@ -19,6 +23,8 @@ import { resolveRuntimeModelReference } from "#models/resolve-model.js";
 import { resolveHostArtifactsSource, type HostRouteRuntime } from "#routes/host-route-runtime.js";
 import { eveGlobal } from "#shared/eve-global.js";
 import { deriveEveWorldQueueNamespace, EVE_WORLD_QUEUE_ROUTE_PATH } from "#shared/host-mode.js";
+import type { StubPlaybackSnapshot } from "#shared/tool-stubs.js";
+import { getInProcessToolStubSession } from "#tool-stubs/in-process-state.js";
 
 const VERCEL_REQUEST_CONTEXT_SYMBOL = Symbol.for("@vercel/request-context");
 
@@ -28,6 +34,7 @@ export interface ProductionWorldHostEntry {
   readonly queueHandler: (request: Request) => Promise<Response>;
   readonly runtime: Runtime;
   readonly unregisterMembersReader: () => void;
+  readonly unregisterToolStubVerificationReader: () => void;
 }
 
 function forwardVercelWaitUntil(promise: Promise<unknown>): void {
@@ -109,7 +116,7 @@ export async function resolveProductionWorldRuntime(
       );
       const backend = getRuntimeBackend(eve);
       const unregisterMembersReader = registerSessionMembersReader(async (sessionId) => {
-        const record = backend.peekRecord?.(sessionId) ?? (await backend.readRecord(sessionId));
+        const record = await backend.readRecord(sessionId);
         if (record === undefined) return undefined;
         const continuationToken = record.channel?.continuationToken;
         return {
@@ -125,12 +132,37 @@ export async function resolveProductionWorldRuntime(
           ],
         };
       });
+      const unregisterToolStubVerificationReader = registerToolStubVerificationReader(
+        async (sessionId) => {
+          const record = await backend.readRecord(sessionId, { fresh: true });
+          if (record === undefined) return undefined;
+          const persisted = record.harnessState?.[STUB_STATE_CONTEXT_KEY] as
+            | StubPlaybackSnapshot
+            | undefined;
+          const inProcess = getInProcessToolStubSession(sessionId);
+          const matched = new Set<string>([
+            ...(persisted?.matchedRuleIds ?? []),
+            ...(inProcess?.matched ?? []),
+          ]);
+          return {
+            error: inProcess?.failure ?? persisted?.failure ?? null,
+            matchedRuleIds: [...matched],
+          };
+        },
+      );
       const runtime = createEmbeddedRuntime(eve, {
         continuationGenerations,
         waitUntil: forwardVercelWaitUntil,
       });
       const queueHandler = createQueueHandler(eve);
-      return { agent, eve, queueHandler, runtime, unregisterMembersReader };
+      return {
+        agent,
+        eve,
+        queueHandler,
+        runtime,
+        unregisterMembersReader,
+        unregisterToolStubVerificationReader,
+      };
     })();
     pending.catch(() => {
       if (cache.get(key) === pending) cache.delete(key);
@@ -157,6 +189,7 @@ export async function closeProductionWorldHosts(): Promise<void> {
     entries.map(async (pending) => {
       const entry = await pending.catch(() => undefined);
       entry?.unregisterMembersReader();
+      entry?.unregisterToolStubVerificationReader();
       await entry?.eve.close();
     }),
   );

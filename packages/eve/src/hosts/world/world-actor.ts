@@ -130,6 +130,7 @@ export interface WorldDriveOptions {
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly idempotencyKey?: string;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
+  readonly requireExisting?: boolean;
   readonly deadlineAt?: number;
   readonly cutoffAt?: number;
   readonly cutoffSignal?: AbortSignal;
@@ -191,6 +192,7 @@ interface Claim {
   readonly appended?: true;
   readonly duplicate?: true;
   readonly ended?: true;
+  readonly notActive?: true;
   readonly takeover?: true;
   readonly repair?: true;
   readonly record: WorldSessionRecord;
@@ -473,23 +475,49 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     alreadyPosted = false,
     onlyIfDue = false,
     existingHandle?: RunHandle,
+    requireExisting = false,
   ): Promise<Claim | undefined> {
-    const handle = existingHandle ?? (await io.open(sessionId, input !== undefined));
-    if (handle === undefined) return undefined;
+    const handle =
+      existingHandle ?? (await io.open(sessionId, input !== undefined && !requireExisting));
+    if (handle === undefined) {
+      return requireExisting
+        ? {
+            acquired: false,
+            ended: true,
+            notActive: true,
+            record: initialRecord(sessionId, now()),
+          }
+        : undefined;
+    }
     const id = deliveryIdOf(input);
     const dedupeKeys = deliveryDedupeKeysOf(input);
     let posted = alreadyPosted;
     for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt += 1) {
       const outcome = await io.cas<Claim | "post" | undefined>(handle, async (existing) => {
-        if (existing === undefined && input === undefined) return done(undefined);
+        if (existing === undefined) {
+          if (requireExisting) {
+            return done({
+              acquired: false,
+              ended: true,
+              notActive: true,
+              record: initialRecord(sessionId, now()),
+            });
+          }
+          if (input === undefined) return done(undefined);
+        }
         assertAgentKey(existing);
         assertChannelBindingMatch(existing, input?.channelMeta);
         if (
           existing !== undefined &&
-          isSessionEnded(existing) &&
+          (isSessionEnded(existing) || (requireExisting && existing.channel?.retired === true)) &&
           !(input === undefined && cancel === undefined && hasUndispatchedChannelLines(existing))
         ) {
-          return done({ acquired: false, ended: true, record: existing });
+          return done({
+            acquired: false,
+            ended: true,
+            ...(requireExisting && { notActive: true as const }),
+            record: existing,
+          });
         }
         const ts = now();
         const current = existing ?? initialRecord(sessionId, ts);
@@ -1659,15 +1687,18 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       nextLineSeq?: number,
       duplicate?: boolean,
       duplicateWithDifferentId?: true,
-    ) => void = (_accepted, nextLineSeq, duplicate, duplicateWithDifferentId) =>
+      sessionNotActive?: true,
+    ) => void = (_accepted, nextLineSeq, duplicate, duplicateWithDifferentId, sessionNotActive) =>
       options?.onAccepted?.({
         ...(duplicate !== undefined && { duplicate }),
         ...(duplicateWithDifferentId === true && { duplicateWithDifferentId: true as const }),
+        ...(sessionNotActive === true && { sessionNotActive: true as const }),
         nextLineSeq,
       }),
   ): Promise<WorldDeliverResult> {
     return claimed(sessionId, async (local) => {
       const startedAt = now();
+      const requireExisting = options?.requireExisting === true;
       const { addressed, deliveryId } = addressDeliveryInput(
         input,
         options?.channelMeta,
@@ -1700,14 +1731,40 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ) {
             throw new Error("Channel binding mismatch.");
           }
-          const handle = (await io.open(sessionId, true))!;
-          if (local.driving === 0 && !verifiedRunIds.has(handle.runId)) {
-            await io.cas(handle, (existing) => {
+          const handle = await io.open(sessionId, !requireExisting || local.driving > 0);
+          if (handle === undefined) {
+            leave();
+            const missing = initialRecord(sessionId, startedAt);
+            const result = report(missing, false, {
+              deliveryId,
+              exit: { kind: "ended", output: undefined },
+            });
+            accept(result, undefined, undefined, undefined, true);
+            return result;
+          }
+          if (local.driving === 0 && (requireExisting || !verifiedRunIds.has(handle.runId))) {
+            const checked = await io.cas<WorldSessionRecord | undefined>(handle, (existing) => {
               assertAgentKey(existing, handle.runId);
               if (existing !== undefined) return done(existing);
+              if (requireExisting) return done(undefined);
               const bound = initialRecord(sessionId, startedAt);
               return { kind: "write", record: bound, result: bound };
             });
+            if (
+              requireExisting &&
+              (checked.result === undefined ||
+                isSessionEnded(checked.result) ||
+                checked.result.channel?.retired === true)
+            ) {
+              leave();
+              const inactive = checked.result ?? initialRecord(sessionId, startedAt);
+              const result = report(inactive, false, {
+                deliveryId,
+                exit: { kind: "ended", output: undefined },
+              });
+              accept(result, checked.result?.nextLineSeq, undefined, undefined, true);
+              return result;
+            }
             markVerifiedRun(handle.runId);
           }
           await io.post(handle, { input: addressed, kind: "input" }, deliveryId);
@@ -1740,12 +1797,21 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
         accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
-        const handle = await io.open(sessionId, true).catch((error: unknown) => {
+        const handle = await io.open(sessionId, !requireExisting).catch((error: unknown) => {
           leave();
           throw error;
         });
         if (handle === undefined) {
           leave();
+          if (requireExisting) {
+            const missing = initialRecord(sessionId, startedAt);
+            const result = report(missing, false, {
+              deliveryId,
+              exit: { kind: "ended", output: undefined },
+            });
+            accept(result, undefined, undefined, undefined, true);
+            return result;
+          }
           throw new Error(`WorldActor could not open session "${sessionId}".`);
         }
         let releaseDeliverChannel = config.openEventsChannel?.(handle.runId);
@@ -1754,79 +1820,95 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           releaseDeliverChannel = undefined;
           return release;
         };
+        const releasePendingFeed = io.prepareLocalFeed(handle);
         const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
         const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
         let claim: Claim;
         let sent: WorldQueueResult | undefined;
         let enqueueError: unknown;
-        if (canSpeculateEnqueue) {
-          const [claimResult, enqueueResult] = await Promise.allSettled([
-            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
-            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
-          ]);
-          sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
-          if (claimResult.status === "rejected") {
-            takeDeliverChannel()?.();
-            await releaseUnusedHold(sent, sessionId);
-            leave();
-            throw claimResult.reason;
-          }
-          claim = claimResult.value!;
-          if (enqueueResult.status === "rejected") enqueueError = enqueueResult.reason;
-        } else {
-          claim = (await acquireOrEnqueue(
-            sessionId,
-            addressed,
-            undefined,
-            posted,
-            false,
-            handle,
-          ).catch((error: unknown) => {
-            takeDeliverChannel()?.();
-            leave();
-            throw error;
-          }))!;
-          if (claim.acquired) {
-            try {
-              sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey));
-            } catch (error) {
-              enqueueError = error;
+        try {
+          if (canSpeculateEnqueue) {
+            const [claimResult, enqueueResult] = await Promise.allSettled([
+              acquireOrEnqueue(
+                sessionId,
+                addressed,
+                undefined,
+                posted,
+                false,
+                handle,
+                requireExisting,
+              ),
+              enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
+            ]);
+            sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
+            if (claimResult.status === "rejected") {
+              takeDeliverChannel()?.();
+              await releaseUnusedHold(sent, sessionId);
+              leave();
+              throw claimResult.reason;
+            }
+            claim = claimResult.value!;
+            if (enqueueResult.status === "rejected") enqueueError = enqueueResult.reason;
+          } else {
+            claim = (await acquireOrEnqueue(
+              sessionId,
+              addressed,
+              undefined,
+              posted,
+              false,
+              handle,
+              requireExisting,
+            ).catch((error: unknown) => {
+              takeDeliverChannel()?.();
+              leave();
+              throw error;
+            }))!;
+            if (claim.acquired) {
+              try {
+                sent = await enqueueStrict(handle, ...driveWake(sessionId, attemptKey));
+              } catch (error) {
+                enqueueError = error;
+              }
             }
           }
-        }
-        if (claim.acquired && enqueueError !== undefined) {
-          const rolledBackInputs =
-            claim.appended === true || posted
-              ? claim.record.pendingInputs.filter((entry) => deliveryIdOf(entry) !== deliveryId)
-              : claim.record.pendingInputs;
-          await io
-            .write(handle, claim.cursor!, {
-              ...claim.record,
-              ...(claim.takeover === true && { linesDirty: true as const }),
-              leaseExpiresAt: undefined,
-              ownerId: undefined,
-              pendingInputs: rolledBackInputs,
-              updatedAt: now(),
-            })
-            .catch((rollbackError: unknown) => {
-              log.warn("failed to roll back WorldActor lease after queue admission failure", {
-                deliveryId,
-                error: rollbackError,
-                sessionId,
+          if (claim.acquired && enqueueError !== undefined) {
+            const rolledBackInputs =
+              claim.appended === true || posted
+                ? claim.record.pendingInputs.filter((entry) => deliveryIdOf(entry) !== deliveryId)
+                : claim.record.pendingInputs;
+            await io
+              .write(handle, claim.cursor!, {
+                ...claim.record,
+                ...(claim.takeover === true && { linesDirty: true as const }),
+                leaseExpiresAt: undefined,
+                ownerId: undefined,
+                pendingInputs: rolledBackInputs,
+                updatedAt: now(),
+              })
+              .catch((rollbackError: unknown) => {
+                log.warn("failed to roll back WorldActor lease after queue admission failure", {
+                  deliveryId,
+                  error: rollbackError,
+                  sessionId,
+                });
+              })
+              .finally(() => {
+                takeDeliverChannel()?.();
               });
-            })
-            .finally(() => {
-              takeDeliverChannel()?.();
-            });
-          leave();
-          throw enqueueError;
-        }
-        if (!claim.acquired) {
-          takeDeliverChannel()?.();
-          releaseUnusedHold(sent, sessionId);
-        }
-        if (claim.acquired && claim.takeover !== true) {
-          io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
+            leave();
+            throw enqueueError;
+          }
+          if (!claim.acquired) {
+            takeDeliverChannel()?.();
+            releaseUnusedHold(sent, sessionId);
+          }
+          if (claim.acquired && claim.takeover !== true) {
+            io.beginLocalFeed(handle, claim.record.fence, claim.record.nextLineSeq ?? 0);
+          } else if (claim.takeover === true) {
+            io.invalidateLocalFeed(handle);
+          }
+        } finally {
+          releasePendingFeed();
         }
         const keys = deliveryDedupeKeysOf(addressed);
         const sameIdKnown =
@@ -1846,6 +1928,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
             ? true
             : (claim.duplicate ?? (claim.acquired && !posted ? false : undefined)),
           duplicateWithDifferentId ? true : undefined,
+          claim.notActive === true ? true : undefined,
         );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
@@ -1919,10 +2002,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         sessionId,
         addressed,
         limits,
-        (accepted, nextLineSeq, duplicate, duplicateWithDifferentId) => {
+        (accepted, nextLineSeq, duplicate, duplicateWithDifferentId, sessionNotActive) => {
           onAccepted?.({
             ...(duplicate !== undefined && { duplicate }),
             ...(duplicateWithDifferentId === true && { duplicateWithDifferentId: true as const }),
+            ...(sessionNotActive === true && { sessionNotActive: true as const }),
             nextLineSeq,
           });
           answer(() => resolve(accepted));

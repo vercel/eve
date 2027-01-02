@@ -8,7 +8,7 @@ export class StubPlayback {
   private readonly results = new Map<string, StubResult>();
   private readonly positions = new Map<string, number>();
 
-  constructor(rules: readonly ToolStub[]) {
+  constructor(rules: readonly ToolStub[], initialPositions?: Readonly<Record<string, number>>) {
     this.rules = rules.map((rule) => ({
       ...rule,
       constraints: Object.entries(rule.match ?? {}).map(([property, schema]) => {
@@ -24,6 +24,22 @@ export class StubPlayback {
         }
       }),
     }));
+    if (initialPositions !== undefined) {
+      this.mergePositions(initialPositions);
+    }
+  }
+
+  mergePositions(positions: Readonly<Record<string, number>>): void {
+    for (const [id, position] of Object.entries(positions)) {
+      if (typeof position === "number" && Number.isFinite(position) && position >= 0) {
+        const current = this.positions.get(id) ?? 0;
+        if (position > current) this.positions.set(id, position);
+      }
+    }
+  }
+
+  snapshotPositions(): Record<string, number> {
+    return Object.fromEntries(this.positions);
   }
 
   get matchedRuleCount(): number {

@@ -59,7 +59,7 @@ import {
 } from "./channel-dispatch.js";
 import { createIgnoredDelivery } from "./delivery.js";
 import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
-import { getRuntimeBackend } from "./internal.js";
+import { getRuntimeBackend, SessionNotActiveError, type ReadRecordOptions } from "./internal.js";
 import type { EveRuntime } from "./types.js";
 
 export type { RuntimeChannelInput as ChannelHandlerInput } from "./types.js";
@@ -312,26 +312,20 @@ export function createEmbeddedRuntime(
     return record;
   };
 
-  const lookup = async (sessionId: string) =>
-    validateLookupRecord(sessionId, await backend.readRecord(sessionId));
-
-  const peekOrLookup = async (sessionId: string) => {
-    const peeked = backend.peekRecord?.(sessionId);
-    if (peeked !== undefined) return validateLookupRecord(sessionId, peeked);
-    return await lookup(sessionId);
-  };
+  const lookup = async (sessionId: string, readOptions?: ReadRecordOptions) =>
+    validateLookupRecord(sessionId, await backend.readRecord(sessionId, readOptions));
 
   const locate = async (token: string, key = channelName ?? "http") => {
     const aliased = backend.channels?.resolveAlias?.(token);
     if (aliased !== undefined) {
-      const record = await lookup(aliased);
+      const record = await lookup(aliased, { fresh: true });
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         return { sessionId: aliased, exists: true };
       }
     }
     const durableAlias = await backend.resolveContinuationAlias?.(token);
     if (durableAlias !== undefined) {
-      const record = await lookup(durableAlias);
+      const record = await lookup(durableAlias, { fresh: true });
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         backend.channels?.alias?.(token, durableAlias);
         return { sessionId: durableAlias, exists: true };
@@ -347,7 +341,7 @@ export function createEmbeddedRuntime(
       gen++
     ) {
       const sessionId = gen === 0 ? base : `${base}_${gen}`;
-      const record = await lookup(sessionId);
+      const record = await lookup(sessionId, { fresh: true });
       if (record?.linesClosed || record?.channel?.retired) continue;
       continuationGenerations.delete(hashInput);
       continuationGenerations.set(hashInput, gen);
@@ -363,14 +357,14 @@ export function createEmbeddedRuntime(
   const resolveActiveSessionId = async (token: string) => {
     const aliased = backend.channels?.resolveAlias?.(token);
     if (aliased !== undefined) {
-      const record = await lookup(aliased);
+      const record = await lookup(aliased, { fresh: true });
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         return aliased;
       }
     }
     const durableAlias = await backend.resolveContinuationAlias?.(token);
     if (durableAlias !== undefined) {
-      const record = await lookup(durableAlias);
+      const record = await lookup(durableAlias, { fresh: true });
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         backend.channels?.alias?.(token, durableAlias);
         return durableAlias;
@@ -398,6 +392,7 @@ export function createEmbeddedRuntime(
       readonly idempotencyKey?: string;
       readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
       readonly reply?: true;
+      readonly requireExisting?: boolean;
       readonly schedule?: {
         readonly definition: string;
         readonly instance?: string;
@@ -418,11 +413,13 @@ export function createEmbeddedRuntime(
     const loadExistingRecord = async () => {
       if (!existingRecordLoaded) {
         existingRecordLoaded = true;
-        existingRecord = await lookup(sessionId);
+        existingRecord = await lookup(sessionId, { fresh: true });
       }
       return existingRecord;
     };
-    const resolvedKey = explicitKey ?? (await peekOrLookup(sessionId))?.channel?.channelKey;
+    const resolvedKey =
+      explicitKey ??
+      (backend.channels !== undefined ? (await lookup(sessionId))?.channel?.channelKey : undefined);
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
@@ -443,6 +440,12 @@ export function createEmbeddedRuntime(
       stepInput = { message: payload.message };
     } else if (effectiveAdapter.deliver !== undefined || effectiveAdapter.fetchFile !== undefined) {
       const record = await loadExistingRecord();
+      if (
+        opts.requireExisting === true &&
+        (record === undefined || record.linesClosed === true || record.channel?.retired === true)
+      ) {
+        throw new SessionNotActiveError(sessionId);
+      }
       const existingBinding = record?.channel;
       const deliverState = seedChannelState(
         effectiveAdapter.state,
@@ -681,6 +684,7 @@ export function createEmbeddedRuntime(
             ...(opts.idempotencyKey !== undefined && { idempotencyKey: opts.idempotencyKey }),
             outputSchema: stepInput.outputSchema,
             preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            ...(opts.requireExisting === true && { requireExisting: true }),
             ...(standaloneUserStatePatch !== undefined && {
               userStatePatch: standaloneUserStatePatch,
             }),
@@ -704,6 +708,7 @@ export function createEmbeddedRuntime(
             preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
             principalPolicy: opts.principalPolicy,
             ...(opts.reply === true && { reply: true as const }),
+            ...(opts.requireExisting === true && { requireExisting: true }),
             ...(opts.toolStubs !== undefined && { toolStubs: opts.toolStubs }),
             ...((opts.typedAnswers === false || effectiveAdapter.kind === "subagent") && {
               typedAnswers: false as const,
@@ -721,12 +726,17 @@ export function createEmbeddedRuntime(
   return createEmbeddedChannelRuntime(runtime, backend, {
     getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
     hasRunnableOwner: async (sessionId) => {
-      const record = await peekOrLookup(sessionId);
+      const record = await lookup(sessionId);
       return record !== undefined && !record.linesClosed && !record.channel?.retired;
     },
     resolveActiveSessionId,
     send: async (sessionId, payload, adapter, opts) =>
-      (await runDeliver(sessionId, payload, adapter ?? defaultAdapter, opts)).delivery,
+      (
+        await runDeliver(sessionId, payload, adapter ?? defaultAdapter, {
+          ...opts,
+          requireExisting: true,
+        })
+      ).delivery,
     waitUntil,
     async createSession(input) {
       const key = input.channelName ?? channelName ?? "http";

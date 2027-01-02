@@ -17,6 +17,7 @@ import {
   TaskOutputObserverKey,
   ToolChannelKey,
   ToolStubsKey,
+  ToolStubStateKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { getSandboxEnvironmentRuntime } from "#context/sandbox-environment.js";
@@ -374,8 +375,24 @@ export function createRuntimeStepLifecycle(
       ctx.get(ToolStubsKey);
     if (activeToolStubs !== undefined) {
       ctx.set(ToolStubsKey, activeToolStubs);
-      toolStubs.ensure(activeToolStubs, activeToolStubs.rootSessionId ?? activeSessionId ?? "");
-      ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(toolStubs, activeToolStubs));
+      const stubOwnerSessionId = activeToolStubs.rootSessionId ?? activeSessionId ?? "";
+      toolStubs.ensure(activeToolStubs, stubOwnerSessionId, ctx.get(ToolStubStateKey));
+      const basePlayback = toolStubPlayback(toolStubs, activeToolStubs);
+      const syncToolStubState = () => {
+        const snapshot = toolStubs.snapshot(activeToolStubs.token);
+        if (snapshot !== undefined) ctx.set(ToolStubStateKey, snapshot);
+      };
+      ctx.setVirtualContext(ToolStubPlaybackKey, {
+        call: async (call) => {
+          const result = await basePlayback.call(call);
+          syncToolStubState();
+          return result;
+        },
+        fail: async (callId, error) => {
+          await basePlayback.fail(callId, error);
+          syncToolStubState();
+        },
+      });
       ctx.setVirtualContext(TaskOutputObserverKey, observeToolOutput);
     }
     const callbackBaseUrl =

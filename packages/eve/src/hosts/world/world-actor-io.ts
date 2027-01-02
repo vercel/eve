@@ -443,6 +443,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const viewUpdatedAt = new Map<string, number>();
   const confirmed = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
+  interface PendingLocalFeed {
+    count: number;
+    readonly waiters: Set<() => void>;
+  }
+  const pendingFeeds = new Map<string, PendingLocalFeed>();
   const chunkValues = new Map<string, string>();
   const chunkLoads = new Map<string, Promise<void>>();
   interface PooledWriteSession {
@@ -527,6 +532,37 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       writeSessions.delete(key);
       void Promise.resolve(entry.session.dispose?.()).catch(() => undefined);
     }
+    for (const [key, entry] of pendingFeeds) {
+      pendingFeeds.delete(key);
+      entry.count = 0;
+      for (const wake of entry.waiters) wake();
+      entry.waiters.clear();
+    }
+  };
+  const wakePendingFeed = (runId: string) => {
+    const entry = pendingFeeds.get(runId);
+    if (entry === undefined) return;
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  };
+  const prepareLocalFeed = (handle: RunHandle): (() => void) => {
+    let entry = pendingFeeds.get(handle.runId);
+    if (entry === undefined) {
+      entry = { count: 0, waiters: new Set() };
+      pendingFeeds.set(handle.runId, entry);
+    }
+    entry.count += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        if (pendingFeeds.get(handle.runId) === entry) pendingFeeds.delete(handle.runId);
+        for (const wake of entry.waiters) wake();
+        entry.waiters.clear();
+      }
+    };
   };
   const wakeFeed = (feed: LocalLineFeed) => {
     for (const wake of feed.waiters) wake();
@@ -1166,15 +1202,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
-  const waitForLocalFeed = (feed: LocalLineFeed, signal?: AbortSignal): Promise<void> => {
+  const waitForWaiters = (waiters: Set<() => void>, signal?: AbortSignal): Promise<void> => {
     if (signal?.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const finish = () => {
-        feed.waiters.delete(finish);
+        waiters.delete(finish);
         signal?.removeEventListener("abort", finish);
         resolve();
       };
-      feed.waiters.add(finish);
+      waiters.add(finish);
       signal?.addEventListener("abort", finish, { once: true });
     });
   };
@@ -1189,21 +1225,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     ) {
       existing.epoch = epoch;
       existing.active = true;
-      return;
+    } else {
+      if (existing !== undefined) {
+        existing.active = false;
+        wakeFeed(existing);
+      }
+      rememberFeed(handle.runId, {
+        active: true,
+        closed: false,
+        epoch,
+        firstSeq: expectedSeq,
+        lines: new Map(),
+        nextSeq: expectedSeq,
+        waiters: new Set(),
+      });
     }
-    if (existing !== undefined) {
-      existing.active = false;
-      wakeFeed(existing);
-    }
-    rememberFeed(handle.runId, {
-      active: true,
-      closed: false,
-      epoch,
-      firstSeq: expectedSeq,
-      lines: new Map(),
-      nextSeq: expectedSeq,
-      waiters: new Set(),
-    });
+    wakePendingFeed(handle.runId);
   };
 
   const endLocalFeed = (handle: RunHandle, epoch: number, closed = false): void => {
@@ -1452,6 +1489,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const { fallbackSeek, follow, signal } = options;
     let cursor = options.startIndex;
     if (follow) {
+      while (!signal?.aborted) {
+        const currentFeed = feeds.get(handle.runId);
+        if (currentFeed !== undefined && (currentFeed.active || cursor < currentFeed.firstSeq)) {
+          break;
+        }
+        const pending = pendingFeeds.get(handle.runId);
+        if (pending === undefined || pending.count <= 0) break;
+        await waitForWaiters(pending.waiters, signal);
+      }
+      if (signal?.aborted) return;
       const feed = feeds.get(handle.runId);
       const canUseFeed =
         feed !== undefined &&
@@ -1471,7 +1518,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           if (cursor < feed.firstSeq) break;
           if (feed.closed) return;
           if (!feed.active) break;
-          await waitForLocalFeed(feed, signal);
+          await waitForWaiters(feed.waiters, signal);
         }
         if (signal?.aborted) return;
       }
@@ -1565,6 +1612,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     open: openHandle,
     peekRecord,
     post,
+    prepareLocalFeed,
     publishedThrough,
     readStream,
     topic,

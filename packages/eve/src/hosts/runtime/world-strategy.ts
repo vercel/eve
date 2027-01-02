@@ -39,6 +39,8 @@ import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
   registerSessionStrategy,
+  SessionNotActiveError,
+  type ReadRecordOptions,
   type RuntimeBackend,
   type RuntimeLineStreamOptions,
   type StrategyInit,
@@ -545,9 +547,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         return seeded ? targetSessionId : undefined;
       };
 
-      const peekRecord = (sid: string, maxAgeMs?: number) => cachedIo?.peekRecord(sid, maxAgeMs);
-
-      const readRecord = async (sid: string) => {
+      const readRecord = async (sid: string, readOptions?: ReadRecordOptions) => {
+        if (readOptions?.fresh !== true) {
+          const peeked = cachedIo?.peekRecord(sid, readOptions?.maxAgeMs);
+          if (peeked !== undefined) return peeked;
+        }
         const { io } = await ensureWorld();
         cachedIo = io;
         let handle = await io.open(sid, false);
@@ -586,14 +590,40 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             sessionId,
             track: inflight.track,
           }),
-        deliverStepInput: (sessionId, stepInput) =>
-          deliverRuntimeStepInput({
-            input: stepInput,
-            runtimeFor: cache.runtimeFor,
-            sessionId,
-            streamEvents: openEventStream,
-            track: inflight.track,
-          }),
+        deliverStepInput: async (sessionId, stepInput) => {
+          try {
+            return await deliverRuntimeStepInput({
+              input: stepInput,
+              runtimeFor: cache.runtimeFor,
+              sessionId,
+              streamEvents: openEventStream,
+              track: inflight.track,
+            });
+          } catch (error) {
+            if (
+              !(error instanceof SessionNotActiveError) ||
+              stepInput.requireExisting !== true ||
+              options.lazyWorkflowHandoff !== true
+            ) {
+              throw error;
+            }
+            const { io } = await ensureWorld();
+            cachedIo = io;
+            if ((await io.open(sessionId, false)) !== undefined) throw error;
+            const migrated = await triggerLegacyWorkflowHandoff(
+              sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+              sessionId,
+            );
+            if (migrated === undefined) throw error;
+            return await deliverRuntimeStepInput({
+              input: stepInput,
+              runtimeFor: cache.runtimeFor,
+              sessionId: migrated,
+              streamEvents: openEventStream,
+              track: inflight.track,
+            });
+          }
+        },
         runControl: (sessionId, control) =>
           runRuntimeControl({
             control,
@@ -603,7 +633,6 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             startIndexForControl: async (id, rt) => (await rt.getRecord(id))?.nextLineSeq ?? 0,
             track: inflight.track,
           }),
-        peekRecord,
         readRecord,
         async patchChannelState(sessionId, patch) {
           const { io } = await ensureWorld();

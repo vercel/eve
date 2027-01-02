@@ -24,7 +24,13 @@ import {
   userPartsOf,
 } from "./delivery.js";
 import { constantTimeEqual } from "./http-security.js";
-import { unwrapAgent, type RuntimeStepDeliveryInput, type StrategyInit } from "./internal.js";
+import {
+  SessionNotActiveError,
+  unwrapAgent,
+  type ReadRecordOptions,
+  type RuntimeStepDeliveryInput,
+  type StrategyInit,
+} from "./internal.js";
 import type { RuntimeAgentInput, RuntimeSessionHandle } from "./types.js";
 
 const DEFAULT_AGENT_KEY = "\u0000";
@@ -256,6 +262,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
             ...(targetSessionId === sessionId &&
               input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
             ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+            ...(input.requireExisting === true && { requireExisting: true }),
             ...(targetSessionId === sessionId &&
               input.userStatePatch !== undefined && { userStatePatch: input.userStatePatch }),
             onAccepted(info) {
@@ -273,6 +280,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       input.waitUntil,
     );
     await awaitAcceptance(accepted, drivePromise, input.signal);
+    if (acceptedInfo?.sessionNotActive === true) {
+      throw new SessionNotActiveError(targetSessionId);
+    }
     if (acceptedInfo?.duplicateWithDifferentId === true) {
       return createIgnoredDelivery(targetSessionId, deliveryId);
     }
@@ -322,6 +332,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       .deliver(sessionId, stepPayload, {
         ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
         ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+        ...(input.requireExisting === true && { requireExisting: true }),
         ...(input.userStatePatch !== undefined && { userStatePatch: input.userStatePatch }),
         onAccepted(info) {
           acceptedInfo = info;
@@ -337,6 +348,9 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
     input.waitUntil,
   );
   await awaitAcceptance(accepted, drivePromise, input.signal);
+  if (acceptedInfo?.sessionNotActive === true) {
+    throw new SessionNotActiveError(sessionId);
+  }
   if (acceptedInfo?.duplicateWithDifferentId === true) {
     return createIgnoredDelivery(sessionId, deliveryId);
   }
@@ -676,6 +690,7 @@ export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntim
   readonly connectionName: string;
   readonly readRecord?: (
     sessionId: string,
+    options?: ReadRecordOptions,
   ) => Promise<{ readonly actorName?: string; readonly state?: unknown } | undefined>;
   readonly runtimeFor: (sessionId: string) => Promise<TRuntime>;
   readonly sessionId: string;
@@ -683,7 +698,7 @@ export async function hasRuntimePendingSignIn<TRuntime extends FencedActorRuntim
   const { actorName, attemptId, connectionName, readRecord, runtimeFor, sessionId } = deps;
   const record =
     readRecord !== undefined
-      ? await readRecord(sessionId)
+      ? await readRecord(sessionId, { fresh: true })
       : await (await runtimeFor(sessionId)).getRecord(sessionId);
   if (
     record?.state === undefined ||

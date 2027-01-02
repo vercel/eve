@@ -54,6 +54,7 @@ export interface RuntimeStepDeliveryInput {
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
   readonly reply?: true;
+  readonly requireExisting?: boolean;
   readonly signal?: AbortSignal;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly toolStubs?: import("#tool-stubs/types.js").StubScope;
@@ -65,6 +66,20 @@ export interface RuntimeStepDeliveryInput {
 }
 
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
+
+export interface ReadRecordOptions {
+  readonly fresh?: boolean;
+  readonly maxAgeMs?: number;
+}
+
+export class SessionNotActiveError extends Error {
+  override readonly name = "SessionNotActiveError";
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(`Session "${sessionId}" is not active.`);
+    this.sessionId = sessionId;
+  }
+}
 
 export interface StrategyInit {
   readonly agent?: RuntimeAgentInput;
@@ -139,30 +154,9 @@ export interface RuntimeBackend {
     },
   ): Promise<Delivery>;
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
-  peekRecord?(
-    sessionId: string,
-    maxAgeMs?: number,
-  ):
-    | Pick<
-        SessionRecord,
-        | "auth"
-        | "channel"
-        | "deliveredIds"
-        | "harnessState"
-        | "hasRunnableWork"
-        | "leaseExpiresAt"
-        | "linesClosed"
-        | "nextLineSeq"
-        | "ownerId"
-        | "pendingInputs"
-        | "sessionId"
-        | "state"
-        | "userState"
-        | "wakeAt"
-      >
-    | undefined;
   readRecord(
     sessionId: string,
+    options?: ReadRecordOptions,
   ): Promise<
     | Pick<
         SessionRecord,

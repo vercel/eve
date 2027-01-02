@@ -60,11 +60,21 @@ export type SessionMembersReader = (
   sessionId: string,
 ) => Promise<RegisteredSessionMembers | undefined>;
 
+export interface ToolStubVerificationResult {
+  readonly error: string | null;
+  readonly matchedRuleIds: readonly string[];
+}
+
+export type ToolStubVerificationReader = (
+  sessionId: string,
+) => Promise<ToolStubVerificationResult | undefined>;
+
 interface Hosts {
   readonly routes: Set<HostedRoute>;
   readonly remoteBindings: Map<string, unknown>;
   readonly runs: Map<string, () => InProcessRunRecord>;
   readonly sessionMembersReaders: Set<SessionMembersReader>;
+  readonly toolStubVerificationReaders: Set<ToolStubVerificationReader>;
   readonly streams: Map<string, SessionLineStore>;
   durable?: DurableHost;
   inProcessRuntime?: Runtime;
@@ -77,6 +87,7 @@ function hosts(): Hosts {
     routes: new Set(),
     runs: new Map(),
     sessionMembersReaders: new Set(),
+    toolStubVerificationReaders: new Set(),
     streams: new Map(),
   }));
 }
@@ -92,6 +103,27 @@ export async function readRegisteredSessionMembers(
   sessionId: string,
 ): Promise<RegisteredSessionMembers | undefined> {
   for (const reader of hosts().sessionMembersReaders) {
+    const resolved = await reader(sessionId);
+    if (resolved !== undefined) return resolved;
+  }
+  return undefined;
+}
+
+export function registerToolStubVerificationReader(reader: ToolStubVerificationReader): () => void {
+  hosts().toolStubVerificationReaders.add(reader);
+  return () => {
+    hosts().toolStubVerificationReaders.delete(reader);
+  };
+}
+
+export function hasRegisteredToolStubVerificationReaders(): boolean {
+  return hosts().toolStubVerificationReaders.size > 0;
+}
+
+export async function readRegisteredToolStubVerification(
+  sessionId: string,
+): Promise<ToolStubVerificationResult | undefined> {
+  for (const reader of hosts().toolStubVerificationReaders) {
     const resolved = await reader(sessionId);
     if (resolved !== undefined) return resolved;
   }

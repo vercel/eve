@@ -2529,4 +2529,345 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       await lifecycle.close();
     }
   });
+
+  it("pre-arms LocalLineFeed during deliverAttached so concurrent readStream skips world.streams.get", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let delayCreate: Promise<void> | undefined;
+    let streamsGetCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (delayCreate !== undefined && data.eventType === "step_started") {
+            const gate = delayCreate;
+            delayCreate = undefined;
+            await gate;
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        get: async (runId, name, startIndex) => {
+          streamsGetCalls += 1;
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1 reply", "Turn 2 reply"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "prearm-local-feed",
+      },
+      { io: sharedIo, liveProgress: false, world: spiedWorld },
+    );
+    const turn1 = await runtime.deliver("sess-prearm", { message: "first" });
+    expect(turn1.settledTurn?.output).toBe("Turn 1 reply");
+    const startIndex = (await runtime.getRecord("sess-prearm"))?.nextLineSeq ?? 0;
+    expect(startIndex).toBeGreaterThan(0);
+
+    streamsGetCalls = 0;
+    const acquireGate = Promise.withResolvers<void>();
+    delayCreate = acquireGate.promise;
+
+    const deliverPromise = runtime.deliver("sess-prearm", { message: "second" });
+    await Promise.resolve();
+
+    const streamAbort = new AbortController();
+    const receivedTypes: string[] = [];
+    const reading = (async () => {
+      for await (const event of runtime.stream("sess-prearm", {
+        follow: true,
+        signal: streamAbort.signal,
+        startIndex,
+      })) {
+        receivedTypes.push(event.type);
+        if (event.type === "turn.settled") {
+          streamAbort.abort();
+          break;
+        }
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(streamsGetCalls).toBe(0);
+    acquireGate.resolve(undefined);
+
+    const [turn2] = await Promise.all([deliverPromise, reading]);
+    expect(turn2.settledTurn?.output).toBe("Turn 2 reply");
+    expect(receivedTypes).toContain("turn.settled");
+    expect(streamsGetCalls).toBe(0);
+    sharedIo.close();
+  });
+
+  it("falls through to world.streams.get when pre-armed deliverAttached fails or does not acquire", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let failStepWrite = false;
+    let delayStepWrite: Promise<void> | undefined;
+    let streamsGetCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "step_started") {
+            if (delayStepWrite !== undefined) {
+              const gate = delayStepWrite;
+              delayStepWrite = undefined;
+              await gate;
+            }
+            if (failStepWrite) {
+              failStepWrite = false;
+              throw new Error("simulated acquire failure");
+            }
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        get: async (runId, name, startIndex) => {
+          streamsGetCalls += 1;
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "prearm-fallback",
+      },
+      { io: sharedIo, world: spiedWorld },
+    );
+    await runtime.deliver("sess-prearm-fail", { message: "first" });
+    const startIndex = (await runtime.getRecord("sess-prearm-fail"))?.nextLineSeq ?? 0;
+
+    streamsGetCalls = 0;
+    const gate = Promise.withResolvers<void>();
+    delayStepWrite = gate.promise;
+    failStepWrite = true;
+
+    const failedDeliver = runtime.deliver("sess-prearm-fail", { message: "second" });
+    await Promise.resolve();
+
+    const abort = new AbortController();
+    const reading = (async () => {
+      for await (const _event of runtime.stream("sess-prearm-fail", {
+        follow: true,
+        signal: abort.signal,
+        startIndex,
+      })) {
+        break;
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(streamsGetCalls).toBe(0);
+    gate.resolve(undefined);
+    await expect(failedDeliver).rejects.toThrow("simulated acquire failure");
+    await expect.poll(() => streamsGetCalls, { timeout: 1000 }).toBeGreaterThan(0);
+
+    abort.abort();
+    await reading;
+    sharedIo.close();
+  });
+
+  it("persists tool-stub sequence state across WorldActor runtimes and verifies via registered reader", async () => {
+    const { STUB_STATE_CONTEXT_KEY } = await import("#context/key-names.js");
+    const { registerToolStubVerificationReader } = await import("#execution/hosts.js");
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { getRuntimeBackend } = await import("#hosts/runtime/internal.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { readToolStubVerification } = await import("#hosts/runtime/workflow-tool-stubs.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+
+    const { world } = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const makeAgent = () => {
+      let step = 0;
+      const model = createScriptedModel((req) => {
+        const last = req.prompt.at(-1);
+        if (last?.role === "tool") {
+          return `saw:${JSON.stringify(last.content)}`;
+        }
+        step += 1;
+        return {
+          toolCalls: [{ id: `call-${step}`, input: { label: "a" }, name: "probe" }],
+        };
+      }).model;
+      return createServerAgent(
+        {
+          instructions: "Call probe.",
+          model,
+          modelContextWindowTokens: 128_000,
+          name: "world-stubs-agent",
+          tools: {
+            probe: defineTool({
+              description: "Probe tool.",
+              execute: async () => "real-output",
+              inputSchema: z.object({ label: z.string() }),
+            }),
+          },
+        },
+        { storage: vercel({ world }) },
+      );
+    };
+
+    const eveA = makeAgent();
+    const eveB = makeAgent();
+    const backendB = getRuntimeBackend(eveB);
+    const unregister = registerToolStubVerificationReader(async (sessionId) => {
+      const record = await backendB.readRecord(sessionId, { fresh: true });
+      if (record === undefined) return undefined;
+      const persisted = record.harnessState?.[STUB_STATE_CONTEXT_KEY] as
+        | { readonly failure?: string; readonly matchedRuleIds: readonly string[] }
+        | undefined;
+      return {
+        error: persisted?.failure ?? null,
+        matchedRuleIds: persisted?.matchedRuleIds ?? [],
+      };
+    });
+
+    try {
+      const runtimeA = createEmbeddedRuntime(eveA);
+      const runtimeB = createEmbeddedRuntime(eveB);
+      const created = await runtimeA.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: {},
+        toolStubs: {
+          rules: [
+            {
+              id: "probe-seq",
+              outcomes: [{ response: 0 }, { response: 1 }],
+              tool: "probe",
+            },
+          ],
+          token: "world-stub-token",
+        },
+      });
+      const turn1 = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "turn 1" } },
+        sessionId: created.sessionId,
+      });
+      expect(turn1.status).toBe("accepted");
+      const turn1Events: unknown[] = [];
+      for await (const event of eveA.session(created.sessionId).stream({ follow: true })) {
+        turn1Events.push(event);
+        if (event.type === "turn.settled") break;
+      }
+      expect(JSON.stringify(turn1Events)).toContain('"output":0');
+
+      const turn2 = await runtimeB.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "turn 2" } },
+        sessionId: created.sessionId,
+      });
+      expect(turn2.status).toBe("accepted");
+      const turn2Events: unknown[] = [];
+      for await (const event of eveB.session(created.sessionId).stream({ follow: true })) {
+        turn2Events.push(event);
+        if (
+          event.type === "turn.settled" &&
+          turn2Events.filter((e) => (e as { type?: string }).type === "turn.settled").length === 2
+        ) {
+          break;
+        }
+      }
+      expect(JSON.stringify(turn2Events)).toContain('"output":1');
+
+      const verified = await readToolStubVerification(created.sessionId);
+      expect(verified).toEqual({ error: null, matchedRuleIds: ["probe-seq"] });
+      expect(await readToolStubVerification("ch_eve_missing")).toBeUndefined();
+    } finally {
+      unregister();
+      await eveA.close();
+      await eveB.close();
+    }
+  });
+
+  it("unifies readRecord freshness and rejects missing or cross-Lambda-ended send without a pre-check", async () => {
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { getRuntimeBackend } = await import("#hosts/runtime/internal.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+
+    const baseWorld = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+    const makeAgent = () =>
+      createServerAgent(
+        {
+          instructions: "Answer briefly.",
+          model: createScriptedModel(["Reply 1", "Reply 2"]).model,
+          modelContextWindowTokens: 128_000,
+          name: "read-record-agent",
+        },
+        { storage: vercel({ world: spiedWorld }) },
+      );
+
+    const eveA = makeAgent();
+    const eveB = makeAgent();
+    try {
+      const runtimeA = createEmbeddedRuntime(eveA);
+      const runtimeB = createEmbeddedRuntime(eveB);
+      const backendA = getRuntimeBackend(eveA);
+
+      const missing = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "nope" } },
+        sessionId: "ch_eve_nonexistent",
+      });
+      expect(missing).toEqual({ status: "session_not_active" });
+      expect(await backendA.readRecord("ch_eve_nonexistent")).toBeUndefined();
+
+      const created = await runtimeA.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: { message: "hello" },
+      });
+      for await (const event of created.events) {
+        if (event.type === "turn.settled") break;
+      }
+
+      const listsAfterTurn1 = eventsListCalls;
+      expect((await backendA.readRecord(created.sessionId))?.sessionId).toBe(created.sessionId);
+      expect(eventsListCalls).toBe(listsAfterTurn1);
+
+      expect((await backendA.readRecord(created.sessionId, { fresh: true }))?.sessionId).toBe(
+        created.sessionId,
+      );
+      expect(eventsListCalls).toBeGreaterThan(listsAfterTurn1);
+
+      const ended = await runtimeB.dispatchSession({
+        command: { deliveryId: "reset-remote-1", kind: "reset", reason: "done" },
+        sessionId: created.sessionId,
+      });
+      expect(ended.status).toBe("reset");
+
+      const afterRemoteEnd = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "too late" } },
+        sessionId: created.sessionId,
+      });
+      expect(afterRemoteEnd).toEqual({ status: "session_not_active" });
+    } finally {
+      await eveA.close();
+      await eveB.close();
+    }
+  });
 });
