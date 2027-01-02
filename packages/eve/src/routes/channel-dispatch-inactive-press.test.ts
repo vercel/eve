@@ -9,7 +9,7 @@ import { slackChannel } from "#channels/slack/index.js";
 import { ANSWER_ACTION_PREFIX } from "#channels/slack/hitl.js";
 import { teamsChannel } from "#channels/teams/index.js";
 import type { ResolvedChannelDefinition } from "#compiler/types.js";
-import type { H3Event } from "nitro";
+import type { H3Event } from "h3";
 
 vi.mock("#routes/runtime-stack.js", () => ({
   resolveRouteRuntime: vi.fn(),

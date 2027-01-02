@@ -5,7 +5,7 @@ import { catalogFloorLayerFor } from "#execution/catalog/floor-layer.js";
 import { createRuntimeDirectoryHarness } from "#runtime-stack/default-runtime-harness.js";
 import { stackOf } from "#definitions/harness/stack.js";
 import { codeModeTool } from "#execution/code-mode/harness.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { coreTestSession } from "#testing/core-session.js";

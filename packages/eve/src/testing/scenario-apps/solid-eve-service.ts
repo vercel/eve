@@ -1,9 +1,23 @@
-import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
 
-const require = createRequire(import.meta.url);
-const NITRO_VERSION = (require("nitro/package.json") as { version: string }).version;
+const DEFAULT_NITRO_VERSION = "3.0.26123000";
+const NITRO_VERSION = (() => {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(
+        new URL("../../../../../apps/frameworks/solid/package.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { readonly dependencies?: { readonly nitro?: unknown } };
+    return typeof manifest.dependencies?.nitro === "string"
+      ? manifest.dependencies.nitro
+      : DEFAULT_NITRO_VERSION;
+  } catch {
+    return DEFAULT_NITRO_VERSION;
+  }
+})();
 const SOLID_VERSION = "2.0.1";
 const SOLID_VITE_PLUGIN_VERSION = "3.0.1";
 const VITE_VERSION = "^8.3.8";

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createChannelAddress } from "#channel/channel-address.js";
 import type { Runtime } from "#channel/types.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { createTestRuntime } from "#testing/app-harness.js";

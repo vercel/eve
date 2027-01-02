@@ -11,7 +11,7 @@ import { sessionView } from "#harness/session-machine/commit.js";
 import { batchContinuations, storedProjection } from "#harness/session-machine/view.js";
 import { sessionStorageKey, parseSessionRecord } from "#hosts/fenced/session-record.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { workflow } from "#public/tools/workflow.js";
 import { defineHarness } from "#shared/harness-definition.js";

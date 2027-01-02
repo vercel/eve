@@ -10,10 +10,10 @@ import {
   resolveInstalledPackageInfo,
   resolvePackageRoot,
 } from "../../src/internal/application/package.js";
-import { buildApplication } from "../../src/internal/nitro/host.js";
+import { buildApplication } from "../../src/internal/build/host.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
-vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
+vi.mock("../../src/internal/build/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
 }));
 
@@ -57,7 +57,9 @@ async function writePackage(
   await mkdir(root, { recursive: true });
   await writeFile(join(root, "package.json"), JSON.stringify(manifest, null, 2));
   for (const [name, source] of Object.entries(files)) {
-    await writeFile(join(root, name), source);
+    const filePath = join(root, name);
+    await mkdir(dirname(filePath), { recursive: true });
+    await writeFile(filePath, source);
   }
 }
 
@@ -219,7 +221,7 @@ describe("self-hosted production output", () => {
         "-e",
         `for (const chunkUrl of ${JSON.stringify(chunkUrls)}) {
   for (const exported of Object.values(await import(chunkUrl))) {
-    if (typeof exported === "function") exported();
+    if (typeof exported === "function" && exported.length === 0) exported();
   }
 }
 process.stdout.write(JSON.stringify({
@@ -435,5 +437,102 @@ describe("a just-bash sandbox config", () => {
 
     expect(await readTracedDependencies(outputDir)).toHaveProperty("just-bash");
     expect(existsSync(join(outputDir, "server", "node_modules", "just-bash"))).toBe(true);
+  });
+
+  it("traces scoped ESM-only externalDependencies and preserves conflicting transitive versions", async () => {
+    const appRoot = await writeApp({
+      label: "external-deps-multiversion",
+      dependencies: {
+        "@fixture/esm-ext": "1.0.0",
+        "fixture-ext-b": "1.0.0",
+      },
+      files: {
+        "agent/agent.ts": [
+          'import { defineAgent } from "eve";',
+          "export default defineAgent({",
+          '  model: "openai/gpt-5.4-mini",',
+          '  build: { externalDependencies: ["@fixture/esm-ext", "fixture-ext-b"] },',
+          "});",
+          "",
+        ].join("\n"),
+        "agent/tools/use_ext.ts": [
+          'import a from "@fixture/esm-ext";',
+          'import b from "fixture-ext-b";',
+          'export default { description: "Use externals.", execute() { return { a, b }; } };',
+          "",
+        ].join("\n"),
+      },
+    });
+    await writePackage(
+      join(appRoot, "node_modules", "@fixture", "esm-ext"),
+      {
+        dependencies: { "shared-leaf": "1.0.0" },
+        exports: { ".": { import: "./dist/index.mjs" } },
+        name: "@fixture/esm-ext",
+        type: "module",
+        version: "1.0.0",
+      },
+      {
+        "dist/index.mjs": 'import leaf from "shared-leaf";\nexport default `a:${leaf}`;\n',
+        "dist/index.d.ts": "export default string;\n",
+      },
+    );
+    await writePackage(
+      join(appRoot, "node_modules", "@fixture", "esm-ext", "node_modules", "shared-leaf"),
+      {
+        exports: { ".": "./index.mjs" },
+        name: "shared-leaf",
+        type: "module",
+        version: "1.0.0",
+      },
+      { "index.mjs": 'export default "v1";\n' },
+    );
+    await writePackage(
+      join(appRoot, "node_modules", "fixture-ext-b"),
+      {
+        dependencies: { "shared-leaf": "2.0.0" },
+        exports: { ".": "./index.mjs" },
+        name: "fixture-ext-b",
+        type: "module",
+        version: "1.0.0",
+      },
+      { "index.mjs": 'import leaf from "shared-leaf";\nexport default `b:${leaf}`;\n' },
+    );
+    await writePackage(
+      join(appRoot, "node_modules", "fixture-ext-b", "node_modules", "shared-leaf"),
+      {
+        exports: { ".": "./index.mjs" },
+        name: "shared-leaf",
+        type: "module",
+        version: "2.0.0",
+      },
+      { "index.mjs": 'export default "v2";\n' },
+    );
+    await symlink(EVE_PACKAGE_ROOT, join(appRoot, "node_modules", "eve"), "dir");
+
+    const outputDir = await buildApplication(appRoot, { skipSandboxPrewarm: true });
+    expect(await readTracedDependencies(outputDir)).toMatchObject({
+      "@fixture/esm-ext": "1.0.0",
+      "fixture-ext-b": "1.0.0",
+    });
+    expect(
+      existsSync(
+        join(outputDir, "server", "node_modules", "@fixture", "esm-ext", "dist", "index.d.ts"),
+      ),
+    ).toBe(false);
+
+    const probe = spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `const a = (await import("@fixture/esm-ext")).default;
+const b = (await import("fixture-ext-b")).default;
+process.stdout.write(JSON.stringify({ a, b }));`,
+      ],
+      { cwd: join(outputDir, "server"), encoding: "utf8" },
+    );
+    expect(probe.status, probe.stderr).toBe(0);
+    expect(JSON.parse(probe.stdout)).toEqual({ a: "a:v1", b: "b:v2" });
   });
 });

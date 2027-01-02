@@ -24,7 +24,7 @@ function formatRatioPercent(ratio) {
 
 function formatFailure(check) {
   if (check.kind === "runtime-dependency") {
-    return `New runtime dependency ${check.dependency} was added. Only nitro, rolldown, zod, and @opentelemetry/api are permitted as direct runtime dependencies; prefer vendoring in vendor.policy.mjs`;
+    return `New runtime dependency ${check.dependency} was added. Only rolldown, zod, and @opentelemetry/api are permitted as direct runtime dependencies; prefer vendoring in vendor.policy.mjs`;
   }
   if (check.kind === "optional-peer-dependency") {
     return `New optional peer dependency ${check.dependency} was added. Optional peer count may only shrink to avoid npm packument storms (#6453); ship opt-in integrations as companion @eve/* packages that peer on eve`;

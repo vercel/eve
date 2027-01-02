@@ -1,5 +1,3 @@
-import type {} from "nitro/types";
-
 import { extractRawRequestPathname, hasUnsafePublicEveRoutePath } from "#shared/eve-route-path.js";
 
 interface NitroH3V1Event {
@@ -98,7 +96,7 @@ function resolveBaseUrl(nitroApp: EveNuxtNitroApp): string {
   if (routerBaseUrl !== undefined) {
     return normalizeBaseUrl(routerBaseUrl);
   }
-  const metaBaseUrl = import.meta.baseURL;
+  const metaBaseUrl = (import.meta as ImportMeta & { readonly baseURL?: unknown }).baseURL;
   return normalizeBaseUrl(typeof metaBaseUrl === "string" ? metaBaseUrl : undefined);
 }
 

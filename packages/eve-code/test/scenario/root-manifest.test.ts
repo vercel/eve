@@ -9,7 +9,7 @@ import { buildStaticManifest } from "../../../eve/dist/src/compiler/build-manife
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
-} from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
+} from "../../../eve/dist/src/internal/build/host/build-extension.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));
 

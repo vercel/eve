@@ -321,10 +321,10 @@
  *             production file under `packages/eve/src/` outside the explicit
  *             quarantine allowlist (`hosts/workflow/`, `hosts/world/`,
  *             `hosts/local/`, `internal/workflow-build/`,
- *             `internal/nitro/host/`, `backcompat/`, `public/workflow/`,
+ *             `internal/build/host/`, `backcompat/`, `public/workflow/`,
  *             `public/experimental/workflow/`, `hosts/runtime/workflow-host.ts`,
  *             `hosts/runtime/world-strategy.ts`,
- *             `internal/nitro/routes/runtime-stack.ts`,
+ *             `routes/runtime-stack.ts`,
  *             `internal/package-imports.ts`, `cli/commands/logs-events.ts`,
  *             `cli/dev/diagnostic-dump.ts`,
  *             `public/internal/workflow-step-execution.ts`) may import
@@ -1447,8 +1447,8 @@ export async function checkRule93PackagingAndCiIntegrity(
 
 const RULE103_HOST_ROUTES_FILE = "packages/eve/src/routes/host-route-table.ts";
 const RULE103_RENDER_HOST_ROUTES_FILE =
-  "packages/eve/src/internal/nitro/host/render-host-routes.ts";
-const RULE103_ROUTE_HANDLERS_FILE = "packages/eve/src/internal/nitro/host/route-handlers.ts";
+  "packages/eve/src/internal/build/host/application-builder.ts";
+const RULE103_ROUTE_HANDLERS_FILE = "packages/eve/src/internal/build/host/route-handlers.ts";
 
 /**
  * @param {import("typescript/ast").Node} node
@@ -2173,7 +2173,9 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
   };
 
   if (vercelFunctionKinds.size > 0) {
-    const renderHostRoutesBody = hostLocalFunctions.get("renderHostRoutes");
+    const renderHostRoutesBody =
+      hostLocalFunctions.get("renderDirectRouteTable") ??
+      hostLocalFunctions.get("renderHostRoutes");
     if (renderHostRoutesBody === undefined) {
       violations.push({
         rule: 103,

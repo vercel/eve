@@ -5,7 +5,7 @@ import type { CliApplicationContext } from "#cli/application-command.js";
 import { resolveInternalVercelServiceOutput } from "#cli/vercel-service-output.js";
 import { createCliTheme, renderCliTaggedLine } from "#cli/ui/output.js";
 import { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV } from "#internal/application/build-output-environment.js";
-import type { ApplicationBuildOptions } from "#internal/nitro/host/types.js";
+import type { ApplicationBuildOptions } from "#internal/build/host/types.js";
 import {
   EVE_PUBLIC_ROUTE_PREFIX_ENV,
   normalizePublicRoutePrefix,
@@ -66,7 +66,7 @@ export function registerBuildCommand(input: {
       }
 
       const buildHost =
-        input.buildHost ?? (await import("#internal/nitro/host.js")).buildApplication;
+        input.buildHost ?? (await import("#internal/build/host.js")).buildApplication;
       const profileOutputPath =
         options.profile === undefined
           ? undefined

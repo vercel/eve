@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { resolvePackageRoot } from "../../src/internal/application/package.js";
-import { buildApplication } from "../../src/internal/nitro/host.js";
+import { buildApplication } from "../../src/internal/build/host.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
-vi.mock("../../src/internal/nitro/host/vercel-build-prewarm.js", () => ({
+vi.mock("../../src/internal/build/host/vercel-build-prewarm.js", () => ({
   runVercelBuildPrewarm: async () => true,
 }));
 

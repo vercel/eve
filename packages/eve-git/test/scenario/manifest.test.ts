@@ -12,7 +12,7 @@ import { dynamicEvaluate, isDynamicSentinel } from "../../../eve/dist/src/dynami
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
-} from "../../../eve/dist/src/internal/nitro/host/build-extension.js";
+} from "../../../eve/dist/src/internal/build/host/build-extension.js";
 import { toInputSchema } from "../../../eve/dist/src/tools/schema.js";
 
 const packageRoot = fileURLToPath(new URL("../../", import.meta.url));

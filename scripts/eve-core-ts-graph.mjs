@@ -18,7 +18,7 @@ const DEFAULT_TARGETS = [
   "compiler/types.ts",
   "sandbox/",
   "execution/agent-sessions/",
-  "internal/nitro/",
+  "internal/build/",
   "cli/",
   "sqlite",
 ];
