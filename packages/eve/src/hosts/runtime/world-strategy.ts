@@ -11,11 +11,13 @@ import {
   type WorldQueueMeta,
 } from "#hosts/world/world-actor.js";
 import {
+  createEventsChannelPool,
   createRunIo,
   httpQueueHandler,
   queuePrefixOf,
   registerWorldQueueHandler,
   requireFencedWorld,
+  type EventsChannelPool,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
@@ -31,6 +33,7 @@ import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
   registerSessionStrategy,
+  type ReadRecordOptions,
   type RuntimeBackend,
   type RuntimeLineStreamOptions,
   type StrategyInit,
@@ -190,6 +193,8 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       let worldInit:
         | Promise<{
             readonly world: WorldPort;
+            readonly channelPool?: EventsChannelPool;
+            readonly openEventsChannel?: (runId: string) => (() => void) | undefined;
             readonly specVersion: number;
             readonly prefix: string;
             readonly io: ReturnType<typeof createRunIo>;
@@ -214,12 +219,18 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const ensureWorld = () => {
         worldInit ??= (async () => {
           let resolvedWorld: WorldPort;
+          let channelPool: EventsChannelPool | undefined;
+          let openEventsChannel: ((runId: string) => (() => void) | undefined) | undefined;
           let release: (() => Promise<void>) | undefined;
           if (options.world !== undefined) {
             resolvedWorld = options.world as WorldPort;
           } else {
             const acquired = await acquireDefaultWorld({ dataDir: options.dataDir });
             resolvedWorld = acquired.world;
+            if (acquired.openEventsChannel !== undefined) {
+              channelPool = createEventsChannelPool(acquired.openEventsChannel);
+              openEventsChannel = channelPool.acquire;
+            }
             release = acquired.release;
           }
           try {
@@ -237,8 +248,18 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
             }
-            return { io, prefix, queueHandler, release, specVersion, world: resolvedWorld };
+            return {
+              ...(channelPool !== undefined && { channelPool }),
+              io,
+              ...(openEventsChannel !== undefined && { openEventsChannel }),
+              prefix,
+              queueHandler,
+              release,
+              specVersion,
+              world: resolvedWorld,
+            };
           } catch (error) {
+            channelPool?.close();
             await release?.().catch(() => undefined);
             throw error;
           }
@@ -252,16 +273,20 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
       const closeAbort = new AbortController();
       const rootOf = (sessionId: string) => sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
 
+      let cachedIo: ReturnType<typeof createRunIo> | undefined;
       const cache = createAgentRuntimeCache(init, rootOf, async (resolvedAgent) => {
-        const { world: resolvedWorld } = await ensureWorld();
+        const { io, openEventsChannel, world: resolvedWorld } = await ensureWorld();
+        cachedIo = io;
         const baseOptions: WorldAgentOptions = {
           ...encryptionConfig,
           capabilities: init.capabilities,
           ...(init.channelHost !== undefined && { channelHost: init.channelHost }),
           handoverReserveMs: options.handoverReserveMs,
           importPendingHistory: importRuntimePendingHistory,
+          io,
           maxDurationMs: options.maxDurationMs,
           now: init.now,
+          ...(openEventsChannel !== undefined && { openEventsChannel }),
           onShutdown: options.onShutdown,
           queueConsumerGroup:
             options.queueConsumerGroup ??
@@ -393,8 +418,17 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
       };
 
-      const readRecord = async (sid: string) => {
+      const readRecord = async (sid: string, readOptions?: ReadRecordOptions) => {
+        if (readOptions?.fresh === false) {
+          const cached = cachedIo?.peekRecord(sid, readOptions.maxAgeMs);
+          if (cached !== undefined) return cached;
+        }
         const { io } = await ensureWorld();
+        cachedIo = io;
+        if (readOptions?.fresh === false) {
+          const cached = io.peekRecord(sid, readOptions.maxAgeMs);
+          if (cached !== undefined) return cached;
+        }
         const handle = await io.open(sid, false);
         if (handle === undefined) return undefined;
         return (await io.load(handle)).record;
@@ -411,6 +445,8 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           worldInit = undefined;
           if (pending !== undefined) {
             const resolved = await pending.catch(() => undefined);
+            resolved?.io.close();
+            resolved?.channelPool?.close();
             await resolved?.release?.();
           }
         },
@@ -483,10 +519,11 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             };
           });
         },
-        async seedHistory(sessionId, history, channel, toolStubs) {
+        async seedHistory(sessionId, history, channel, toolStubs, auth, seedOptions) {
           const pendingState = withPendingHistory(undefined, history);
-          const { io } = await ensureWorld();
-          const handle = (await io.open(sessionId, true))!;
+          const { channelPool, io } = await ensureWorld();
+          cachedIo = io;
+          const handle = (await io.open(sessionId, true, { knownNew: seedOptions?.knownNew }))!;
           const outcome = await io.cas(handle, (existing) =>
             existing !== undefined
               ? { kind: "done", result: false }
@@ -494,6 +531,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(auth !== undefined && { auth }),
                     ...(channel !== undefined && { channel }),
                     ...(toolStubs !== undefined && {
                       harnessState: { [STUB_CONTEXT_KEY]: toolStubs },
@@ -503,6 +541,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
                   result: true,
                 },
           );
+          if (outcome.result) channelPool?.warm(handle.runId);
           return outcome.result;
         },
         async handleQueueRequest(request) {

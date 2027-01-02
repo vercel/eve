@@ -508,7 +508,7 @@ export function createStorageStrategy(
             };
           });
         },
-        async seedHistory(sessionId, history, channel, toolStubs) {
+        async seedHistory(sessionId, history, channel, toolStubs, auth) {
           if ((await storage.get(sessionStorageKey(sessionId))) !== undefined) {
             return false;
           }
@@ -520,6 +520,7 @@ export function createStorageStrategy(
                   kind: "write",
                   record: {
                     ...createInitialSessionRecord(sessionId, init.now()),
+                    ...(auth !== undefined && { auth }),
                     ...(channel !== undefined && { channel }),
                     ...(toolStubs !== undefined && {
                       harnessState: { [STUB_CONTEXT_KEY]: toolStubs },

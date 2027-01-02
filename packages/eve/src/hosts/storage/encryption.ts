@@ -329,7 +329,10 @@ export type WorldEncryption =
   | { readonly key: Uint8Array | CryptoKey; readonly require?: boolean };
 
 export interface WorldEncryptionPolicy {
-  readonly keyOf?: (runId: string) => Promise<Uint8Array | undefined>;
+  readonly keyOf?: (
+    runId: string,
+    context?: { readonly deploymentId?: string },
+  ) => Promise<Uint8Array | undefined>;
   readonly required: boolean;
 }
 
@@ -361,10 +364,18 @@ function staticRunKeys(secret: Uint8Array | CryptoKey): (runId: string) => Promi
 export function resolveWorldEncryption(
   config: {
     readonly encryption?: WorldEncryption;
-    readonly getEncryptionKeyForRun?: (runId: string) => Promise<Uint8Array | undefined>;
+    readonly getEncryptionKeyForRun?: (
+      runId: string,
+      context?: { readonly deploymentId?: string },
+    ) => Promise<Uint8Array | undefined>;
     readonly requireEncryption?: boolean;
   },
-  world: { readonly getEncryptionKeyForRun?: (runId: string) => Promise<Uint8Array | undefined> },
+  world: {
+    readonly getEncryptionKeyForRun?: (
+      runId: string,
+      context?: { readonly deploymentId?: string },
+    ) => Promise<Uint8Array | undefined>;
+  },
 ): WorldEncryptionPolicy {
   const mode = config.encryption ?? "auto";
   if (mode === "off") return { required: false };
@@ -375,7 +386,8 @@ export function resolveWorldEncryption(
     config.getEncryptionKeyForRun ??
     (world.getEncryptionKeyForRun === undefined
       ? undefined
-      : (runId: string) => world.getEncryptionKeyForRun!(runId));
+      : (runId: string, context?: { readonly deploymentId?: string }) =>
+          world.getEncryptionKeyForRun!(runId, context));
   if (mode === "required" && keyOf === undefined) {
     throw new Error(
       'encryption: "required" needs a key, but this World exposes no getEncryptionKeyForRun and no key was given. Pass encryption: { key } with a 32-byte key, or use a World that provides per-run keys, such as @workflow/world-vercel.',

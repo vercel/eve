@@ -24,6 +24,7 @@ import type {
   WorldQueueOptions,
   WorldQueueResult,
   WorldRun,
+  WorldStreamWriteSession,
 } from "./world-port.js";
 import {
   assertSessionRecordV1,
@@ -31,13 +32,18 @@ import {
   deliveryIdOf,
   activeTurnOf,
   mergeCancelRequested,
+  saveHistoryChunks,
+  splitSessionContext,
   type PendingDelivery,
   type SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionStorage } from "#hosts/fenced/storage.js";
+import type { SessionTransferState } from "#execution/session/checkpoint.js";
 
 export const WORKFLOW_NAME = "eve/session";
 export const TOKEN_PREFIX = "eve:session:";
+export const CONTINUATION_TOKEN_PREFIX = "eve:cont:";
+const PERSISTED_SANDBOX_STATE_KEY = "eve.runtime.sandboxState";
 const SUBAGENT_MARKER = "::sub::";
 const DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES = 256 * 1024;
 const DEFAULT_QUEUE_NAMESPACE = "eve";
@@ -121,6 +127,7 @@ export interface Cursor {
   readonly knownSeq: number;
   readonly stored?: WorldSessionRecord;
   readonly chain: number;
+  readonly checkpointBytes?: number;
 }
 
 export interface View {
@@ -157,14 +164,162 @@ export interface WorldIoConfig {
   readonly inlinePayloadLimitBytes?: number;
   readonly isSessionPinned?: (sessionId: string) => boolean;
   readonly queueNamespace?: string;
+  readonly route?: readonly string[];
 }
 
 export interface LineWriter {
   put(seq: number, json: string | undefined, committed?: boolean): void;
   flush(): Promise<void>;
+  release(): Promise<void>;
+  closeStream(): Promise<void>;
   confirmed(): number;
   confirmedSeek(): StreamSeek | undefined;
   stop(): void;
+}
+
+export interface EventsChannelPool {
+  acquire(runId: string): (() => void) | undefined;
+  warm(runId: string): void;
+  evict(runId: string): void;
+  close(): void;
+}
+
+export interface EventsChannelPoolOptions {
+  readonly idleMs?: number;
+  readonly maxEntries?: number;
+}
+
+const DEFAULT_EVENTS_CHANNEL_IDLE_MS = 30_000;
+const DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES = 64;
+
+export function createEventsChannelPool(
+  openEventsChannel: (runId: string) => (() => void) | undefined,
+  options: EventsChannelPoolOptions = {},
+): EventsChannelPool {
+  const idleMs = options.idleMs ?? DEFAULT_EVENTS_CHANNEL_IDLE_MS;
+  const maxEntries = options.maxEntries ?? DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES;
+  interface PoolEntry {
+    active: number;
+    idleRelease?: () => void;
+    idleTimer?: ReturnType<typeof setTimeout>;
+  }
+  const entries = new Map<string, PoolEntry>();
+  let closed = false;
+
+  const clearIdle = (entry: PoolEntry) => {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    const release = entry.idleRelease;
+    entry.idleRelease = undefined;
+    release?.();
+  };
+
+  const evictOverflow = (keepRunId: string) => {
+    if (entries.size <= maxEntries) return;
+    for (const [key, entry] of entries) {
+      if (entries.size <= maxEntries) break;
+      if (key === keepRunId || entry.active > 0) continue;
+      entries.delete(key);
+      clearIdle(entry);
+    }
+  };
+
+  const parkIdle = (runId: string, entry: PoolEntry, idleRelease: () => void) => {
+    const previousRelease = entry.idleRelease;
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+    entry.idleRelease = idleRelease;
+    previousRelease?.();
+    entries.delete(runId);
+    entries.set(runId, entry);
+    evictOverflow(runId);
+    const timer = setTimeout(() => {
+      if (entry.idleTimer !== timer) return;
+      entry.idleTimer = undefined;
+      const release = entry.idleRelease;
+      entry.idleRelease = undefined;
+      if (entry.active === 0 && entries.get(runId) === entry) {
+        entries.delete(runId);
+      }
+      release?.();
+    }, idleMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  };
+
+  return {
+    acquire(runId) {
+      if (closed) return openEventsChannel(runId);
+      let entry = entries.get(runId);
+      if (entry !== undefined && entry.idleTimer !== undefined) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = undefined;
+      }
+      const turnRelease = openEventsChannel(runId);
+      if (turnRelease === undefined) return undefined;
+      if (entry === undefined) {
+        entry = { active: 0 };
+      } else {
+        entries.delete(runId);
+      }
+      entry.active += 1;
+      entries.set(runId, entry);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        entry.active = Math.max(0, entry.active - 1);
+        if (entry.active > 0) {
+          turnRelease();
+          return;
+        }
+        if (closed || idleMs <= 0) {
+          if (entries.get(runId) === entry) entries.delete(runId);
+          clearIdle(entry);
+          turnRelease();
+          return;
+        }
+        const freshIdle = openEventsChannel(runId);
+        if (freshIdle === undefined) {
+          if (entries.get(runId) === entry) entries.delete(runId);
+          clearIdle(entry);
+          turnRelease();
+          return;
+        }
+        parkIdle(runId, entry, freshIdle);
+        turnRelease();
+      };
+    },
+    warm(runId) {
+      if (closed || idleMs <= 0) return;
+      const existing = entries.get(runId);
+      if (existing !== undefined && (existing.active > 0 || existing.idleRelease !== undefined)) {
+        return;
+      }
+      const idleRelease = openEventsChannel(runId);
+      if (idleRelease === undefined) return;
+      const entry: PoolEntry = existing ?? { active: 0 };
+      parkIdle(runId, entry, idleRelease);
+    },
+    evict(runId) {
+      const entry = entries.get(runId);
+      if (entry === undefined) return;
+      clearIdle(entry);
+      if (entry.active === 0) entries.delete(runId);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const [key, entry] of entries) {
+        clearIdle(entry);
+        if (entry.active === 0) entries.delete(key);
+      }
+    },
+  };
 }
 
 const slotOf = (event: Pick<WorldEvent, "eventId">) => Number(event.eventId.slice("evnt_".length));
@@ -283,10 +438,132 @@ function remember<V>(map: Map<string, V>, key: string, value: V, limit = WARM_RU
 export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const { world } = config;
   const handles = new Map<string, Promise<RunHandle | undefined>>();
+  const resolvedHandles = new Map<string, RunHandle>();
   const views = new Map<string, View>();
+  const viewUpdatedAt = new Map<string, number>();
   const confirmed = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
+  interface PendingLocalFeed {
+    count: number;
+    readonly waiters: Set<() => void>;
+  }
+  const pendingFeeds = new Map<string, PendingLocalFeed>();
   const chunkValues = new Map<string, string>();
+  const chunkLoads = new Map<string, Promise<Map<string, string>>>();
+  interface PooledWriteSession {
+    chunkSeq: number;
+    idleTimer?: ReturnType<typeof setTimeout>;
+    inUse: boolean;
+    readonly session: WorldStreamWriteSession;
+  }
+  const writeSessions = new Map<string, PooledWriteSession>();
+  const clearWriteSessionTimer = (entry: PooledWriteSession) => {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+  };
+  const evictIdleWriteSessions = (keepRunId: string) => {
+    if (writeSessions.size <= DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES) return;
+    for (const [key, entry] of writeSessions) {
+      if (writeSessions.size <= DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES) break;
+      if (key === keepRunId || entry.inUse) continue;
+      writeSessions.delete(key);
+      clearWriteSessionTimer(entry);
+      void Promise.resolve(entry.session.release?.() ?? entry.session.dispose?.()).catch(
+        () => undefined,
+      );
+    }
+  };
+  const acquireWriteSession = (handle: RunHandle): PooledWriteSession | undefined => {
+    if (world.streams.createWriteSession === undefined) return undefined;
+    const existing = writeSessions.get(handle.runId);
+    if (existing !== undefined && !existing.inUse) {
+      clearWriteSessionTimer(existing);
+      existing.inUse = true;
+      writeSessions.delete(handle.runId);
+      writeSessions.set(handle.runId, existing);
+      return existing;
+    }
+    const created: PooledWriteSession = {
+      chunkSeq: 0,
+      inUse: true,
+      session: world.streams.createWriteSession(handle.runId, handle.streamName, {
+        writerId: `wrtr_${ulid()}`,
+      }),
+    };
+    if (existing === undefined) {
+      writeSessions.set(handle.runId, created);
+      evictIdleWriteSessions(handle.runId);
+    }
+    return created;
+  };
+  const releaseWriteSession = (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    if (writeSessions.get(runId) !== entry) {
+      void Promise.resolve(entry.session.release?.()).catch(() => undefined);
+      return;
+    }
+    clearWriteSessionTimer(entry);
+    const timer = setTimeout(() => {
+      if (entry.idleTimer !== timer || entry.inUse) return;
+      entry.idleTimer = undefined;
+      if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+      void Promise.resolve(entry.session.release?.()).catch(() => undefined);
+    }, DEFAULT_EVENTS_CHANNEL_IDLE_MS);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  };
+  const disposeWriteSession = (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    clearWriteSessionTimer(entry);
+    if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+    void Promise.resolve(entry.session.dispose?.()).catch(() => undefined);
+  };
+  const closeWriteSession = async (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    clearWriteSessionTimer(entry);
+    if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+    await entry.session.close();
+  };
+  const closeIo = () => {
+    for (const [key, entry] of writeSessions) {
+      clearWriteSessionTimer(entry);
+      writeSessions.delete(key);
+      void Promise.resolve(entry.session.dispose?.()).catch(() => undefined);
+    }
+    for (const [key, entry] of pendingFeeds) {
+      pendingFeeds.delete(key);
+      entry.count = 0;
+      for (const wake of entry.waiters) wake();
+      entry.waiters.clear();
+    }
+  };
+  const wakePendingFeed = (runId: string) => {
+    const entry = pendingFeeds.get(runId);
+    if (entry === undefined) return;
+    for (const wake of entry.waiters) wake();
+    entry.waiters.clear();
+  };
+  const prepareLocalFeed = (handle: RunHandle): (() => void) => {
+    let entry = pendingFeeds.get(handle.runId);
+    if (entry === undefined) {
+      entry = { count: 0, waiters: new Set() };
+      pendingFeeds.set(handle.runId, entry);
+    }
+    entry.count += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      entry.count -= 1;
+      if (entry.count <= 0) {
+        if (pendingFeeds.get(handle.runId) === entry) pendingFeeds.delete(handle.runId);
+        for (const wake of entry.waiters) wake();
+        entry.waiters.clear();
+      }
+    };
+  };
   const wakeFeed = (feed: LocalLineFeed) => {
     for (const wake of feed.waiters) wake();
     feed.waiters.clear();
@@ -320,12 +597,17 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
   };
   const inlineLimit = config.inlinePayloadLimitBytes ?? DEFAULT_INLINE_PAYLOAD_LIMIT_BYTES;
-  const topic = `__${config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE}_wkf_workflow_session`;
+  const queueNamespace = config.queueNamespace ?? DEFAULT_QUEUE_NAMESPACE;
+  const topic = `__${queueNamespace}_wkf_workflow_session`;
   const encryption = resolveWorldEncryption(config, world);
   const blobs = config.blobStore ?? worldStreamBlobs(world);
 
-  const seal = async (handle: RunHandle, value: unknown, context: string): Promise<Uint8Array> => {
-    const sealed = await handle.cipher.seal(utf8.encode(JSON.stringify(value)), context);
+  const sealJson = async (
+    handle: RunHandle,
+    json: string,
+    context: string,
+  ): Promise<Uint8Array> => {
+    const sealed = await handle.cipher.seal(utf8.encode(json), context);
     if (sealed.byteLength <= inlineLimit) return sealed;
     const meta: BlobMeta = { context, runId: handle.runId, sessionId: handle.sessionId };
     const stored = await blobs.put(sealed, meta);
@@ -345,6 +627,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
+  const seal = (handle: RunHandle, value: unknown, context: string): Promise<Uint8Array> =>
+    sealJson(handle, JSON.stringify(value), context);
+
   const open = async <T>(handle: RunHandle, payload: unknown, context: string): Promise<T> => {
     if (!(payload instanceof Uint8Array)) {
       throw new Error("Workflow event payload is not a binary eve envelope.");
@@ -357,14 +642,43 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return JSON.parse(text.decode(await handle.cipher.open(sealed, context))) as T;
   };
 
+  const chunkStreamOf = (handle: RunHandle) => `strm_${handle.runId.slice("wrun_".length)}_c`;
+
+  const loadAllChunks = (handle: RunHandle): Promise<Map<string, string>> => {
+    const existing = chunkLoads.get(handle.runId);
+    if (existing !== undefined) return existing;
+    const pending = (async () => {
+      const loaded = new Map<string, string>();
+      const rawChunks = await readAll(world, handle.runId, chunkStreamOf(handle)).catch(() => []);
+      for (const raw of rawChunks) {
+        if (!(raw instanceof Uint8Array)) continue;
+        const entry = await open<{ readonly k: string; readonly v: string }>(
+          handle,
+          raw,
+          "chunk",
+        ).catch(() => undefined);
+        if (entry !== undefined && typeof entry.k === "string" && typeof entry.v === "string") {
+          loaded.set(entry.k, entry.v);
+          remember(chunkValues, `${handle.runId}\n${entry.k}`, entry.v, WARM_CHUNKS);
+        }
+      }
+      return loaded;
+    })().finally(() => {
+      if (chunkLoads.get(handle.runId) === pending) chunkLoads.delete(handle.runId);
+    });
+    chunkLoads.set(handle.runId, pending);
+    return pending;
+  };
+
   const chunkStore = (handleRef: () => RunHandle): SessionStorage => {
-    const streamOf = async (key: string) =>
+    const legacyStreamOf = async (key: string) =>
       `strm_${handleRef().runId.slice("wrun_".length)}_c_${await handleRef().cipher.name(key)}`;
     return {
       async cas(key, _expected, value) {
         const handle = handleRef();
-        const name = await streamOf(key);
-        await writeChunks(world, handle.runId, name, [await seal(handle, value, key)]);
+        await writeChunks(world, handle.runId, chunkStreamOf(handle), [
+          await seal(handle, { k: key, v: value }, "chunk"),
+        ]);
         remember(chunkValues, `${handle.runId}\n${key}`, value, WARM_CHUNKS);
         return { ok: true, version: "1" };
       },
@@ -374,8 +688,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         const cacheKey = `${handle.runId}\n${key}`;
         const known = chunkValues.get(cacheKey);
         if (known !== undefined) return { value: known, version: "1" };
+        const loadedMap = await loadAllChunks(handle);
+        const loaded = loadedMap.get(key) ?? chunkValues.get(cacheKey);
+        if (loaded !== undefined) return { value: loaded, version: "1" };
         const page = await world.streams
-          .getChunks(handle.runId, await streamOf(key), { limit: 1 })
+          .getChunks(handle.runId, await legacyStreamOf(key), { limit: 1 })
           .catch(() => ({ cursor: null, data: [], hasMore: false }));
         const first = page.data[0]?.data;
         if (!(first instanceof Uint8Array)) return undefined;
@@ -396,9 +713,12 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const handleFor = async (
     sessionId: string,
     runId: string,
-    run: Pick<WorldRun, "encryptionPublicKey" | "executionContext"> | undefined,
+    run: Pick<WorldRun, "deploymentId" | "encryptionPublicKey" | "executionContext"> | undefined,
   ): Promise<RunHandle> => {
-    const key = await encryption.keyOf?.(runId);
+    const key = await encryption.keyOf?.(
+      runId,
+      run?.deploymentId !== undefined ? { deploymentId: run.deploymentId } : undefined,
+    );
     const cipher = await resolveWorldCipher({
       bindRunId: config.bindRunId,
       key,
@@ -421,12 +741,21 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return handle;
   };
 
-  const resolve = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const resolve = async (
+    sessionId: string,
+    create: boolean,
+    options?: { readonly knownNew?: boolean; readonly route?: readonly string[] },
+  ): Promise<RunHandle | undefined> => {
+    const knownNew = options?.knownNew === true;
+    const effectiveRoute = options?.route ?? config.route;
     const token = `${TOKEN_PREFIX}${sessionId}`;
-    const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
-      if (errorNamed(error, "HookNotFoundError")) return undefined;
-      throw error;
-    });
+    const hook =
+      create && knownNew
+        ? undefined
+        : await world.hooks.getByToken(token).catch((error: unknown) => {
+            if (errorNamed(error, "HookNotFoundError")) return undefined;
+            throw error;
+          });
     let runId = hook?.runId;
     if (runId === undefined) {
       if (!create) return undefined;
@@ -443,7 +772,13 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           eventData: {
             deploymentId:
               config.deploymentId ?? globalThis.process?.env?.VERCEL_DEPLOYMENT_ID ?? "eve",
-            executionContext: { eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none" },
+            executionContext: {
+              eveEncryption: handle.cipher.encrypted ? "aes-256-gcm" : "none",
+              queueNamespace,
+              replay: false,
+              ...(effectiveRoute !== undefined &&
+                effectiveRoute.length > 0 && { route: [...effectiveRoute] }),
+            },
             input: await handle.cipher.seal(utf8.encode(JSON.stringify({ v: 1 }))),
             startHook: { token },
             workflowName: WORKFLOW_NAME,
@@ -501,17 +836,29 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       if (handles.size <= MAX_CACHED_HANDLES) break;
       if (key === keepSessionId || config.isSessionPinned?.(key) === true) continue;
       handles.delete(key);
+      resolvedHandles.delete(key);
     }
   };
 
   const cache = (sessionId: string, pending: Promise<RunHandle | undefined>) => {
     const tracked = pending.then(
       (handle) => {
-        if (handle === undefined && handles.get(sessionId) === tracked) handles.delete(sessionId);
+        if (handle === undefined) {
+          if (handles.get(sessionId) === tracked) {
+            handles.delete(sessionId);
+            resolvedHandles.delete(sessionId);
+          }
+        } else if (handles.get(sessionId) === tracked) {
+          resolvedHandles.delete(sessionId);
+          resolvedHandles.set(sessionId, handle);
+        }
         return handle;
       },
       (error: unknown) => {
-        if (handles.get(sessionId) === tracked) handles.delete(sessionId);
+        if (handles.get(sessionId) === tracked) {
+          handles.delete(sessionId);
+          resolvedHandles.delete(sessionId);
+        }
         throw error;
       },
     );
@@ -521,7 +868,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return tracked;
   };
 
-  const openHandle = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const openHandle = async (
+    sessionId: string,
+    create: boolean,
+    options?: { readonly knownNew?: boolean; readonly route?: readonly string[] },
+  ): Promise<RunHandle | undefined> => {
     const existing = handles.get(sessionId);
     if (existing !== undefined) {
       handles.delete(sessionId);
@@ -530,7 +881,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cached = await existing;
     if (cached !== undefined || !create)
       return cached ?? cache(sessionId, resolve(sessionId, false));
-    return cache(sessionId, resolve(sessionId, true));
+    return cache(sessionId, resolve(sessionId, true, options));
   };
 
   const adopt = (sessionId: string, run: WorldRun) =>
@@ -621,6 +972,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       const base =
         stored ??
         (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
+      remember(viewUpdatedAt, handle.runId, Date.now());
       return remember(views, handle.runId, {
         cursor: {
           chain: deltas.length,
@@ -664,8 +1016,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
         ? undefined
         : diffRecord(cursor.stored, record);
+    const deltaJson =
+      delta === undefined
+        ? undefined
+        : JSON.stringify({ delta, inputsThrough, v: 1 } satisfies Delta);
+    const needCheckpointJson =
+      deltaJson === undefined ||
+      cursor.checkpointBytes === undefined ||
+      deltaJson.length >= cursor.checkpointBytes;
+    const checkpointJson = needCheckpointJson
+      ? JSON.stringify({ inputsThrough, record, v: 1 } satisfies Checkpoint)
+      : undefined;
     const full =
-      delta === undefined || JSON.stringify(delta).length >= JSON.stringify(record).length;
+      deltaJson === undefined ||
+      (checkpointJson !== undefined && deltaJson.length >= checkpointJson.length);
     const correlationId = `step_${ulid()}`;
     const result = await world.events
       .create(
@@ -676,12 +1040,8 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             attempt: 1,
             inline: true,
             input: full
-              ? await seal(
-                  handle,
-                  { inputsThrough, record, v: 1 } satisfies Checkpoint,
-                  "checkpoint",
-                )
-              : await seal(handle, { delta: delta!, inputsThrough, v: 1 } satisfies Delta, "delta"),
+              ? await sealJson(handle, checkpointJson!, "checkpoint")
+              : await sealJson(handle, deltaJson!, "delta"),
             stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
           },
           eventType: "step_started",
@@ -721,27 +1081,34 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
     const next: Cursor = {
       chain: full ? 0 : cursor.chain + 1,
+      checkpointBytes: full ? checkpointJson!.length : cursor.checkpointBytes,
       knownSeq: slot,
       seqInBand: cursor.seqInBand + 1,
       stored: record,
     };
     const cached = views.get(handle.runId);
     if (cached === undefined || cached.cursor.knownSeq <= next.knownSeq) {
+      remember(viewUpdatedAt, handle.runId, Date.now());
       remember(views, handle.runId, { cursor: next, record: absorb(record, foreign) });
     }
     return { cursor: next, foreign };
   };
 
   const post = async (handle: RunHandle, entry: MailboxEntry, resumeId?: string) => {
+    const payload = await seal(handle, entry, "mailbox");
+    const resumePayloadDigest = resumeId !== undefined ? await sha256Hex(payload) : undefined;
     await world.events.create(
       handle.runId,
       {
         correlationId: handle.hookId,
-        eventData: { payload: await seal(handle, entry, "mailbox"), token: handle.token },
+        eventData: { payload, token: handle.token },
         eventType: "hook_received",
         specVersion,
       },
-      { inBand: false, ...(resumeId !== undefined && { resumeId }) },
+      {
+        inBand: false,
+        ...(resumeId !== undefined && { resumeId, resumePayloadDigest }),
+      },
     );
   };
 
@@ -851,15 +1218,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     );
   };
 
-  const waitForLocalFeed = (feed: LocalLineFeed, signal?: AbortSignal): Promise<void> => {
+  const waitForWaiters = (waiters: Set<() => void>, signal?: AbortSignal): Promise<void> => {
     if (signal?.aborted) return Promise.resolve();
     return new Promise<void>((resolve) => {
       const finish = () => {
-        feed.waiters.delete(finish);
+        waiters.delete(finish);
         signal?.removeEventListener("abort", finish);
         resolve();
       };
-      feed.waiters.add(finish);
+      waiters.add(finish);
       signal?.addEventListener("abort", finish, { once: true });
     });
   };
@@ -874,21 +1241,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     ) {
       existing.epoch = epoch;
       existing.active = true;
-      return;
+    } else {
+      if (existing !== undefined) {
+        existing.active = false;
+        wakeFeed(existing);
+      }
+      rememberFeed(handle.runId, {
+        active: true,
+        closed: false,
+        epoch,
+        firstSeq: expectedSeq,
+        lines: new Map(),
+        nextSeq: expectedSeq,
+        waiters: new Set(),
+      });
     }
-    if (existing !== undefined) {
-      existing.active = false;
-      wakeFeed(existing);
-    }
-    rememberFeed(handle.runId, {
-      active: true,
-      closed: false,
-      epoch,
-      firstSeq: expectedSeq,
-      lines: new Map(),
-      nextSeq: expectedSeq,
-      waiters: new Set(),
-    });
+    wakePendingFeed(handle.runId);
   };
 
   const endLocalFeed = (handle: RunHandle, epoch: number, closed = false): void => {
@@ -919,13 +1287,70 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   ): LineWriter => {
     const flushMs = options.flushMs ?? 0;
     const queued = new Map<number, string | undefined>();
+    const committedSeqs = new Set<number>();
     let next = start;
+    let localFeedNext = start;
     let chunkIndex = startChunkIndex;
     let lastSeek: StreamSeek | undefined = options.initialSeek;
     let chain: Promise<void> = Promise.resolve();
     let scheduled = false;
     let failure: unknown;
     let stopped = false;
+    let pooledSession: PooledWriteSession | undefined = acquireWriteSession(handle);
+    const pushToLocalFeed = (entries: readonly StreamEntry[], advancedSeq: number) => {
+      const feed = feeds.get(handle.runId);
+      if (feed === undefined || feed.epoch !== epoch) return;
+      for (const entry of entries) {
+        if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
+          feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
+        }
+      }
+      if (advancedSeq > feed.nextSeq) feed.nextSeq = advancedSeq;
+      trimFeed(feed);
+      wakeFeed(feed);
+    };
+    const flushCommittedToLocalFeed = () => {
+      if (stopped) return;
+      const entries: StreamEntry[] = [];
+      while (queued.has(localFeedNext) && committedSeqs.has(localFeedNext)) {
+        const json = queued.get(localFeedNext);
+        entries.push(
+          json === undefined
+            ? { epoch, kind: "skip", seq: localFeedNext }
+            : { epoch, json, kind: "line", seq: localFeedNext },
+        );
+        localFeedNext += 1;
+      }
+      if (entries.length > 0) pushToLocalFeed(entries, localFeedNext);
+    };
+    const writeBatch = async (chunks: Uint8Array[]) => {
+      if (world.streams.createWriteSession !== undefined) {
+        pooledSession ??= acquireWriteSession(handle);
+        const active = pooledSession!;
+        try {
+          await active.session.write(active.chunkSeq, chunks);
+          active.chunkSeq += chunks.length;
+          return;
+        } catch (error) {
+          pooledSession = undefined;
+          disposeWriteSession(handle.runId, active);
+          failure = error;
+          return;
+        }
+      }
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await writeChunks(world, handle.runId, handle.streamName, chunks);
+          return;
+        } catch (error) {
+          if (attempt >= STREAM_WRITE_ATTEMPTS || stopped) {
+            failure = error;
+            return;
+          }
+          await pause(attempt * 5);
+        }
+      }
+    };
     const pump = async () => {
       scheduled = false;
       while (!stopped && failure === undefined && queued.has(next)) {
@@ -938,37 +1363,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           );
         }
         const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
-        for (let attempt = 1; ; attempt += 1) {
-          try {
-            await writeChunks(world, handle.runId, handle.streamName, chunks);
-            break;
-          } catch (error) {
-            if (attempt >= STREAM_WRITE_ATTEMPTS || stopped) {
-              failure = error;
-              return;
-            }
-            await pause(attempt * 5);
-          }
+        await writeBatch(chunks);
+        if (failure !== undefined || stopped) return;
+        for (let index = 0; index < batch.length; index += 1) {
+          queued.delete(next + index);
+          committedSeqs.delete(next + index);
         }
-        if (stopped) return;
-        for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
         next += batch.length;
+        if (next > localFeedNext) localFeedNext = next;
         chunkIndex += batch.length;
         lastSeek = { chunkIndex, epoch, seq: next };
         if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
           remember(confirmed, handle.runId, lastSeek);
         }
-        const feed = feeds.get(handle.runId);
-        if (feed !== undefined && feed.epoch === epoch) {
-          for (const entry of batch) {
-            if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
-              feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
-            }
-          }
-          if (next > feed.nextSeq) feed.nextSeq = next;
-          trimFeed(feed);
-          wakeFeed(feed);
-        }
+        pushToLocalFeed(batch, next);
       }
     };
     const kick = () => {
@@ -977,6 +1385,15 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       chain = chain.then(() => (flushMs > 0 ? pause(flushMs) : undefined)).then(pump);
     };
     return {
+      async closeStream() {
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active !== undefined) {
+          await closeWriteSession(handle.runId, active);
+          return;
+        }
+        await world.streams.close(handle.runId, handle.streamName);
+      },
       confirmed: () => next,
       confirmedSeek: () => lastSeek,
       async flush() {
@@ -991,12 +1408,26 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       },
       put(seq, json, committed = true) {
         if (seq < next || stopped) return;
-        if (!committed) invalidateLocalFeed(handle);
         queued.set(seq, json);
+        if (committed) {
+          committedSeqs.add(seq);
+          flushCommittedToLocalFeed();
+        } else {
+          invalidateLocalFeed(handle);
+        }
         if (queued.has(next)) kick();
+      },
+      async release() {
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active === undefined) return;
+        releaseWriteSession(handle.runId, active);
       },
       stop() {
         stopped = true;
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active !== undefined) disposeWriteSession(handle.runId, active);
         endLocalFeed(handle, epoch);
       },
     };
@@ -1074,6 +1505,16 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const { fallbackSeek, follow, signal } = options;
     let cursor = options.startIndex;
     if (follow) {
+      while (!signal?.aborted) {
+        const currentFeed = feeds.get(handle.runId);
+        if (currentFeed !== undefined && (currentFeed.active || cursor < currentFeed.firstSeq)) {
+          break;
+        }
+        const pending = pendingFeeds.get(handle.runId);
+        if (pending === undefined || pending.count <= 0) break;
+        await waitForWaiters(pending.waiters, signal);
+      }
+      if (signal?.aborted) return;
       const feed = feeds.get(handle.runId);
       const canUseFeed =
         feed !== undefined &&
@@ -1093,12 +1534,22 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
           if (cursor < feed.firstSeq) break;
           if (feed.closed) return;
           if (!feed.active) break;
-          await waitForLocalFeed(feed, signal);
+          await waitForWaiters(feed.waiters, signal);
         }
         if (signal?.aborted) return;
       }
     }
-    const seek = views.get(handle.runId)?.record?.streamSeek ?? fallbackSeek;
+    const cachedRecord = views.get(handle.runId)?.record;
+    const recordSeek = cachedRecord?.streamSeek ?? fallbackSeek;
+    const localSeek = confirmed.get(handle.runId);
+    const seek =
+      localSeek !== undefined &&
+      cachedRecord !== undefined &&
+      localSeek.epoch === cachedRecord.fence &&
+      cursor >= localSeek.seq &&
+      (recordSeek === undefined || localSeek.seq > recordSeek.seq)
+        ? localSeek
+        : recordSeek;
     const canSeek = follow && seek !== undefined && cursor >= seek.seq;
     const filter = createLineFilter(
       handle.sessionId,
@@ -1154,10 +1605,19 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return mark?.epoch === epoch ? mark : undefined;
   };
 
+  const peekRecord = (sessionId: string, maxAgeMs = 30_000): WorldSessionRecord | undefined => {
+    const handle = resolvedHandles.get(sessionId);
+    if (handle === undefined) return undefined;
+    const updatedAt = viewUpdatedAt.get(handle.runId);
+    if (updatedAt === undefined || Date.now() - updatedAt > maxAgeMs) return undefined;
+    return views.get(handle.runId)?.record;
+  };
+
   return {
     adopt,
     beginLocalFeed,
     cas,
+    close: closeIo,
     confirmedSeek,
     createLineWriter,
     endLocalFeed,
@@ -1166,7 +1626,9 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     invalidateLocalFeed,
     load,
     open: openHandle,
+    peekRecord,
     post,
+    prepareLocalFeed,
     publishedThrough,
     readStream,
     topic,
@@ -1182,6 +1644,149 @@ export type QueueMessageHandler = (
 ) => Promise<unknown>;
 
 export const queuePrefixOf = (topic: string) => topic.slice(0, topic.length - "session".length);
+
+export async function resolveBareWakeFromRun(
+  world: WorldPort,
+  message: unknown,
+): Promise<WakeInput | undefined> {
+  if (typeof message !== "object" || message === null) return undefined;
+  const runId = (message as { readonly runId?: unknown }).runId;
+  if (typeof runId !== "string" || runId.length === 0) return undefined;
+  const run = await world.runs.get(runId, { resolveData: "none" }).catch(() => undefined);
+  const token = run?.startHook?.token;
+  if (typeof token !== "string" || !token.startsWith(TOKEN_PREFIX)) return undefined;
+  const sessionId = token.slice(TOKEN_PREFIX.length);
+  if (sessionId.length === 0) return undefined;
+  const rawRoute = run?.executionContext?.route;
+  const route =
+    Array.isArray(rawRoute) && rawRoute.every((step): step is string => typeof step === "string")
+      ? rawRoute
+      : undefined;
+  return {
+    eve: 1,
+    reason: "backstop",
+    sessionId,
+    ...(route !== undefined && route.length > 0 && { route }),
+  };
+}
+
+export interface WorldTransferSeedOptions {
+  readonly actorName?: string;
+  readonly now?: number;
+  readonly queueNamespace?: string;
+}
+
+export interface WorldTransferSeedResult {
+  readonly runId: string;
+  readonly sessionId: string;
+  readonly status: "seeded" | "already-seeded";
+}
+
+export async function seedWorldActorFromTransferState(
+  world: WorldPort,
+  sessionId: string,
+  transferState: SessionTransferState,
+  options: WorldTransferSeedOptions = {},
+): Promise<WorldTransferSeedResult> {
+  const specVersion = requireFencedWorld(world);
+  const io = createRunIo(
+    {
+      world,
+      ...(options.queueNamespace !== undefined && { queueNamespace: options.queueNamespace }),
+    },
+    specVersion,
+  );
+  const handle = await io.open(sessionId, true);
+  if (handle === undefined) {
+    throw new Error(`Could not open WorldActor run for session "${sessionId}".`);
+  }
+
+  const session = transferState.sessionState.snapshot.session;
+  const continuationToken = session.continuationToken || `actor:${sessionId}`;
+  const contextSlice = splitSessionContext(transferState.serializedContext);
+  const harnessState: Record<string, unknown> | undefined =
+    session.sandboxState !== undefined
+      ? { ...contextSlice.harnessState, [PERSISTED_SANDBOX_STATE_KEY]: session.sandboxState }
+      : contextSlice.harnessState !== undefined
+        ? { ...contextSlice.harnessState }
+        : undefined;
+
+  const historyChunkIds =
+    transferState.history.length > 0
+      ? await saveHistoryChunks(handle.chunks, sessionId, transferState.history)
+      : [];
+
+  const now = options.now ?? Date.now();
+  const outcome = await io.cas(handle, (existing) => {
+    if (existing !== undefined) {
+      return { kind: "done", result: "already-seeded" as const };
+    }
+    const base = createInitialSessionRecord(sessionId, now, {
+      ...(options.actorName !== undefined && { actorName: options.actorName }),
+      ...(session.rootSessionId !== undefined && { rootSessionId: session.rootSessionId }),
+    });
+    const record: WorldSessionRecord = {
+      ...base,
+      continuationToken,
+      compaction: session.compaction ?? {},
+      historyChunkIds,
+      ...(session.outputSchema !== undefined && { outputSchema: session.outputSchema }),
+      ...(session.state !== undefined && { state: session.state }),
+      ...(transferState.admittedDeliveryKeys.length > 0 && {
+        deliveredIds: [...transferState.admittedDeliveryKeys],
+      }),
+      ...(contextSlice.auth !== undefined && { auth: contextSlice.auth }),
+      ...(harnessState !== undefined && { harnessState }),
+      ...(contextSlice.reactions !== undefined && { reactions: contextSlice.reactions }),
+      ...(contextSlice.userState !== undefined && { userState: contextSlice.userState }),
+    };
+    return { kind: "write", record, result: "seeded" as const };
+  });
+
+  if (continuationToken !== `actor:${sessionId}`) {
+    try {
+      await world.events.create(
+        handle.runId,
+        {
+          correlationId: `hook_cont_${ulid()}`,
+          eventData: {
+            force: true,
+            token: `${CONTINUATION_TOKEN_PREFIX}${continuationToken}`,
+          },
+          eventType: "hook_created",
+          specVersion,
+        },
+        { inBand: false },
+      );
+    } catch (error) {
+      if (!errorNamed(error, "HookConflictError")) throw error;
+    }
+  }
+
+  return {
+    runId: handle.runId,
+    sessionId,
+    status: outcome.result,
+  };
+}
+
+export async function resolveWorldContinuationSessionId(
+  world: WorldPort,
+  continuationToken: string,
+): Promise<string | undefined> {
+  const hook = await world.hooks
+    .getByToken(`${CONTINUATION_TOKEN_PREFIX}${continuationToken}`)
+    .catch((error: unknown) => {
+      if (errorNamed(error, "HookNotFoundError")) return undefined;
+      throw error;
+    });
+  if (hook === undefined) return undefined;
+  const run = await world.runs.get(hook.runId, { resolveData: "none" }).catch(() => undefined);
+  const token = run?.startHook?.token;
+  if (typeof token !== "string" || !token.startsWith(TOKEN_PREFIX)) return undefined;
+  const sessionId = token.slice(TOKEN_PREFIX.length);
+  return sessionId.length > 0 ? sessionId : undefined;
+}
 
 export function httpQueueHandler(
   world: WorldPort,

@@ -120,6 +120,7 @@ import {
 } from "#models/resolve-model.js";
 import {
   DEFAULT_SANDBOX_TOOLS,
+  findBundledSandboxPreparedEntry,
   normalizeInlineSandbox,
   type ParentSandboxRef,
 } from "#sandbox/inline-sandbox.js";
@@ -1290,7 +1291,14 @@ function createServerLoweringHooks(
         stepLifecycle,
         subagents: Object.keys(localSubagents).length > 0 ? localSubagents : undefined,
         syncStaticSkillsToSandbox:
-          workflowRuns || durableWorkflow ? undefined : base.skillsInfo.syncStaticToSandbox,
+          workflowRuns ||
+          durableWorkflow ||
+          findBundledSandboxPreparedEntry(
+            resolvedNodeId,
+            base.sandboxInfo?.environment?.provider,
+          ) !== undefined
+            ? undefined
+            : base.skillsInfo.syncStaticToSandbox,
         workspaceSpec: def.workspaceSpec,
       });
     },

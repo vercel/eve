@@ -6,6 +6,7 @@ import type { ActorChannelHost } from "#hosts/fenced/actor-channel.js";
 import type {
   ChannelBindingRecord,
   ChannelDeliveryMeta,
+  SessionAuthRecord,
   SessionRecord,
 } from "#hosts/fenced/session-record.js";
 import type { SessionHistoryMessage } from "#channel/send-input.js";
@@ -47,12 +48,14 @@ export interface RuntimeStepDeliveryInput {
   readonly idempotencyKey?: string;
   readonly initiator?: SessionAuthContext | null;
   readonly inputText?: string;
+  readonly knownNew?: boolean;
   readonly message?: MessageContent;
   readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
   readonly preserveAuthAttributes?: readonly string[];
   readonly principalPolicy?: PrincipalPolicy;
   readonly reply?: true;
+  readonly requireExisting?: boolean;
   readonly signal?: AbortSignal;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly toolStubs?: import("#tool-stubs/types.js").StubScope;
@@ -64,6 +67,20 @@ export interface RuntimeStepDeliveryInput {
 }
 
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
+
+export interface ReadRecordOptions {
+  readonly fresh?: boolean;
+  readonly maxAgeMs?: number;
+}
+
+export class SessionNotActiveError extends Error {
+  override readonly name = "SessionNotActiveError";
+  readonly sessionId: string;
+  constructor(sessionId: string) {
+    super(`Session "${sessionId}" is not active.`);
+    this.sessionId = sessionId;
+  }
+}
 
 export interface StrategyInit {
   readonly agent?: RuntimeAgentInput;
@@ -140,6 +157,7 @@ export interface RuntimeBackend {
   deliverStepInput(sessionId: string, input: RuntimeStepDeliveryInput): Promise<Delivery>;
   readRecord(
     sessionId: string,
+    options?: ReadRecordOptions,
   ): Promise<
     | Pick<
         SessionRecord,
@@ -165,6 +183,8 @@ export interface RuntimeBackend {
     history: readonly SessionHistoryMessage[],
     channel?: ChannelBindingRecord,
     toolStubs?: import("#tool-stubs/types.js").StubScope,
+    auth?: SessionAuthRecord,
+    options?: { readonly knownNew?: boolean },
   ): Promise<boolean>;
   patchChannelState?(
     sessionId: string,
@@ -184,6 +204,7 @@ export interface RuntimeBackend {
   setCallbackBaseUrl?(baseUrl: string, sessionId?: string): void;
   info(): Promise<{ readonly agentId: string; readonly agentName?: string }>;
   prewarm(sessionId: string): Promise<{ readonly sessionId: string }>;
+  resolveContinuationAlias?(continuationToken: string): Promise<string | undefined>;
   readStream?(
     sessionId: string,
     options?: SessionStreamOptions,

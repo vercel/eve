@@ -156,6 +156,7 @@ export interface ActorAccepted {
   readonly duplicate?: boolean;
   readonly duplicateWithDifferentId?: true;
   readonly nextLineSeq?: number;
+  readonly sessionNotActive?: true;
 }
 
 export interface ActorDeliverOptions {
@@ -163,7 +164,9 @@ export interface ActorDeliverOptions {
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly detached?: boolean;
   readonly idempotencyKey?: string;
+  readonly knownNew?: boolean;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
+  readonly requireExisting?: boolean;
   readonly userStatePatch?: import("#shared/json.js").JsonObject;
 }
 
@@ -208,6 +211,7 @@ interface Claim {
   readonly acquired: boolean;
   readonly duplicate?: true;
   readonly ended?: true;
+  readonly notActive?: true;
   readonly record: SessionRecord;
   readonly version?: string;
 }
@@ -309,14 +313,21 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       readonly input?: PendingDelivery;
       readonly cancel?: true | string;
       readonly create?: true;
+      readonly requireExisting?: boolean;
     } = {},
   ): Promise<Claim | undefined> {
     let intentFence: number | undefined;
     const existingEntry = await storage.get(sessionStorageKey(sessionId));
     const existingRecord =
       existingEntry === undefined ? undefined : parseSessionRecord(existingEntry.value);
+    const inactiveExisting =
+      opts.requireExisting === true &&
+      (existingRecord === undefined ||
+        isSessionEnded(existingRecord) ||
+        existingRecord.channel?.retired === true);
     let deadLease: { readonly fence: number; readonly ownerId: string } | undefined;
     if (
+      !inactiveExisting &&
       existingRecord !== undefined &&
       (!isSessionEnded(existingRecord) || hasUndispatchedChannelLines(existingRecord)) &&
       existingRecord.ownerId !== undefined &&
@@ -330,10 +341,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }
     }
     if (
-      (existingRecord !== undefined &&
+      !inactiveExisting &&
+      ((existingRecord !== undefined &&
         (!isSessionEnded(existingRecord) || hasUndispatchedChannelLines(existingRecord))) ||
-      opts.input !== undefined ||
-      opts.create === true
+        opts.input !== undefined ||
+        opts.create === true)
     ) {
       intentFence = (existingRecord?.fence ?? 0) + 1;
       if (!(await syncAlarmIndex(storage, sessionId, intentFence, 0, now()))) {
@@ -345,21 +357,43 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       storage,
       sessionId,
       (existing) => {
-        if (existing === undefined && opts.input === undefined && opts.create !== true) {
-          return { kind: "done", result: undefined };
+        if (existing === undefined) {
+          if (opts.requireExisting === true) {
+            return {
+              kind: "done",
+              result: {
+                acquired: false,
+                ended: true,
+                notActive: true,
+                record: initialRecord(sessionId, now()),
+              },
+            };
+          }
+          if (opts.input === undefined && opts.create !== true) {
+            return { kind: "done", result: undefined };
+          }
         }
         assertOwnedActor(sessionId, existing);
         assertChannelBindingMatch(existing, opts.input?.channelMeta);
         if (
           existing !== undefined &&
-          isSessionEnded(existing) &&
+          (isSessionEnded(existing) ||
+            (opts.requireExisting === true && existing.channel?.retired === true)) &&
           !(
             opts.input === undefined &&
             opts.cancel === undefined &&
             hasUndispatchedChannelLines(existing)
           )
         ) {
-          return { kind: "done", result: { acquired: false, ended: true, record: existing } };
+          return {
+            kind: "done",
+            result: {
+              acquired: false,
+              ended: true,
+              ...(opts.requireExisting === true && { notActive: true as const }),
+              record: existing,
+            },
+          };
         }
         const ts = now();
         const current = existing ?? {
@@ -960,7 +994,10 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           !detached || options?.abortSignal !== undefined
             ? registerDeliveryWaiter(local, deliveryId, options?.abortSignal)
             : undefined;
-        const claim = (await acquire(sessionId, { input: addressed }).catch((error: unknown) => {
+        const claim = (await acquire(sessionId, {
+          input: addressed,
+          requireExisting: options?.requireExisting,
+        }).catch((error: unknown) => {
           pending?.leave();
           throw error;
         }))!;
@@ -987,6 +1024,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             duplicate: claim.duplicate === true || duplicateWithDifferentId,
           }),
           ...(duplicateWithDifferentId && { duplicateWithDifferentId: true as const }),
+          ...(claim.notActive === true && { sessionNotActive: true as const }),
           nextLineSeq: claim.record.nextLineSeq,
         });
         if (!claim.acquired) {
