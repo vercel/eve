@@ -54,9 +54,12 @@ async function selectSessionSandbox(input: {
   const sandbox = await input.agent?.sandbox();
   if (input.agent === undefined || sandbox === undefined) return undefined;
   const adapterState = input.channelState as Record<string, unknown> | undefined;
-  const parentSandboxState = adapterState?.parentSandboxState as SandboxState | undefined;
+  const sharedSandbox = input.runtimeOverrides?.sharedSandbox;
+  const parentSandboxState =
+    (adapterState?.parentSandboxState as SandboxState | undefined) ?? sharedSandbox?.sandboxState;
   const inheritsParent = sandbox.registry.sandbox?.definition.kind === "parent";
-  const ownerSandboxSessionId = adapterState?.sandboxSessionId as string | undefined;
+  const ownerSandboxSessionId =
+    (adapterState?.sandboxSessionId as string | undefined) ?? sharedSandbox?.ownerSessionId;
   const sandboxMode = input.runtimeOverrides?.sandbox;
   const hasOwnerBinding = ownerSandboxSessionId !== undefined || parentSandboxState !== undefined;
   const reusesOwnerSandbox =
@@ -103,6 +106,7 @@ export async function createStepSandboxAccess(
 ): Promise<
   | {
       readonly nodeId: string;
+      readonly ownsSandbox: boolean;
       readonly sandbox: AgentSandbox;
       readonly value: EnsuredSandboxAccess;
     }
@@ -138,7 +142,7 @@ export async function createStepSandboxAccess(
     state: session.sandboxState ?? selected.parentSandboxState ?? null,
   });
   ctx.setVirtualContext(SandboxTerminalCleanupKey, (reason) => access.end(reason));
-  return { nodeId, sandbox, value: access };
+  return { nodeId, ownsSandbox: selected.ownsSandbox, sandbox, value: access };
 }
 
 export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {

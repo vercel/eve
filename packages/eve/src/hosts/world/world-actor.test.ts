@@ -12,9 +12,13 @@ import type { ActorAccepted } from "#hosts/fenced/fenced-actor.js";
 import { createWorldActorRuntime } from "#hosts/world/world-actor.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import { createWorldAgentRuntime } from "#hosts/world/world-subagents.js";
+import { defineSandbox } from "#definitions/authoring/sandbox.js";
 import { defineState } from "#definitions/authoring/state.js";
+import { createRuntimeStepLifecycle } from "#hosts/runtime/step-lifecycle.js";
 import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { vercel } from "#hosts/runtime/world-strategy.js";
+import { defineSandboxProvider } from "#sandbox/provider.js";
+import type { RuntimeSandboxRegistry } from "#sandbox/registry.js";
 import { defineHarness } from "#shared/harness-definition.js";
 import { createSimulatedWorld } from "#testing/simulated-world.js";
 import { createScriptedModel } from "#testing/scripted-model.js";
@@ -2295,5 +2299,234 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     const readLegacy = await handle.chunks.get(legacyKey);
     expect(readLegacy?.value).toBe("legacy-chunk-value");
     legacyIo.close();
+  });
+
+  it("reuses the parent's live sandbox without calling defineSandbox for sandbox='shared' children on WorldActor", async () => {
+    const { world } = createSimulatedWorld({ now: () => Date.now() });
+    const selectorCalls: { readonly metadata?: unknown; readonly sessionId: string }[] = [];
+    const endedSandboxIds: string[] = [];
+    const filesBySandboxId = new Map<string, Map<string, string>>();
+    let nextSandboxId = 0;
+
+    const streamOf = (text: string) =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (text.length > 0) controller.enqueue(new TextEncoder().encode(text));
+          controller.close();
+        },
+      });
+    const makeConnection = (sandboxId: string) => ({
+      close: async () => undefined,
+      spawn: async (request: { readonly args?: readonly string[]; readonly command: string }) => {
+        const files = filesBySandboxId.get(sandboxId) ?? new Map<string, string>();
+        filesBySandboxId.set(sandboxId, files);
+        const fullCmd = [request.command, ...(request.args ?? [])].join(" ");
+        let stdout: string;
+        if (fullCmd.includes("write")) {
+          files.set("/workspace/marker.txt", "from-parent");
+          stdout = "written";
+        } else {
+          stdout = files.get("/workspace/marker.txt") ?? "missing";
+        }
+        return {
+          exitCode: Promise.resolve(0),
+          kill: async () => undefined,
+          stderr: streamOf(""),
+          stdout: streamOf(stdout),
+          wait: async () => 0,
+        };
+      },
+    });
+
+    const provider = defineSandboxProvider({
+      environment: () => ({
+        onSessionEnd: async (_ctx, state) => {
+          const id = (state as { readonly sandboxId: string }).sandboxId;
+          endedSandboxIds.push(id);
+          filesBySandboxId.delete(id);
+        },
+        prepare: async () => ({ prepared: true }),
+        resume: async (_ctx, _artifact, state) =>
+          makeConnection((state as { readonly sandboxId: string }).sandboxId) as never,
+        start: async () => {
+          nextSandboxId += 1;
+          const sandboxId = `sb-${nextSandboxId}`;
+          filesBySandboxId.set(sandboxId, new Map());
+          return {
+            connection: makeConnection(sandboxId) as never,
+            state: { sandboxId },
+          };
+        },
+      }),
+      name: "mem-world-shared",
+    });
+    const env = provider.environment();
+    const selector = defineSandbox(async (ctx) => {
+      selectorCalls.push({ metadata: ctx.child?.metadata, sessionId: ctx.session.id });
+      return await env.open();
+    });
+    const registry: RuntimeSandboxRegistry = {
+      sandbox: {
+        definition: {
+          environment: env,
+          kind: "independent",
+          logicalPath: "agent/sandbox.ts",
+          revisionHash: "rev-1",
+          selector,
+          sourceId: "agent/sandbox.ts",
+          sourceKind: "module",
+        },
+        workspaceResourceRoot: { logicalPath: "", rootEntries: [] },
+      },
+    };
+
+    let sharedRead: string | undefined;
+    let isolatedRead: string | undefined;
+    let parentReadAfterChildClose: string | undefined;
+    let parentStep = 0;
+
+    const childModel = createScriptedModel([
+      { toolCall: { id: "child-read-1", input: { mode: "shared" }, name: "read_marker" } },
+      "Shared child done.",
+      { toolCall: { id: "child-read-2", input: { mode: "isolated" }, name: "read_marker" } },
+      "Isolated child done.",
+    ]);
+    const parentModel = createScriptedModel(() => {
+      parentStep += 1;
+      if (parentStep === 1) {
+        return { toolCall: { id: "p-write", input: {}, name: "write_marker" } };
+      }
+      if (parentStep === 2) {
+        return {
+          toolCall: {
+            id: "p-shared",
+            input: { mode: "shared", name: "reviewer" },
+            name: "spawn",
+          },
+        };
+      }
+      if (parentStep === 3) {
+        return {
+          toolCall: {
+            id: "p-isolated",
+            input: { mode: "isolated", name: "runner" },
+            name: "spawn",
+          },
+        };
+      }
+      if (parentStep === 4) {
+        return { toolCall: { id: "p-verify", input: { mode: "parent" }, name: "read_marker" } };
+      }
+      return "All sandbox checks passed.";
+    });
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<
+          { readonly mode: "isolated" | "shared"; readonly name: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          description: "Spawn inherited child with sandbox mode.",
+          inputSchema: z.object({ mode: z.enum(["shared", "isolated"]), name: z.string() }),
+          resume: async (state, ev, ctx) => {
+            await ctx.sessions!.close(state.name);
+            return { done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "" };
+          },
+          start: async ({ mode, name }, ctx) => {
+            await ctx.sessions!.open(name, {
+              displayName: name,
+              inherit: "parent",
+              metadata: { driveMode: mode },
+              model: "child-model",
+              onSettle: "manual",
+              relayApprovals: "human",
+              sandbox: mode,
+            });
+            await ctx.sessions!.send(name, "Read marker.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const lifecycle = createRuntimeStepLifecycle();
+    const stepLifecycle = lifecycle.bindNode({
+      agentId: "world-shared-sandbox-parent",
+      agentName: "world-shared-sandbox-parent",
+      nodeId: "root",
+      sandbox: async () => ({
+        registry,
+        template: {
+          preparedArtifacts: () => ({
+            entries: [
+              {
+                artifact: { prepared: true },
+                nodeId: "root",
+                providerName: "mem-world-shared",
+                sourceRevision: "rev-1",
+              },
+            ],
+            kind: "eve-sandbox-prepared-artifacts",
+            version: 2,
+          }),
+        },
+      }),
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        defaultTools: false,
+        harness: spawnHarness,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "world-shared-sandbox-parent",
+        tools: {
+          read_marker: defineTool({
+            description: "Read /workspace/marker.txt.",
+            execute: async ({ mode }: { readonly mode: string }, ctx) => {
+              const sb = await ctx.getSandbox();
+              const text = (await sb.run({ command: "read" })).stdout;
+              if (mode === "shared") sharedRead = text;
+              else if (mode === "isolated") isolatedRead = text;
+              else parentReadAfterChildClose = text;
+              return text;
+            },
+            inputSchema: z.object({ mode: z.string() }),
+          }),
+          write_marker: defineTool({
+            description: "Write /workspace/marker.txt.",
+            execute: async (_input, ctx) => {
+              const sb = await ctx.getSandbox();
+              return (await sb.run({ command: "write" })).stdout;
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      stepLifecycle,
+    );
+
+    const runtime = createWorldAgentRuntime(agent, {
+      resolveModel: (modelId) => (modelId === "child-model" ? childModel.model : modelId),
+      world,
+    });
+
+    try {
+      const settled = await runtime.deliver("world-shared-sb-1", {
+        message: "Run shared and isolated checks.",
+      });
+      expect(settled.settledTurn?.output).toBe("All sandbox checks passed.");
+      expect(selectorCalls).toEqual([
+        { metadata: undefined, sessionId: "world-shared-sb-1" },
+        { metadata: { driveMode: "isolated" }, sessionId: "world-shared-sb-1::sub::runner" },
+      ]);
+      expect(sharedRead).toBe("from-parent");
+      expect(isolatedRead).toBe("missing");
+      expect(parentReadAfterChildClose).toBe("from-parent");
+      expect(endedSandboxIds).toEqual(["sb-2"]);
+    } finally {
+      await lifecycle.close();
+    }
   });
 });

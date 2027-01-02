@@ -515,7 +515,7 @@ export function createRuntimeStepLifecycle(
     if (sandboxCreated) {
       ctx.setVirtualContext(SandboxKey, sandboxCreated.value);
       const owner = owningSandboxDefinition(sandboxCreated.sandbox.registry.sandbox);
-      if (owner?.kind === "independent") {
+      if (owner?.kind === "independent" && sandboxCreated.ownsSandbox) {
         const ownerNodeId = sandboxCreated.nodeId;
         const sessionId = ctx.require(SessionIdKey);
         trackedSandboxKey = `${ownerNodeId}\0${sessionId}`;
