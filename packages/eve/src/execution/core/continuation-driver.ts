@@ -126,11 +126,7 @@ export async function settleContinuationCall(
   output: ToolResultPart["output"],
   usage?: TokenUsage,
   result?: RuntimeActionResult,
-  options?: {
-    readonly endsTurn?: true;
-    readonly keepContinuation?: true;
-    readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
-  },
+  options?: { readonly endsTurn?: true; readonly keepContinuation?: true },
 ): Promise<void> {
   if (options?.keepContinuation !== true) {
     await store.apply(endContinuation(store.view(), callId));
@@ -147,7 +143,6 @@ export async function settleContinuationCall(
             part,
             ...(result !== undefined && { result }),
             ...(usage !== undefined && { usage }),
-            ...(options?.usageByModel !== undefined && { usageByModel: options.usageByModel }),
           },
         ],
       },

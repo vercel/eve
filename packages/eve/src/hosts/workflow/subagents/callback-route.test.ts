@@ -1,11 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const resumeRunnableHook = vi.hoisted(() => vi.fn());
+const requestPublicDestination = vi.hoisted(() => vi.fn());
 vi.mock("#hosts/workflow/session-inbox/owner.js", () => ({ resumeRunnableHook }));
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination,
+}));
 
 import { recordRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
 import { registerInProcessRun } from "#execution/hosts.js";
 import { handleSessionCallbackRequest } from "#hosts/workflow/subagents/callback-route.js";
+import {
+  notifyCancelledTaskCallerStep,
+  notifyTurnCallerStep,
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const position = { sequence: 1, stepIndex: 0, turnId: "child-turn" };
@@ -300,11 +309,10 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       outcome: {
         kind: "terminal",
         result: { kind: "succeeded", output: "ok" },
-        usageDelta: flash,
+        usageDelta: { ...flash, byModel: usageByModel },
       },
       output: "ok",
       subagentName: "reader",
-      usageByModel,
     });
     expect(withBreakdown.status).toBe(202);
     expect(resumeRunnableHook).toHaveBeenLastCalledWith(
@@ -314,14 +322,16 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         results: [
           expect.objectContaining({
             callId: "call-with-models",
-            outcome: expect.objectContaining({ usageByModel }),
-            usageByModel,
+            outcome: expect.objectContaining({
+              usageDelta: { ...flash, byModel: usageByModel },
+            }),
+            usage: { ...flash, byModel: usageByModel },
           }),
         ],
       }),
     );
 
-    const nestedInsideOutcome = await post({
+    const extraOutcomeKey = await post({
       callId: "call-nested",
       kind: "turn.completed",
       outcome: {
@@ -333,7 +343,7 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       output: "ok",
       subagentName: "reader",
     });
-    expect(nestedInsideOutcome.status).toBe(400);
+    expect(extraOutcomeKey.status).toBe(400);
 
     const legacyFlat = await post({
       callId: "call-legacy",
@@ -354,9 +364,9 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
     });
     expect(legacyFlat.status).toBe(202);
     const legacyCall = resumeRunnableHook.mock.calls.at(-1)?.[1] as {
-      readonly results: readonly { readonly usageByModel?: unknown; readonly usage?: unknown }[];
+      readonly results: readonly { readonly usage?: Record<string, unknown> }[];
     };
-    expect(legacyCall.results[0]?.usageByModel).toBeUndefined();
+    expect("byModel" in (legacyCall.results[0]?.usage ?? {})).toBe(false);
     expect(legacyCall.results[0]?.usage).toEqual({
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -371,14 +381,16 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       outcome: {
         kind: "terminal",
         result: { kind: "succeeded", output: "ok" },
-        usageDelta: flash,
+        usageDelta: {
+          ...flash,
+          byModel: {
+            "deepseek/deepseek-v4-pro": pro,
+            "deepseek/deepseek-v4.1-flash": flash,
+          },
+        },
       },
       output: "ok",
       subagentName: "reader",
-      usageByModel: {
-        "deepseek/deepseek-v4-pro": pro,
-        "deepseek/deepseek-v4.1-flash": flash,
-      },
     });
     expect(excessive.status).toBe(400);
 
@@ -389,6 +401,22 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         kind: "terminal",
         result: { kind: "succeeded", output: "ok" },
         usageDelta: {
+          byModel: {
+            "model/a": {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.0001 + 0.0003,
+              inputTokens: 200,
+              outputTokens: 20,
+            },
+            "model/b": {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: 0.0002,
+              inputTokens: 100,
+              outputTokens: 10,
+            },
+          },
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           costUsd: 0.0006,
@@ -398,22 +426,6 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       },
       output: "ok",
       subagentName: "reader",
-      usageByModel: {
-        "model/a": {
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: 0.0001 + 0.0003,
-          inputTokens: 200,
-          outputTokens: 20,
-        },
-        "model/b": {
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: 0.0002,
-          inputTokens: 100,
-          outputTokens: 10,
-        },
-      },
     });
     expect(floatValid.status).toBe(202);
 
@@ -430,7 +442,7 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         subagentName: "reader",
       }),
     );
-    pollutedBody.usageByModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
+    pollutedBody.outcome.usageDelta.byModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
     const polluted = await post(pollutedBody);
     expect(polluted.status).toBe(400);
 
@@ -457,6 +469,22 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         kind: "terminal",
         result: { kind: "succeeded", output: "ok" },
         usageDelta: {
+          byModel: {
+            A: {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: modelACost - checkpointA,
+              inputTokens: 450_000,
+              outputTokens: 45_000,
+            },
+            B: {
+              cacheReadTokens: 0,
+              cacheWriteTokens: 0,
+              costUsd: modelBCost - checkpointB,
+              inputTokens: 450_000,
+              outputTokens: 45_000,
+            },
+          },
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           costUsd: aggCost - checkpointAgg,
@@ -466,23 +494,51 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       },
       output: "ok",
       subagentName: "reader",
-      usageByModel: {
-        A: {
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: modelACost - checkpointA,
-          inputTokens: 450_000,
-          outputTokens: 45_000,
-        },
-        B: {
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: modelBCost - checkpointB,
-          inputTokens: 450_000,
-          outputTokens: 45_000,
-        },
-      },
     });
     expect(longLivedValid.status).toBe(202);
+
+    requestPublicDestination.mockImplementation(
+      async (url: string, _opts: unknown, init?: RequestInit) =>
+        handleSessionCallbackRequest(
+          new Request(url, { body: String(init?.body), method: "POST" }),
+          { params: { token: REPLY }, requestIp: null, waitUntil: () => {} },
+        ),
+    );
+    const attributedFlash = { ...flash, byModel: usageByModel };
+    const caller = {
+      callId: "call-roundtrip",
+      replyTo: { kind: "callback" as const, token: REPLY, url: AGREED },
+      subagentName: "reader",
+    };
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "terminal",
+      sessionId: "child-rt",
+      settled: { output: "ok", usage: attributedFlash },
+    });
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-rt",
+      settled: { isError: true, output: "boom", usage: attributedFlash },
+    });
+    await notifyCancelledTaskCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-rt",
+      usage: attributedFlash,
+    });
+    const rtCalls = resumeRunnableHook.mock.calls.slice(-3);
+    expect(rtCalls).toHaveLength(3);
+    for (const [, payload] of rtCalls) {
+      const results = (
+        payload as {
+          readonly results: readonly {
+            readonly outcome?: { readonly usageDelta?: { readonly byModel?: unknown } };
+          }[];
+        }
+      ).results;
+      expect(results[0]?.outcome?.usageDelta?.byModel).toEqual(usageByModel);
+    }
   });
 });

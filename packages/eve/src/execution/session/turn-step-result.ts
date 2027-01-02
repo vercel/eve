@@ -24,18 +24,15 @@ export function resolveSessionStepResult(
   switch (outcome.kind) {
     case "continue":
       return { action: "continue", ...values };
-    case "ended": {
-      const reported = takeSessionUsageDelta(session);
+    case "ended":
       return {
         action: "done",
         output: outcome.output,
         isError: outcome.isError,
         ...values,
         usage: sessionUsage(session),
-        usageDelta: reported.delta,
-        ...(reported.deltaByModel !== undefined && { usageByModel: reported.deltaByModel }),
+        usageDelta: takeSessionUsageDelta(session).delta,
       };
-    }
     case "waiting": {
       if (outcome.hold?.kind === "tasks") {
         return {
@@ -70,7 +67,6 @@ export function resolveSessionStepResult(
           output: outcome.turn.output,
           isError: outcome.turn.isError,
           usage: reported.delta,
-          ...(reported.deltaByModel !== undefined && { usageByModel: reported.deltaByModel }),
         },
       );
     }

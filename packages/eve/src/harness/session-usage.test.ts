@@ -5,6 +5,7 @@ import { recordDelegatedUsage } from "#harness/session-machine/transitions.js";
 import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { advanceProjection as advance, saveProjection } from "#kernel/projection.js";
+import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import {
   markUsageReported,
@@ -216,10 +217,11 @@ describe("usage a child reports", () => {
 
     const turn1 = takeSessionUsageDelta(session);
     expect(turn1.delta).toMatchObject({ costUsd: 0.0007, inputTokens: 700, outputTokens: 150 });
-    expect(turn1.deltaByModel).toEqual({
+    expect(turn1.delta.byModel).toEqual({
       "anthropic/claude-haiku-4.5": { ...spent(200, 50), costUsd: 0.0002 },
       "deepseek/deepseek-v4.1-flash": { ...spent(500, 100), costUsd: 0.0005 },
     });
+    expect("byModel" in sessionUsage(session)).toBe(false);
 
     session = turn1.session;
     applyFacts([
@@ -242,13 +244,115 @@ describe("usage a child reports", () => {
       inputTokens: 700,
       outputTokens: 150,
     });
-    expect(turn2.deltaByModel).toEqual({
+    expect(turn2.delta.byModel).toEqual({
       "deepseek/deepseek-v4-pro": { ...spent(700, 150), costUsd: 0.0009 },
     });
 
     const turn3 = takeSessionUsageDelta(turn2.session);
     expect(turn3.delta).toMatchObject({ costUsd: 0, inputTokens: 0, outputTokens: 0 });
-    expect(turn3.deltaByModel).toBeUndefined();
+    expect(turn3.delta.byModel).toBeUndefined();
+  });
+
+  it("handles old flat checkpoints, between-turn compaction, and legacy-plus-known attribution cleanly", () => {
+    let session = makeSession();
+    let projection = storedProjection(session.state);
+    const applyFacts = (facts: readonly SessionEvent[]) => {
+      projection = advance(
+        projection,
+        { at: "2026-01-01T00:00:00.000Z", facts },
+        projection.view.position,
+        facts,
+      );
+      session = saveProjection(session, projection);
+    };
+
+    applyFacts([
+      {
+        data: { attempt: 1, modelId: "model/old", runId: "r_old" },
+        type: "model.started",
+      },
+      {
+        data: {
+          kind: "model",
+          owner: { runId: "r_old" },
+          usage: { ...spent(400, 80), costUsd: 0.0004 },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+    session = {
+      ...session,
+      state: {
+        ...session.state,
+        [SESSION_STATE_KEYS.reportedSessionUsage]: { ...spent(400, 80), costUsd: 0.0004 },
+      },
+    };
+    applyFacts([
+      {
+        data: { attempt: 1, modelId: "model/new", runId: "r_new" },
+        type: "model.started",
+      },
+      {
+        data: {
+          kind: "model",
+          owner: { runId: "r_new" },
+          usage: { ...spent(200, 40), costUsd: 0.0002 },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+    const bridged = takeSessionUsageDelta(session);
+    expect(bridged.delta).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: expect.closeTo(0.0002, 10),
+      inputTokens: 200,
+      outputTokens: 40,
+    });
+    expect("byModel" in bridged.delta).toBe(false);
+
+    session = bridged.session;
+    const compactUsage = { ...spent(100, 20), costUsd: 0.0001 };
+    applyFacts([
+      {
+        data: { attempt: 1, modelId: "model/compact", runId: "r_compact" },
+        type: "model.started",
+      },
+      {
+        data: { kind: "model", owner: { runId: "r_compact" }, usage: compactUsage },
+        type: "usage.recorded",
+      },
+    ]);
+    session = markUsageReported(session, compactUsage, "model/compact");
+
+    applyFacts([
+      {
+        data: {
+          kind: "model",
+          owner: { callId: "legacy_call" },
+          usage: { ...spent(50, 10), costUsd: 0.00005 },
+        },
+        type: "usage.recorded",
+      },
+      {
+        data: {
+          byModel: { "model/new": { ...spent(150, 30), costUsd: 0.00015 } },
+          kind: "model",
+          owner: { callId: "known_call" },
+          usage: { ...spent(150, 30), costUsd: 0.00015 },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+    const afterCompact = takeSessionUsageDelta(session);
+    expect(afterCompact.delta).toMatchObject({
+      costUsd: expect.closeTo(0.0002, 10),
+      inputTokens: 200,
+      outputTokens: 40,
+    });
+    expect(afterCompact.delta.byModel).toEqual({
+      "model/new": { ...spent(150, 30), costUsd: expect.closeTo(0.00015, 10) },
+    });
   });
 
   it("emits one authoritative usage.recorded fact with optional byModel and guards against inflation or prototype pollution", () => {
@@ -260,7 +364,7 @@ describe("usage a child reports", () => {
       "deepseek/deepseek-v4.1-flash": flash,
     };
 
-    const callEvent = delegatedUsageFact("call_1", total, byModel);
+    const callEvent = delegatedUsageFact("call_1", { ...total, byModel });
     expect(callEvent).toEqual({
       data: {
         byModel,
@@ -272,7 +376,7 @@ describe("usage a child reports", () => {
     });
 
     const mixedTotal = { ...spent(1500, 250), costUsd: 0.0017 };
-    const mixedEvent = delegatedUsageFact("call_2", mixedTotal, byModel);
+    const mixedEvent = delegatedUsageFact("call_2", { ...mixedTotal, byModel });
     expect(mixedEvent).toEqual({
       data: {
         byModel,
@@ -283,7 +387,7 @@ describe("usage a child reports", () => {
       type: "usage.recorded",
     });
 
-    const excessiveEvent = delegatedUsageFact("call_excess", flash, byModel);
+    const excessiveEvent = delegatedUsageFact("call_excess", { ...flash, byModel });
     expect(excessiveEvent).toEqual({
       data: {
         kind: "model",
@@ -297,11 +401,11 @@ describe("usage a child reports", () => {
       "model/a": { ...spent(200, 20), costUsd: 0.0001 + 0.0003 },
       "model/b": { ...spent(100, 10), costUsd: 0.0002 },
     };
-    const floatEvent = delegatedUsageFact(
-      "call_float",
-      { ...spent(300, 30), costUsd: 0.0006 },
-      floatByModel,
-    );
+    const floatEvent = delegatedUsageFact("call_float", {
+      ...spent(300, 30),
+      byModel: floatByModel,
+      costUsd: 0.0006,
+    });
     expect(floatEvent).toEqual({
       data: {
         byModel: floatByModel,
@@ -315,7 +419,7 @@ describe("usage a child reports", () => {
     const polluted = JSON.parse(
       '{"__proto__":{"inputTokens":100,"outputTokens":10,"cacheReadTokens":0,"cacheWriteTokens":0}}',
     );
-    const pollutedEvent = delegatedUsageFact("call_polluted", flash, polluted);
+    const pollutedEvent = delegatedUsageFact("call_polluted", { ...flash, byModel: polluted });
     expect(pollutedEvent).toEqual({
       data: { kind: "model", owner: { callId: "call_polluted" }, usage: flash },
       type: "usage.recorded",
@@ -328,7 +432,8 @@ describe("usage a child reports", () => {
     });
 
     const view = sessionView(storedProjection(undefined), undefined);
-    const lateTransition = lateTaskSpend(view, total, byModel);
+    const attributedTotal = { ...total, byModel };
+    const lateTransition = lateTaskSpend(view, attributedTotal);
     expect(lateTransition.events).toEqual([
       {
         data: { byModel, kind: "delegated-late", usage: total },
@@ -336,7 +441,7 @@ describe("usage a child reports", () => {
       },
     ]);
 
-    const delegatedTransition = recordDelegatedUsage(view, "call_4", total, byModel);
+    const delegatedTransition = recordDelegatedUsage(view, "call_4", attributedTotal);
     expect(delegatedTransition.events).toEqual([
       {
         data: { byModel, kind: "model", owner: { callId: "call_4" }, usage: total },

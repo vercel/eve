@@ -125,13 +125,11 @@ export async function runWorkflowToolRun(
   }
   if (outcome !== undefined) {
     const usage = started.usage.total();
-    const usageByModel = started.usage.byModel();
     await owner.handleMessage({
       from: createWorkflowBodyRef(run),
       kind: "outcome",
       result: outcome,
       ...(usage !== undefined && { usage }),
-      ...(usageByModel !== undefined && { usageByModel }),
     });
   }
 }

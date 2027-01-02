@@ -513,13 +513,21 @@ describe("session finalization with an unsettled caller", () => {
 
   it("forwards usageByModel on cancelled child turn settlement", async () => {
     const usage = {
+      byModel: {
+        "deepseek/deepseek-v4.1-flash": {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0005,
+          inputTokens: 500,
+          outputTokens: 100,
+        },
+      },
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       costUsd: 0.0005,
       inputTokens: 500,
       outputTokens: 100,
     };
-    const usageByModel = { "deepseek/deepseek-v4.1-flash": usage };
     const caller = {
       callId: "delegate-cancel",
       subagentName: "reader",
@@ -527,7 +535,7 @@ describe("session finalization with an unsettled caller", () => {
     };
 
     const result = await finalizeSession(
-      { kind: "ended", cancelled: { usage, usageByModel } },
+      { kind: "ended", cancelled: { usage } },
       {
         caller,
         cursor: { serializedContext: {}, sessionState: sessionWithUnreportedUsage() },
@@ -536,13 +544,11 @@ describe("session finalization with an unsettled caller", () => {
     );
 
     expect(result.usageDelta).toEqual(usage);
-    expect(result.usageByModel).toEqual(usageByModel);
     expect(notifyCancelledTaskCallerStep).toHaveBeenCalledWith({
       caller,
       lifecycle: "terminal",
       sessionId: "detector",
       usage,
-      usageByModel,
     });
   });
 });

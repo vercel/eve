@@ -251,9 +251,7 @@ class RunAgentSession implements AgentSession {
           if (result.origin === "child" && result.replyId !== expectedReplyId) {
             continue;
           }
-          if (result.origin === "child") {
-            this.#usage.record(result.outcome.usageDelta, result.outcome.usageByModel);
-          }
+          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
           return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
         }
       }
@@ -306,9 +304,7 @@ class RunAgentSession implements AgentSession {
           (candidate): candidate is RuntimeSubagentResult => candidate.kind === "subagent-result",
         );
         if (result !== undefined) {
-          if (result.origin === "child") {
-            this.#usage.record(result.outcome.usageDelta, result.outcome.usageByModel);
-          }
+          if (result.origin === "child") this.#usage.record(result.outcome.usageDelta);
           return { kind: "ended", result: toAgentMessageResult(result, expectsData) };
         }
       }

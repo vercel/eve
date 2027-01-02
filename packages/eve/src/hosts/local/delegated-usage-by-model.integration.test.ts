@@ -1,4 +1,5 @@
 // @linux-only: in-process defineWorkflowTool and subagent model usage attribution integration tests
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -12,11 +13,6 @@ import type { UsageRecordedData } from "#protocol/session-events/families/usage.
 import { createScriptedModel } from "#testing/scripted-model.js";
 import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
-
-const USAGE_ZERO = {
-  inputTokens: { cacheRead: 0, cacheWrite: 0, noCache: 0, total: 0 },
-  outputTokens: { reasoning: 0, text: 0, total: 0 },
-};
 
 function scriptedModel(input: {
   readonly modelId: string;
@@ -38,26 +34,7 @@ function scriptedModel(input: {
     doStream: async () => {
       const turn = input.turns[Math.min(index, input.turns.length - 1)]!;
       index += 1;
-      const parts: Array<
-        | { readonly id: string; readonly type: "text-start" }
-        | { readonly delta: string; readonly id: string; readonly type: "text-delta" }
-        | { readonly id: string; readonly type: "text-end" }
-        | {
-            readonly input: string;
-            readonly toolCallId: string;
-            readonly toolName: string;
-            readonly type: "tool-call";
-          }
-        | {
-            readonly finishReason: {
-              readonly raw: string;
-              readonly unified: "stop" | "tool-calls";
-            };
-            readonly providerMetadata?: { readonly gateway: { readonly cost: string } };
-            readonly type: "finish";
-            readonly usage: typeof USAGE_ZERO;
-          }
-      > = [];
+      const parts: LanguageModelV4StreamPart[] = [];
       for (const call of turn.toolCalls ?? []) {
         parts.push({
           input: JSON.stringify(call.input),

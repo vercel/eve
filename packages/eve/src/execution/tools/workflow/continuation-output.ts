@@ -30,8 +30,8 @@ import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import { SessionAgentKey } from "#execution/session/session-agent-key.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { RuntimeToolResultActionResult } from "#shared/runtime-action-types.js";
-import { usageByModelSince, usageSince } from "#shared/token-usage-math.js";
-import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import { usageSince } from "#shared/token-usage-math.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 import { snapshotValue } from "#shared/value-delta.js";
 import { defaultToolModelOutput, type ToolModelOutput } from "#tools/model-output.js";
 
@@ -95,13 +95,6 @@ export function deltaUsage(
     (delta.marketCostUsd !== undefined &&
       (delta.marketCostUsd !== 0 || previous?.marketCostUsd === undefined));
   return changed ? delta : undefined;
-}
-
-export function deltaUsageByModel(
-  next: UsageByModel | undefined,
-  previous: UsageByModel | undefined,
-): UsageByModel | undefined {
-  return usageByModelSince(next, previous);
 }
 
 export function detachedContinuationEntry(

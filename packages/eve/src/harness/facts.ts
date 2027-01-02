@@ -8,7 +8,7 @@ import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { JsonObject } from "#shared/json.js";
 import { isUsageReading, validateUsageByModel } from "#shared/token-usage-math.js";
-import type { UsageByModel } from "#shared/token-usage.js";
+import type { AttributedUsage, UsageByModel } from "#shared/token-usage.js";
 
 export function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
@@ -141,11 +141,10 @@ function normalizeByModel(
 
 export function delegatedUsageFact(
   callId: string | undefined,
-  usage: Usage,
-  byModel?: UsageByModel,
+  usage: AttributedUsage,
 ): SessionEvent {
   const recorded = usageOf(usage);
-  const validatedByModel = normalizeByModel(recorded, byModel);
+  const validatedByModel = normalizeByModel(recorded, usage.byModel);
   return callId === undefined
     ? fact("usage.recorded", {
         ...(validatedByModel !== undefined && { byModel: validatedByModel }),

@@ -567,7 +567,7 @@ describe("turn caller binding", () => {
     });
   });
 
-  it("sends usageByModel as a top-level sibling beside strict outcome for remote success, failure, and cancellation callbacks", async () => {
+  it("carries byModel inside outcome.usageDelta for remote success, failure, and cancellation callbacks", async () => {
     const sentBodies: Record<string, unknown>[] = [];
     requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
       sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -583,34 +583,38 @@ describe("turn caller binding", () => {
       },
       subagentName: "research",
     };
-    const usageByModel = { "deepseek/deepseek-v4.1-flash": USAGE };
+    const byModel = { "deepseek/deepseek-v4.1-flash": USAGE };
+    const attributed = { ...USAGE, byModel };
 
     await notifyTurnCallerStep({
       caller,
       lifecycle: "terminal",
       sessionId: "child-session",
-      settled: { output: "ok", usage: USAGE, usageByModel },
+      settled: { output: "ok", usage: attributed },
     });
     await notifyTurnCallerStep({
       caller,
       lifecycle: "parked",
       sessionId: "child-session",
-      settled: { isError: true, output: "boom", usage: USAGE, usageByModel },
+      settled: { isError: true, output: "boom", usage: attributed },
     });
     await notifyCancelledTaskCallerStep({
       caller,
       lifecycle: "parked",
       sessionId: "child-session",
-      usage: USAGE,
-      usageByModel,
+      usage: attributed,
     });
 
     expect(sentBodies).toHaveLength(3);
     for (const body of sentBodies) {
-      expect(body.usageByModel).toEqual(usageByModel);
-      const outcome = body.outcome as Record<string, unknown>;
+      expect("usageByModel" in body).toBe(false);
+      const outcome = body.outcome as {
+        readonly kind: string;
+        readonly result: { readonly kind: string };
+        readonly usageDelta: { readonly byModel?: unknown };
+      };
       expect(Object.keys(outcome).sort()).toEqual(["kind", "result", "usageDelta"]);
-      expect("usageByModel" in outcome).toBe(false);
+      expect(outcome.usageDelta.byModel).toEqual(byModel);
     }
     expect(
       (sentBodies[0]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
@@ -623,7 +627,7 @@ describe("turn caller binding", () => {
     ).toBe("cancelled");
   });
 
-  it("omits an invalid optional usageByModel before posting a valid remote callback", async () => {
+  it("omits an invalid optional byModel before posting a valid remote callback", async () => {
     const sentBodies: Record<string, unknown>[] = [];
     requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
       sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
@@ -644,15 +648,18 @@ describe("turn caller binding", () => {
       sessionId: "child-session",
       settled: {
         output: "ok",
-        usage: USAGE,
-        usageByModel: {
-          "deepseek/deepseek-v4.1-flash": { ...USAGE, inputTokens: USAGE.inputTokens + 50 },
+        usage: {
+          ...USAGE,
+          byModel: {
+            "deepseek/deepseek-v4.1-flash": { ...USAGE, inputTokens: USAGE.inputTokens + 50 },
+          },
         },
       },
     });
 
     expect(sentBodies).toHaveLength(1);
-    expect("usageByModel" in sentBodies[0]!).toBe(false);
+    const outcome = sentBodies[0]!.outcome as { readonly usageDelta: Record<string, unknown> };
+    expect("byModel" in outcome.usageDelta).toBe(false);
     expect(sentBodies[0]!.output).toBe("ok");
   });
 });

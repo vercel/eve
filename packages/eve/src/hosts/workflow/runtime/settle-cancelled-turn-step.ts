@@ -31,14 +31,13 @@ import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import type { ControlDelivery, HarnessSession } from "#harness/types.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { createEveCoreHost } from "#hosts/register-eve-host.js";
-import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 
 export interface CancelledTurnSettleResult {
   readonly serializedContext: Record<string, unknown>;
   readonly sessionState: DurableSessionState;
   readonly history: HarnessModelMessage[];
   readonly usage?: TokenUsage;
-  readonly usageByModel?: UsageByModel;
 }
 
 interface CancelledTurnSettleInput extends SessionHistoryStepInput {
@@ -170,22 +169,10 @@ export async function settleCancelledTurn(
           return { session: cancelledSession };
         }
         const reported = takeSessionUsageDelta(cancelledSession);
-        return {
-          result: {
-            usage: reported.delta,
-            ...(reported.deltaByModel !== undefined && { usageByModel: reported.deltaByModel }),
-          },
-          session: reported.session,
-        };
+        return { result: reported.delta, session: reported.session };
       },
     });
-    return usage === undefined
-      ? published
-      : {
-          ...published,
-          usage: usage.usage,
-          ...(usage.usageByModel !== undefined && { usageByModel: usage.usageByModel }),
-        };
+    return usage === undefined ? published : { ...published, usage };
   } finally {
     forgetSessionLive(input.sessionState.sessionId);
   }

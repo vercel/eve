@@ -292,7 +292,6 @@ export interface CallReceipt {
   readonly part: ToolResultPart;
   readonly result?: RuntimeActionResult;
   readonly usage?: TokenUsage;
-  readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
 }
 
 function receiptOf(part: ToolResultPart): RuntimeActionResult {
@@ -312,9 +311,8 @@ export function recordDelegatedUsage(
   view: SessionView,
   callId: string | undefined,
   usage: Usage,
-  byModel?: import("#shared/token-usage.js").UsageByModel,
 ): Transition {
-  return unchanged(view, [delegatedUsageFact(callId, usage, byModel)]);
+  return unchanged(view, [delegatedUsageFact(callId, usage)]);
 }
 
 export function settle(
@@ -324,7 +322,7 @@ export function settle(
 ) {
   const events: SessionEvent[] = [];
   const batches = [...view.turn.batches];
-  for (const { part, result = receiptOf(part), usage, usageByModel } of input.results) {
+  for (const { part, result = receiptOf(part), usage } of input.results) {
     const index = batches.findIndex((batch) => Object.hasOwn(batch.work, part.toolCallId));
     const batch = batches[index];
     if (batch === undefined) continue;
@@ -352,7 +350,7 @@ export function settle(
           view.projection.view.tasks[recorded.taskId]?.startedBy.callId === result.callId));
     if (recorded !== undefined && !ownsRunningTask && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
-      if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage, usageByModel));
+      if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage));
     }
   }
   const complete = batches.filter(isBatchComplete);

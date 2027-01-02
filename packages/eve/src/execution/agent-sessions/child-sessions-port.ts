@@ -52,7 +52,7 @@ import { isObject } from "#shared/guards.js";
 import type { JsonValue } from "#shared/json.js";
 import { NonRetryableError } from "#shared/run-errors.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
-import { isPositiveTokenUsage } from "#shared/token-usage-math.js";
+import { flatTokenUsage, isPositiveTokenUsage } from "#shared/token-usage-math.js";
 
 export interface WorkflowChildSessionsHostOptions {
   readonly agentSessions: RunAgentSessions;
@@ -597,9 +597,8 @@ export function createWorkflowChildSessionsHostPort(
           const result = readChildResultPayload(payload);
           if (result === undefined) continue;
           const usage = result.usage ?? result.outcome?.usageDelta;
-          const usageByModel = result.usageByModel ?? result.outcome?.usageByModel;
           if (isPositiveTokenUsage(usage)) {
-            await store.apply(recordDelegatedUsage(store.view(), callId, usage, usageByModel));
+            await store.apply(recordDelegatedUsage(store.view(), callId, usage));
           }
           await withdrawChildInteractions(store, rec.address?.sessionId);
           const childSessionId = rec.address?.sessionId ?? "";
@@ -642,7 +641,7 @@ export function createWorkflowChildSessionsHostPort(
             name,
             ...(settled.kind === "settled" && { output: settled.output }),
             target: rec.target,
-            ...(isPositiveTokenUsage(usage) && { usage }),
+            ...(isPositiveTokenUsage(usage) && { usage: flatTokenUsage(usage) }),
           });
         }
         return { event: { childEvents, kind: "child" }, kind: "event" };

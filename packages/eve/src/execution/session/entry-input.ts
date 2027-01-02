@@ -49,6 +49,5 @@ export interface WorkflowEntryResult {
   readonly isError?: boolean;
   readonly usage?: TokenUsage;
   readonly usageDelta?: TokenUsage;
-  readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
   readonly output: unknown;
 }

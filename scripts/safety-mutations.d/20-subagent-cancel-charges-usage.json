@@ -2,8 +2,8 @@
   "id": "20-subagent-cancel-charges-usage",
   "invariant": "Cancelling a subagent still charges the child's incurred token usage to the parent session budget.",
   "file": "packages/eve/src/hosts/fenced/child-sessions.ts",
-  "find": "const childRecord = await child.getRecord(rec.childSessionId);\n            const total = positiveUsageOf(childRecord);",
-  "replace": "const childRecord = await child.getRecord(rec.childSessionId);\n            const total = undefined;",
+  "find": "const total = billableUsageOf(await child.getRecord(rec.childSessionId));",
+  "replace": "const total = undefined;",
   "test": "src/embed/core-subagents.test.ts",
   "filter": "charges incurred child token usage to the parent budget when cancelling a sleeping subagent"
 }

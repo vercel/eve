@@ -8,5 +8,8 @@ export interface TokenUsage {
   marketCostUsd?: number | undefined;
 }
 
-/** Provider-reported token usage keyed by model identifier. */
 export type UsageByModel = Readonly<Record<string, TokenUsage>>;
+
+export interface AttributedUsage extends TokenUsage {
+  readonly byModel?: UsageByModel | undefined;
+}

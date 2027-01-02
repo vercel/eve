@@ -12,7 +12,6 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
 import type { ModelOwner } from "#protocol/session-events/families/model.js";
-import type { UsageByModel } from "#shared/token-usage.js";
 import { transition, type Transition } from "./commit.js";
 import { commitOf } from "./commit.js";
 import type { SessionView } from "./view.js";
@@ -76,7 +75,6 @@ export function taskSpend(
     readonly settling: readonly SessionEvent[];
     readonly sourceCallId: string | undefined;
     readonly spend: Usage;
-    readonly spendByModel?: UsageByModel;
     readonly taskId: string;
   },
 ): Transition {
@@ -84,21 +82,14 @@ export function taskSpend(
   const call = settled.find((event) => event.data.callId === input.sourceCallId) ?? settled[0];
   const event =
     call === undefined
-      ? {
-          ...delegatedUsageFact(undefined, input.spend, input.spendByModel),
-          scope: { taskId: input.taskId },
-        }
-      : delegatedUsageFact(call.data.callId, input.spend, input.spendByModel);
+      ? { ...delegatedUsageFact(undefined, input.spend), scope: { taskId: input.taskId } }
+      : delegatedUsageFact(call.data.callId, input.spend);
   return transition({ events: [event], turn: view.turn });
 }
 
-export function lateTaskSpend(
-  view: SessionView,
-  spend: Usage | undefined,
-  spendByModel?: UsageByModel,
-): Transition {
+export function lateTaskSpend(view: SessionView, spend: Usage | undefined): Transition {
   return transition({
-    events: spend === undefined ? [] : [delegatedUsageFact(undefined, spend, spendByModel)],
+    events: spend === undefined ? [] : [delegatedUsageFact(undefined, spend)],
     turn: view.turn,
   });
 }

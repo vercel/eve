@@ -618,24 +618,13 @@ async function runSessionLoop(
           progress.caller = caller;
           return {
             kind: "terminal",
-            outcome: hookEnded(end.hook, {
-              cancelled: {
-                usage: settled.usage,
-                ...(settled.usageByModel !== undefined && { usageByModel: settled.usageByModel }),
-              },
-            }),
+            outcome: hookEnded(end.hook, { cancelled: { usage: settled.usage } }),
           };
         }
         if (caller !== undefined) {
           const notification = { caller, sessionId: boot.sessionId };
           await notifyCancelledTaskCallerStep(
-            settled.usage === undefined
-              ? notification
-              : {
-                  ...notification,
-                  usage: settled.usage,
-                  ...(settled.usageByModel !== undefined && { usageByModel: settled.usageByModel }),
-                },
+            settled.usage === undefined ? notification : { ...notification, usage: settled.usage },
           );
         }
       } else {

@@ -1,10 +1,29 @@
-import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import type { AttributedUsage, TokenUsage, UsageByModel } from "#shared/token-usage.js";
 
 export function isUsageReading(count: number | undefined): count is number {
   return count !== undefined && count >= 0 && count < Infinity;
 }
 
-export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
+export function flatTokenUsage(usage: AttributedUsage): TokenUsage {
+  return {
+    cacheReadTokens: usage.cacheReadTokens,
+    cacheWriteTokens: usage.cacheWriteTokens,
+    ...(usage.costUsd !== undefined && { costUsd: usage.costUsd }),
+    inputTokens: usage.inputTokens,
+    ...(usage.marketCostUsd !== undefined && { marketCostUsd: usage.marketCostUsd }),
+    outputTokens: usage.outputTokens,
+  };
+}
+
+export function withUsageByModel(
+  usage: TokenUsage,
+  byModel: UsageByModel | undefined,
+): AttributedUsage {
+  const flat = flatTokenUsage(usage);
+  return byModel !== undefined && Object.keys(byModel).length > 0 ? { ...flat, byModel } : flat;
+}
+
+function addFlatTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
   const marketCostUsd =
     a.marketCostUsd === undefined && b.marketCostUsd === undefined
       ? undefined
@@ -20,6 +39,12 @@ export function addTokenUsage(a: TokenUsage, b: TokenUsage): TokenUsage {
     ...(marketCostUsd !== undefined && { marketCostUsd }),
     outputTokens: a.outputTokens + b.outputTokens,
   };
+}
+
+export function addTokenUsage(a: AttributedUsage, b: AttributedUsage): AttributedUsage {
+  const total = addFlatTokenUsage(a, b);
+  const byModel = addUsageByModel(a.byModel, b.byModel);
+  return byModel !== undefined ? { ...total, byModel } : total;
 }
 
 export function sameTokenUsage(a: TokenUsage, b: TokenUsage | undefined): boolean {
@@ -38,8 +63,8 @@ export function isPositiveTokenUsage(usage: TokenUsage | undefined): usage is To
   return usage !== undefined && Object.values(usage).some((n) => typeof n === "number" && n > 0);
 }
 
-export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): TokenUsage {
-  if (counted === undefined) return total;
+function flatUsageSince(total: TokenUsage, counted: TokenUsage | undefined): TokenUsage {
+  if (counted === undefined) return flatTokenUsage(total);
   const marketCostUsd =
     total.marketCostUsd === undefined
       ? undefined
@@ -52,6 +77,16 @@ export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): 
     ...(marketCostUsd !== undefined && { marketCostUsd }),
     outputTokens: total.outputTokens - counted.outputTokens,
   };
+}
+
+export function usageSince(
+  total: AttributedUsage,
+  counted: AttributedUsage | undefined,
+): AttributedUsage {
+  if (counted === undefined) return total;
+  const diff = flatUsageSince(total, counted);
+  const byModel = usageByModelSince(total.byModel, counted.byModel);
+  return byModel !== undefined ? { ...diff, byModel } : diff;
 }
 
 const FORBIDDEN_MODEL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -70,14 +105,15 @@ export function addUsageByModel(
   if (a !== undefined) {
     for (const [modelId, usage] of Object.entries(a)) {
       if (!isSafeModelId(modelId)) continue;
-      merged[modelId] = usage;
+      merged[modelId] = flatTokenUsage(usage);
     }
   }
   if (b !== undefined) {
     for (const [modelId, usage] of Object.entries(b)) {
       if (!isSafeModelId(modelId)) continue;
       const existing = merged[modelId];
-      merged[modelId] = existing === undefined ? usage : addTokenUsage(existing, usage);
+      merged[modelId] =
+        existing === undefined ? flatTokenUsage(usage) : addFlatTokenUsage(existing, usage);
     }
   }
   return Object.keys(merged).length > 0 ? merged : undefined;
@@ -93,7 +129,7 @@ export function usageByModelSince(
     if (!isSafeModelId(modelId)) continue;
     const previous =
       counted !== undefined && Object.hasOwn(counted, modelId) ? counted[modelId] : undefined;
-    const diff = usageSince(usage, previous);
+    const diff = flatUsageSince(usage, previous);
     const changed =
       diff.inputTokens > 0 ||
       diff.outputTokens > 0 ||
@@ -105,23 +141,6 @@ export function usageByModelSince(
     if (changed) delta[modelId] = diff;
   }
   return Object.keys(delta).length > 0 ? delta : undefined;
-}
-
-export function sameUsageByModel(
-  a: UsageByModel | undefined,
-  b: UsageByModel | undefined,
-): boolean {
-  if (a === b) return true;
-  if (a === undefined || b === undefined) return false;
-  const keysA = Object.keys(a);
-  const keysB = Object.keys(b);
-  if (keysA.length !== keysB.length) return false;
-  for (const key of keysA) {
-    const usageA = a[key];
-    const usageB = Object.hasOwn(b, key) ? b[key] : undefined;
-    if (usageA === undefined || !sameTokenUsage(usageA, usageB)) return false;
-  }
-  return true;
 }
 
 export function validateUsageByModel(

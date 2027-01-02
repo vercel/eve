@@ -3,7 +3,6 @@ export const SESSION_STATE_KEYS = {
   nextTaskHold: "eve.harness.nextTaskHold",
   hitlRequests: "eve.runtime.hitl.requests",
   reportedSessionUsage: "eve.harness.reportedSessionUsage",
-  reportedSessionUsageByModel: "eve.harness.reportedSessionUsageByModel",
   sessionProjection: "eve.harness.sessionProjection",
   turnClientContext: "eve.harness.turnClientContext",
   turnInterruptions: "eve.turn-interruptions",

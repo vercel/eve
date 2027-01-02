@@ -1,5 +1,5 @@
 import type { JsonValue } from "#shared/json.js";
-import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import type { TokenUsage } from "#shared/token-usage.js";
 
 export type AgentTurnResult =
   | {
@@ -19,11 +19,9 @@ export type AgentTurnOutcome =
       readonly kind: "parked";
       readonly result: AgentTurnResult;
       readonly usageDelta: TokenUsage;
-      readonly usageByModel?: UsageByModel;
     }
   | {
       readonly kind: "terminal";
       readonly result: AgentTurnResult;
       readonly usageDelta: TokenUsage;
-      readonly usageByModel?: UsageByModel;
     };
