@@ -6,6 +6,7 @@ import {
   isFreeformAction,
   isHitlAction,
   renderInteractionPostParts,
+  settledApprovalLabel,
 } from "#channels/slack/hitl.js";
 import { answeredBlocksFromActionBlock } from "#channels/slack/interaction-cards.js";
 import {
@@ -54,7 +55,11 @@ export function endingOf(interaction: Interaction): {
   const { answer, outcome, request } = interaction;
   if (answer !== undefined) {
     const option = request.options?.find((candidate) => candidate.id === answer.optionId);
-    const label = option?.label ?? answer.text ?? answer.optionId ?? "Answered";
+    const label =
+      optionLabelOf(interaction, answer.optionId, option?.label) ??
+      answer.text ??
+      answer.optionId ??
+      "Answered";
     return { label, text: `Answered: ${escapeSlackText(label)}` };
   }
   const label =
@@ -69,7 +74,20 @@ export function threadNoteEndingOf(interaction: Interaction): string {
     request.kind === "approval"
       ? request.options?.find((candidate) => candidate.id === answer.optionId)
       : undefined;
-  return option === undefined ? "Answered" : `Answered: ${escapeSlackText(option.label)}`;
+  const label =
+    option === undefined ? undefined : optionLabelOf(interaction, answer.optionId, option.label);
+  return label === undefined ? "Answered" : `Answered: ${escapeSlackText(label)}`;
+}
+
+function optionLabelOf(
+  interaction: Interaction,
+  optionId: string | undefined,
+  optionLabel: string | undefined,
+): string | undefined {
+  const { kind } = interaction.request;
+  return kind === "approval" || kind === "budget"
+    ? settledApprovalLabel(optionId, optionLabel)
+    : optionLabel;
 }
 
 function answeredSection(prompt: string, label: string, userId?: string): BlockKitBlock {

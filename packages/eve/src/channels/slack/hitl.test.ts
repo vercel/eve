@@ -14,6 +14,7 @@ import {
   isFreeformAction,
   isHitlAction,
   renderInteractionPostParts,
+  settledApprovalLabel,
 } from "#channels/slack/hitl.js";
 import {
   answerFromSlackAction,
@@ -556,6 +557,10 @@ describe("renderInteractionBlocks", () => {
       response: { interactionId: "call_abc123", optionId: "team_1" },
     });
     expect(answerLabelOf({ blockId: actions.block_id, label: button.text.text })).toBe("Team 1");
+    expect(settledApprovalLabel("approve", "Approve")).toBe("Approved");
+    expect(settledApprovalLabel("deny", "Deny")).toBe("Denied");
+    expect(settledApprovalLabel("deny", "Stop")).toBe("Stop");
+    expect(settledApprovalLabel("approve", "Ship it")).toBe("Ship it");
   });
 
   it("renders a 'Type your answer' freeform button when the request has no options", () => {

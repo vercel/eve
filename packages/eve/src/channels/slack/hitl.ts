@@ -18,6 +18,7 @@ import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js
 import type { Interaction } from "#channel/interaction-prompts.js";
 import { truncate as truncateWithEllipsis } from "#channel/text.js";
 import type { SlackSessionTarget } from "#channels/slack/types.js";
+import { APPROVE_OPTION_ID, DENY_OPTION_ID } from "#protocol/interaction-options.js";
 
 /**
  * Wire-format prefix every framework HITL widget mints onto its
@@ -48,6 +49,15 @@ export function answerLabelOf(action: {
   return isUseButton && label?.startsWith(USE_LABEL_PREFIX)
     ? label.slice(USE_LABEL_PREFIX.length)
     : label;
+}
+
+export function settledApprovalLabel(
+  optionId: string | undefined,
+  label: string | undefined,
+): string | undefined {
+  if (optionId === APPROVE_OPTION_ID && label === "Approve") return "Approved";
+  if (optionId === DENY_OPTION_ID && label === "Deny") return "Denied";
+  return label;
 }
 
 const HITL_ROUTE_PREFIX = `${ANSWER_ACTION_PREFIX}route:`;
