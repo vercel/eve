@@ -190,18 +190,18 @@
         "sessionId": "wrun_<ulid0>",
         "state": {
           "eve.harness.reportedSessionUsage": {
+            "byModel": {
+              "eve-test/layout": {
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "inputTokens": 2,
+                "outputTokens": 2
+              }
+            },
             "cacheReadTokens": 0,
             "cacheWriteTokens": 0,
             "inputTokens": 2,
             "outputTokens": 2
-          },
-          "eve.harness.reportedSessionUsageByModel": {
-            "eve-test/layout": {
-              "cacheReadTokens": 0,
-              "cacheWriteTokens": 0,
-              "inputTokens": 2,
-              "outputTokens": 2
-            }
           },
           "eve.harness.sessionProjection": {
             "counters": {
