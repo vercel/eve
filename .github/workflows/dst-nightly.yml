@@ -53,7 +53,6 @@ jobs:
             src/hosts/fenced/core-subagents.dst.test.ts \
             src/hosts/fenced/subagent-tree-conservation.dst.test.ts \
             src/hosts/fenced/redaction-safety-fuzz.dst.test.ts \
-            src/hosts/local/local-actor.dst.test.ts \
             src/hosts/runtime/transcript-sse-fuzz.dst.test.ts \
             src/hosts/runtime/boundary-schema-fuzz.dst.test.ts \
             src/hosts/world/world-actor.dst.test.ts \

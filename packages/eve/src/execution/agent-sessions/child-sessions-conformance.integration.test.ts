@@ -10,13 +10,15 @@ vi.mock("#ai/decide-core.js", () => ({
 }));
 import { createChannelAddress } from "#channel/channel-address.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
+import { withBundledCompiledArtifacts } from "#execution/session/runtime-artifacts-source.js";
 import { defineResumableTool } from "#hosts/fenced/durable-tools.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { ensureEveCoreHostRegistered } from "#hosts/register-eve-host.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
 import {
   sessionAgentFromConfig,
   toServerCoreAgentInput,
 } from "#hosts/runtime/lower-agent-config.js";
+import { createServerAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { emptySessionView, foldReceivedEvent } from "#protocol/session-projection/fold.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
@@ -107,11 +109,6 @@ async function openConformanceSession(
   def: ConformanceAgentDef,
   options?: {
     readonly auth?: SessionAuthContext;
-    readonly modelMetadata?: Parameters<typeof sessionAgentFromConfig>[1] extends infer T
-      ? T extends { readonly modelMetadata?: infer M }
-        ? M
-        : never
-      : never;
   },
 ): Promise<ConformanceHandle> {
   const normalizedDef = {
@@ -121,13 +118,9 @@ async function openConformanceSession(
   } as ConformanceAgentDef;
   let handle: ConformanceHandle;
   if (host === "fenced") {
-    const coreInput = toServerCoreAgentInput(
-      normalizedDef,
-      normalizedDef.name ?? "conformance",
-      { bindNode: () => ({}) } as never,
-      undefined,
-      options?.modelMetadata !== undefined ? { modelMetadata: options.modelMetadata } : undefined,
-    );
+    const coreInput = toServerCoreAgentInput(normalizedDef, normalizedDef.name ?? "conformance", {
+      bindNode: () => ({}),
+    } as never);
     const session = createCoreSession({
       agent: coreInput,
       sessionId: `fenced-${crypto.randomUUID()}`,
@@ -154,14 +147,17 @@ async function openConformanceSession(
       },
     };
   } else {
-    const sessionAgent = sessionAgentFromConfig(
+    const serverAgent = createServerAgent(
       {
         ...normalizedDef,
         name: normalizedDef.name ?? "conformance",
       },
-      options?.modelMetadata !== undefined ? { modelMetadata: options.modelMetadata } : undefined,
+      {},
+      {
+        workflowRuns: true,
+      },
     );
-    const runtime = createLocalRuntime({ agent: sessionAgent });
+    const runtime = createEmbeddedRuntime(serverAgent, { channelName: "conformance" });
     const defaultAuth = options?.auth ?? null;
     const address = createChannelAddress({
       adapter: { kind: "http" },
@@ -191,7 +187,7 @@ async function openConformanceSession(
           const ended = await session.end({ auth: defaultAuth });
           await ended.result().catch(() => {});
         } finally {
-          await runtime.dispose();
+          await serverAgent.close();
         }
       },
     };
@@ -444,22 +440,9 @@ describe.each<HostKind>(["fenced", "workflow"])(
         { chunkDelayInMs: null, modelId: "gpt-5.4", provider: "openai" },
       );
 
-      const handle = await openConformanceSession(
-        host,
+      await withBundledCompiledArtifacts(
         {
-          model: rootModel.model,
-          reasoning: "low",
-          tools: {
-            agent: agent({
-              models: (selection) => {
-                seenSelections.push({ model: selection.model, reasoning: selection.reasoning });
-                return { model: resolvedChild.model, modelContextWindowTokens: 128_000 };
-              },
-            }),
-          },
-        },
-        {
-          modelMetadata: async () => ({
+          modelMetadata: {
             fetchedAt: null,
             kind: "eve-model-metadata",
             models: [
@@ -472,19 +455,32 @@ describe.each<HostKind>(["fenced", "workflow"])(
                   },
                 ],
                 slug: "openai/gpt-5.4",
-                tags: ["tool-use", "reasoning"],
               },
             ],
             providerAliases: {},
             version: 1,
-          }),
+          },
+        },
+        async () => {
+          const handle = await openConformanceSession(host, {
+            model: rootModel.model,
+            reasoning: "low",
+            tools: {
+              agent: agent({
+                models: (selection) => {
+                  seenSelections.push({ model: selection.model, reasoning: selection.reasoning });
+                  return { model: resolvedChild.model, modelContextWindowTokens: 128_000 };
+                },
+              }),
+            },
+          });
+          expect(await handle.send("RUN_RESOLVER")).toBe("RESOLVED:RESOLVER_CHILD_OK");
+          expect(seenSelections).toEqual([{ model: "openai/gpt-5.4", reasoning: "medium" }]);
+          expect(resolvedChild.calls).toHaveLength(1);
+          expect(await handle.send("RUN_REASONING_ONLY")).toBe("REASON:REASONING_CHILD_OK");
+          expect(childReasoning).toBe("high");
         },
       );
-      expect(await handle.send("RUN_RESOLVER")).toBe("RESOLVED:RESOLVER_CHILD_OK");
-      expect(seenSelections).toEqual([{ model: "openai/gpt-5.4", reasoning: "medium" }]);
-      expect(resolvedChild.calls).toHaveLength(1);
-      expect(await handle.send("RUN_REASONING_ONLY")).toBe("REASON:REASONING_CHILD_OK");
-      expect(childReasoning).toBe("high");
     });
 
     it("keeps a running agent({ models }) task alive and returns a truthful error on model mismatch while working", async () => {

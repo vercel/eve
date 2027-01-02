@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { slackChannel } from "#channels/slack/slackChannel.js";
+import { contextStorage } from "#context/container.js";
+import { SessionKey } from "#context/keys.js";
 import { createMemoryStorage } from "#hosts/fenced/storage.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { createChannelHandler, createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
@@ -2106,6 +2108,199 @@ describe("createChannelRoute for Web Fetch & Next.js", () => {
         .toEqual([]);
       expect(await inner.list(`chunk:${created.sessionId}/`)).toEqual([]);
     } finally {
+      await rt.close();
+    }
+  });
+
+  it("clears previous-turn steering context before between-turn adapter delivery", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "chat",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "alice",
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "chat",
+      principalId: "bob",
+      principalType: "user" as const,
+      subject: "bob",
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string>();
+    const observedSteeredBy: Array<readonly string[]> = [];
+    const channel = defineChannel({
+      deliver: (payload) => {
+        observedSteeredBy.push(
+          (contextStorage.getStore()?.get(SessionKey)?.auth.steeredBy ?? []).map(
+            (p) => p.principalId,
+          ),
+        );
+        return { message: payload.message };
+      },
+      routes: [POST("/hook", async () => new Response("ok"))],
+    });
+    const rt = createAgent(
+      {
+        instructions: "Answer briefly.",
+        model: createScriptedModel([
+          { toolCall: { id: "hold-1", input: {}, name: "hold" } },
+          "Steered turn finished.",
+          "Fresh turn finished.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          hold: defineTool({
+            description: "Hold until released.",
+            execute: async () => {
+              started.resolve();
+              return { value: await release.promise };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      { channels: { chat: channel }, storage: memory() },
+    );
+    const embedded = createEmbeddedRuntime(rt, { channelName: "chat" });
+    try {
+      const created = await embedded.createSession({
+        adapter: { kind: "chat" },
+        auth: alice,
+        input: { message: "Turn 1 from Alice" },
+      });
+      await started.promise;
+
+      await embedded.dispatchSession({
+        command: {
+          auth: bob,
+          kind: "send",
+          payload: { message: "Steer from Bob" },
+          principalPolicy: "retain",
+          turnPolicy: "steer",
+        },
+        sessionId: created.sessionId,
+      });
+      release.resolve("First step done");
+      for await (const event of created.events) {
+        if (event.type === "turn.settled") break;
+      }
+
+      const second = await embedded.dispatchSession({
+        command: {
+          auth: alice,
+          kind: "send",
+          payload: { message: "Turn 2 from Alice" },
+        },
+        sessionId: created.sessionId,
+      });
+      expect(second.status).toBe("accepted");
+      expect(observedSteeredBy).toEqual([[], ["bob"], []]);
+    } finally {
+      release.resolve("cleanup");
+      await rt.close();
+    }
+  });
+
+  it("fetches admitted steering attachments with the sender's auth rather than the retained caller", async () => {
+    const alice = {
+      attributes: {},
+      authenticator: "channel",
+      issuer: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const bob = {
+      attributes: {},
+      authenticator: "channel",
+      issuer: "test",
+      principalId: "bob",
+      principalType: "user" as const,
+    };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<string>();
+    const seenFetchAuth: Array<{ readonly url: string; readonly principalId: string | null }> = [];
+    const seenDeliverAuth: Array<string | null> = [];
+
+    const chat = defineChannel({
+      deliver(payload, ctx) {
+        seenDeliverAuth.push(ctx.session.auth.current?.principalId ?? null);
+        return { message: payload.message };
+      },
+      async fetchFile(url, ctx) {
+        const principalId = ctx?.session.auth.current?.principalId ?? null;
+        seenFetchAuth.push({ principalId, url });
+        if (principalId !== "alice") return null;
+        return Buffer.from("alice-secret");
+      },
+      routes: [],
+      uploadPolicy: { allowedMediaTypes: ["text/plain"], maxBytes: 1024 },
+    });
+
+    const rt = await createAgent(
+      {
+        instructions: "Reply briefly.",
+        model: createScriptedModel([
+          { toolCall: { id: "hold-1", input: {}, name: "hold" } },
+          "Steered turn finished.",
+        ]).model,
+        modelContextWindowTokens: 128_000,
+        tools: {
+          hold: defineTool({
+            description: "Hold until released.",
+            execute: async () => {
+              started.resolve();
+              return { value: await release.promise };
+            },
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      {
+        channels: { chat },
+        storage: memory(),
+      },
+    );
+    const embedded = createEmbeddedRuntime(rt, { channelName: "chat" });
+    try {
+      const created = await embedded.createSession({
+        adapter: { kind: "chat" },
+        auth: alice,
+        input: { message: "Turn 1 from Alice" },
+      });
+      await started.promise;
+
+      await embedded.dispatchSession({
+        command: {
+          auth: bob,
+          kind: "send",
+          payload: {
+            message: [
+              { text: "Read this", type: "text" },
+              {
+                data: new URL("https://files.example/alice-private.txt"),
+                mediaType: "text/plain",
+                type: "file",
+              },
+            ],
+          },
+          principalPolicy: "retain",
+          turnPolicy: "steer",
+        },
+        sessionId: created.sessionId,
+      });
+      release.resolve("First step done");
+      for await (const event of created.events) {
+        if (event.type === "turn.settled") break;
+      }
+
+      expect(seenDeliverAuth).toEqual(["alice", "alice"]);
+      expect(seenFetchAuth).toEqual([
+        { principalId: "bob", url: "https://files.example/alice-private.txt" },
+      ]);
+    } finally {
+      release.resolve("cleanup");
       await rt.close();
     }
   });
