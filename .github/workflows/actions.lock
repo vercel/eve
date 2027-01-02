@@ -14,12 +14,17 @@ workflows:
     '.github/workflows/changeset-title.yml':
         - 'actions/checkout@v7'
         - 'actions/setup-node@v7'
+    '.github/workflows/check-bot-pr.yml':
+        - 'actions/checkout@v7'
+        - 'actions/github-script@v9'
     '.github/workflows/ci.yml':
         - 'actions/cache@v6'
         - 'actions/checkout@v7'
         - 'actions/setup-node@v7'
         - 'oven-sh/setup-bun@v2'
         - 'pnpm/action-setup@v6'
+    '.github/workflows/deploy-approved-previews.yml':
+        - 'actions/github-script@v9'
     '.github/workflows/docker-image-size-analysis.yml':
         - 'actions/checkout@v7'
         - 'actions/github-script@v9'
