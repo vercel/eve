@@ -1,8 +1,12 @@
-import { getRouterParams, handleCors, type CorsOptions, type H3Event } from "h3";
+import { getRouterParams, type H3Event } from "h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { context as otelContext, trace as otelTrace, type SpanContext } from "@opentelemetry/api";
 import type { RouteContext } from "#definitions/authoring/channel.js";
-import type { NormalizedChannelCorsOptions } from "#channel/cors.js";
+import {
+  buildChannelCorsHeaders,
+  isChannelCorsPreflightRequest,
+  type NormalizedChannelCorsOptions,
+} from "#channel/cors.js";
 import { getChannelInstrumentationKind } from "#channel/compiled-channel.js";
 import { createCrossChannelToFn, toCrossChannelTargets } from "#channel/cross-channel-receive.js";
 import type { RouteHandlerArgs, WebSocketRouteHooks } from "#channel/routes.js";
@@ -24,36 +28,27 @@ import { withLocalDevRequestScope } from "#services/dev-client/local-dev-capabil
 
 const log = createLogger("channel.dispatch");
 
-function toH3CorsOptions(cors: NormalizedChannelCorsOptions): CorsOptions {
-  return {
-    ...(cors.origin !== undefined && {
-      origin: typeof cors.origin === "string" ? cors.origin : [...cors.origin],
-    }),
-    ...(cors.allowHeaders !== undefined && {
-      allowHeaders:
-        typeof cors.allowHeaders === "string" ? cors.allowHeaders : [...cors.allowHeaders],
-    }),
-    ...(cors.exposeHeaders !== undefined && {
-      exposeHeaders:
-        typeof cors.exposeHeaders === "string" ? cors.exposeHeaders : [...cors.exposeHeaders],
-    }),
-    ...(cors.methods !== undefined && {
-      methods: typeof cors.methods === "string" ? cors.methods : [...cors.methods],
-    }),
-    ...(cors.credentials !== undefined && { credentials: cors.credentials }),
-    ...(cors.maxAge !== undefined && { maxAge: cors.maxAge }),
-    ...(cors.preflight !== undefined && { preflight: { ...cors.preflight } }),
-  };
-}
-
 function applyChannelCors(
   event: H3Event,
   cors: NormalizedChannelCorsOptions,
+  forcePreflight = false,
 ): Response | undefined {
-  const preflight = handleCors(event, toH3CorsOptions(cors));
-  return preflight === false
-    ? undefined
-    : new Response(null, { headers: event.res.headers, status: preflight.status ?? 204 });
+  buildChannelCorsHeaders(event.req, cors).forEach((value, key) => {
+    if (key.toLowerCase() === "vary") {
+      event.res.headers.append(key, value);
+      event.res.errHeaders.append(key, value);
+    } else {
+      event.res.headers.set(key, value);
+      event.res.errHeaders.set(key, value);
+    }
+  });
+  if (!forcePreflight && !isChannelCorsPreflightRequest(event.req)) {
+    return undefined;
+  }
+  return new Response(null, {
+    headers: event.res.headers,
+    status: cors.preflight?.statusCode ?? 204,
+  });
 }
 
 function decodeRouteParams(event: H3Event): Record<string, string> | undefined {
@@ -160,7 +155,7 @@ export async function dispatchChannelPreflightRequest(
       { status: 404 },
     );
   }
-  return applyChannelCors(event, channel.cors) ?? new Response(null, { status: 204 });
+  return applyChannelCors(event, channel.cors, true)!;
 }
 
 export async function dispatchChannelWebSocketRequest(

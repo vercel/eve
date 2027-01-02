@@ -25,7 +25,7 @@ import { defineDynamicSchedules } from "#schedules/subscription.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveWorkflowModulePath } from "#internal/application/package.js";
 import { createHostRouteTable } from "#routes/host-route-table.js";
-import { renderDirectRouteTable } from "#internal/build/host/application-builder.js";
+import { renderDirectRoutesModule } from "#internal/build/host/application-builder.js";
 import type { WorkflowBacklogModules } from "#routes/workflow-backlog.js";
 import {
   createDirectRouter,
@@ -191,7 +191,7 @@ async function serve(input: {
     "export async function installWorkflowWorldPlugin() {}\n",
   );
 
-  const graph = await renderDirectRouteTable(
+  const routesSource = renderDirectRoutesModule(
     createHostRouteTable({
       ...makeTarget(input.world, input.channels, input.vercelScheduleCollection),
       mode: input.mode,
@@ -200,57 +200,31 @@ async function serve(input: {
     }),
     {
       appRoot: process.cwd(),
-      artifactsConfig,
-      artifactsConfigPath: join(directory, "route-config.json"),
-      workflowArtifacts: {
-        stepTargets: [],
-        stepsPath: join(directory, "steps.mjs"),
-        workflowsPath,
-      },
-      workflowWorldPluginPath,
+      routeData: artifactsConfig,
+      workflowArtifacts: { workflowsPath },
+      workflowWorldId: workflowWorldPluginPath,
     },
   );
 
-  const modules = new Map<string, { default: unknown }>();
-  const urls = new Map<string, string>();
-  let index = 0;
-  for (const [id, source] of graph.virtual.entries()) {
-    let linked = source;
-    for (const [virtualId, url] of urls) {
-      linked = linked.replaceAll(JSON.stringify(virtualId), JSON.stringify(url));
-    }
-    const file = join(directory, `virtual-${index++}.mjs`);
-    await writeFile(file, linked);
-    urls.set(id, pathToFileURL(file).href);
-    modules.set(id, await import(pathToFileURL(file).href));
-  }
-  const load = async (handler: string) =>
-    (modules.get(handler) ?? (await import(pathToFileURL(handler).href))).default;
-
-  const httpRoutes: DirectHttpRoute[] = [];
-  const wsRoutes: DirectWebSocketRoute[] = [];
-  for (const entry of graph.routes) {
-    const handler = await load(entry.handlerId);
-    if (entry.kind === "ws") {
-      wsRoutes.push({
-        handler: handler as DirectWebSocketRoute["handler"],
-        path: entry.path,
-      });
-    } else {
-      httpRoutes.push({
-        ...(entry.head === false && { head: false }),
-        handler: handler as DirectHttpRoute["handler"],
-        method: entry.method,
-        path: entry.path,
-      });
-    }
-  }
-  const router = createDirectRouter({ httpRoutes, wsRoutes });
+  const routesFile = join(directory, "routes.mjs");
+  await writeFile(routesFile, routesSource);
+  const rendered = (await import(pathToFileURL(routesFile).href)) as {
+    readonly httpRoutes: readonly DirectHttpRoute[];
+    readonly tasks: readonly {
+      readonly meta?: { readonly description?: string };
+      readonly nitroTaskName: string;
+      run(event: { name: string }): Promise<unknown>;
+    }[];
+    readonly wsRoutes: readonly DirectWebSocketRoute[];
+  };
+  const router = createDirectRouter({
+    httpRoutes: rendered.httpRoutes,
+    wsRoutes: rendered.wsRoutes,
+  });
   return {
     fetch: (path: string, init?: RequestInit) =>
       router.fetch(new Request(`http://localhost${path}`, init)),
-    graph,
-    load,
+    rendered,
   };
 }
 
@@ -264,13 +238,17 @@ describe("rendered host routes", () => {
   });
 
   it("registers GET channel routes with head: false, explicit HEAD separately, and WEBSOCKET as ws routes", async () => {
-    const { graph } = await serve({ mode: "production" });
-    const entriesAt = (route: string) =>
-      graph.routes
+    const { rendered } = await serve({ mode: "production" });
+    const entriesAt = (route: string) => [
+      ...rendered.httpRoutes
         .filter((entry) => entry.path === route)
-        .map((entry) => ({ head: entry.head, kind: entry.kind, method: entry.method }));
+        .map((entry) => ({ head: entry.head, kind: "http" as const, method: entry.method })),
+      ...rendered.wsRoutes
+        .filter((entry) => entry.path === route)
+        .map(() => ({ head: undefined, kind: "ws" as const, method: "WEBSOCKET" })),
+    ];
     const handlerAt = (route: string, method: string) =>
-      graph.routes.find((entry) => entry.path === route && entry.method === method)?.handlerId;
+      rendered.httpRoutes.find((entry) => entry.path === route && entry.method === method)?.handler;
 
     expect(entriesAt("/stream")).toEqual([
       { head: false, kind: "http", method: "GET" },
@@ -379,10 +357,6 @@ describe("rendered host routes", () => {
         getWorld: async () => ({ registerHandler }),
       }));
       const host = await serve({ mode: "production", world });
-
-      await host.load(
-        host.graph.routes.find((entry) => entry.path === EVE_WORKFLOW_FLOW_ROUTE_PATH)!.handlerId,
-      );
       expect(registerHandler.mock.calls.map(([prefix]) => prefix)).toEqual(
         registered ? ["__eve70726f62652d6167656e74_wkf_workflow_"] : [],
       );
@@ -473,17 +447,14 @@ describe("rendered host routes", () => {
       ],
     });
 
-    expect(host.graph.tasks.map((task) => task.nitroTaskName)).toEqual([
+    expect(host.rendered.tasks.map((task) => task.nitroTaskName)).toEqual([
       "eve.daily",
       "eve.digest",
       "eve.weekly",
       "eve.pacific",
     ]);
-    const pacificTask = host.graph.tasks.find((task) => task.nitroTaskName === "eve.pacific")!;
-    const task = (await host.load(pacificTask.handlerId)) as {
-      run(event: { name: string }): Promise<unknown>;
-    };
-    expect(await task.run({ name: "any-task-name" })).toEqual({ result: "ran pacific" });
+    const pacificTask = host.rendered.tasks.find((task) => task.nitroTaskName === "eve.pacific")!;
+    expect(await pacificTask.run({ name: "any-task-name" })).toEqual({ result: "ran pacific" });
     expect(routeModules.dispatchScheduleTask).toHaveBeenCalledWith("pacific", routeRuntime);
   });
 

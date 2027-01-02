@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -8,8 +8,12 @@ import { buildStaticManifest } from "#compiler/build-manifest.js";
 import type { StaticAgentEntry } from "#execution/session/runtime-artifacts-source.js";
 import { getInstrumentationProviders } from "#instrumentation/providers.js";
 import {
-  writeCompiledArtifactsData,
-  writeCompiledArtifactsFiles,
+  COMPILED_ARTIFACTS_AGENT_ENTRY_ID,
+  COMPILED_ARTIFACTS_CHANNELS_ENTRY_ID,
+  COMPILED_ARTIFACTS_DATA_ID,
+  prepareCompiledArtifacts,
+  refreshCompiledArtifactsData,
+  type PreparedCompiledArtifacts,
 } from "#internal/build/host/compiled-artifacts.js";
 import {
   EXTENSION_COMPATIBILITY_MANIFEST_FORMAT_VERSION,
@@ -19,7 +23,32 @@ import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const createAppRoot = useTemporaryAppRoots();
 
-describe("writeCompiledArtifactsFiles", () => {
+async function materializeVirtualModules(
+  outDir: string,
+  artifacts: PreparedCompiledArtifacts,
+): Promise<ReadonlyMap<string, string>> {
+  await mkdir(outDir, { recursive: true });
+  const paths = new Map<string, string>();
+  for (const id of artifacts.virtualModules.keys()) {
+    const fileName = id.startsWith("#eve/") ? id.slice("#eve/".length) : id;
+    paths.set(id, join(outDir, fileName));
+  }
+  await Promise.all(
+    [...artifacts.virtualModules.entries()].map(async ([id, source]) => {
+      let linked = source;
+      for (const [virtualId, filePath] of paths) {
+        linked = linked.replaceAll(
+          JSON.stringify(virtualId),
+          JSON.stringify(pathToFileURL(filePath).href),
+        );
+      }
+      await writeFile(paths.get(id)!, linked);
+    }),
+  );
+  return paths;
+}
+
+describe("prepareCompiledArtifacts", () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__eveChannelFactoryCalls;
     delete (globalThis as Record<string, unknown>).__eveMountCalls;
@@ -30,7 +59,7 @@ describe("writeCompiledArtifactsFiles", () => {
     );
   });
 
-  it("emits a dedicated Nitro instrumentation plugin, registers providers per file, supports default no-file builds, and surfaces import errors", async () => {
+  it("emits a dedicated instrumentation module, registers providers per file, supports default no-file builds, and surfaces import errors", async () => {
     const providerApp = await createAppRoot("eve-compiled-artifacts-providers-", {
       files: {
         "agent/agent.ts":
@@ -52,21 +81,18 @@ describe("writeCompiledArtifactsFiles", () => {
 
     const outDir = join(providerApp.appRoot, ".workflow-build");
     const compileResult = await buildStaticManifest({ startPath: providerApp.appRoot });
-    const generated = await writeCompiledArtifactsFiles({
+    const generated = await prepareCompiledArtifacts({
       compileResult,
       defaultWorkflowWorld: "local",
-      outDir,
     });
 
-    expect(generated.instrumentationPluginPath).toBeDefined();
-    expect(generated.instrumentationSourcePaths).toEqual([
-      join(outDir, "compiled-artifacts-instrumentation-local.mjs"),
-      join(outDir, "compiled-artifacts-instrumentation-otel.mjs"),
-    ]);
-    const bootstrapSource = await readFile(generated.bootstrapPath, "utf8");
+    expect(generated.instrumentationId).toBeDefined();
+    expect(generated.instrumentationSlots).toEqual(["local", "otel"]);
+    const bootstrapSource = generated.virtualModules.get(generated.bootstrapId)!;
     expect(bootstrapSource).not.toContain("__eveProviderSetups");
 
-    await import(pathToFileURL(generated.instrumentationPluginPath!).href);
+    const paths = await materializeVirtualModules(outDir, generated);
+    await import(pathToFileURL(paths.get(generated.instrumentationId!)!).href);
     expect((globalThis as Record<string, unknown>).__eveProviderSetups).toEqual([
       "local:compiled-artifacts-providers",
       "otel:compiled-artifacts-providers",
@@ -80,12 +106,11 @@ describe("writeCompiledArtifactsFiles", () => {
         "agent/instructions.md": "No instrumentation.\n",
       },
     });
-    const emptyGenerated = await writeCompiledArtifactsFiles({
+    const emptyGenerated = await prepareCompiledArtifacts({
       compileResult: await buildStaticManifest({ startPath: emptyApp.appRoot }),
       defaultWorkflowWorld: "local",
-      outDir: join(emptyApp.appRoot, ".workflow-build"),
     });
-    expect(emptyGenerated.instrumentationSourcePaths).toEqual([]);
+    expect(emptyGenerated.instrumentationSlots).toEqual([]);
 
     const brokenApp = await createAppRoot("eve-compiled-artifacts-broken-inst-", {
       files: {
@@ -95,13 +120,18 @@ describe("writeCompiledArtifactsFiles", () => {
         "agent/instrumentation/broken.ts": 'throw new Error("instrumentation boom");\n',
       },
     });
-    const brokenGenerated = await writeCompiledArtifactsFiles({
+    const brokenGenerated = await prepareCompiledArtifacts({
       compileResult: await buildStaticManifest({ startPath: brokenApp.appRoot }),
       defaultWorkflowWorld: "local",
-      outDir: join(brokenApp.appRoot, ".workflow-build"),
     });
+    const brokenPaths = await materializeVirtualModules(
+      join(brokenApp.appRoot, ".workflow-build"),
+      brokenGenerated,
+    );
     await expect(
-      import(`${pathToFileURL(brokenGenerated.instrumentationPluginPath!).href}?case=throws`),
+      import(
+        `${pathToFileURL(brokenPaths.get(brokenGenerated.instrumentationId!)!).href}?case=throws`
+      ),
     ).rejects.toThrow("instrumentation boom");
   });
 
@@ -125,33 +155,33 @@ describe("writeCompiledArtifactsFiles", () => {
       },
     });
     const outDir = join(app.appRoot, ".workflow-build");
-    await writeCompiledArtifactsFiles({
+    const generated = await prepareCompiledArtifacts({
       compileResult: await buildStaticManifest({ startPath: app.appRoot }),
       defaultWorkflowWorld: "local",
-      outDir,
     });
+    const paths = await materializeVirtualModules(outDir, generated);
     (globalThis as Record<string, unknown>).__eveChannelFactoryCalls = 0;
     (globalThis as Record<string, unknown>).__eveToolLoaded = false;
 
-    const { agentEntryData } = JSON.parse(
-      await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
-    );
+    const { default: data } = (await import(
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_DATA_ID)!).href
+    )) as { default: { agentEntryData: unknown } };
     const channelsEntry = (await import(
-      pathToFileURL(join(outDir, "compiled-artifacts-channels-entry.mjs")).href
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_CHANNELS_ENTRY_ID)!).href
     )) as {
       createRootChannels: (data: unknown) => Promise<readonly { readonly name: string }[]>;
     };
-    const rootChannels = await channelsEntry.createRootChannels(agentEntryData);
+    const rootChannels = await channelsEntry.createRootChannels(data.agentEntryData);
     expect(rootChannels.some((channel) => channel.name === "hook")).toBe(true);
     expect((globalThis as Record<string, unknown>).__eveChannelFactoryCalls).toBe(1);
     expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(false);
 
     const agentEntry = (await import(
-      pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_AGENT_ENTRY_ID)!).href
     )) as {
       createAgentEntry: (data: unknown) => StaticAgentEntry;
     };
-    const entry = agentEntry.createAgentEntry(agentEntryData);
+    const entry = agentEntry.createAgentEntry(data.agentEntryData);
     expect(entry.agentConfig.channels).toHaveProperty("hook");
     expect((globalThis as Record<string, unknown>).__eveChannelFactoryCalls).toBe(1);
     expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(true);
@@ -205,19 +235,19 @@ describe("writeCompiledArtifactsFiles", () => {
       },
     });
     const outDir = join(app.appRoot, ".workflow-build");
-    await writeCompiledArtifactsFiles({
+    const generated = await prepareCompiledArtifacts({
       compileResult: await buildStaticManifest({ startPath: app.appRoot }),
       defaultWorkflowWorld: "local",
-      outDir,
     });
+    const paths = await materializeVirtualModules(outDir, generated);
     (globalThis as Record<string, unknown>).__eveMountCalls = 0;
     (globalThis as Record<string, unknown>).__eveToolLoaded = false;
 
-    const { agentEntryData } = JSON.parse(
-      await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
-    );
+    const { default: data } = (await import(
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_DATA_ID)!).href
+    )) as { default: { agentEntryData: unknown } };
     const channelsEntry = (await import(
-      pathToFileURL(join(outDir, "compiled-artifacts-channels-entry.mjs")).href
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_CHANNELS_ENTRY_ID)!).href
     )) as {
       createRootChannels: (data: unknown) => Promise<
         readonly {
@@ -230,7 +260,7 @@ describe("writeCompiledArtifactsFiles", () => {
         }[]
       >;
     };
-    const rootChannels = await channelsEntry.createRootChannels(agentEntryData);
+    const rootChannels = await channelsEntry.createRootChannels(data.agentEntryData);
     const github = rootChannels.find((channel) => channel.name === "github");
     expect(github).toBeDefined();
     const response = await github!.definition!.routes![0]!.handler(
@@ -242,11 +272,11 @@ describe("writeCompiledArtifactsFiles", () => {
     expect((globalThis as Record<string, unknown>).__eveToolLoaded).toBe(false);
 
     const agentEntry = (await import(
-      pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_AGENT_ENTRY_ID)!).href
     )) as {
       createAgentEntry: (data: unknown) => StaticAgentEntry;
     };
-    expect(agentEntry.createAgentEntry(agentEntryData).agentConfig.channels).toHaveProperty(
+    expect(agentEntry.createAgentEntry(data.agentEntryData).agentConfig.channels).toHaveProperty(
       "github",
     );
     expect((globalThis as Record<string, unknown>).__eveMountCalls).toBe(1);
@@ -266,17 +296,16 @@ describe("writeCompiledArtifactsFiles", () => {
     });
     const outDir = join(app.appRoot, ".workflow-build");
     const compileResult = await buildStaticManifest({ startPath: app.appRoot });
-    await writeCompiledArtifactsFiles({
+    const generated = await prepareCompiledArtifacts({
       compileResult,
       defaultWorkflowWorld: "local",
-      outDir,
     });
-    await writeCompiledArtifactsData({
+    await refreshCompiledArtifactsData(generated, {
       compileResult,
       hostedAgentId: "workspace:skills-agent",
       hostedLegacyAgentNames: ["skills-agent"],
-      outDir,
     });
+    const paths = await materializeVirtualModules(outDir, generated);
     await rm(app.agentRoot, { force: true, recursive: true });
 
     const stagedChecklist = join(
@@ -291,17 +320,23 @@ describe("writeCompiledArtifactsFiles", () => {
     await expect(readFile(stagedChecklist, "utf8")).resolves.toBe(
       "# Checklist\n- Verify sources\n",
     );
-    const { agentEntryData, hostedAgentId, hostedLegacyAgentNames } = JSON.parse(
-      await readFile(join(outDir, "compiled-artifacts-data.json"), "utf8"),
-    );
-    expect(hostedAgentId).toBe("workspace:skills-agent");
-    expect(hostedLegacyAgentNames).toEqual(["skills-agent"]);
+    const { default: data } = (await import(
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_DATA_ID)!).href
+    )) as {
+      default: {
+        agentEntryData: unknown;
+        hostedAgentId?: string;
+        hostedLegacyAgentNames?: readonly string[];
+      };
+    };
+    expect(data.hostedAgentId).toBe("workspace:skills-agent");
+    expect(data.hostedLegacyAgentNames).toEqual(["skills-agent"]);
     const agentEntry = (await import(
-      pathToFileURL(join(outDir, "compiled-artifacts-agent-entry.mjs")).href
+      pathToFileURL(paths.get(COMPILED_ARTIFACTS_AGENT_ENTRY_ID)!).href
     )) as {
       createAgentEntry: (data: unknown) => StaticAgentEntry;
     };
-    expect(agentEntry.createAgentEntry(agentEntryData).agentConfig.skills).toHaveProperty(
+    expect(agentEntry.createAgentEntry(data.agentEntryData).agentConfig.skills).toHaveProperty(
       "research",
     );
   });

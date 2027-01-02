@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,6 +10,11 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
 } from "#internal/build/host/build-workspace.js";
+import {
+  COMPILED_ARTIFACTS_AGENT_ENTRY_ID,
+  COMPILED_ARTIFACTS_DATA_ID,
+  compiledArtifactsInstrumentationSlotId,
+} from "#internal/build/host/compiled-artifacts.js";
 import { prepareProductionApplicationHost } from "#internal/build/host/prepare-application-host.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
@@ -49,25 +54,37 @@ describe("authored runtime artifacts", () => {
 
     try {
       const productionHost = await prepareProductionApplicationHost(workspace);
-      const productionProviderPath =
-        productionHost.compiledArtifacts.instrumentationSourcePaths?.[0];
-      expect(productionProviderPath).toBe(
-        join(workspace.host.artifactsDir, "compiled-artifacts-instrumentation-otel.mjs"),
+      const otelSlotId = compiledArtifactsInstrumentationSlotId("otel");
+      expect(productionHost.compiledArtifacts.instrumentationSlots).toEqual(["otel"]);
+      expect(productionHost.compiledArtifacts.virtualModules.has(otelSlotId)).toBe(true);
+
+      const stagedDir = join(workspace.rootDir, "staged-test-modules");
+      await mkdir(stagedDir, { recursive: true });
+      const paths = new Map<string, string>();
+      for (const id of productionHost.compiledArtifacts.virtualModules.keys()) {
+        paths.set(id, join(stagedDir, id.startsWith("#eve/") ? id.slice("#eve/".length) : id));
+      }
+      await Promise.all(
+        [...productionHost.compiledArtifacts.virtualModules.entries()].map(async ([id, source]) => {
+          let linked = source;
+          for (const [virtualId, filePath] of paths) {
+            linked = linked.replaceAll(
+              JSON.stringify(virtualId),
+              JSON.stringify(pathToFileURL(filePath).href),
+            );
+          }
+          await writeFile(paths.get(id)!, linked);
+        }),
       );
-      expect(productionProviderPath).not.toContain(join(app.appRoot, "agent", "instrumentation"));
 
       process.chdir(foreignCwd);
-      const productionEntryPath = join(
-        workspace.host.artifactsDir,
-        "compiled-artifacts-agent-entry.mjs",
-      );
       const productionNamespace = (await import(
-        `${pathToFileURL(productionEntryPath).href}?integration=foreign-cwd`
+        `${pathToFileURL(paths.get(COMPILED_ARTIFACTS_AGENT_ENTRY_ID)!).href}?integration=foreign-cwd`
       )) as { readonly createAgentEntry: (data: unknown) => StaticAgentEntry };
-      const { agentEntryData } = JSON.parse(
-        await readFile(join(workspace.host.artifactsDir, "compiled-artifacts-data.json"), "utf8"),
-      ) as { readonly agentEntryData: unknown };
-      const entry = productionNamespace.createAgentEntry(agentEntryData);
+      const { default: data } = (await import(
+        `${pathToFileURL(paths.get(COMPILED_ARTIFACTS_DATA_ID)!).href}?integration=data`
+      )) as { readonly default: { readonly agentEntryData: unknown } };
+      const entry = productionNamespace.createAgentEntry(data.agentEntryData);
       const tool = entry.agentConfig.tools?.read_assets as {
         readonly execute: (input: unknown, ctx: unknown) => Promise<unknown> | unknown;
       };
@@ -79,7 +96,7 @@ describe("authored runtime artifacts", () => {
       });
 
       const productionProvider = await import(
-        `${pathToFileURL(productionProviderPath!).href}?integration=provider`
+        `${pathToFileURL(paths.get(otelSlotId)!).href}?integration=provider`
       );
       expect(productionProvider.default.marker).toBe("provider asset\n");
     } finally {

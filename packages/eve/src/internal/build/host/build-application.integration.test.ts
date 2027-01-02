@@ -171,13 +171,11 @@ async function createPreparedHost(appRoot: string): Promise<PreparedApplicationH
       staticResources: {},
     },
     compiledArtifacts: {
-      bootstrapPath: join(appRoot, ".eve", "compile", "compiled-artifacts-bootstrap.mjs"),
-      workflowWorldPluginPath: join(
-        appRoot,
-        ".eve",
-        "compile",
-        "compiled-artifacts-workflow-world.mjs",
-      ),
+      bootstrapId: "#eve/compiled-artifacts-bootstrap.mjs",
+      instrumentationSlots: [],
+      sideEffectIds: [],
+      virtualModules: new Map(),
+      workflowWorldId: "#eve/compiled-artifacts-workflow-world.mjs",
     } as PreparedApplicationHost["compiledArtifacts"],
     scheduleRegistrations: [],
     schedules: [],
@@ -844,7 +842,6 @@ describe("buildApplication", () => {
 
     expect(refreshProductionCompiledArtifactsMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ appRoot }),
-      expect.any(String),
       {
         hostedAgentId: "route:/sales",
         hostedLegacyAgentNames: ["scenario-test-agent"],

@@ -1945,17 +1945,23 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
   const hostRoutesAbs = join(repoRoot, RULE103_HOST_ROUTES_FILE);
   const renderHostRoutesAbs = join(repoRoot, RULE103_RENDER_HOST_ROUTES_FILE);
   const routeHandlersAbs = join(repoRoot, RULE103_ROUTE_HANDLERS_FILE);
-  const [hostRoutesRaw, renderHostRoutesRaw, routeHandlersRaw] = await Promise.all([
+  const [hostRoutesRaw, renderHostRoutesRaw, routeHandlersRawMaybe] = await Promise.all([
     readFile(hostRoutesAbs, "utf8"),
     readFile(renderHostRoutesAbs, "utf8").catch(() => undefined),
-    readFile(routeHandlersAbs, "utf8"),
+    readFile(routeHandlersAbs, "utf8").catch(() => undefined),
   ]);
+  const effectiveRouteHandlersAbs =
+    routeHandlersRawMaybe !== undefined ? routeHandlersAbs : renderHostRoutesAbs;
+  const routeHandlersRaw = routeHandlersRawMaybe ?? renderHostRoutesRaw;
+  if (routeHandlersRaw === undefined) {
+    throw new Error(`Rule 103 could not read ${routeHandlersAbs} or ${renderHostRoutesAbs}`);
+  }
   const hostRoutesAst = sourceFileCache.getOrParse(hostRoutesAbs, hostRoutesRaw);
   const renderHostRoutesAst =
     renderHostRoutesRaw === undefined
       ? undefined
       : sourceFileCache.getOrParse(renderHostRoutesAbs, renderHostRoutesRaw);
-  const routeHandlersAst = sourceFileCache.getOrParse(routeHandlersAbs, routeHandlersRaw);
+  const routeHandlersAst = sourceFileCache.getOrParse(effectiveRouteHandlersAbs, routeHandlersRaw);
 
   /** @type {Map<string, import("typescript/ast").TypeLiteralNode>} */
   const declaredKinds = new Map();
@@ -2124,7 +2130,11 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
     }
   }
 
-  const RENDERER_CALL_NAMES = new Set(["renderHostHandler", "renderWorkflowFileHandler"]);
+  const RENDERER_CALL_NAMES = new Set([
+    "renderHostHandler",
+    "renderPrivateFunctionHandler",
+    "renderWorkflowFileHandler",
+  ]);
   /** @type {Set<import("typescript/ast").CallExpression>} */
   const flaggedRenderCalls = new Set();
 
@@ -2174,6 +2184,7 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
 
   if (vercelFunctionKinds.size > 0) {
     const renderHostRoutesBody =
+      hostLocalFunctions.get("renderDirectRoutesModule") ??
       hostLocalFunctions.get("renderDirectRouteTable") ??
       hostLocalFunctions.get("renderHostRoutes");
     if (renderHostRoutesBody === undefined) {

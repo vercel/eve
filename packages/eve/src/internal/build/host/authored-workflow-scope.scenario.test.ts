@@ -142,7 +142,7 @@ export async function deliver() {
       const builder = new WorkflowBundleBuilder({
         agentName: host.compileResult.hostMetadata.agentName,
         appRoot,
-        compiledArtifactsBootstrapPath: host.compiledArtifacts.bootstrapPath,
+        compiledArtifactsBootstrapPath: host.compiledArtifacts.bootstrapId,
         outDir: workspace.workflow.buildDir,
         rootDir: resolvePackageRoot(),
         authoredWorkflowModules: host.compiledArtifacts.authoredWorkflowModules,

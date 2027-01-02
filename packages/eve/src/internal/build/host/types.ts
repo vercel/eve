@@ -1,6 +1,6 @@
 import type { BuildManifestResult } from "#compiler/build-manifest.js";
 import type { ResolvedScheduleDefinition } from "#compiler/types.js";
-import type { GeneratedCompiledArtifactsFiles } from "#internal/build/host/compiled-artifacts.js";
+import type { PreparedCompiledArtifacts } from "#internal/build/host/compiled-artifacts.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 
 export interface ApplicationBuildOptions {
@@ -24,7 +24,7 @@ export interface ProductionServerHandle {
 export interface PreparedApplicationHost {
   appRoot: string;
   compileResult: BuildManifestResult;
-  compiledArtifacts: GeneratedCompiledArtifactsFiles;
+  compiledArtifacts: PreparedCompiledArtifacts;
   scheduleRegistrations: readonly ScheduleRegistration[];
   schedules: readonly ResolvedScheduleDefinition[];
   workflowBuildDir: string;
