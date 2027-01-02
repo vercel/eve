@@ -8,14 +8,15 @@ const closers: (() => unknown)[] = [];
 function install(cron: string, timezone = "America/Los_Angeles", ready = Promise.resolve()) {
   const app: DirectApp = {
     ready,
-    hooks: {
-      hook: (name, handler) => {
-        if (name === "shutdown") shutdowns.push(handler);
-        else closers.push(handler);
-      },
-      callHook: async () => {},
-    },
     markReady() {},
+    onShutdown(handler) {
+      shutdowns.push(handler);
+    },
+    onClose(handler) {
+      closers.push(handler);
+    },
+    runShutdown: async () => {},
+    runClose: async () => {},
     registerTask() {},
     runTask,
   };

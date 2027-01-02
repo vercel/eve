@@ -86,5 +86,5 @@ export function resolveHostArtifactsSource(
     });
   }
 
-  throw new Error("eve Nitro production requires bundled artifacts.");
+  throw new Error("eve production host requires bundled artifacts.");
 }

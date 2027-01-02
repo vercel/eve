@@ -23,7 +23,6 @@ import type { ExternalsPolicy } from "#internal/build/host/externals-policy.js";
 import type { Plugin } from "rolldown";
 
 import { createHostedGraphPlugin } from "#internal/build/host/hosted-graph-plugin.js";
-import { workflowHandlerPath } from "#internal/build/host/route-handlers.js";
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import {
   WORKFLOW_FLOW_ASSETS_DIR,
@@ -40,28 +39,33 @@ export interface HostPluginsInput {
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly instrumentationSourcePaths?: readonly string[];
   readonly hostBundledPackageRoots?: readonly string[];
-  readonly runtimeModules: readonly string[];
+  readonly runtimeModules?: readonly string[];
   readonly workflowArtifacts: WorkflowArtifacts;
+}
+
+function isVirtualEveId(id: string): boolean {
+  return id.startsWith("#eve/");
 }
 
 export function createHostPlugins(input: HostPluginsInput): Plugin[] {
   const { quickjsAssetsDir, stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
+  const diskStepTargets = stepTargets.filter((target) => !isVirtualEveId(target));
+  const diskSideEffectPaths = [
+    ...diskStepTargets,
+    stepsPath,
+    workflowsPath,
+    ...(input.instrumentationSourcePaths ?? []).filter((target) => !isVirtualEveId(target)),
+    ...(input.runtimeModules ?? []).filter((target) => !isVirtualEveId(target)),
+  ];
   const plugins: (Plugin | null)[] = [
-    stepTargets.length === 0
+    diskStepTargets.length === 0
       ? null
-      : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
+      : createStepTransformPlugin(input.appRoot, diskStepTargets, input.extensionMounts),
     quickjsAssetsDir === undefined
       ? createWorkflowQuickJSStubPlugin()
       : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
     createWorkflowWorldFactoryStubPlugin(),
-    createSideEffectModulesPlugin(input.appRoot, [
-      ...stepTargets,
-      stepsPath,
-      workflowsPath,
-      workflowHandlerPath(input.workflowArtifacts),
-      ...(input.instrumentationSourcePaths ?? []),
-      ...input.runtimeModules,
-    ]),
+    createSideEffectModulesPlugin(input.appRoot, diskSideEffectPaths),
     createPseudoPackagePlugin(),
     createHostedGraphPlugin({
       appRoot: input.appRoot,

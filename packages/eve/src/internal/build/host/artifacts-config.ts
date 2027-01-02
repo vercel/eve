@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ProductionRouteData } from "#routes/host-route-runtime.js";
 
-export function createProductionNitroArtifactsConfig(
+export function createProductionRouteData(
   appRoot: string,
   options: {
     readonly agentId?: string;

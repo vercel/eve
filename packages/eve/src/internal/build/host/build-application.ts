@@ -34,7 +34,7 @@ import {
   prepareProductionApplicationHost,
   refreshProductionCompiledArtifacts,
 } from "#internal/build/host/prepare-application-host.js";
-import { createProductionNitroArtifactsConfig } from "#internal/build/host/artifacts-config.js";
+import { createProductionRouteData } from "#internal/build/host/artifacts-config.js";
 import { runVercelBuildPrewarm } from "#internal/build/host/vercel-build-prewarm.js";
 import { prewarmAppSandboxes } from "#sandbox/prewarm.js";
 import type {
@@ -285,7 +285,7 @@ async function buildApplicationInWorkspace(
   if (vercelService) {
     warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.hostMetadata);
   }
-  const sandboxScope = createProductionNitroArtifactsConfig(workspace.appRoot).sandboxScope;
+  const sandboxScope = createProductionRouteData(workspace.appRoot).sandboxScope;
   const spec = createHostSpec(
     preparedHost,
     {
@@ -294,7 +294,7 @@ async function buildApplicationInWorkspace(
       vercelService,
       workspaceMember: options.workspaceMember,
     },
-    { buildDir: workspace.nitro.buildDir, outputDir: workspace.publication.output.stagedDir },
+    { buildDir: workspace.buildDir, outputDir: workspace.publication.output.stagedDir },
   );
 
   const compiledArtifactsSource = options.skipSandboxPrewarm
@@ -323,7 +323,7 @@ async function buildApplicationInWorkspace(
     });
   }
   if (compiledArtifactsSource !== undefined || spec.agentId !== undefined) {
-    await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir, {
+    await refreshProductionCompiledArtifacts(preparedHost, {
       hostedAgentId: spec.agentId,
       hostedLegacyAgentNames: spec.legacyAgentNames,
     });

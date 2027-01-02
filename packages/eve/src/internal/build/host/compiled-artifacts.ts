@@ -1,5 +1,4 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile } from "node:fs/promises";
 
 import type { AuthoredWorkflowModules } from "#internal/workflow-build/builder-support.js";
 import type { BuildManifestResult } from "#compiler/build-manifest.js";
@@ -22,70 +21,71 @@ import {
   COMPILED_AGENT_ENTRY_FILE_NAME,
   COMPILED_CHANNELS_ENTRY_FILE_NAME,
 } from "#internal/authored-module-loader.js";
-import {
-  prepareAuthoredRuntimeModules,
-  type PreparedAuthoredRuntimeModules,
-} from "#internal/authored-runtime-modules.js";
-import { type InstrumentationLayout } from "#internal/instrumentation-layout.js";
+import { prepareAuthoredRuntimeModules } from "#internal/authored-runtime-modules.js";
 import { resolveWorkflowWorldImport } from "#hosts/workflow/world-target.js";
 import { BUILD_DEPLOYMENT_ID_PLACEHOLDER } from "#internal/build/host/build-deployment-id.js";
 
 export type BuiltInWorkflowWorldTarget = "local" | "vercel";
 
-export interface GeneratedInstrumentationLayout {
-  readonly kind: "directory";
-  readonly slots: readonly string[];
+export const COMPILED_ARTIFACTS_DATA_ID = "#eve/compiled-artifacts-data.mjs";
+export const COMPILED_ARTIFACTS_BOOTSTRAP_ID = "#eve/compiled-artifacts-bootstrap.mjs";
+export const COMPILED_ARTIFACTS_WORKFLOW_WORLD_ID = "#eve/compiled-artifacts-workflow-world.mjs";
+export const COMPILED_ARTIFACTS_INSTRUMENTATION_ID = "#eve/compiled-artifacts-instrumentation.mjs";
+export const COMPILED_ARTIFACTS_AGENT_ENTRY_ID = `#eve/${COMPILED_AGENT_ENTRY_FILE_NAME}`;
+export const COMPILED_ARTIFACTS_CHANNELS_ENTRY_ID = `#eve/${COMPILED_CHANNELS_ENTRY_FILE_NAME}`;
+
+export function compiledArtifactsInstrumentationSlotId(slot: string): string {
+  return `#eve/compiled-artifacts-instrumentation-${slot}.mjs`;
 }
 
-export interface GeneratedCompiledArtifactsFiles {
+export interface PreparedCompiledArtifacts {
   readonly authoredWorkflowModules?: AuthoredWorkflowModules;
-  bootstrapPath: string;
-  workflowWorldPluginPath: string;
-  instrumentationPluginPath?: string;
-  instrumentationLayout?: GeneratedInstrumentationLayout;
-  instrumentationSourcePaths?: readonly string[];
-  hostBundledPackageRoots?: readonly string[];
+  readonly bootstrapId: string;
+  readonly workflowWorldId: string;
+  readonly instrumentationId?: string;
+  readonly instrumentationSlots: readonly string[];
+  readonly hostBundledPackageRoots?: readonly string[];
+  readonly sideEffectIds: readonly string[];
+  readonly virtualModules: Map<string, string>;
 }
 
-export async function writeCompiledArtifactsFiles(input: {
+export async function prepareCompiledArtifacts(input: {
   compileResult: BuildManifestResult;
   defaultWorkflowWorld: BuiltInWorkflowWorldTarget;
-  outDir: string;
-}): Promise<GeneratedCompiledArtifactsFiles> {
-  const bootstrapPath = join(input.outDir, "compiled-artifacts-bootstrap.mjs");
-  const instrumentationPluginPath = join(input.outDir, "compiled-artifacts-instrumentation.mjs");
-  const workflowWorldPluginPath = join(input.outDir, "compiled-artifacts-workflow-world.mjs");
-  const dataPath = await writeCompiledArtifactsData(input);
-  const prepared = await prepareAuthoredRuntimeModules({
-    agentEntryPath: input.compileResult.paths.agentEntryPath,
-    appRoot: input.compileResult.project.appRoot,
-    hostMetadata: input.compileResult.hostMetadata,
-    nodeSlots: input.compileResult.nodeSlots,
-    staticResources: input.compileResult.staticResources,
-  });
+}): Promise<PreparedCompiledArtifacts> {
+  const [dataSource, prepared] = await Promise.all([
+    createCompiledArtifactsDataSource(input),
+    prepareAuthoredRuntimeModules({
+      agentEntryPath: input.compileResult.paths.agentEntryPath,
+      appRoot: input.compileResult.project.appRoot,
+      hostMetadata: input.compileResult.hostMetadata,
+      nodeSlots: input.compileResult.nodeSlots,
+      staticResources: input.compileResult.staticResources,
+    }),
+  ]);
 
-  await Promise.all(
-    Object.entries(prepared.entryChunks).map(([fileName, code]) =>
-      writeFile(join(input.outDir, fileName), code),
-    ),
-  );
-  const agentEntryPath = join(input.outDir, COMPILED_AGENT_ENTRY_FILE_NAME);
-  const channelsEntryPath = join(input.outDir, COMPILED_CHANNELS_ENTRY_FILE_NAME);
-  await writeFile(
-    bootstrapPath,
+  const virtualModules = new Map<string, string>([[COMPILED_ARTIFACTS_DATA_ID, dataSource]]);
+
+  for (const [fileName, code] of Object.entries(prepared.entryChunks)) {
+    virtualModules.set(`#eve/${fileName}`, code);
+  }
+
+  virtualModules.set(
+    COMPILED_ARTIFACTS_BOOTSTRAP_ID,
     createCompiledArtifactsBootstrapSource({
-      agentEntryImportPath: agentEntryPath,
-      channelsEntryImportPath: channelsEntryPath,
-      dataPath,
+      agentEntryImportPath: COMPILED_ARTIFACTS_AGENT_ENTRY_ID,
+      channelsEntryImportPath: COMPILED_ARTIFACTS_CHANNELS_ENTRY_ID,
+      dataImportPath: COMPILED_ARTIFACTS_DATA_ID,
       installModulePath: resolvePackageSourceFilePath(
         "src/execution/session/runtime-artifacts-source.ts",
       ),
     }),
   );
-  await writeFile(
-    workflowWorldPluginPath,
+
+  virtualModules.set(
+    COMPILED_ARTIFACTS_WORKFLOW_WORLD_ID,
     createWorkflowWorldPluginSource({
-      compiledArtifactsBootstrapPath: bootstrapPath,
+      compiledArtifactsBootstrapPath: COMPILED_ARTIFACTS_BOOTSTRAP_ID,
       configuredVm:
         input.compileResult.hostMetadata.workflowVm === "quickjs"
           ? resolveEffectiveWorkflowVm("quickjs")
@@ -95,100 +95,86 @@ export async function writeCompiledArtifactsFiles(input: {
     }),
   );
 
-  const generatedArtifacts: GeneratedCompiledArtifactsFiles = {
-    authoredWorkflowModules: prepared.authoredWorkflowModules,
-    bootstrapPath,
-    hostBundledPackageRoots: prepared.hostBundledPackageRoots,
-    workflowWorldPluginPath,
-  };
+  const instrumentationSlots = Object.keys(prepared.instrumentation.moduleCodeBySlot);
+  const instrumentationSlotIds: Record<string, string> = {};
+  for (const [slot, code] of Object.entries(prepared.instrumentation.moduleCodeBySlot)) {
+    const slotId = compiledArtifactsInstrumentationSlotId(slot);
+    virtualModules.set(slotId, code);
+    instrumentationSlotIds[slot] = slotId;
+  }
 
-  const instrumentationLayout = await writePreparedInstrumentation({
-    instrumentation: prepared.instrumentation,
-    outDir: input.outDir,
-  });
-  await writeFile(
-    instrumentationPluginPath,
+  virtualModules.set(
+    COMPILED_ARTIFACTS_INSTRUMENTATION_ID,
     createInstrumentationPluginSource({
       agentName: input.compileResult.hostMetadata.agentName,
-      layout: instrumentationLayout,
+      moduleIdsBySlot: instrumentationSlotIds,
     }),
   );
-  generatedArtifacts.instrumentationPluginPath = instrumentationPluginPath;
-  generatedArtifacts.instrumentationLayout = generatedInstrumentationLayout(instrumentationLayout);
-  generatedArtifacts.instrumentationSourcePaths =
-    instrumentationSourcePathsOf(instrumentationLayout);
 
-  return generatedArtifacts;
+  return {
+    authoredWorkflowModules: prepared.authoredWorkflowModules,
+    bootstrapId: COMPILED_ARTIFACTS_BOOTSTRAP_ID,
+    hostBundledPackageRoots: prepared.hostBundledPackageRoots,
+    instrumentationId: COMPILED_ARTIFACTS_INSTRUMENTATION_ID,
+    instrumentationSlots,
+    sideEffectIds: [
+      COMPILED_ARTIFACTS_BOOTSTRAP_ID,
+      COMPILED_ARTIFACTS_WORKFLOW_WORLD_ID,
+      COMPILED_ARTIFACTS_INSTRUMENTATION_ID,
+      ...Object.values(instrumentationSlotIds),
+    ],
+    virtualModules,
+    workflowWorldId: COMPILED_ARTIFACTS_WORKFLOW_WORLD_ID,
+  };
 }
 
-export async function writeCompiledArtifactsData(input: {
+export async function createCompiledArtifactsDataSource(input: {
   compileResult: BuildManifestResult;
   hostedAgentId?: string;
   hostedLegacyAgentNames?: readonly string[];
-  outDir: string;
 }): Promise<string> {
-  const dataPath = join(input.outDir, "compiled-artifacts-data.json");
+  const [rawSandbox, rawModelMetadata] = await Promise.all([
+    readFile(input.compileResult.paths.sandboxPreparedArtifactsPath, "utf8"),
+    readFile(input.compileResult.paths.modelMetadataPath, "utf8"),
+  ]);
   const sandboxPreparedArtifacts = sandboxPreparedArtifactsManifestSchema.parse(
-    JSON.parse(await readFile(input.compileResult.paths.sandboxPreparedArtifactsPath, "utf8")),
+    JSON.parse(rawSandbox),
   );
-  const modelMetadata = modelMetadataSchema.parse(
-    JSON.parse(await readFile(input.compileResult.paths.modelMetadataPath, "utf8")),
-  );
+  const modelMetadata = modelMetadataSchema.parse(JSON.parse(rawModelMetadata));
 
-  await mkdir(input.outDir, { recursive: true });
-  await writeFile(
-    dataPath,
-    JSON.stringify({
-      agentEntryData: createStaticAgentEntryData(input.compileResult),
-      ...(input.hostedAgentId !== undefined && { hostedAgentId: input.hostedAgentId }),
-      ...(input.hostedLegacyAgentNames !== undefined &&
-        input.hostedLegacyAgentNames.length > 0 && {
-          hostedLegacyAgentNames: input.hostedLegacyAgentNames,
-        }),
-      metadata: input.compileResult.metadata,
-      modelMetadata,
-      sandboxPreparedArtifacts,
-    }),
-  );
-  return dataPath;
+  return `export default ${JSON.stringify({
+    agentEntryData: createStaticAgentEntryData(input.compileResult),
+    ...(input.hostedAgentId !== undefined && { hostedAgentId: input.hostedAgentId }),
+    ...(input.hostedLegacyAgentNames !== undefined &&
+      input.hostedLegacyAgentNames.length > 0 && {
+        hostedLegacyAgentNames: input.hostedLegacyAgentNames,
+      }),
+    metadata: input.compileResult.metadata,
+    modelMetadata,
+    sandboxPreparedArtifacts,
+  })};\n`;
 }
 
-async function writePreparedInstrumentation(input: {
-  readonly instrumentation: PreparedAuthoredRuntimeModules["instrumentation"];
-  readonly outDir: string;
-}): Promise<InstrumentationLayout> {
-  const writeOne = async (sourceId: string, code: string): Promise<string> => {
-    const path = join(input.outDir, `compiled-artifacts-instrumentation-${sourceId}.mjs`);
-    await writeFile(path, code);
-    return path;
-  };
-
-  const modulePathsBySlot: Record<string, string> = {};
-  for (const [slot, code] of Object.entries(input.instrumentation.moduleCodeBySlot)) {
-    modulePathsBySlot[slot] = await writeOne(slot, code);
-  }
-  return { kind: "directory", modulePathsBySlot };
-}
-
-function instrumentationSourcePathsOf(layout: InstrumentationLayout): readonly string[] {
-  return Object.values(layout.modulePathsBySlot);
-}
-
-function generatedInstrumentationLayout(
-  layout: InstrumentationLayout,
-): GeneratedInstrumentationLayout {
-  return { kind: "directory", slots: Object.keys(layout.modulePathsBySlot) };
+export async function refreshCompiledArtifactsData(
+  artifacts: PreparedCompiledArtifacts,
+  input: {
+    compileResult: BuildManifestResult;
+    hostedAgentId?: string;
+    hostedLegacyAgentNames?: readonly string[];
+  },
+): Promise<void> {
+  const dataSource = await createCompiledArtifactsDataSource(input);
+  artifacts.virtualModules.set(COMPILED_ARTIFACTS_DATA_ID, dataSource);
 }
 
 function createCompiledArtifactsBootstrapSource(input: {
   agentEntryImportPath: string;
   channelsEntryImportPath: string;
-  dataPath: string;
+  dataImportPath: string;
   installModulePath: string;
 }): string {
   return [
-    "// Generated by eve. Do not edit by hand.",
-    `import data from ${stringifyEsmImportSpecifier(input.dataPath)} with { type: "json" };`,
+    `import data from ${stringifyEsmImportSpecifier(input.dataImportPath)};`,
     `import { installBundledCompiledArtifacts } from ${stringifyEsmImportSpecifier(input.installModulePath)};`,
     `import { installEveWorkflowQueueNamespace } from ${stringifyEsmImportSpecifier(resolvePackageSourceFilePath("src/hosts/workflow/queue.ts"))};`,
     "",
@@ -290,7 +276,6 @@ export function createWorkflowWorldPluginSource(input: {
     .join("\n");
 
   const lines = [
-    "// Generated by eve. Do not edit by hand.",
     `import ${stringifyEsmImportSpecifier(input.compiledArtifactsBootstrapPath)};`,
     `import * as workflowWorldModule from ${stringifyEsmImportSpecifier(wiring.moduleImportSpecifier)};`,
     ...wiring.extraImportLines,
@@ -335,18 +320,16 @@ export function createWorkflowWorldPluginSource(input: {
 
 function createInstrumentationPluginSource(input: {
   agentName: string;
-  layout: InstrumentationLayout;
+  moduleIdsBySlot: Readonly<Record<string, string>>;
 }): string {
   const agentName = JSON.stringify(input.agentName);
-
   const registerProviderPath = resolvePackageSourceFilePath("src/instrumentation/providers.ts");
-  const slots = Object.entries(input.layout.modulePathsBySlot);
+  const slots = Object.entries(input.moduleIdsBySlot);
 
   return [
-    "// Generated by eve. Do not edit by hand.",
     ...slots.map(
-      ([slot, modulePath], index) =>
-        `import * as provider${index} from ${stringifyEsmImportSpecifier(modulePath)}; // ${slot}`,
+      ([, moduleId], index) =>
+        `import * as provider${index} from ${stringifyEsmImportSpecifier(moduleId)};`,
     ),
     `import { finalizeInstrumentationProviders, registerInstrumentationProvider, seedInstrumentationProviders, shutdownInstrumentationProviders } from ${stringifyEsmImportSpecifier(registerProviderPath)};`,
     "",
@@ -362,11 +345,8 @@ function createInstrumentationPluginSource(input: {
     "",
     `await finalizeInstrumentationProviders({ serviceName: ${agentName} });`,
     "",
-    "// Default export satisfies the Nitro plugin contract so this file",
-    "// can be used directly as a Nitro plugin without a separate wrapper.",
-    "export default function installInstrumentationPlugin(nitroApp) {",
-    "  // The last point a buffered exporter can still reach the network.",
-    "  nitroApp?.hooks?.hook('close', async () => {",
+    "export default function installInstrumentationPlugin(app) {",
+    "  app?.onClose?.(async () => {",
     "    await shutdownInstrumentationProviders();",
     "  });",
     "}",

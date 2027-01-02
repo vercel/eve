@@ -10,18 +10,15 @@ import {
   shouldInstallSandboxShutdown,
 } from "#internal/build/host/sandbox-shutdown-plugin.js";
 
-function createNitroApp() {
+function createTestApp() {
   const closeHandlers: Array<() => Promise<void>> = [];
   return {
     close: async () => {
       for (const handler of closeHandlers) await handler();
     },
     closeHandlers,
-    hooks: {
-      hook(name: "close", handler: () => Promise<void>) {
-        if (name === "close") closeHandlers.push(handler);
-        return undefined;
-      },
+    onClose(handler: () => Promise<void>) {
+      closeHandlers.push(handler);
     },
   };
 }
@@ -52,20 +49,20 @@ describe("shouldInstallSandboxShutdown", () => {
 
 describe("installSandboxShutdown", () => {
   it("registers no close hook when shutdown ownership is elsewhere", () => {
-    const nitroApp = createNitroApp();
+    const app = createTestApp();
 
-    installSandboxShutdown({ env: { VERCEL: "1" }, log: () => {}, nitroApp });
+    installSandboxShutdown({ app, env: { VERCEL: "1" }, log: () => {} });
 
-    expect(nitroApp.closeHandlers).toHaveLength(0);
+    expect(app.closeHandlers).toHaveLength(0);
   });
 
   it("stops tracked sandboxes when the server closes", async () => {
     const connection = { stop: vi.fn(async () => {}) };
     trackActiveSandboxConnection({ providerName: "docker", connection, sessionId: "session-1" });
-    const nitroApp = createNitroApp();
+    const app = createTestApp();
 
-    installSandboxShutdown({ env: {}, log: () => {}, nitroApp });
-    await nitroApp.close();
+    installSandboxShutdown({ app, env: {}, log: () => {} });
+    await app.close();
 
     expect(connection.stop).toHaveBeenCalledTimes(1);
   });

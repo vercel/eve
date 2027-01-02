@@ -7,15 +7,10 @@ import { VERCEL_EVE_AGENT_SUMMARY_OUTPUT_PATH } from "#internal/vercel-agent-sum
 
 export interface ApplicationBuildWorkspace {
   readonly appRoot: string;
+  readonly buildDir: string;
   readonly compiler: {
     readonly artifactsDir: string;
     readonly rootDir: string;
-  };
-  readonly host: {
-    readonly artifactsDir: string;
-  };
-  readonly nitro: {
-    readonly buildDir: string;
   };
   readonly publication: {
     readonly output: {
@@ -43,15 +38,10 @@ export async function createApplicationBuildWorkspace(
   const compilerRootDir = join(rootDir, "compiler");
   const workspace: ApplicationBuildWorkspace = {
     appRoot: resolvedAppRoot,
+    buildDir: join(rootDir, "build"),
     compiler: {
       artifactsDir: join(compilerRootDir, ".eve"),
       rootDir: compilerRootDir,
-    },
-    host: {
-      artifactsDir: join(rootDir, "host"),
-    },
-    nitro: {
-      buildDir: join(rootDir, "nitro"),
     },
     publication: {
       output: {

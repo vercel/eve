@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +8,10 @@ import {
   createApplicationBuildWorkspace,
   removeApplicationBuildWorkspace,
 } from "#internal/build/host/build-workspace.js";
+import {
+  COMPILED_ARTIFACTS_BOOTSTRAP_ID,
+  COMPILED_ARTIFACTS_DATA_ID,
+} from "#internal/build/host/compiled-artifacts.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import {
   prepareProductionApplicationHost,
@@ -22,7 +26,7 @@ describe("application host preparation", () => {
     vi.unstubAllEnvs();
   });
 
-  it("keeps production compiler and host writes inside one invocation workspace", async () => {
+  it("keeps production compiler writes inside one invocation workspace and keeps host artifacts in memory", async () => {
     const { agentRoot, appRoot } = await createAppRoot("eve-production-host-workspace-", {
       files: {
         "agent/instructions.md": "Use the configured model.",
@@ -41,12 +45,11 @@ describe("application host preparation", () => {
       expect(preparedHost.compileResult.paths.compileDirectoryPath).toBe(
         join(workspace.compiler.artifactsDir, "compile"),
       );
-      expect(preparedHost.compiledArtifacts.bootstrapPath).toBe(
-        join(workspace.host.artifactsDir, "compiled-artifacts-bootstrap.mjs"),
-      );
+      expect(preparedHost.compiledArtifacts.bootstrapId).toBe(COMPILED_ARTIFACTS_BOOTSTRAP_ID);
       expect(preparedHost.workflowBuildDir).toBe(workspace.workflow.buildDir);
       expect(existsSync(join(appRoot, ".eve", "compile"))).toBe(false);
       expect(existsSync(join(appRoot, ".eve", "host"))).toBe(false);
+      expect(existsSync(join(workspace.rootDir, "host"))).toBe(false);
     } finally {
       await removeApplicationBuildWorkspace(workspace);
     }
@@ -54,7 +57,7 @@ describe("application host preparation", () => {
     expect(existsSync(workspace.rootDir)).toBe(false);
   });
 
-  it("carries a sandbox artifact recorded after preparation into the bundled data and leaves the generated modules unchanged", async () => {
+  it("carries a sandbox artifact recorded after preparation into the bundled data and leaves the other virtual modules unchanged", async () => {
     const { agentRoot, appRoot } = await createAppRoot("eve-production-host-refresh-", {
       files: {
         "agent/instructions.md": "Use the configured model.",
@@ -66,20 +69,14 @@ describe("application host preparation", () => {
       'import { defineAgent } from "eve";\nexport default defineAgent({ model: "openai/gpt-5.4" });\n',
     );
     const workspace = await createApplicationBuildWorkspace(appRoot);
-    const readHostArtifacts = async () => {
-      const names = await readdir(workspace.host.artifactsDir);
-      const entries = await Promise.all(
-        names.map(async (name) => [
-          name,
-          await readFile(join(workspace.host.artifactsDir, name), "utf8"),
-        ]),
-      );
-      return Object.fromEntries(entries) as Record<string, string>;
-    };
+    const snapshotModules = (modules: ReadonlyMap<string, string>) =>
+      Object.fromEntries(modules.entries());
 
     try {
       const preparedHost = await prepareProductionApplicationHost(workspace);
-      const { "compiled-artifacts-data.json": _, ...preparedModules } = await readHostArtifacts();
+      const { [COMPILED_ARTIFACTS_DATA_ID]: _, ...preparedModules } = snapshotModules(
+        preparedHost.compiledArtifacts.virtualModules,
+      );
       const entry = {
         artifact: { imageReference: "eve-sandbox-template:alice" },
         nodeId: "__root__",
@@ -90,11 +87,13 @@ describe("application host preparation", () => {
         entries: [entry],
       });
 
-      await refreshProductionCompiledArtifacts(preparedHost, workspace.host.artifactsDir);
+      await refreshProductionCompiledArtifacts(preparedHost);
 
-      const { "compiled-artifacts-data.json": data, ...refreshedModules } =
-        await readHostArtifacts();
-      expect(JSON.parse(data!).sandboxPreparedArtifacts.entries).toEqual([entry]);
+      const { [COMPILED_ARTIFACTS_DATA_ID]: dataModule, ...refreshedModules } = snapshotModules(
+        preparedHost.compiledArtifacts.virtualModules,
+      );
+      const data = JSON.parse(dataModule!.replace(/^export default /, "").replace(/;\s*$/, ""));
+      expect(data.sandboxPreparedArtifacts.entries).toEqual([entry]);
       expect(refreshedModules).toEqual(preparedModules);
     } finally {
       await removeApplicationBuildWorkspace(workspace);
@@ -118,9 +117,8 @@ describe("application host preparation", () => {
 
     try {
       const preparedHost = await prepareProductionApplicationHost(workspace);
-      const workflowWorldPlugin = await readFile(
-        preparedHost.compiledArtifacts.workflowWorldPluginPath,
-        "utf8",
+      const workflowWorldPlugin = preparedHost.compiledArtifacts.virtualModules.get(
+        preparedHost.compiledArtifacts.workflowWorldId,
       );
 
       expect(workflowWorldPlugin).toContain("@workflow/world-vercel");

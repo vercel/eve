@@ -9,6 +9,7 @@ import {
 import { createServer as createHttpsServer } from "node:https";
 import type { AddressInfo, Socket } from "node:net";
 import { join } from "node:path";
+import type { TLSSocket } from "node:tls";
 
 import { Cron } from "croner";
 import { H3, type H3Event } from "h3";
@@ -196,8 +197,6 @@ const VERCEL_SCHEDULE_REQUIRED_HEADERS = [
   "ce-vssexpression",
 ] as const;
 
-export type DirectHookName = "shutdown" | "close";
-
 export interface DirectTaskModule {
   readonly meta?: { readonly description?: string };
   run(event: {
@@ -208,11 +207,11 @@ export interface DirectTaskModule {
 
 export interface DirectApp {
   readonly ready: Promise<void>;
-  readonly hooks: {
-    hook(name: DirectHookName, handler: () => unknown): void;
-    callHook(name: DirectHookName): Promise<void>;
-  };
   markReady(): void;
+  onShutdown(handler: () => unknown): void;
+  onClose(handler: () => unknown): void;
+  runShutdown(): Promise<void>;
+  runClose(): Promise<void>;
   registerTask(name: string, loader: () => Promise<DirectTaskModule>): void;
   runTask(
     name: string,
@@ -224,34 +223,40 @@ export interface DirectApp {
 }
 
 export function createDirectApp(): DirectApp {
-  const hookListeners: Record<DirectHookName, Array<() => unknown>> = {
-    shutdown: [],
-    close: [],
-  };
+  const shutdownHandlers: Array<() => unknown> = [];
+  const closeHandlers: Array<() => unknown> = [];
   const taskLoaders = new Map<string, () => Promise<DirectTaskModule>>();
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
     resolveReady = resolve;
   });
 
+  const runHandlers = async (name: "shutdown" | "close", handlers: Array<() => unknown>) => {
+    for (const handler of handlers.slice()) {
+      try {
+        await handler();
+      } catch (error) {
+        console.error(`[eve] ${name} hook failed:`, error);
+      }
+    }
+  };
+
   return {
     ready,
-    hooks: {
-      hook(name, handler) {
-        hookListeners[name].push(handler);
-      },
-      async callHook(name) {
-        for (const handler of hookListeners[name].slice()) {
-          try {
-            await handler();
-          } catch (error) {
-            console.error(`[eve] ${name} hook failed:`, error);
-          }
-        }
-      },
-    },
     markReady() {
       resolveReady();
+    },
+    onShutdown(handler) {
+      shutdownHandlers.push(handler);
+    },
+    onClose(handler) {
+      closeHandlers.push(handler);
+    },
+    async runShutdown() {
+      await runHandlers("shutdown", shutdownHandlers);
+    },
+    async runClose() {
+      await runHandlers("close", closeHandlers);
     },
     registerTask(name, loader) {
       taskLoaders.set(name, loader);
@@ -322,8 +327,8 @@ export function installDirectSchedules(
     closed = true;
     for (const job of jobs.splice(0)) job.stop();
   };
-  app.hooks.hook("shutdown", stop);
-  app.hooks.hook("close", stop);
+  app.onShutdown(stop);
+  app.onClose(stop);
   try {
     for (const schedule of schedules) {
       jobs.push(
@@ -433,15 +438,61 @@ export async function startDirectNodeServer(
   };
   const drainWaitUntil = async (): Promise<void> => {
     while (pendingWaitUntil.size > 0) {
-      await Promise.all([...pendingWaitUntil]);
+      await Promise.all(pendingWaitUntil);
     }
   };
   const fetchContext: DirectFetchContext = { waitUntil };
-  const requestHandler = createDirectNodeRequestHandler(router, fetchContext);
+  const baseRequestHandler = createDirectNodeRequestHandler(router, fetchContext);
+
+  interface TrackedConnection {
+    socket: Socket;
+    inFlight: number;
+    upgraded: boolean;
+  }
+  const connections = new Map<Socket, TrackedConnection>();
+  const tcpSocketOf = (socket: Socket): Socket =>
+    (socket as Socket & { readonly _parent?: Socket | null })._parent ?? socket;
+  let shuttingDown = false;
+
+  const requestHandler = (incoming: IncomingMessage, res: ServerResponse) => {
+    const conn = connections.get(tcpSocketOf(incoming.socket));
+    if (conn !== undefined) {
+      conn.inFlight += 1;
+      let settled = false;
+      const onDone = () => {
+        if (settled) return;
+        settled = true;
+        conn.inFlight -= 1;
+        if (shuttingDown && conn.inFlight === 0 && !conn.upgraded) {
+          conn.socket.destroySoon();
+        }
+      };
+      res.once("finish", onDone);
+      res.once("close", onDone);
+    }
+    baseRequestHandler(incoming, res);
+  };
 
   const server: HttpServer = useHttps
     ? createHttpsServer({ cert: sslCert, key: sslKey }, requestHandler)
     : createHttpServer(requestHandler);
+
+  server.on("connection", (socket: Socket) => {
+    const entry: TrackedConnection = { inFlight: 0, socket, upgraded: false };
+    connections.set(socket, entry);
+    socket.once("close", () => connections.delete(socket));
+    if (shuttingDown) {
+      socket.destroy();
+    }
+  });
+  if (useHttps) {
+    server.on("secureConnection", (tlsSocket: TLSSocket) => {
+      const entry = connections.get(tcpSocketOf(tlsSocket));
+      if (entry !== undefined) {
+        entry.socket = tlsSocket;
+      }
+    });
+  }
 
   let wsServer: NodeWebSocketServer | undefined;
   if (options.websocket === true) {
@@ -449,28 +500,34 @@ export async function startDirectNodeServer(
       router.resolveWebSocket(request, fetchContext),
     );
     server.on("upgrade", (incoming, socket: Socket, head) => {
+      const conn = connections.get(tcpSocketOf(socket));
+      if (conn !== undefined) {
+        conn.upgraded = true;
+      }
       void wsServer!.handleUpgrade(incoming, socket, head).catch(() => {
         if (!socket.destroyed) socket.destroy();
       });
     });
   }
 
-  let shuttingDown = false;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
-    await app.hooks.callHook("shutdown");
+    await app.runShutdown();
     const timeoutSeconds = Number(process.env.SERVER_SHUTDOWN_TIMEOUT ?? "5");
     const timeoutMs =
       Number.isFinite(timeoutSeconds) && timeoutSeconds > 0 ? timeoutSeconds * 1000 : 5_000;
+    const closePromise = new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    for (const conn of connections.values()) {
+      if (conn.inFlight === 0 && !conn.upgraded) {
+        conn.socket.destroy();
+      }
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([
-      Promise.all([
-        new Promise<void>((resolve) => {
-          server.close(() => resolve());
-        }),
-        drainWaitUntil(),
-      ]),
+      Promise.all([closePromise, drainWaitUntil()]),
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           wsServer?.closeAll(1001, "Server shutting down");
@@ -482,7 +539,8 @@ export async function startDirectNodeServer(
     ]);
     if (timer !== undefined) clearTimeout(timer);
     wsServer?.closeAll(1001, "Server closed");
-    await app.hooks.callHook("close");
+    connections.clear();
+    await app.runClose();
     process.exit(0);
   };
 

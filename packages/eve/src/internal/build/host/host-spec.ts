@@ -1,7 +1,7 @@
 import { join } from "node:path";
 
 import { extensionOverridePaths, type ExtensionMountMetadata } from "#shared/host-metadata.js";
-import type { GeneratedCompiledArtifactsFiles } from "#internal/build/host/compiled-artifacts.js";
+import type { PreparedCompiledArtifacts } from "#internal/build/host/compiled-artifacts.js";
 import { findAuthoredPackageRoot } from "#internal/authored-package-boundary.js";
 import { resolveAuthoredTsConfigPath } from "#internal/bundler/authored-plugins.js";
 import {
@@ -10,7 +10,6 @@ import {
 } from "#internal/build/host/externals-policy.js";
 import { createHostRouteTable, type HostRouteTable } from "#routes/host-route-table.js";
 import type { PreparedApplicationHost } from "#internal/build/host/types.js";
-import type { HostRuntime } from "#internal/build/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/build/host/vercel-build-output-config.js";
 import { hasQuickJSFlowAssets } from "#internal/workflow-build/builder-support.js";
 import { isDynamicSentinel } from "#dynamic/definition.js";
@@ -35,8 +34,12 @@ export interface HostDirectories {
   readonly outputDir: string;
 }
 
+export interface HostRuntime {
+  readonly lazyWorkflowWorld?: boolean;
+  readonly workflowSandbox: boolean;
+}
+
 export type HostRuntimePlugin =
-  | "connection-drain"
   | "instrumentation"
   | "timezone-schedules"
   | "sandbox-shutdown"
@@ -69,7 +72,7 @@ interface HostAuthoredSources {
 interface HostLocations {
   readonly appRoot: string;
   readonly buildDir: string;
-  readonly compiledArtifacts: GeneratedCompiledArtifactsFiles;
+  readonly compiledArtifacts: PreparedCompiledArtifacts;
   readonly outputDir: string;
   readonly skillsRoot: string;
   readonly workflowBuildDir: string;
@@ -84,7 +87,7 @@ export function createHostSpec(
   const { agentConfig, hostMetadata, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
   const { preset } = mode;
-  const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
+  const instrumented = compiledArtifacts.instrumentationId !== undefined;
   const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
   const flatRoot = flattenAgentConfigExtensions(agentConfig);
   const routes = createHostRouteTable({
@@ -102,7 +105,6 @@ export function createHostSpec(
       ? (["timezone-schedules"] as const)
       : []),
     "sandbox-shutdown",
-    ...(preset !== "vercel" ? (["connection-drain"] as const) : []),
   ];
 
   const skillNames = Object.entries(flatRoot.skills ?? {}).flatMap(([key, entry]) => {

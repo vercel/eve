@@ -3,10 +3,8 @@ import { isVercelEnvironment } from "#shared/vercel-environment.js";
 
 const SANDBOX_SHUTDOWN_TIMEOUT_MS = 15_000;
 
-interface NitroAppLike {
-  readonly hooks?: {
-    hook(name: "close", handler: () => Promise<void>): unknown;
-  };
+interface CloseableApp {
+  onClose(handler: () => Promise<void>): void;
 }
 
 export function shouldInstallSandboxShutdown(env: Record<string, string | undefined>): boolean {
@@ -44,20 +42,20 @@ export async function runSandboxShutdown(log: (message: string) => void): Promis
 export function installSandboxShutdown(input: {
   readonly env: Record<string, string | undefined>;
   readonly log: (message: string) => void;
-  readonly nitroApp?: NitroAppLike;
+  readonly app?: CloseableApp;
 }): void {
   if (!shouldInstallSandboxShutdown(input.env)) {
     return;
   }
-  input.nitroApp?.hooks?.hook("close", async () => {
+  input.app?.onClose(async () => {
     await runSandboxShutdown(input.log);
   });
 }
 
-export default function sandboxShutdownPlugin(nitroApp?: NitroAppLike): void {
+export default function sandboxShutdownPlugin(app?: CloseableApp): void {
   installSandboxShutdown({
     env: process.env,
     log: (message) => console.error(message),
-    nitroApp,
+    app,
   });
 }

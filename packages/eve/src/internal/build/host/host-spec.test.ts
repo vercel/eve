@@ -165,10 +165,13 @@ function spec(
       paths: resolveCompilerArtifactPaths(APP_ROOT),
     } as PreparedApplicationHost["compileResult"],
     compiledArtifacts: {
-      bootstrapPath: `${APP_ROOT}/.eve/bootstrap.mjs`,
-      workflowWorldPluginPath: `${APP_ROOT}/.eve/workflow-world.mjs`,
+      bootstrapId: "#eve/compiled-artifacts-bootstrap.mjs",
+      instrumentationSlots: [],
+      sideEffectIds: [],
+      virtualModules: new Map(),
+      workflowWorldId: "#eve/compiled-artifacts-workflow-world.mjs",
       ...(options.instrumented === true && {
-        instrumentationPluginPath: `${APP_ROOT}/.eve/instrumentation.mjs`,
+        instrumentationId: "#eve/compiled-artifacts-instrumentation.mjs",
       }),
     },
     scheduleRegistrations: [],
@@ -195,12 +198,8 @@ describe("createHostSpec", () => {
     const manifest = await compileAgent();
     const production = spec(manifest, PRODUCTION);
 
-    expect(production.runtimePlugins).toEqual([
-      "skill-files",
-      "sandbox-shutdown",
-      "connection-drain",
-    ]);
-    expect(spec(manifest, VERCEL).runtimePlugins).not.toContain("connection-drain");
+    expect(production.runtimePlugins).toEqual(["skill-files", "sandbox-shutdown"]);
+    expect(spec(manifest, VERCEL).runtimePlugins).toEqual(["skill-files", "sandbox-shutdown"]);
   });
 
   it.each([

@@ -5,8 +5,8 @@ import type { AuthoredModuleGraph } from "#internal/authored-module-graph.js";
 import type { ApplicationBuildWorkspace } from "#internal/build/host/build-workspace.js";
 import {
   type BuiltInWorkflowWorldTarget,
-  writeCompiledArtifactsData,
-  writeCompiledArtifactsFiles,
+  prepareCompiledArtifacts,
+  refreshCompiledArtifactsData,
 } from "#internal/build/host/compiled-artifacts.js";
 import type { PreparedApplicationHost } from "#internal/build/host/types.js";
 import { buildWorkspaceExtensions } from "#internal/build/host/workspace-extensions.js";
@@ -30,10 +30,9 @@ export async function prepareProductionApplicationHost(
     agentName: compileResult.hostMetadata.agentName,
   });
 
-  const compiledArtifacts = await writeCompiledArtifactsFiles({
+  const compiledArtifacts = await prepareCompiledArtifacts({
     compileResult,
     defaultWorkflowWorld: resolveProductionWorkflowWorldTarget(),
-    outDir: workspace.host.artifactsDir,
   });
 
   return {
@@ -49,17 +48,15 @@ export async function prepareProductionApplicationHost(
 
 export async function refreshProductionCompiledArtifacts(
   host: PreparedApplicationHost,
-  outDir: string,
   hosted?: {
     readonly hostedAgentId?: string;
     readonly hostedLegacyAgentNames?: readonly string[];
   },
 ): Promise<void> {
-  await writeCompiledArtifactsData({
+  await refreshCompiledArtifactsData(host.compiledArtifacts, {
     compileResult: host.compileResult,
     hostedAgentId: hosted?.hostedAgentId,
     hostedLegacyAgentNames: hosted?.hostedLegacyAgentNames,
-    outDir,
   });
 }
 

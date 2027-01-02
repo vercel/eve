@@ -114,7 +114,7 @@ describe("instrumentation before the server entry", () => {
                const core = await import(${JSON.stringify(pathToFileURL(join(output, "server", "server-app.mjs")).href)});
                const res = await core.default.fetch(new Request('http://localhost/eve/v1/info'));
                if (res.status !== 200) throw new Error(await res.text());
-               await core.app.hooks.callHook('close');
+               await core.app.runClose();
              }
            } catch (error) {
              globalThis.startup.push(error.message);

@@ -149,7 +149,6 @@ describe("createHostPlugins", () => {
           'import "workflow/internal/builtins";',
           marker("steps"),
         ].join("\n"),
-        [`${WORKFLOW_DIR}/workflows-handler.mjs`]: 'import "./workflows.mjs";\n',
         [`${WORKFLOW_DIR}/workflows.mjs`]: marker("workflows"),
         [stepTarget]: marker("step target"),
         [builtins]: marker("builtins"),
@@ -158,7 +157,7 @@ describe("createHostPlugins", () => {
       },
       imports: [
         `${WORKFLOW_DIR}/steps.mjs`,
-        `${WORKFLOW_DIR}/workflows-handler.mjs`,
+        `${WORKFLOW_DIR}/workflows.mjs`,
         instrumentation,
         "/tmp/other-module.mjs",
       ],

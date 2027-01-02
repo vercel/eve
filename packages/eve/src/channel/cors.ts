@@ -203,6 +203,14 @@ function normalizePreflight(
   return { statusCode };
 }
 
+export function isChannelCorsPreflightRequest(request: Request): boolean {
+  return (
+    request.method.toUpperCase() === "OPTIONS" &&
+    Boolean(request.headers.get("origin")) &&
+    Boolean(request.headers.get("access-control-request-method"))
+  );
+}
+
 export function buildChannelCorsHeaders(
   request: Request,
   cors: NormalizedChannelCorsOptions,
@@ -217,30 +225,46 @@ export function buildChannelCorsHeaders(
       cors.origin === "null" ? origin === "null" : origin !== null && cors.origin.includes(origin);
     if (matched && origin !== null) {
       headers.set("access-control-allow-origin", origin);
-      if (cors.origin !== "null" && cors.credentials === true) {
+      if (origin !== "null" && cors.credentials === true) {
         headers.set("access-control-allow-credentials", "true");
       }
     }
   }
-  if (cors.exposeHeaders !== undefined) {
-    headers.set(
-      "access-control-expose-headers",
-      cors.exposeHeaders === "*" ? "*" : cors.exposeHeaders.join(", "),
-    );
+  const isOptions = request.method.toUpperCase() === "OPTIONS";
+  if (!isOptions) {
+    if (cors.exposeHeaders === undefined || cors.exposeHeaders === "*") {
+      if (cors.credentials !== true) {
+        headers.set("access-control-expose-headers", "*");
+      }
+    } else if (cors.exposeHeaders.length > 0) {
+      headers.set("access-control-expose-headers", cors.exposeHeaders.join(", "));
+    }
   }
-  if (request.method.toUpperCase() === "OPTIONS") {
-    headers.set(
-      "access-control-allow-methods",
-      cors.methods === undefined || cors.methods === "*" ? "*" : cors.methods.join(", "),
-    );
+  if (isOptions) {
+    if (cors.methods === undefined || cors.methods === "*") {
+      if (cors.credentials === true) {
+        const requestMethod = request.headers.get("access-control-request-method");
+        if (requestMethod !== null && requestMethod.length > 0) {
+          headers.set("access-control-allow-methods", requestMethod);
+          headers.append("vary", "Access-Control-Request-Method");
+        }
+      } else {
+        headers.set("access-control-allow-methods", "*");
+      }
+    } else if (cors.methods.length > 0) {
+      headers.set("access-control-allow-methods", cors.methods.join(", "));
+    }
     const reqHeaders = request.headers.get("access-control-request-headers");
-    const allowHeaders =
-      cors.allowHeaders === undefined
-        ? reqHeaders
-        : cors.allowHeaders === "*"
-          ? (reqHeaders ?? "*")
-          : cors.allowHeaders.join(", ");
-    if (allowHeaders !== null) headers.set("access-control-allow-headers", allowHeaders);
+    if (cors.allowHeaders === undefined || cors.allowHeaders === "*") {
+      headers.append("vary", "Access-Control-Request-Headers");
+      if (reqHeaders !== null && reqHeaders.length > 0) {
+        headers.set("access-control-allow-headers", reqHeaders);
+      } else if (cors.allowHeaders === "*" && cors.credentials !== true) {
+        headers.set("access-control-allow-headers", "*");
+      }
+    } else if (cors.allowHeaders.length > 0) {
+      headers.set("access-control-allow-headers", cors.allowHeaders.join(", "));
+    }
     if (typeof cors.maxAge === "string") headers.set("access-control-max-age", cors.maxAge);
   }
   return headers;
