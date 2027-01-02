@@ -41,13 +41,13 @@ eve add tool/bash
 export { default } from "eve/tools/bash";
 ```
 
-`bash` waits up to 120 seconds by default (leaving room within the Vercel Functions time limit). Passing an explicit `timeout` up to 120 seconds kills the command on expiry (exit code 124) with any partial output; omitting `timeout` or passing a value above 120 promotes a still-running command to a background [task](/docs/tools/tasks) after 120 seconds.
+`bash` waits up to 120s by default (within the Vercel Functions limit). Passing `timeout` up to 120s kills on expiry (exit 124); omitting `timeout` or passing `>120` promotes a still-running command to a background [task](/docs/tools/tasks) after 120s.
 
-A command that finishes in time returns `status: "completed"` with `exitCode`, `stdout`, `stderr`, and `truncated`. A promoted command keeps running in its own process group under `/tmp/.eve/jobs/` (up to 30 minutes before being killed with exit code 124 and its final output tail) and delivers its final result in `<task_result>` when it finishes, or stops its process group when cancelled via `eve__task_cancel` or turn cancellation.
+A completed command returns `status: "completed"` with `exitCode`, `stdout`, `stderr`, and `truncated`. A promoted command runs in its own process group under `/tmp/.eve/jobs/` (up to 30m before exit 124 with a head+tail excerpt), delivers its result in `<task_result>`, or stops on `eve__task_cancel` or turn cancellation.
 
-The model reads the result as plain text: `stdout`, then any `stderr` after a `[stderr]` line, or `(no output)` when the command printed nothing. Each stream keeps its last 2,000 lines or 50 KB. A line longer than 2,000 characters keeps its start and ends with `[truncated]`. A stream with lines left out starts with a note naming the saved file under `/tmp/.eve/jobs/` when job files are available (`just-bash` has no background processes and stops commands on expiry). A command that exits non-zero ends with `[exit code: N]` and reaches the model as an error result. Channels and hooks receive `status: "completed"` (or `status: "running"` when `bash` runs outside a promotable turn step, such as in a code-mode program).
+The model reads plain text: `stdout` and `stderr` merged chronologically (`stderr` is `""` on `BashToolOutput`), or `(no output)`. Inner redirections (`2>/dev/null`) and pipes work normally. Output keeps up to 2,000 lines or 50 KB — tail-only on exit 0, and a 40/60 head+tail excerpt on non-zero exit or timeout; lines over 2,000 chars end with `[truncated]`. Zero-exit foreground pipelines with an earlier non-zero stage other than `141` (`SIGPIPE`) append `[stages: ...]`. Non-zero exits end with `[exit code: N]` as an error result. Channels and hooks receive `status: "completed"` (or `"running"` outside a promotable step, such as code mode).
 
-A message that arrives while `bash` waits reaches the model after the foreground wait returns. Output files last until the sandbox stops.
+Messages arriving while `bash` waits reach the model after the foreground wait. Truncated outputs are saved read-only under `/tmp/.eve/jobs/` as monotonic `$OUT_1`, `$OUT_2`, ... env vars (persisted in the sandbox across reconnections, reset on stop/recreate; `just-bash` has no background jobs or spill files), capped at 32 files, 64 MiB total, and 16 KiB env via oldest-finalized eviction (`>64 MiB` reports `full output unavailable`).
 
 Override its description, approval policy, or executor by wrapping the exported definition:
 
@@ -69,7 +69,7 @@ A wrapper that spreads `bash` keeps its `timeout` input. If the wrapper supplies
 
 The wrapper also keeps the plain-text view through the spread `toModelOutput`. If your `execute` returns a string, the model sees that text. Any other completed shape, including a `bash` result with extra fields, reaches the model as JSON; set your own [`toModelOutput`](../tools#shape-what-the-model-sees-with-tomodeloutput) to change that.
 
-To keep a large result out of the model's context, set [`offloadContent`](../tools#keep-large-results-out-of-context-with-offloadcontent) as the wrapper's `toModelOutput`. `bash` already saves long output under `/tmp/.eve/jobs/`, so it doesn't need it.
+To keep a large result out of context, set [`offloadContent`](../tools#keep-large-results-out-of-context-with-offloadcontent) as `toModelOutput`; `bash` already truncates output and retains bounded `$OUT_N` files under `/tmp/.eve/jobs/`.
 
 Disable only `bash`:
 
