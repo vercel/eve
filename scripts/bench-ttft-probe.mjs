@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
-import { Client } from "../packages/eve/dist/client/index.js";
+import { Client } from "../packages/eve/dist/src/client/index.js";
 
 const WF_URL = process.env.WF_URL ?? "https://eve-e2e-84t8fhw8b-curated-tests.vercel.app";
 const WA_URL = process.env.WA_URL ?? "https://eve-e2e-k9oqgyntj-curated-tests.vercel.app";
