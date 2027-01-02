@@ -8,13 +8,13 @@ import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineParentSandbox } from "#definitions/authoring/sandbox.js";
 import { defineSkill } from "#definitions/authoring/skill.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createAgent } from "#embed/create-agent.js";
-import { loadAgent } from "#embed/load-agent.js";
 import {
   createDiskRuntimeCompiledArtifactsSource,
-  resolveSessionAgentFromSource,
+  loadStaticAgentEntry,
 } from "#execution/session/runtime-artifacts-source.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { loadAgent } from "#hosts/runtime/load-agent.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { EveRuntime } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { defineTool } from "#public/tools/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -23,13 +23,12 @@ import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 
 const MODEL_GLOBAL = "__eveLoadAgentParityModel";
 
-async function endEmbeddedSession(
-  session: Awaited<ReturnType<typeof createSession>>,
-): Promise<void> {
+async function endEmbeddedSession(agent: EveRuntime, sessionId: string): Promise<void> {
   try {
-    const delivery = await session.end();
+    const delivery = await agent.session(sessionId).end();
     await delivery.result();
   } catch {}
+  await agent.close();
 }
 
 describe("loadAgent parity", () => {
@@ -168,7 +167,7 @@ export default defineParentSandbox();
             if (parentStep === 2) {
               observedToolOutput = JSON.stringify(toolMessages[0]);
               return toolCallStreamResult({
-                input: JSON.stringify({ message: "Verify shared workspace." }),
+                input: JSON.stringify({ prompt: "Verify shared workspace." }),
                 toolCallId: "call_worker",
                 toolName: "worker",
               });
@@ -196,16 +195,18 @@ export default defineParentSandbox();
 
       try {
         if (mode === "disk") {
-          const session = await createSession(await loadAgent(app.agentRoot));
+          const agent = createAgent(await loadAgent(app.agentRoot));
+          const sessionId = "parity-disk";
           try {
-            reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
+            reply =
+              (await (await agent.session(sessionId).send("Run parity checks.")).result()).reply ??
+              "";
             await expect.poll(() => observedWorkerOutput, { timeout: 10_000 }).toBe("WORKER_OK");
           } finally {
-            await endEmbeddedSession(session);
+            await endEmbeddedSession(agent, sessionId);
           }
         } else if (mode === "createAgent") {
           const specInput = {
-            appRoot: app.appRoot,
             approval: (ctx: { readonly toolName: string }) => {
               approvals.push(ctx.toolName);
               return "approved" as const;
@@ -258,24 +259,30 @@ export default defineParentSandbox();
               }),
             },
           };
-          const session = await createSession(await createAgent(specInput));
+          const agent = createAgent(specInput);
+          const sessionId = "parity-create-agent";
           try {
-            reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
+            reply =
+              (await (await agent.session(sessionId).send("Run parity checks.")).result()).reply ??
+              "";
             await expect.poll(() => observedWorkerOutput, { timeout: 10_000 }).toBe("WORKER_OK");
           } finally {
-            await endEmbeddedSession(session);
+            await endEmbeddedSession(agent, sessionId);
           }
         } else {
           await buildStaticManifest({ startPath: app.appRoot });
-          const bundledAgent = await resolveSessionAgentFromSource({
+          const entry = await loadStaticAgentEntry({
             compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(app.appRoot),
           });
-          const session = await createSession(bundledAgent);
+          const agent = createAgent(entry.agentConfig!);
+          const sessionId = "parity-bundled";
           try {
-            reply = (await (await session.send("Run parity checks.")).result()).reply ?? "";
+            reply =
+              (await (await agent.session(sessionId).send("Run parity checks.")).result()).reply ??
+              "";
             await expect.poll(() => observedWorkerOutput, { timeout: 10_000 }).toBe("WORKER_OK");
           } finally {
-            await endEmbeddedSession(session);
+            await endEmbeddedSession(agent, sessionId);
           }
         }
       } finally {

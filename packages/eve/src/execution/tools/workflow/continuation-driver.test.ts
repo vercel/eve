@@ -30,7 +30,7 @@ import {
 import { workflowToolContinuationDriver } from "#execution/tools/workflow/continuation-driver.js";
 import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.js";
 import { saveTransition, sessionView } from "#harness/session-machine/commit.js";
-import { writeHitlState } from "#harness/hitl/requests.js";
+import { readHitlState, writeHitlState } from "#harness/hitl/requests.js";
 import { enterSessionProjection, foldPublication } from "#harness/session-machine/current.js";
 import { readTurnState, writeTurnState } from "#harness/session-machine/state.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
@@ -1929,5 +1929,130 @@ describe("workflowToolContinuationDriver", () => {
     );
     expect(liveWorkflowRuns(afterLateOutcome.session.state)).toHaveLength(0);
     expect(sessionUsage(afterLateOutcome.session).inputTokens).toBeGreaterThanOrEqual(120);
+  });
+
+  it("keeps a current-protocol remote approval open with its receipt until child settlement and withdraws when gone", async () => {
+    const remoteCalls: unknown[] = [];
+    let nextResult:
+      | { readonly kind: "delivered"; readonly receipt?: string }
+      | { readonly kind: "gone" } = { kind: "delivered", receipt: "child-rcpt-1" };
+    const mock = createMockWorkflowRunsPort();
+    const port: WorkflowRunsPort = {
+      ...mock.port,
+      sendRemoteAnswer: async (_address, input) => {
+        remoteCalls.push(input);
+        return nextResult;
+      },
+    };
+    const { base, drain } = setupRunner({
+      port,
+      tools: [makeWorkflowTool("delegate_remote", "execute")],
+      turns: [{ toolCall: { id: "remote-1", input: {}, name: "delegate_remote" } }, "Done."],
+    });
+
+    const parked = await drain(base, { message: "Delegate to remote." });
+    const [fg] = readWorkflowToolContinuations(parked.session.state).foreground;
+    if (fg?.state.phase !== "running") throw new Error("expected running foreground continuation");
+    const withRemoteApproval = await drain(
+      parked.session,
+      wakeInput(fg.state.hookToken, {
+        from: {
+          callId: "remote-1",
+          input: {},
+          runId: fg.state.runId,
+          sequence: 0,
+          stepIndex: 0,
+          toolName: "delegate_remote",
+          turnId: "turn_0",
+        },
+        kind: "request",
+        replyTo: "relay-1",
+        request: {
+          event: {
+            callId: "remote-1",
+            childSessionId: "remote-sess-1",
+            events: [
+              {
+                data: {
+                  interactionId: "child-ask-1",
+                  request: {
+                    kind: "approval",
+                    options: [
+                      { id: "approve", label: "Approve" },
+                      { id: "deny", label: "Deny" },
+                    ],
+                    prompt: "Run remote command?",
+                  },
+                  subject: { callId: "child-call-1" },
+                },
+                type: "interaction.opened",
+              },
+            ],
+            kind: "subagent-interaction",
+            route: {
+              childContinuationToken: "remote:remote-sess-1",
+              remote: {
+                name: "worker",
+                sessionId: "remote-sess-1",
+                url: "https://worker.example",
+              },
+            },
+            subagentName: "worker",
+          },
+          kind: "relay",
+        },
+      }),
+    );
+    const [askId] = [...readHitlState(withRemoteApproval.session.state).relays.keys()];
+    expect(askId).toBeDefined();
+
+    const afterAnswer = await drain(
+      withPublished(withRemoteApproval.session, [
+        { data: { deliveryId: "del-ans-1" }, type: "delivery.admitted" },
+      ]),
+      {
+        answers: [
+          {
+            deliveryId: "del-ans-1",
+            interactionId: askId!,
+            optionId: "approve",
+            responder: null,
+            responseId: "resp-1",
+          },
+        ],
+      },
+    );
+    expect(remoteCalls).toHaveLength(1);
+    expect(storedProjection(afterAnswer.session.state).view.interactions[askId!]?.status).toBe(
+      "open",
+    );
+    expect(readHitlState(afterAnswer.session.state).relays.get(askId!)?.receipts).toEqual({
+      "child-rcpt-1": "del-ans-1",
+    });
+
+    nextResult = { kind: "gone" };
+    const afterGoneAnswer = await drain(
+      withPublished(afterAnswer.session, [
+        { data: { deliveryId: "del-ans-2" }, type: "delivery.admitted" },
+      ]),
+      {
+        answers: [
+          {
+            deliveryId: "del-ans-2",
+            interactionId: askId!,
+            optionId: "approve",
+            responder: null,
+            responseId: "resp-2",
+          },
+        ],
+      },
+    );
+    expect(remoteCalls).toHaveLength(2);
+    expect(storedProjection(afterGoneAnswer.session.state).view.interactions[askId!]?.status).toBe(
+      "settled",
+    );
+    expect(storedProjection(afterGoneAnswer.session.state).view.interactions[askId!]?.outcome).toBe(
+      "withdrawn",
+    );
   });
 });

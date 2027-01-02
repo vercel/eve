@@ -5,24 +5,23 @@ import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
+import { contextStorage } from "#context/container.js";
+import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
 import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineInstructions } from "#definitions/authoring/instructions.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { resumeRoutedHook, sessionLineStore } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { resolveSessionAgentFromSource } from "#execution/session/runtime-artifacts-source.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { RuntimeSessionHandle } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { calls, deliveries } from "#protocol/session-projection/public-view.js";
 import { defineMemory } from "#public/memory/index.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
-import { attachClientContext } from "#shared/client-context.js";
-import { sessionInboxHookToken } from "#shared/session-inbox-address.js";
+import { attachClientContext, readClientContext } from "#shared/client-context.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { ALICE } from "#testing/core-session.js";
-import { buildSerializedContext, withTimeout } from "#testing/entry-test-helpers.js";
-import { captureTurnEvents } from "#testing/events.js";
+import { withTimeout } from "#testing/entry-test-helpers.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
@@ -117,50 +116,76 @@ async function withLocalDynamicSession(
   descriptor: Parameters<typeof createTestRuntime>[0],
   options: {
     readonly beforeStart?: () => void;
+    readonly compiled?: boolean;
     readonly continuationToken: string;
     readonly extraContext?: Readonly<Record<string, unknown>>;
     readonly input: Record<string, unknown>;
   },
   body: (session: {
-    readonly inbox: string;
-    readonly readable: ReadableStream<Uint8Array>;
+    readonly cancel: () => Promise<void>;
+    readonly compact: () => Promise<void>;
+    readonly handle: RuntimeSessionHandle;
     readonly send: (message: string) => Promise<void>;
   }) => Promise<void>,
 ): Promise<void> {
-  const test = await createTestRuntime(descriptor);
-  options.beforeStart?.();
-  await test.run(async () => {
-    const local = createLocalRuntime({
-      compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-    });
+  const runWith = async (config: unknown) => {
+    const agent = createAgent(config as never);
     try {
-      const { sessionId } = await local.startEntry({
-        input: options.input as never,
-        kind: "initial",
-        serializedContext: {
-          ...buildSerializedContext({
-            auth: { ...ALICE },
-            channelKind: "http",
-            continuationToken: options.continuationToken,
-          }),
-          ...options.extraContext,
+      const handle = agent.session(options.continuationToken);
+      const initialMessage = options.input.message as string;
+      const clientContext = readClientContext(options.input);
+      const initialDelivery = await handle.send(initialMessage, {
+        auth: ALICE,
+        ...(clientContext !== undefined && { clientContext }),
+        ...(options.input.metadata !== undefined && {
+          metadata: options.input.metadata as never,
+        }),
+      });
+      void initialDelivery.result().catch(() => undefined);
+      await body({
+        cancel: async () => {
+          const d = await handle.cancel();
+          void d.result().catch(() => undefined);
+        },
+        compact: async () => {
+          const d = await handle.compact();
+          void d.result().catch(() => undefined);
+        },
+        handle,
+        send: async (message) => {
+          const d = await handle.send(message, { auth: ALICE });
+          void d.result().catch(() => undefined);
         },
       });
-      const inbox = sessionInboxHookToken(options.continuationToken);
-      await body({
-        inbox,
-        readable: sessionLineStore(sessionId).readable(sessionId),
-        send: (message) =>
-          resumeRoutedHook(inbox, {
-            auth: ALICE,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message },
-          }).then(() => undefined),
-      });
     } finally {
-      await local.dispose().catch(() => {});
+      await agent.close().catch(() => {});
     }
+  };
+
+  if (options.compiled === true) {
+    const test = await createTestRuntime(descriptor);
+    options.beforeStart?.();
+    await test.run(async () => {
+      const resolved = await resolveSessionAgentFromSource({
+        compiledArtifactsSource: { kind: "bundled" },
+      });
+      await runWith(resolved.config!);
+    });
+    return;
+  }
+
+  const spec = descriptor ?? {};
+  const def = (spec.agent?.definition ?? {}) as Record<string, unknown>;
+  options.beforeStart?.();
+  await runWith({
+    defaultTools: false,
+    ...def,
+    ...(spec.hooks !== undefined && { hooks: spec.hooks }),
+    ...(spec.instructions !== undefined && { instructions: spec.instructions }),
+    ...(spec.memory !== undefined && { memory: spec.memory }),
+    ...(spec.sandbox !== undefined && { sandbox: spec.sandbox }),
+    ...(spec.tools !== undefined && { tools: spec.tools }),
+    name: spec.agent?.name ?? "dynamic-stack",
   });
 }
 
@@ -249,9 +274,9 @@ describe("reactions", () => {
         },
       },
       { continuationToken: "http:reactions", input: { message: "Look up the first thing." } },
-      async ({ inbox, send }) => {
+      async ({ compact, send }) => {
         await until(log, "capture:turn", 1);
-        await resumeRoutedHook(inbox, { kind: "compact", deliveryId: "compact-second-turn" });
+        await compact();
         await until(log, "context:compaction:completed", 1);
         await send("Look up the second thing.");
         await until(log, "capture:turn", 2);
@@ -339,9 +364,9 @@ describe("reactions", () => {
         },
       },
       { continuationToken: "http:capture-fails", input: { message: "Look up the first thing." } },
-      async ({ inbox }) => {
+      async ({ compact }) => {
         await until(log, "turn:completed", 1);
-        await resumeRoutedHook(inbox, { kind: "compact", deliveryId: "compact-fails" });
+        await compact();
         await until(log, "context:compaction:failed", 1);
       },
     );
@@ -396,16 +421,22 @@ describe("reactions", () => {
         continuationToken: "http:cancel-during-compaction",
         input: { message: "Look up the first thing." },
       },
-      async ({ inbox }) => {
+      async ({ cancel, compact }) => {
         try {
           await until(log, "turn:completed", 1);
-          await resumeRoutedHook(inbox, { kind: "compact", deliveryId: "compact" });
+          await compact();
           await until(log, "capture:compaction", 1);
-          await resumeRoutedHook(inbox, { kind: "cancel", deliveryId: "cancel" });
+          await cancel();
           await new Promise((resolve) => setTimeout(resolve, 100));
           release();
-          await until(log, "settled:cancel:ignored", 1);
-          await until(log, "settled:compact:applied", 1);
+          await until(log, "context:compaction:completed", 1);
+          await vi.waitFor(() => {
+            expect(
+              log.some(
+                (entry) => entry.startsWith("settled:control_") && entry.endsWith(":applied"),
+              ),
+            ).toBe(true);
+          });
         } finally {
           release();
         }
@@ -487,17 +518,22 @@ describe("reactions", () => {
           name: "overridden",
         },
         hooks: observeTurns(log, {
-          "model.started": (event: { readonly data: { readonly modelId: string } }) =>
-            void started.push(event.data.modelId),
+          "delivery.consumed": () => {
+            contextStorage.getStore()?.set(AgentSessionRuntimeOverridesKey, {
+              model: { contextWindowTokens: 200_000, id: "openai/gpt-6.1-sol" },
+            });
+          },
+          "model.started": (
+            event: { readonly data: { readonly modelId: string } },
+            ctx: { cancel(reason?: string): void },
+          ) => {
+            started.push(event.data.modelId);
+            ctx.cancel("verified override model");
+          },
         }),
       },
       {
         continuationToken: "http:overridden",
-        extraContext: {
-          "eve.agentSessionRuntimeOverrides": {
-            model: { contextWindowTokens: 200_000, id: "openai/gpt-6.1-sol" },
-          },
-        },
         input: { message: "Alice asks Bob's researcher for a summary." },
       },
       async () => {
@@ -538,6 +574,7 @@ describe("reactions", () => {
           beforeStart: () => {
             fetchSpy = vi.spyOn(globalThis, "fetch");
           },
+          compiled: true,
           continuationToken: "http:build-metadata",
           input: { message: "Alice asks for a short status update." },
         },
@@ -614,6 +651,7 @@ describe("reactions", () => {
         hooks: observeTurns(log),
       },
       {
+        compiled: true,
         continuationToken: "http:repo-guidelines",
         input: { message: "Check out the repository." },
       },
@@ -762,17 +800,31 @@ describe("reactions", () => {
           extraContext: { "eve.capabilities": { requestInput: true } },
           input: { message: "Alice asks for a summary." },
         },
-        async ({ inbox, readable, send }) => {
-          const stream = captureTurnEvents({ cancel: async () => {}, readable });
+        async ({ cancel, handle, send }) => {
+          const iterator = handle.stream()[Symbol.asyncIterator]();
+          const nextUntil = async (
+            match: (event: { readonly type: string; readonly data?: unknown }) => boolean,
+          ) => {
+            const seen: Array<{ readonly type: string; readonly data?: unknown }> = [];
+            while (true) {
+              const next = await iterator.next();
+              if (next.done) throw new Error("Stream ended before matching event.");
+              seen.push(next.value);
+              if (match(next.value)) return seen;
+            }
+          };
           try {
-            await withTimeout(stream.nextTurn(), "first turn");
+            await withTimeout(
+              nextUntil((event) => event.type === "turn.settled"),
+              "first turn",
+            );
             const first = built;
             expect(first).toBeDefined();
             expect(await collected(first!)).toBe(true);
 
             await send("Alice asks for an approval.");
             await withTimeout(
-              stream.nextUntil((event) => event.type === "turn.paused"),
+              nextUntil((event) => event.type === "turn.paused"),
               "turn paused",
             );
             const paused = built;
@@ -781,9 +833,9 @@ describe("reactions", () => {
             gc();
             expect(paused?.deref()).toBeDefined();
 
-            await resumeRoutedHook(inbox, { deliveryId: "cancel-paused", kind: "cancel" });
+            await cancel();
             const events = await withTimeout(
-              stream.nextUntil((event) => event.type === "turn.settled"),
+              nextUntil((event) => event.type === "turn.settled"),
               "cancelled turn settled",
             );
             expect(events.at(-1)).toMatchObject({
@@ -792,7 +844,7 @@ describe("reactions", () => {
             });
             expect(await collected(paused!)).toBe(true);
           } finally {
-            stream.dispose();
+            await iterator.return?.();
           }
         },
       );

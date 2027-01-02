@@ -7,7 +7,7 @@ import { readEventCatalog } from "#execution/subscriptions/event-definitions.js"
 import { ContextContainer } from "#context/container.js";
 import { SessionIdKey } from "#context/keys.js";
 import { registerInProcessSubscriptions } from "#execution/hosts.js";
-import { createInProcessSubscriptionOwners } from "#hosts/local/subscriptions.js";
+import { createInProcessSubscriptionOwners } from "#execution/subscriptions/in-process-owners.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import { createEmitChannelEventFn } from "#execution/subscriptions/emit.js";
 import { offeredSubscriptions, subscribeToChannel } from "#execution/subscriptions/tools.js";

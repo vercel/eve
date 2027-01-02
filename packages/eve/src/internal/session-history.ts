@@ -1,7 +1,6 @@
 import { getKnownByteLength } from "#attachments/data.js";
-import { describeFilePart } from "#attachments/file-part.js";
 import { hasInternalRefScheme } from "#attachments/url-refs.js";
-import type { ImportedMessage, ImportedPart } from "#protocol/session-events/families/delivery.js";
+import { toImportedHistoryMessages } from "#execution/session/pending-history.js";
 import { isObject } from "#shared/guards.js";
 import { checkJsonBounds } from "#shared/json-bounds.js";
 import { parseJsonObject, parseJsonValue, type JsonObject, type JsonValue } from "#shared/json.js";
@@ -59,24 +58,7 @@ export function validateSessionHistory(
   });
 }
 
-export function toImportedHistoryMessages(
-  history: readonly SessionHistoryMessage[],
-): readonly ImportedMessage[] {
-  return history.map((message): ImportedMessage => {
-    const base =
-      message.id === undefined ? { role: message.role } : { id: message.id, role: message.role };
-    if (message.text !== undefined) return { ...base, text: message.text };
-    const text = message.parts
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n");
-    const parts: readonly ImportedPart[] = message.parts.map((part): ImportedPart =>
-      part.type === "file"
-        ? { type: "file", ...describeFilePart(part.data, part.mediaType, part.filename) }
-        : part,
-    );
-    return { ...base, parts, text };
-  });
-}
+export { toImportedHistoryMessages };
 
 function validateId(id: unknown, ids: Set<string>, at: string): string | undefined {
   if (id === undefined) return undefined;

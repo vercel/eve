@@ -4,10 +4,9 @@ import { join } from "node:path";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createChannelAddress } from "#channel/channel-address.js";
 import { BUNDLE_FORMAT_VERSION, IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import { compilePortableBundle } from "#internal/portable/portable.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { resolveSandboxCacheDirectory } from "#internal/application/paths.js";
 import { resolvePackageRoot } from "#internal/application/package.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
@@ -114,20 +113,15 @@ describe("compilePortableBundle", () => {
         provider: "eve-test",
       }),
     );
-    const runtime = createLocalRuntime({
+    const entry = await loadStaticAgentEntry({
       compiledArtifactsSource: createDiskRuntimeCompiledArtifactsSource(runRoot),
     });
+    const agent = createAgent(entry.agentConfig!);
     try {
-      const alice = createChannelAddress({
-        adapter: { kind: "http" },
-        channelName: "http",
-        continuationToken: "alice",
-        runtime,
-      });
-      await (await alice.send("What's in the release?", { auth: null })).result();
+      await (await agent.session("alice").send("What's in the release?", { auth: null })).result();
     } finally {
       delete (globalThis as Record<string, unknown>)[MODEL_GLOBAL];
-      await runtime.dispose();
+      await agent.close();
     }
 
     expect(requests).toHaveLength(1);

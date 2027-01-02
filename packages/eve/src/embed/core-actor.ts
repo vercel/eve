@@ -59,6 +59,7 @@ export interface CoreSubagentDriverOptions {
   readonly externalUsage?: FencedActorConfig["externalUsage"];
   readonly handoverReserveMs?: number;
   readonly hostPorts?: HostPorts;
+  readonly importPendingHistory?: FencedActorConfig["importPendingHistory"];
   readonly isOwnerAlive?: FencedActorConfig["isOwnerAlive"];
   readonly leaseMs?: number;
   readonly lines?: FencedActorConfig["lines"];
@@ -67,6 +68,7 @@ export interface CoreSubagentDriverOptions {
   readonly onChildUsage?: (attribution: ChildUsageAttribution) => void;
   readonly onEvent?: FencedActorConfig["onEvent"];
   readonly onHandover?: FencedActorConfig["onHandover"];
+  readonly onSessionEnded?: FencedActorConfig["onSessionEnded"];
   readonly ownerId?: string;
   readonly resolveModel?: CoreModelResolver;
   readonly shutdownSignal?: AbortSignal;

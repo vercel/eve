@@ -28,6 +28,24 @@ export function userPartsOf(message: MessageContent): UserPart[] {
   return parts;
 }
 
+export function createIgnoredDelivery(sessionId: string, deliveryId: string): Delivery {
+  return {
+    deliveryId,
+    sessionId,
+    result: async () => ({
+      data: undefined,
+      deliveryId,
+      interactions: [],
+      outcome: "ignored",
+      reply: undefined,
+      sessionEnded: false,
+      sessionId,
+      status: "completed",
+    }),
+    stream: () => ({ async *[Symbol.asyncIterator]() {} }),
+  };
+}
+
 export function createTrackedDelivery(input: {
   readonly deliveryId: string;
   readonly sessionId: string;
