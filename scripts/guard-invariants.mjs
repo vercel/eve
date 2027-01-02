@@ -119,8 +119,8 @@
  *             `execution/tasks/render.ts`, which holds all of the tasks'
  *             model text.
  *   rule 47 — A caller hears from its session only at a turn's real end.
- *             Only `execution/session/program.ts` sends the caller's reply,
- *             after the turn loop returns, and `execution/session/finalization.ts`
+ *             Only `hosts/workflow/session/program.ts` sends the caller's reply,
+ *             after the turn loop returns, and `hosts/workflow/session/finalization.ts`
  *             when the session ends. A held turn is still open, so nothing
  *             inside the turn loop or the harness may reply.
  *   rule 48 — Retired: remote agent protocol 1 and its directory were removed.
@@ -206,11 +206,9 @@
  *             `eve/internal/legacy-events`) never reach a Node builtin through
  *             their value imports. One import of a server module from a shared
  *             one breaks every client bundle that loads the entry.
- *   rule 66 — The host-neutral core doesn't import Workflow: the session
- *             loop (`execution/session/{program,turn,active-turn,state-cursor,
- *             input-queue,next-input}.ts`), the turn step, owner boot,
- *             checkpoint and step entry (`execution/session/{turn-step,
- *             owner-boot,checkpoint,step-state-delta}.ts`), the inbox
+ *   rule 66 — The host-neutral core doesn't import Workflow: the host-neutral
+ *             session modules (`execution/session/{state-cursor,input-queue,
+ *             checkpoint,step-state-delta}.ts`), the inbox
  *             (`execution/session-inbox/inbox.ts`), the host registry and tool
  *             stub port (`execution/{hosts,tool-stub-host}.ts`), and the in-process
  *             test host (`hosts/local/`) import none of
@@ -322,7 +320,7 @@
  *   rule 96 — Strict Workflow World quarantine (zero baseline): no non-test
  *             production file under `packages/eve/src/` outside the explicit
  *             quarantine allowlist (`hosts/workflow/`, `hosts/world/`,
- *             `hosts/local/`, `execution/session/`, `internal/workflow-build/`,
+ *             `hosts/local/`, `internal/workflow-build/`,
  *             `internal/nitro/host/`, `backcompat/`, `public/workflow/`,
  *             `public/experimental/workflow/`, `hosts/runtime/workflow-host.ts`,
  *             `hosts/runtime/world-strategy.ts`,
