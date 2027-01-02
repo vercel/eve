@@ -228,6 +228,8 @@ export class ConversationTranscript {
     const arrivals = this.#taskActivity(view, taskCalls, options, now);
     for (const block of arrivals) {
       const taskCallId = block.subagentCallId ?? block.id?.match(/^task:([^:]+):/u)?.[1];
+      const record = taskCallId === undefined ? undefined : this.#tasks.get(taskCallId);
+      const taskCallIds = record === undefined ? undefined : new Set(record.callIds);
       const startId = taskCallId === undefined ? undefined : `task:${taskCallId}:start`;
       const startIndex =
         startId !== undefined && taskCallId !== undefined && !knownTaskCalls.has(taskCallId)
@@ -235,12 +237,16 @@ export class ConversationTranscript {
           : -1;
       if (startIndex !== -1) {
         let insertAt = startIndex + 1;
-        while (
-          insertAt < placed.length &&
-          (placed[insertAt]?.id?.startsWith(`task:${taskCallId}:`) ||
-            placed[insertAt]?.subagentCallId === taskCallId)
-        ) {
-          insertAt += 1;
+        for (let i = startIndex + 1; i < placed.length; i += 1) {
+          const candidate = placed[i];
+          const candidateCallId =
+            candidate?.subagentCallId ?? candidate?.id?.match(/^task:([^:]+):/u)?.[1];
+          if (
+            candidateCallId !== undefined &&
+            (candidateCallId === taskCallId || taskCallIds?.has(candidateCallId) === true)
+          ) {
+            insertAt = i + 1;
+          }
         }
         const after = placed
           .slice(Math.max(0, insertAt - PLACEMENT_ANCHORS), insertAt)
