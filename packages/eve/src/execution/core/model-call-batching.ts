@@ -6,6 +6,8 @@ import { sessionWait } from "#kernel/wait.js";
 import type { SessionProjection } from "#protocol/session-projection.js";
 import { openSignIns } from "#protocol/session-projection/reader.js";
 
+export const MAX_MODEL_CALL_BATCH_DURATION_MS = 75_000;
+
 interface SliceResult extends StepResult {
   readonly stepsRun: number;
 }
@@ -42,6 +44,8 @@ export async function runSlice(input: {
   readonly initialInput: HarnessStepInput | undefined;
   readonly initialSession: HarnessSession;
   readonly maxSteps: number;
+  readonly maxDurationMs?: number;
+  readonly now?: () => number;
   readonly runStep: (input: {
     readonly firstCall: boolean;
     readonly lastCall: boolean;
@@ -52,6 +56,8 @@ export async function runSlice(input: {
   let session = input.initialSession;
   let stepInput = input.initialInput;
   let stepsRun = 0;
+  const now = input.now ?? Date.now;
+  const startedAt = now();
 
   while (true) {
     const lastCall = stepsRun + 1 >= input.maxSteps;
@@ -63,6 +69,7 @@ export async function runSlice(input: {
     });
     stepsRun++;
     if (
+      (input.maxDurationMs !== undefined && now() - startedAt >= input.maxDurationMs) ||
       !canContinueModelCallBatch({
         lastCall,
         steeringSignal: input.steeringSignal,
