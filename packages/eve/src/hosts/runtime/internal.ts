@@ -48,6 +48,7 @@ export interface RuntimeStepDeliveryInput {
   readonly idempotencyKey?: string;
   readonly initiator?: SessionAuthContext | null;
   readonly inputText?: string;
+  readonly knownNew?: boolean;
   readonly message?: MessageContent;
   readonly metadata?: JsonObject;
   readonly outputSchema?: JsonObject;
@@ -183,6 +184,7 @@ export interface RuntimeBackend {
     channel?: ChannelBindingRecord,
     toolStubs?: import("#tool-stubs/types.js").StubScope,
     auth?: SessionAuthRecord,
+    options?: { readonly knownNew?: boolean },
   ): Promise<boolean>;
   patchChannelState?(
     sessionId: string,

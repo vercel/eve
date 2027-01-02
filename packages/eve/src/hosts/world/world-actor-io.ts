@@ -738,12 +738,19 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return handle;
   };
 
-  const resolve = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const resolve = async (
+    sessionId: string,
+    create: boolean,
+    knownNew = false,
+  ): Promise<RunHandle | undefined> => {
     const token = `${TOKEN_PREFIX}${sessionId}`;
-    const hook = await world.hooks.getByToken(token).catch((error: unknown) => {
-      if (errorNamed(error, "HookNotFoundError")) return undefined;
-      throw error;
-    });
+    const hook =
+      create && knownNew
+        ? undefined
+        : await world.hooks.getByToken(token).catch((error: unknown) => {
+            if (errorNamed(error, "HookNotFoundError")) return undefined;
+            throw error;
+          });
     let runId = hook?.runId;
     if (runId === undefined) {
       if (!create) return undefined;
@@ -856,7 +863,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return tracked;
   };
 
-  const openHandle = async (sessionId: string, create: boolean): Promise<RunHandle | undefined> => {
+  const openHandle = async (
+    sessionId: string,
+    create: boolean,
+    options?: { readonly knownNew?: boolean },
+  ): Promise<RunHandle | undefined> => {
     const existing = handles.get(sessionId);
     if (existing !== undefined) {
       handles.delete(sessionId);
@@ -865,7 +876,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     const cached = await existing;
     if (cached !== undefined || !create)
       return cached ?? cache(sessionId, resolve(sessionId, false));
-    return cache(sessionId, resolve(sessionId, true));
+    return cache(sessionId, resolve(sessionId, true, options?.knownNew === true));
   };
 
   const adopt = (sessionId: string, run: WorldRun) =>

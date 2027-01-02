@@ -2870,4 +2870,66 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       await eveB.close();
     }
   });
+
+  it("skips hooks.getByToken on knownNew session creation and recovers cleanly from HookConflictError", async () => {
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+    const { createRunIo } = await import("./world-actor-io.js");
+
+    const baseWorld = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let getByTokenCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      hooks: {
+        ...baseWorld.hooks,
+        getByToken: async (token) => {
+          getByTokenCalls += 1;
+          return await baseWorld.hooks.getByToken(token);
+        },
+      },
+    };
+
+    const eve = createServerAgent(
+      {
+        instructions: "Answer briefly.",
+        model: createScriptedModel(["Created inline", "Seeded reply"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "known-new-agent",
+      },
+      { storage: vercel({ world: spiedWorld }) },
+    );
+    try {
+      const runtime = createEmbeddedRuntime(eve);
+
+      const inline = await runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: { message: "hello inline" },
+      });
+      for await (const event of inline.events) {
+        if (event.type === "turn.settled") break;
+      }
+      expect(getByTokenCalls).toBe(0);
+
+      const seeded = await runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: {},
+      });
+      expect(seeded.claimedContinuation).toBe(true);
+      expect(getByTokenCalls).toBe(0);
+
+      const io1 = createRunIo({ world: spiedWorld }, 11);
+      const io2 = createRunIo({ world: spiedWorld }, 11);
+      const winner = (await io1.open("sess-known-new-race", true, { knownNew: true }))!;
+      const contender = (await io2.open("sess-known-new-race", true, { knownNew: true }))!;
+      expect(contender.runId).toBe(winner.runId);
+      expect(getByTokenCalls).toBe(0);
+      io1.close();
+      io2.close();
+    } finally {
+      await eve.close();
+    }
+  });
 });

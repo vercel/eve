@@ -129,6 +129,7 @@ export interface WorldDriveOptions {
   readonly abortSignal?: AbortSignal;
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly idempotencyKey?: string;
+  readonly knownNew?: boolean;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
   readonly requireExisting?: boolean;
   readonly deadlineAt?: number;
@@ -1731,7 +1732,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           ) {
             throw new Error("Channel binding mismatch.");
           }
-          const handle = await io.open(sessionId, !requireExisting || local.driving > 0);
+          const handle = await io.open(
+            sessionId,
+            !requireExisting || local.driving > 0,
+            options?.knownNew === true ? { knownNew: true } : undefined,
+          );
           if (handle === undefined) {
             leave();
             const missing = initialRecord(sessionId, startedAt);
@@ -1797,10 +1802,16 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
         accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
-        const handle = await io.open(sessionId, !requireExisting).catch((error: unknown) => {
-          leave();
-          throw error;
-        });
+        const handle = await io
+          .open(
+            sessionId,
+            !requireExisting,
+            options?.knownNew === true ? { knownNew: true } : undefined,
+          )
+          .catch((error: unknown) => {
+            leave();
+            throw error;
+          });
         if (handle === undefined) {
           leave();
           if (requireExisting) {

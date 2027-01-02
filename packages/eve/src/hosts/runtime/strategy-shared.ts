@@ -332,6 +332,7 @@ export async function deliverRuntimeStepInput<TActor extends StrategyActorRuntim
       .deliver(sessionId, stepPayload, {
         ...(input.channelMeta !== undefined && { channelMeta: input.channelMeta }),
         ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+        ...(input.knownNew === true && { knownNew: true }),
         ...(input.requireExisting === true && { requireExisting: true }),
         ...(input.userStatePatch !== undefined && { userStatePatch: input.userStatePatch }),
         onAccepted(info) {

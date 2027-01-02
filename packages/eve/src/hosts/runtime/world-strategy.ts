@@ -677,10 +677,14 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             };
           });
         },
-        async seedHistory(sessionId, history, channel, toolStubs, auth) {
+        async seedHistory(sessionId, history, channel, toolStubs, auth, seedOptions) {
           const pendingState = withPendingHistory(undefined, history);
           const { channelPool, io } = await ensureWorld();
-          const handle = (await io.open(sessionId, true))!;
+          const handle = (await io.open(
+            sessionId,
+            true,
+            seedOptions?.knownNew === true ? { knownNew: true } : undefined,
+          ))!;
           const outcome = await io.cas(handle, (existing) =>
             existing !== undefined
               ? { kind: "done", result: false }

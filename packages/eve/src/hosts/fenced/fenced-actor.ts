@@ -164,6 +164,7 @@ export interface ActorDeliverOptions {
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly detached?: boolean;
   readonly idempotencyKey?: string;
+  readonly knownNew?: boolean;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
   readonly requireExisting?: boolean;
   readonly userStatePatch?: import("#shared/json.js").JsonObject;

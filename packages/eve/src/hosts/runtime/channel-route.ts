@@ -390,6 +390,7 @@ export function createEmbeddedRuntime(
       readonly continuationToken?: string;
       readonly deliveryId?: string;
       readonly idempotencyKey?: string;
+      readonly knownNew?: boolean;
       readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
       readonly reply?: true;
       readonly requireExisting?: boolean;
@@ -413,13 +414,16 @@ export function createEmbeddedRuntime(
     const loadExistingRecord = async () => {
       if (!existingRecordLoaded) {
         existingRecordLoaded = true;
-        existingRecord = await lookup(sessionId, { fresh: true });
+        existingRecord =
+          opts.knownNew === true ? undefined : await lookup(sessionId, { fresh: true });
       }
       return existingRecord;
     };
     const resolvedKey =
       explicitKey ??
-      (backend.channels !== undefined ? (await lookup(sessionId))?.channel?.channelKey : undefined);
+      (opts.knownNew !== true && backend.channels !== undefined
+        ? (await lookup(sessionId))?.channel?.channelKey
+        : undefined);
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
@@ -702,6 +706,7 @@ export function createEmbeddedRuntime(
               effectiveAdapter.uploadPolicy,
             ),
             inputText: readInputText(stepInput) ?? readInputText(payload),
+            ...(opts.knownNew === true && { knownNew: true }),
             message: sanitizedMessage,
             ...(mergedMetadata !== undefined && { metadata: mergedMetadata }),
             outputSchema: stepInput.outputSchema,
@@ -741,10 +746,13 @@ export function createEmbeddedRuntime(
     async createSession(input) {
       const key = input.channelName ?? channelName ?? "http";
       const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
-      const sessionId =
+      const located =
         input.continuationToken === undefined
-          ? `ch_${safeKey}_${crypto.randomUUID()}`
-          : (await locate(input.continuationToken, key)).sessionId;
+          ? undefined
+          : await locate(input.continuationToken, key);
+      const knownNew = input.continuationToken === undefined || located?.exists === false;
+      const sessionId =
+        located === undefined ? `ch_${safeKey}_${crypto.randomUUID()}` : located.sessionId;
       const adapter = input.adapter ?? defaultAdapter;
       const hasMessage =
         input.input.message !== undefined &&
@@ -791,6 +799,7 @@ export function createEmbeddedRuntime(
           initialChannel,
           initialToolStubs,
           initialAuth,
+          knownNew ? { knownNew: true } : undefined,
         );
         if (claimed) await backend.prewarm(sessionId);
         return {
@@ -825,6 +834,7 @@ export function createEmbeddedRuntime(
           continuationToken: input.continuationToken,
           deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
           ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+          ...(knownNew && { knownNew: true }),
           principalPolicy: conflictSend?.principalPolicy,
           ...(input.schedule !== undefined && { schedule: input.schedule }),
           ...(input.toolStubs !== undefined && {
