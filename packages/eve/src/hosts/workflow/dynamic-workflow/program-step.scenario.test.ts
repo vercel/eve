@@ -7,7 +7,7 @@ import type {
   WorkflowProgramInput,
 } from "#execution/dynamic-workflow/schema.js";
 import { runJsProgram } from "#hosts/workflow/dynamic-workflow/workflow.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 
 installWorkflowSandboxModule(workflowSandboxModule);

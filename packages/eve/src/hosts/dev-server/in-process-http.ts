@@ -2,12 +2,15 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 
-import { H3, getRouterParams, toNodeHandler, type H3Event } from "nitro/h3";
+import { H3, getRouterParams, toNodeHandler, type H3Event } from "h3";
 
 import type { WebSocketRouteHooks } from "#channel/routes.js";
 import type { Runtime } from "#channel/types.js";
 import type { DevAgentRuntime } from "#hosts/dev-server/dev-agent-runtime.js";
-import { createCrosswsNodeAdapter, type CrosswsNodeAdapter } from "#hosts/dev-server/websocket.js";
+import {
+  createDevWebSocketAdapter,
+  type DevWebSocketAdapter,
+} from "#hosts/dev-server/websocket.js";
 import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#services/dev-client/transport.js";
 import { DEVELOPMENT_MODEL_CREDENTIAL_ROUTE } from "#models/auth/development-broker-protocol.js";
 import {
@@ -90,8 +93,7 @@ export async function startInProcessHttpServer(
   let unregisterSubscriptions: (() => void) | undefined;
   let subscriptions: { close(): void } | undefined;
   let server: Server | undefined;
-  let wsAdapterPromise: Promise<CrosswsNodeAdapter> | undefined;
-  let wsAdapter: CrosswsNodeAdapter | undefined;
+  let wsAdapter: DevWebSocketAdapter | undefined;
 
   const cleanup = async (closeServer: boolean): Promise<void> => {
     if (previousDevSecret === undefined) {
@@ -99,7 +101,7 @@ export async function startInProcessHttpServer(
     } else {
       process.env[DEVELOPMENT_WORKFLOW_SECRET_ENV] = previousDevSecret;
     }
-    wsAdapter?.closeAll?.();
+    wsAdapter?.closeAll();
     if (closeServer && server !== undefined) {
       await new Promise<void>((resolveClose) => {
         server!.closeAllConnections?.();
@@ -435,18 +437,13 @@ export async function startInProcessHttpServer(
 
     const handleUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
       stampClientAddress(req);
-      wsAdapterPromise ??= createCrosswsNodeAdapter(async (request) => {
+      wsAdapter ??= createDevWebSocketAdapter(async (request) => {
         const state = await getMountedState();
         return await state.resolveWebSocket(request);
-      }).then((adapter) => {
-        wsAdapter = adapter;
-        return adapter;
       });
-      void wsAdapterPromise
-        .then((adapter) => adapter.handleUpgrade(req, socket, head))
-        .catch(() => {
-          socket.destroy();
-        });
+      void wsAdapter.handleUpgrade(req, socket, head).catch(() => {
+        if (!socket.destroyed) socket.destroy();
+      });
     };
 
     if (options.attachRequestListener !== false) {

@@ -42,7 +42,7 @@ import {
   type EveCliTelemetry,
 } from "#cli/telemetry/index.js";
 import type { DevelopmentServer, DevelopmentServerOptions } from "#hosts/dev-server/types.js";
-import type { ProductionServerHandle } from "#internal/nitro/host/types.js";
+import type { ProductionServerHandle } from "#internal/build/host/types.js";
 
 export { resolveDevUiMode, resolveTuiDisplayOptions };
 
@@ -92,7 +92,7 @@ async function loadRunEvalCommand(): Promise<CliRuntimeDependencies["runEvalComm
 }
 
 async function loadStartProductionHost(): Promise<CliRuntimeDependencies["startProductionHost"]> {
-  return (await import("#internal/nitro/host.js")).startProductionServer;
+  return (await import("#internal/build/host.js")).startProductionServer;
 }
 
 export function createCliProgram(

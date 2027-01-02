@@ -40,11 +40,11 @@ vi.mock("./server.js", async (importOriginal) => {
 
 const { resolveEveDestinationPrefix } = await import("./server.js");
 
-vi.mock("#internal/nitro/host/workspace-extensions.js", () => ({
+vi.mock("#internal/build/host/workspace-extensions.js", () => ({
   buildWorkspaceExtensions: vi.fn(async () => undefined),
 }));
 
-const { buildWorkspaceExtensions } = await import("#internal/nitro/host/workspace-extensions.js");
+const { buildWorkspaceExtensions } = await import("#internal/build/host/workspace-extensions.js");
 
 import { withEve } from "./index.js";
 import type { NextConfig as EveNextConfig } from "next";

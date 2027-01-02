@@ -6,8 +6,8 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Client } from "../../src/client/client.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";
 import { resolvePackageRoot } from "../../src/internal/application/package.js";
-import { buildApplication } from "../../src/internal/nitro/host.js";
-import { startProductionServer } from "../../src/internal/nitro/host/start-production-server.js";
+import { buildApplication } from "../../src/internal/build/host.js";
+import { startProductionServer } from "../../src/internal/build/host/start-production-server.js";
 import { useTemporaryDirectories } from "#testing/use-temporary-app-roots.js";
 
 const AUTH = { basic: { username: "alice", password: "fixture" } };

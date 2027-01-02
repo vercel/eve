@@ -1,5 +1,4 @@
-import type { H3Event } from "nitro";
-import { getRouterParams, handleCors, type CorsOptions } from "nitro/h3";
+import { getRouterParams, handleCors, type CorsOptions, type H3Event } from "h3";
 import { sessionCommandErrorResponse } from "#eve-channel/support.js";
 import { context as otelContext, trace as otelTrace, type SpanContext } from "@opentelemetry/api";
 import type { RouteContext } from "#definitions/authoring/channel.js";
