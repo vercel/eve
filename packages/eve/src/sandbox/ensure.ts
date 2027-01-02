@@ -494,10 +494,6 @@ export async function ensureSandboxAccess(
     idleTimeoutMs,
     sessionId: input.sessionId,
     async captureState() {
-      // Wait for the whole open, including a replacement for a gone sandbox, so the
-      // recorded state names the sandbox later calls reuse. A failed open (such as a
-      // speculative one ahead of an approval) must not fail the step's save: the
-      // call that needs the sandbox opens it again and reports the error itself.
       if (requiring !== undefined) await requiring.catch(() => undefined);
       if (opening !== undefined) await opening.catch(() => undefined);
       return captured();
