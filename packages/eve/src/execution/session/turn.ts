@@ -331,6 +331,7 @@ export class SessionExecution {
             output: result.output ?? "",
             usage: result.usage,
             usageDelta: result.usageDelta,
+            ...(result.usageByModel !== undefined && { usageByModel: result.usageByModel }),
           };
         case "parked": {
           if (!settles) {

@@ -4,7 +4,7 @@ import type { SessionAuth } from "#context/session-context.js";
 import type { AgentSessionContext } from "#execution/agent-sessions/context.js";
 import type { AgentSessionAddress } from "#execution/agent-sessions/start.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 import type { ToolQuestion, ToolAnswer } from "#tools/definition.js";
 
 export interface WorkflowToolRunOwner {
@@ -55,6 +55,7 @@ export interface WorkflowToolRunOutcomeMessage {
   readonly from: WorkflowToolRunRef;
   readonly result: WorkflowToolRunOutcome;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }
 
 export interface WorkflowToolRunWithdrawMessage {
@@ -80,11 +81,13 @@ export interface WorkflowToolRunReplyMessage {
   readonly from: WorkflowToolRunRef;
   readonly output: JsonValue;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }
 
 export interface WorkflowToolRunUsageMessage {
   readonly from: WorkflowToolRunRef;
   readonly usage: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }
 
 export interface WorkflowToolRunStartedMessage {

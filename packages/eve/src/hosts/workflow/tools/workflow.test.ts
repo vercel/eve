@@ -54,7 +54,7 @@ vi.mock("#hosts/workflow/tools/body.js", () => ({
       },
     },
     outcome: mocks.runBody(input),
-    usage: { record: () => {}, total: mocks.usageTotal },
+    usage: { byModel: () => undefined, record: () => {}, total: mocks.usageTotal },
   }),
 }));
 vi.mock("#hosts/workflow/tools/owner.js", () => ({

@@ -27,7 +27,7 @@ import {
 import { TASK_ID_INPUT } from "#protocol/task-tools.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 
 export const WORKFLOW_TOOL_CONTINUATION_KIND = "workflow-tool";
 export const MAX_WORKING_TASKS = 32;
@@ -127,6 +127,7 @@ export interface WorkflowToolDetachedState {
   readonly activeCalls: readonly WorkflowToolTaskCallRef[];
   readonly heldCommands?: readonly WorkflowToolHeldCommand[];
   readonly usage?: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }
 
 export type WorkflowToolContinuationState =

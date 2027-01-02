@@ -103,6 +103,7 @@ export interface RuntimeSubagentChildResult {
   readonly replyId?: string;
   readonly subagentName: string;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
 }
 
 export type RuntimeSubagentDispatchFailure = {

@@ -193,6 +193,14 @@
             "inputTokens": 3,
             "outputTokens": 3
           },
+          "eve.harness.reportedSessionUsageByModel": {
+            "eve-test/layout": {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 3,
+              "outputTokens": 3
+            }
+          },
           "eve.harness.sessionProjection": {
             "counters": {
               "changes": 1,
@@ -300,6 +308,14 @@
               "usage": {
                 "byKind": {
                   "model": {
+                    "cacheReadTokens": 0,
+                    "cacheWriteTokens": 0,
+                    "inputTokens": 3,
+                    "outputTokens": 3
+                  }
+                },
+                "byModel": {
+                  "eve-test/layout": {
                     "cacheReadTokens": 0,
                     "cacheWriteTokens": 0,
                     "inputTokens": 3,

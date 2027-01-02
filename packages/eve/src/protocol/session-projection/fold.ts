@@ -251,9 +251,12 @@ function foldFact(
       return;
     }
     case "usage.recorded": {
-      const { kind, owner, usage } = fact.data;
+      const { kind, modelId, owner, usage } = fact.data;
       if (usage === null || typeof usage !== "object") return;
-      view.usage = addToTotals(view.usage, kind, usage);
+      const attributedModelId =
+        modelId ??
+        (isObject(owner) && "runId" in owner ? view.runs[owner.runId]?.modelId : undefined);
+      view.usage = addToTotals(view.usage, kind, usage, attributedModelId);
       if (!isObject(owner)) return;
       if ("runId" in owner) {
         const run = view.runs[owner.runId];
@@ -686,9 +689,22 @@ function addUsage(a: Usage | undefined, b: Usage): Usage {
   return sum;
 }
 
-function addToTotals(totals: UsageTotals, kind: string, usage: Usage): UsageTotals {
+function addToTotals(
+  totals: UsageTotals,
+  kind: string,
+  usage: Usage,
+  modelId?: string,
+): UsageTotals {
+  const byModel =
+    modelId !== undefined && modelId.length > 0
+      ? dictionary({
+          ...totals.byModel,
+          [modelId]: addUsage(totals.byModel?.[modelId], usage),
+        })
+      : totals.byModel;
   return {
     byKind: dictionary({ ...totals.byKind, [kind]: addUsage(totals.byKind[kind], usage) }),
+    ...(byModel !== undefined && { byModel }),
     total: addUsage(totals.total, usage),
   };
 }

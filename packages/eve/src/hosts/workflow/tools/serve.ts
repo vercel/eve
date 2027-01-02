@@ -37,7 +37,7 @@ import { AGENT_MODELS_SERVE_WORKFLOW_NAME } from "#execution/code-mode/agent-cal
 import { agentToolServeWorkflowReference } from "#subagents/workflow-reference.js";
 import type { JsonValue } from "#shared/json.js";
 import type { TokenUsage } from "#shared/token-usage.js";
-import { sameTokenUsage } from "#shared/token-usage-math.js";
+import { sameTokenUsage, sameUsageByModel } from "#shared/token-usage-math.js";
 import type { ToolContext } from "#tools/definition.js";
 import type {
   WorkflowServeCall,
@@ -138,6 +138,7 @@ class WorkflowServeCalls implements WorkflowBodyControl {
   private readonly owner: WorkflowToolRunInbox;
   readonly usage: RunUsageTally = createRunUsageTally(() => this.sendUncarriedUsage());
   private carriedUsage: TokenUsage | undefined;
+  private carriedUsageByModel: import("#shared/token-usage.js").UsageByModel | undefined;
   private readonly toolName: string;
   private readonly inWorkflowAbort: boolean;
   private readonly seenCallIds: Set<string>;
@@ -250,9 +251,22 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     const { from } = this.latest;
     this.replies = this.replies.then(async () => {
       const usage = this.usage.total();
-      if (usage === undefined || sameTokenUsage(usage, this.carriedUsage)) return;
+      const usageByModel = this.usage.byModel();
+      if (
+        usage === undefined ||
+        (sameTokenUsage(usage, this.carriedUsage) &&
+          sameUsageByModel(usageByModel, this.carriedUsageByModel))
+      ) {
+        return;
+      }
       this.carriedUsage = usage;
-      await this.owner.send({ from, kind: "usage", usage });
+      this.carriedUsageByModel = usageByModel;
+      await this.owner.send({
+        from,
+        kind: "usage",
+        usage,
+        ...(usageByModel !== undefined && { usageByModel }),
+      });
     });
   }
 
@@ -336,13 +350,16 @@ class WorkflowServeCalls implements WorkflowBodyControl {
     if (latest === undefined) return;
     const callIds = calls.map((served) => served.from.callId);
     const usage = this.usage.total();
+    const usageByModel = this.usage.byModel();
     this.carriedUsage = usage;
+    this.carriedUsageByModel = usageByModel;
     await this.owner.send({
       callIds,
       from: latest.from,
       kind: "reply",
       output,
       ...(usage !== undefined && { usage }),
+      ...(usageByModel !== undefined && { usageByModel }),
     });
   }
 }

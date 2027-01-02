@@ -32,6 +32,7 @@ import {
 import {
   captureCallAuth,
   deltaUsage,
+  deltaUsageByModel,
   detachedContinuationEntry,
   projectExecuteOutput,
   projectTaskResultBody,
@@ -140,7 +141,10 @@ async function handleForegroundWake(
     output,
     message.usage,
     result,
-    callEndsTurn ? { endsTurn: true } : undefined,
+    {
+      ...(callEndsTurn && { endsTurn: true as const }),
+      ...(message.usageByModel !== undefined && { usageByModel: message.usageByModel }),
+    },
   );
   return shouldEndTurn;
 }
@@ -166,14 +170,19 @@ async function handleDetachedWake(
   if (state.cancelled === true) {
     if (message.kind === "usage" || message.kind === "outcome") {
       const spend = deltaUsage(message.usage, state.usage);
-      if (spend !== undefined) await store.apply(lateTaskSpend(store.view(), spend));
+      const spendByModel = deltaUsageByModel(message.usageByModel, state.usageByModel);
+      if (spend !== undefined) await store.apply(lateTaskSpend(store.view(), spend, spendByModel));
       if (message.kind === "outcome") {
         await store.apply(endContinuation(store.view(), continuation.callId, "cancelled"));
       } else if (message.usage !== undefined) {
         await replaceContinuation(
           store,
           detachedContinuationEntry(
-            { ...state, usage: message.usage },
+            {
+              ...state,
+              usage: message.usage,
+              ...(message.usageByModel !== undefined && { usageByModel: message.usageByModel }),
+            },
             continuation.task?.authSnapshot,
           ),
         );
@@ -224,10 +233,15 @@ async function handleDetachedWake(
 
   if (message.kind === "usage") {
     const spend = deltaUsage(message.usage, state.usage);
+    const spendByModel = deltaUsageByModel(message.usageByModel, state.usageByModel);
     await replaceContinuation(
       store,
       detachedContinuationEntry(
-        { ...state, usage: message.usage },
+        {
+          ...state,
+          usage: message.usage,
+          ...(message.usageByModel !== undefined && { usageByModel: message.usageByModel }),
+        },
         continuation.task?.authSnapshot,
       ),
     );
@@ -237,6 +251,7 @@ async function handleDetachedWake(
           settling: [],
           sourceCallId: message.from.callId,
           spend,
+          ...(spendByModel !== undefined && { spendByModel }),
           taskId,
         }),
       );
@@ -246,6 +261,7 @@ async function handleDetachedWake(
 
   if (message.kind === "reply") {
     const spend = deltaUsage(message.usage, state.usage);
+    const spendByModel = deltaUsageByModel(message.usageByModel, state.usageByModel);
     const settlingSet = new Set(message.callIds);
     const matched = state.activeCalls.filter((call) => settlingSet.has(call.callId));
     const remaining = state.activeCalls.filter((call) => !settlingSet.has(call.callId));
@@ -257,6 +273,7 @@ async function handleDetachedWake(
       ...state,
       activeCalls: remaining,
       ...(message.usage !== undefined && { usage: message.usage }),
+      ...(message.usageByModel !== undefined && { usageByModel: message.usageByModel }),
     };
     await replaceContinuation(
       store,
@@ -270,6 +287,7 @@ async function handleDetachedWake(
           settling: settled.events,
           sourceCallId: message.from.callId,
           spend,
+          ...(spendByModel !== undefined && { spendByModel }),
           taskId,
         }),
       );
@@ -291,6 +309,7 @@ async function handleDetachedWake(
   }
 
   const spend = deltaUsage(message.usage, state.usage);
+  const spendByModel = deltaUsageByModel(message.usageByModel, state.usageByModel);
   const outcome: TaskCallOutcome =
     message.result.status === "completed"
       ? { output: message.result.output, status: "completed" }
@@ -306,6 +325,7 @@ async function handleDetachedWake(
         settling: settled.events,
         sourceCallId: message.from.callId,
         spend,
+        ...(spendByModel !== undefined && { spendByModel }),
         taskId,
       }),
     );

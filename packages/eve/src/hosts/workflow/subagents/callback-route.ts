@@ -89,15 +89,19 @@ const agentTurnResultSchema: z.ZodType<AgentTurnResult> = z.discriminatedUnion("
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
 
+const usageByModelWithCostSchema = z.record(z.string().min(1), tokenUsageWithCostSchema);
+
 const agentTurnOutcomeWithCostSchema: z.ZodType<AgentTurnOutcome> = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("parked"),
     result: agentTurnResultSchema,
+    usageByModel: usageByModelWithCostSchema.optional(),
     usageDelta: tokenUsageWithCostSchema,
   }),
   z.strictObject({
     kind: z.literal("terminal"),
     result: agentTurnResultSchema,
+    usageByModel: usageByModelWithCostSchema.optional(),
     usageDelta: tokenUsageWithCostSchema,
   }),
 ]);
@@ -241,6 +245,9 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
       output: payload.output ?? "",
       subagentName: payload.subagentName,
       usage: payload.outcome.usageDelta,
+      ...(payload.outcome.usageByModel !== undefined && {
+        usageByModel: payload.outcome.usageByModel,
+      }),
     };
   }
 
@@ -252,5 +259,8 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     outcome: payload.outcome,
     output: payload.error,
     subagentName: payload.subagentName,
+    ...(payload.outcome.usageByModel !== undefined && {
+      usageByModel: payload.outcome.usageByModel,
+    }),
   };
 }

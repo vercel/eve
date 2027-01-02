@@ -276,4 +276,72 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       unregister();
     }
   });
+
+  it("preserves usageByModel on turn.completed callbacks and accepts legacy payloads without it", async () => {
+    const usageByModel = {
+      "deepseek/deepseek-v4.1-flash": {
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.0005,
+        inputTokens: 500,
+        outputTokens: 100,
+      },
+    };
+    const withBreakdown = await post({
+      callId: "call-with-models",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "ok" },
+        usageByModel,
+        usageDelta: usageByModel["deepseek/deepseek-v4.1-flash"],
+      },
+      output: "ok",
+      subagentName: "reader",
+    });
+    expect(withBreakdown.status).toBe(202);
+    expect(resumeRunnableHook).toHaveBeenLastCalledWith(
+      REPLY,
+      expect.objectContaining({
+        kind: "runtime-action-result",
+        results: [
+          expect.objectContaining({
+            callId: "call-with-models",
+            usageByModel,
+            outcome: expect.objectContaining({ usageByModel }),
+          }),
+        ],
+      }),
+    );
+
+    const legacyFlat = await post({
+      callId: "call-legacy",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "legacy-ok" },
+        usageDelta: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0014,
+          inputTokens: 1200,
+          outputTokens: 250,
+        },
+      },
+      output: "legacy-ok",
+      subagentName: "reader",
+    });
+    expect(legacyFlat.status).toBe(202);
+    const legacyCall = resumeRunnableHook.mock.calls.at(-1)?.[1] as {
+      readonly results: readonly { readonly usageByModel?: unknown; readonly usage?: unknown }[];
+    };
+    expect(legacyCall.results[0]?.usageByModel).toBeUndefined();
+    expect(legacyCall.results[0]?.usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0014,
+      inputTokens: 1200,
+      outputTokens: 250,
+    });
+  });
 });

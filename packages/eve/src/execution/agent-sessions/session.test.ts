@@ -544,3 +544,43 @@ it("scopes each opened handle key to the agent name so speculative branches open
   expect(reviewerOpen).toBe("run:0:reviewer");
   expect(auditorOpen).toBe("run:0:auditor");
 });
+
+it("preserves per-model usage breakdown alongside aggregate totals in RunUsageTally", () => {
+  const tally = createRunUsageTally();
+  const flash = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0005,
+    inputTokens: 500,
+    outputTokens: 100,
+  };
+  const pro = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0009,
+    inputTokens: 700,
+    outputTokens: 150,
+  };
+
+  tally.record(flash, { "deepseek/deepseek-v4.1-flash": flash });
+  tally.record(pro, { "deepseek/deepseek-v4-pro": pro });
+  tally.record(flash, { "deepseek/deepseek-v4.1-flash": flash });
+
+  expect(tally.total()).toEqual({
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0019,
+    inputTokens: 1700,
+    outputTokens: 350,
+  });
+  expect(tally.byModel()).toEqual({
+    "deepseek/deepseek-v4-pro": pro,
+    "deepseek/deepseek-v4.1-flash": {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.001,
+      inputTokens: 1000,
+      outputTokens: 200,
+    },
+  });
+});

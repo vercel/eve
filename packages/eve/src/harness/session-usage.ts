@@ -2,10 +2,16 @@ import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { addTokenUsage, usageSince } from "#shared/token-usage-math.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import {
+  addTokenUsage,
+  addUsageByModel,
+  usageByModelSince,
+  usageSince,
+} from "#shared/token-usage-math.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 
 const REPORTED_SESSION_USAGE_STATE_KEY = SESSION_STATE_KEYS.reportedSessionUsage;
+const REPORTED_SESSION_USAGE_BY_MODEL_STATE_KEY = SESSION_STATE_KEYS.reportedSessionUsageByModel;
 
 export const NO_USAGE: TokenUsage = {
   cacheReadTokens: 0,
@@ -16,6 +22,12 @@ export const NO_USAGE: TokenUsage = {
 
 export function sessionUsage(session: { readonly state?: SessionStateMap }): TokenUsage {
   return storedProjection(session.state).view.usage.total;
+}
+
+export function sessionUsageByModel(session: {
+  readonly state?: SessionStateMap;
+}): UsageByModel | undefined {
+  return storedProjection(session.state).view.usage.byModel;
 }
 
 export function turnUsage(view: SessionView, turnId: string): TokenUsage {
@@ -31,19 +43,27 @@ export function turnUsage(view: SessionView, turnId: string): TokenUsage {
 
 export function takeSessionUsageDelta<T extends { readonly state?: SessionStateMap }>(
   session: T,
-): { readonly delta: TokenUsage; readonly session: T } {
+): { readonly delta: TokenUsage; readonly deltaByModel?: UsageByModel; readonly session: T } {
   const total = sessionUsage(session);
+  const byModel = sessionUsageByModel(session);
+  const deltaByModel = usageByModelSince(byModel, reportedUsageByModel(session.state));
   return {
     delta: usageSince(total, reportedUsage(session.state)),
-    session: withReported(session, total),
+    ...(deltaByModel !== undefined && { deltaByModel }),
+    session: withReported(session, total, byModel),
   };
 }
 
 export function markUsageReported<T extends { readonly state?: SessionStateMap }>(
   session: T,
   usage: TokenUsage,
+  modelId?: string,
 ): T {
-  return withReported(session, addTokenUsage(reportedUsage(session.state), usage));
+  const reportedByModel =
+    modelId !== undefined && modelId.length > 0
+      ? addUsageByModel(reportedUsageByModel(session.state), { [modelId]: usage })
+      : reportedUsageByModel(session.state);
+  return withReported(session, addTokenUsage(reportedUsage(session.state), usage), reportedByModel);
 }
 
 export function withModelUsage(view: SessionView, usage: TokenUsage): SessionView {
@@ -54,9 +74,21 @@ function reportedUsage(state: SessionStateMap | undefined): TokenUsage {
   return (state?.[REPORTED_SESSION_USAGE_STATE_KEY] as TokenUsage | undefined) ?? NO_USAGE;
 }
 
+function reportedUsageByModel(state: SessionStateMap | undefined): UsageByModel | undefined {
+  return state?.[REPORTED_SESSION_USAGE_BY_MODEL_STATE_KEY] as UsageByModel | undefined;
+}
+
 function withReported<T extends { readonly state?: SessionStateMap }>(
   session: T,
   usage: TokenUsage,
+  byModel?: UsageByModel,
 ): T {
-  return { ...session, state: { ...session.state, [REPORTED_SESSION_USAGE_STATE_KEY]: usage } };
+  return {
+    ...session,
+    state: {
+      ...session.state,
+      [REPORTED_SESSION_USAGE_STATE_KEY]: usage,
+      ...(byModel !== undefined && { [REPORTED_SESSION_USAGE_BY_MODEL_STATE_KEY]: byModel }),
+    },
+  };
 }

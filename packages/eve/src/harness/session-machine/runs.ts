@@ -1,5 +1,5 @@
 import {
-  delegatedUsageFact,
+  delegatedUsageFacts,
   fact,
   runRequested,
   runSettledFacts,
@@ -12,6 +12,7 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { ErrorInfo, Usage } from "#protocol/session-events/envelope.js";
 import type { FactOf } from "#protocol/session-events/facts.js";
 import type { ModelOwner } from "#protocol/session-events/families/model.js";
+import type { UsageByModel } from "#shared/token-usage.js";
 import { transition, type Transition } from "./commit.js";
 import { commitOf } from "./commit.js";
 import type { SessionView } from "./view.js";
@@ -65,8 +66,16 @@ export function recordUsage(input: {
   ]);
 }
 
-export function recordLateSpend(spends: readonly Usage[]): Commit {
-  return commitOf(spends.map((spend) => delegatedUsageFact(undefined, spend)));
+export type LateSpend = Usage | { readonly usage: Usage; readonly byModel?: UsageByModel };
+
+export function recordLateSpend(spends: readonly LateSpend[]): Commit {
+  return commitOf(
+    spends.flatMap((spend) =>
+      "usage" in spend
+        ? delegatedUsageFacts(undefined, spend.usage, spend.byModel)
+        : delegatedUsageFacts(undefined, spend),
+    ),
+  );
 }
 
 export function taskSpend(
@@ -75,21 +84,29 @@ export function taskSpend(
     readonly settling: readonly SessionEvent[];
     readonly sourceCallId: string | undefined;
     readonly spend: Usage;
+    readonly spendByModel?: UsageByModel;
     readonly taskId: string;
   },
 ): Transition {
   const settled = input.settling.filter((event) => event.type === "call.settled");
   const call = settled.find((event) => event.data.callId === input.sourceCallId) ?? settled[0];
-  const event =
+  const events =
     call === undefined
-      ? { ...delegatedUsageFact(undefined, input.spend), scope: { taskId: input.taskId } }
-      : delegatedUsageFact(call.data.callId, input.spend);
-  return transition({ events: [event], turn: view.turn });
+      ? delegatedUsageFacts(undefined, input.spend, input.spendByModel).map((event) => ({
+          ...event,
+          scope: { taskId: input.taskId },
+        }))
+      : delegatedUsageFacts(call.data.callId, input.spend, input.spendByModel);
+  return transition({ events, turn: view.turn });
 }
 
-export function lateTaskSpend(view: SessionView, spend: Usage | undefined): Transition {
+export function lateTaskSpend(
+  view: SessionView,
+  spend: Usage | undefined,
+  spendByModel?: UsageByModel,
+): Transition {
   return transition({
-    events: spend === undefined ? [] : [delegatedUsageFact(undefined, spend)],
+    events: spend === undefined ? [] : delegatedUsageFacts(undefined, spend, spendByModel),
     turn: view.turn,
   });
 }

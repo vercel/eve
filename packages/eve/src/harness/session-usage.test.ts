@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { delegatedUsageFacts } from "#harness/facts.js";
+import { lateTaskSpend, recordLateSpend } from "#harness/session-machine/runs.js";
+import { recordDelegatedUsage } from "#harness/session-machine/transitions.js";
+import { sessionView } from "#harness/session-machine/commit.js";
 import { storedProjection } from "#harness/session-machine/view.js";
-import { advanceProjection as advance } from "#kernel/projection.js";
+import { advanceProjection as advance, saveProjection } from "#kernel/projection.js";
 import { usageSince } from "#shared/token-usage-math.js";
 import {
   markUsageReported,
@@ -159,5 +163,178 @@ describe("usage a child reports", () => {
     expect(takeSessionUsageDelta(withSessionUsage(compacted, spent(55))).delta.inputTokens).toBe(
       15,
     );
+  });
+
+  it("tracks per-model deltas across direct runs, compaction, and nested grandchildren without double counting", () => {
+    let session = makeSession();
+    let projection = storedProjection(session.state);
+    const applyFacts = (facts: SessionEvent[]) => {
+      projection = advance(
+        projection,
+        { at: "2026-01-01T00:00:00.000Z", facts },
+        projection.view.position,
+        facts,
+      );
+      session = saveProjection(session, projection);
+    };
+
+    applyFacts([
+      { data: {}, type: "session.started" },
+      { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
+      {
+        data: { cause: { deliveryId: "d_1" }, follows: null, turnId: "t_1" },
+        type: "turn.started",
+      },
+      { data: { owner: { turnId: "t_1" }, runId: "r_1" }, type: "model.requested" },
+      {
+        data: { attempt: 1, modelId: "deepseek/deepseek-v4.1-flash", runId: "r_1" },
+        type: "model.started",
+      },
+      {
+        data: {
+          kind: "model",
+          owner: { runId: "r_1" },
+          usage: { ...spent(500, 100), costUsd: 0.0005 },
+        },
+        type: "usage.recorded",
+      },
+      { data: { changeId: "x_1", kind: "compaction", turnId: "t_1" }, type: "context.started" },
+      { data: { owner: { changeId: "x_1" }, runId: "r_2" }, type: "model.requested" },
+      {
+        data: { attempt: 1, modelId: "anthropic/claude-haiku-4.5", runId: "r_2" },
+        type: "model.started",
+      },
+      {
+        data: {
+          kind: "model",
+          owner: { runId: "r_2" },
+          usage: { ...spent(200, 50), costUsd: 0.0002 },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+
+    const turn1 = takeSessionUsageDelta(session);
+    expect(turn1.delta).toMatchObject({ costUsd: 0.0007, inputTokens: 700, outputTokens: 150 });
+    expect(turn1.deltaByModel).toEqual({
+      "anthropic/claude-haiku-4.5": { ...spent(200, 50), costUsd: 0.0002 },
+      "deepseek/deepseek-v4.1-flash": { ...spent(500, 100), costUsd: 0.0005 },
+    });
+
+    session = turn1.session;
+    applyFacts([
+      {
+        data: {
+          kind: "model",
+          modelId: "deepseek/deepseek-v4-pro",
+          owner: { callId: "gc_1" },
+          usage: { ...spent(700, 150), costUsd: 0.0009 },
+        },
+        type: "usage.recorded",
+      },
+    ]);
+
+    const turn2 = takeSessionUsageDelta(session);
+    expect(turn2.delta).toMatchObject({
+      costUsd: expect.closeTo(0.0009, 10),
+      inputTokens: 700,
+      outputTokens: 150,
+    });
+    expect(turn2.deltaByModel).toEqual({
+      "deepseek/deepseek-v4-pro": { ...spent(700, 150), costUsd: 0.0009 },
+    });
+
+    const turn3 = takeSessionUsageDelta(turn2.session);
+    expect(turn3.delta).toMatchObject({ costUsd: 0, inputTokens: 0, outputTokens: 0 });
+    expect(turn3.deltaByModel).toBeUndefined();
+  });
+
+  it("preserves exact conservation and modelId across delegatedUsageFacts, recordDelegatedUsage, and delegated-late", () => {
+    const flash = { ...spent(500, 100), costUsd: 0.0005 };
+    const pro = { ...spent(700, 150), costUsd: 0.0009 };
+    const total = { ...spent(1200, 250), costUsd: 0.0014 };
+    const byModel = {
+      "deepseek/deepseek-v4-pro": pro,
+      "deepseek/deepseek-v4.1-flash": flash,
+    };
+
+    const callEvents = delegatedUsageFacts("call_1", total, byModel);
+    expect(callEvents).toHaveLength(2);
+    expect(callEvents).toEqual(
+      expect.arrayContaining([
+        {
+          data: {
+            kind: "model",
+            modelId: "deepseek/deepseek-v4.1-flash",
+            owner: { callId: "call_1" },
+            usage: flash,
+          },
+          type: "usage.recorded",
+        },
+        {
+          data: {
+            kind: "model",
+            modelId: "deepseek/deepseek-v4-pro",
+            owner: { callId: "call_1" },
+            usage: pro,
+          },
+          type: "usage.recorded",
+        },
+      ]),
+    );
+
+    const mixedTotal = { ...spent(1500, 250), costUsd: 0.0017 };
+    const mixedEvents = delegatedUsageFacts("call_2", mixedTotal, byModel);
+    expect(mixedEvents).toHaveLength(3);
+    expect(mixedEvents[2]).toEqual({
+      data: {
+        kind: "model",
+        owner: { callId: "call_2" },
+        usage: { ...spent(300, 0), costUsd: expect.closeTo(0.0003, 10) },
+      },
+      type: "usage.recorded",
+    });
+
+    const unattributed = delegatedUsageFacts("call_3", total);
+    expect(unattributed).toEqual([
+      {
+        data: { kind: "model", owner: { callId: "call_3" }, usage: total },
+        type: "usage.recorded",
+      },
+    ]);
+
+    const lateCommit = recordLateSpend([{ byModel, usage: total }]);
+    expect(lateCommit).toEqual(
+      expect.arrayContaining([
+        {
+          data: {
+            kind: "delegated-late",
+            modelId: "deepseek/deepseek-v4.1-flash",
+            usage: flash,
+          },
+          type: "usage.recorded",
+        },
+        {
+          data: {
+            kind: "delegated-late",
+            modelId: "deepseek/deepseek-v4-pro",
+            usage: pro,
+          },
+          type: "usage.recorded",
+        },
+      ]),
+    );
+
+    const view = sessionView(storedProjection(undefined), undefined);
+    const lateTransition = lateTaskSpend(view, total, byModel);
+    expect(lateTransition.events).toHaveLength(2);
+    expect(
+      lateTransition.events.every(
+        (e) => e.type === "usage.recorded" && e.data.kind === "delegated-late",
+      ),
+    ).toBe(true);
+
+    const delegatedTransition = recordDelegatedUsage(view, "call_4", total, byModel);
+    expect(delegatedTransition.events).toHaveLength(2);
   });
 });

@@ -663,7 +663,8 @@ export async function decideHistory(
         ? undefined
         : spent.reduce<Usage>((total, delta) => addTokenUsage(total, usageOf(delta)), NO_USAGE);
     if (usage !== undefined && betweenTurns === true) {
-      store.setSession(markUsageReported(store.session(), usage));
+      const modelId = store.view().projection.view.runs[change.runId]?.modelId ?? responseModelId;
+      store.setSession(markUsageReported(store.session(), usage, modelId));
     }
     return usage;
   };

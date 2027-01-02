@@ -14,7 +14,7 @@ import { createLogger } from "#context/logging.js";
 import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
@@ -30,6 +30,7 @@ export interface SettledTurnNotification {
   readonly output: unknown;
   readonly isError?: boolean;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }
 
 const ZERO_TOKEN_USAGE: TokenUsage = {
@@ -75,6 +76,7 @@ export async function notifyCancelledTaskCallerStep(input: {
   readonly lifecycle?: AgentTurnOutcome["kind"];
   readonly sessionId: string;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: UsageByModel;
 }): Promise<void> {
   "use step";
 
@@ -92,12 +94,17 @@ export async function notifyCancelledTaskCallerStep(input: {
       kind: input.lifecycle ?? "parked",
       result: { kind: "cancelled" },
       usageDelta,
+      ...(input.usageByModel !== undefined && { usageByModel: input.usageByModel }),
     },
     output: error,
     ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
-  const result = input.usage === undefined ? base : { ...base, usage: input.usage };
+  const result: RuntimeSubagentChildResult = {
+    ...base,
+    ...(input.usage !== undefined && { usage: input.usage }),
+    ...(input.usageByModel !== undefined && { usageByModel: input.usageByModel }),
+  };
   if (input.caller.replyTo.kind === "callback") {
     await postSettledTurnCallback({
       result,
@@ -131,10 +138,14 @@ function createSettledTurnResult(input: {
         kind: input.lifecycle,
         result: { error, kind: "failed" },
         usageDelta,
+        ...(input.settled.usageByModel !== undefined && {
+          usageByModel: input.settled.usageByModel,
+        }),
       },
       output: error,
       ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
       subagentName: input.caller.subagentName,
+      ...(input.settled.usageByModel !== undefined && { usageByModel: input.settled.usageByModel }),
     };
   }
 
@@ -147,12 +158,19 @@ function createSettledTurnResult(input: {
       kind: input.lifecycle,
       result: { kind: "succeeded", output },
       usageDelta,
+      ...(input.settled.usageByModel !== undefined && {
+        usageByModel: input.settled.usageByModel,
+      }),
     },
     output,
     ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
-  return input.settled.usage === undefined ? result : { ...result, usage: input.settled.usage };
+  return {
+    ...result,
+    ...(input.settled.usage !== undefined && { usage: input.settled.usage }),
+    ...(input.settled.usageByModel !== undefined && { usageByModel: input.settled.usageByModel }),
+  };
 }
 
 export async function resolveInitialTurnCallerStep(input: {

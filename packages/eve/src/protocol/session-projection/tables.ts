@@ -198,6 +198,7 @@ export interface ChangeRow extends Introduced, Ended {
 export interface UsageTotals {
   readonly total: Usage;
   readonly byKind: { readonly [kind: string]: Usage };
+  readonly byModel?: { readonly [modelId: string]: Usage };
 }
 
 export interface DataRow extends Introduced {

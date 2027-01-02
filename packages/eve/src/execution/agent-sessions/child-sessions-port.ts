@@ -597,8 +597,9 @@ export function createWorkflowChildSessionsHostPort(
           const result = readChildResultPayload(payload);
           if (result === undefined) continue;
           const usage = result.usage ?? result.outcome?.usageDelta;
+          const usageByModel = result.usageByModel ?? result.outcome?.usageByModel;
           if (isPositiveTokenUsage(usage)) {
-            await store.apply(recordDelegatedUsage(store.view(), callId, usage));
+            await store.apply(recordDelegatedUsage(store.view(), callId, usage, usageByModel));
           }
           await withdrawChildInteractions(store, rec.address?.sessionId);
           const childSessionId = rec.address?.sessionId ?? "";

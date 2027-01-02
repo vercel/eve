@@ -68,6 +68,7 @@ export type DurableStepResult = (
       readonly isError?: boolean;
       readonly usage?: TokenUsage;
       readonly usageDelta?: TokenUsage;
+      readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
     }
   | { readonly action: "cancelled" }
 ) &
@@ -87,6 +88,7 @@ export type TurnOutcome = {
       readonly isError?: boolean;
       readonly usage?: TokenUsage;
       readonly usageDelta?: TokenUsage;
+      readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
     }
   | {
       readonly cancelled?: true;

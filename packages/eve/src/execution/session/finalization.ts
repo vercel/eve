@@ -24,7 +24,7 @@ import {
 import type { TurnOutcome } from "#execution/session/turn-step-types.js";
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import type { WorkflowEntryResult } from "#execution/session/entry-input.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import { sessionUsage, takeSessionUsageDelta } from "#harness/session-usage.js";
 import {
@@ -39,7 +39,7 @@ export type SessionTerminalOutcome =
       readonly cause?: Cause;
       readonly settles?: readonly ControlSettlement[];
       readonly settled?: SettledTurn;
-      readonly cancelled?: { readonly usage?: TokenUsage };
+      readonly cancelled?: { readonly usage?: TokenUsage; readonly usageByModel?: UsageByModel };
     }
   | {
       readonly kind: "expired";
@@ -124,6 +124,7 @@ export async function finalizeSession(
           ...(settled.isError && { isError: true }),
           output: settled.output,
           usage: settled.turnUsage,
+          ...(settled.turnUsageByModel !== undefined && { usageByModel: settled.turnUsageByModel }),
         },
       }),
     ]);
@@ -167,12 +168,24 @@ export async function finalizeSession(
       await notifyCancelledTaskCallerStep(
         outcome.cancelled.usage === undefined
           ? notification
-          : { ...notification, usage: outcome.cancelled.usage },
+          : {
+              ...notification,
+              usage: outcome.cancelled.usage,
+              ...(outcome.cancelled.usageByModel !== undefined && {
+                usageByModel: outcome.cancelled.usageByModel,
+              }),
+            },
       );
     } else {
-      const notification: { isError?: boolean; output: unknown; usage?: TokenUsage } = {
+      const notification: {
+        isError?: boolean;
+        output: unknown;
+        usage?: TokenUsage;
+        usageByModel?: UsageByModel;
+      } = {
         output: settled.output,
         usage: settled.turnUsage,
+        ...(settled.turnUsageByModel !== undefined && { usageByModel: settled.turnUsageByModel }),
       };
       if (settled.isError) notification.isError = true;
       await notifyTurnCallerStep({
@@ -196,12 +209,18 @@ function entryResult(
         output: outcome.action.output,
         usage: outcome.action.usage,
         usageDelta: outcome.action.usageDelta,
+        ...(outcome.action.usageByModel !== undefined && {
+          usageByModel: outcome.action.usageByModel,
+        }),
       }
     : {
         isError: settled.isError,
         output: settled.output,
         usage: settled.sessionUsage,
         usageDelta: settled.turnUsage,
+        ...(settled.turnUsageByModel !== undefined && {
+          usageByModel: settled.turnUsageByModel,
+        }),
       };
 }
 
@@ -213,15 +232,20 @@ function settledResult(
   readonly output: unknown;
   readonly sessionUsage?: TokenUsage;
   readonly turnUsage?: TokenUsage;
+  readonly turnUsageByModel?: UsageByModel;
 } {
   const session = context.cursor.sessionState?.snapshot.session;
   const usage =
     session === undefined || context.caller === undefined
       ? {}
-      : {
-          sessionUsage: sessionUsage(session),
-          turnUsage: takeSessionUsageDelta(session).delta,
-        };
+      : (() => {
+          const reported = takeSessionUsageDelta(session);
+          return {
+            sessionUsage: sessionUsage(session),
+            turnUsage: reported.delta,
+            ...(reported.deltaByModel !== undefined && { turnUsageByModel: reported.deltaByModel }),
+          };
+        })();
   switch (outcome.kind) {
     case "done":
       return {
@@ -229,6 +253,9 @@ function settledResult(
         output: outcome.action.output,
         sessionUsage: outcome.action.usage,
         turnUsage: outcome.action.usageDelta,
+        ...(outcome.action.usageByModel !== undefined && {
+          turnUsageByModel: outcome.action.usageByModel,
+        }),
       };
     case "ended":
       if (outcome.cancelled !== undefined) {
@@ -237,6 +264,9 @@ function settledResult(
           output: "The agent invocation was cancelled.",
           ...(session !== undefined && { sessionUsage: sessionUsage(session) }),
           ...(outcome.cancelled.usage !== undefined && { turnUsage: outcome.cancelled.usage }),
+          ...(outcome.cancelled.usageByModel !== undefined && {
+            turnUsageByModel: outcome.cancelled.usageByModel,
+          }),
         };
       }
       if (outcome.settled !== undefined) {
@@ -245,6 +275,9 @@ function settledResult(
           output: outcome.settled.output,
           ...(session !== undefined && { sessionUsage: sessionUsage(session) }),
           ...(outcome.settled.usage !== undefined && { turnUsage: outcome.settled.usage }),
+          ...(outcome.settled.usageByModel !== undefined && {
+            turnUsageByModel: outcome.settled.usageByModel,
+          }),
         };
       }
       return context.caller === undefined

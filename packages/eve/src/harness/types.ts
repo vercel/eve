@@ -112,6 +112,7 @@ export interface SettledTurn {
   readonly output: unknown;
   readonly isError?: boolean;
   readonly usage?: TokenUsage;
+  readonly usageByModel?: import("#shared/token-usage.js").UsageByModel;
 }
 
 type TurnHold =

@@ -58,8 +58,12 @@ import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/ag
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
-import type { TokenUsage } from "#shared/token-usage.js";
-import { addTokenUsage, isPositiveTokenUsage } from "#shared/token-usage-math.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import {
+  addTokenUsage,
+  isPositiveTokenUsage,
+  usageByModelSince,
+} from "#shared/token-usage-math.js";
 
 export {
   childIdOf,
@@ -83,6 +87,7 @@ export interface ChildSessionRecord {
   readonly auth?: SessionAuthContext | null;
   readonly cancelled?: true;
   readonly chargedUsage?: TokenUsage;
+  readonly chargedUsageByModel?: UsageByModel;
   readonly childMetadata?: JsonObject;
   readonly childSessionId: string;
   readonly closed?: true;
@@ -192,6 +197,10 @@ const isDue = (r: SessionRecord | undefined, at: number) =>
 export const positiveUsageOf = (r?: SessionRecord) => {
   const u = viewOf(r)?.usage.total;
   return isPos(u) ? u : undefined;
+};
+const positiveUsageByModelOf = (r?: SessionRecord): UsageByModel | undefined => {
+  const byModel = viewOf(r)?.usage.byModel;
+  return byModel !== undefined && Object.keys(byModel).length > 0 ? byModel : undefined;
 };
 export const addUsage = (a?: TokenUsage, b?: TokenUsage) => (!a ? b : !b ? a : addTokenUsage(a, b));
 
@@ -857,10 +866,11 @@ export function createChildSessionsHost<
     childId: string,
     delta: TokenUsage | undefined,
     store: SessionStore | undefined,
+    deltaByModel?: UsageByModel,
   ): Promise<boolean> => {
     if (!delta) return false;
     if (store) {
-      await store.apply(recordDelegatedUsage(store.view(), chargeCallId, delta));
+      await store.apply(recordDelegatedUsage(store.view(), chargeCallId, delta, deltaByModel));
     } else if (hasActiveUsageSink()) {
       await recordUsage(delta);
     } else {
@@ -1010,8 +1020,11 @@ export function createChildSessionsHost<
           if (child) {
             await stopChild(child, rec.childSessionId, env.ctx);
             await outside(() => running.get(rec.childSessionId));
-            const total = positiveUsageOf(await child.getRecord(rec.childSessionId));
+            const childRecord = await child.getRecord(rec.childSessionId);
+            const total = positiveUsageOf(childRecord);
+            const totalByModel = positiveUsageByModelOf(childRecord);
             const delta = subtractUsage(total, rec.chargedUsage);
+            const deltaByModel = usageByModelSince(totalByModel, rec.chargedUsageByModel);
             const canBill = env.store !== undefined || hasActiveUsageSink();
             await writeEntry(
               p,
@@ -1019,13 +1032,21 @@ export function createChildSessionsHost<
               {
                 ...rec,
                 ...(total && canBill && { chargedUsage: total }),
+                ...(totalByModel && canBill && { chargedUsageByModel: totalByModel }),
                 cancelled: true,
                 collected: true,
               },
               env.store,
             );
             if (delta && canBill) {
-              await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
+              await chargeChildUsage(
+                p,
+                env.callId,
+                rec.childSessionId,
+                delta,
+                env.store,
+                deltaByModel,
+              );
             }
           }
           liveChildRuntimes.delete(rec.childSessionId);
@@ -1052,13 +1073,18 @@ export function createChildSessionsHost<
         if (!rec) return;
         const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
         let total: TokenUsage | undefined;
+        let totalByModel: UsageByModel | undefined;
         let delta: TokenUsage | undefined;
+        let deltaByModel: UsageByModel | undefined;
         if (child) {
           await stopChild(child, rec.childSessionId, env.ctx);
           await outside(() => running.get(rec.childSessionId));
           await outside(() => child.end(rec.childSessionId, "closed").catch(() => {}));
-          total = positiveUsageOf(await child.getRecord(rec.childSessionId));
+          const childRecord = await child.getRecord(rec.childSessionId);
+          total = positiveUsageOf(childRecord);
+          totalByModel = positiveUsageByModelOf(childRecord);
           delta = subtractUsage(total, rec.chargedUsage);
+          deltaByModel = usageByModelSince(totalByModel, rec.chargedUsageByModel);
         }
         await withdrawCallMirrors(env.store, env.callId);
         const canBill = env.store !== undefined || hasActiveUsageSink();
@@ -1068,13 +1094,14 @@ export function createChildSessionsHost<
           {
             ...rec,
             ...(total && canBill && { chargedUsage: total }),
+            ...(totalByModel && canBill && { chargedUsageByModel: totalByModel }),
             closed: true,
             collected: true,
           },
           env.store,
         );
         if (delta && canBill) {
-          await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store);
+          await chargeChildUsage(p, env.callId, rec.childSessionId, delta, env.store, deltaByModel);
         }
         const taskId = taskIdOf(name, rec);
         if (!hasDetachedOwner(env.store, taskId)) {
@@ -1527,16 +1554,24 @@ export function createChildSessionsHost<
       const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
       if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
       const collectUsage = async (cr?: SessionRecord) => {
-        const total = positiveUsageOf(cr ?? (await child.getRecord(rec.childSessionId)));
+        const childRecord = cr ?? (await child.getRecord(rec.childSessionId));
+        const total = positiveUsageOf(childRecord);
+        const totalByModel = positiveUsageByModelOf(childRecord);
         const delta = subtractUsage(total, rec.chargedUsage);
+        const deltaByModel = usageByModelSince(totalByModel, rec.chargedUsageByModel);
         if (total || !rec.collected)
           await writeEntry(
             pid,
             targetName!,
-            { ...rec, ...(total && { chargedUsage: total }), collected: true },
+            {
+              ...rec,
+              ...(total && { chargedUsage: total }),
+              ...(totalByModel && { chargedUsageByModel: totalByModel }),
+              collected: true,
+            },
             store,
           );
-        await chargeChildUsage(pid, callId, rec.childSessionId, delta, store);
+        await chargeChildUsage(pid, callId, rec.childSessionId, delta, store, deltaByModel);
         return delta;
       };
       const failEvent = async (error: string) => {

@@ -7,7 +7,13 @@ import type { SessionProjection } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { JsonObject } from "#shared/json.js";
-import { isUsageReading } from "#shared/token-usage-math.js";
+import {
+  addTokenUsage,
+  isPositiveTokenUsage,
+  isUsageReading,
+  usageSince,
+} from "#shared/token-usage-math.js";
+import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
 
 export function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
@@ -124,11 +130,53 @@ export function runUsageRecorded(runId: string, usage: Usage): SessionEvent {
   return fact("usage.recorded", { kind: "model", owner: { runId }, usage });
 }
 
-export function delegatedUsageFact(callId: string | undefined, usage: Usage): SessionEvent {
+export function delegatedUsageFact(
+  callId: string | undefined,
+  usage: Usage,
+  modelId?: string,
+): SessionEvent {
   const recorded = usageOf(usage);
   return callId === undefined
-    ? fact("usage.recorded", { kind: "delegated-late", usage: recorded })
-    : fact("usage.recorded", { kind: "model", owner: { callId }, usage: recorded });
+    ? fact("usage.recorded", { kind: "delegated-late", modelId, usage: recorded })
+    : fact("usage.recorded", { kind: "model", modelId, owner: { callId }, usage: recorded });
+}
+
+const COST_REMAINDER_EPSILON = 1e-12;
+
+function hasPositiveRemainder(remainder: TokenUsage): boolean {
+  if (
+    remainder.inputTokens > 0 ||
+    remainder.outputTokens > 0 ||
+    remainder.cacheReadTokens > 0 ||
+    remainder.cacheWriteTokens > 0
+  ) {
+    return true;
+  }
+  return (
+    (remainder.costUsd !== undefined && remainder.costUsd > COST_REMAINDER_EPSILON) ||
+    (remainder.marketCostUsd !== undefined && remainder.marketCostUsd > COST_REMAINDER_EPSILON)
+  );
+}
+
+export function delegatedUsageFacts(
+  callId: string | undefined,
+  usage: Usage,
+  byModel?: UsageByModel,
+): SessionEvent[] {
+  const entries = Object.entries(byModel ?? {}).filter(
+    ([modelId, spent]) => modelId.length > 0 && isPositiveTokenUsage(spent),
+  );
+  if (entries.length === 0) return [delegatedUsageFact(callId, usage)];
+  const events = entries.map(([modelId, spent]) => delegatedUsageFact(callId, spent, modelId));
+  const attributed = entries.reduce<TokenUsage | undefined>(
+    (sum, [, spent]) => (sum === undefined ? spent : addTokenUsage(sum, spent)),
+    undefined,
+  );
+  const remainder = usageSince(usageOf(usage), attributed);
+  if (hasPositiveRemainder(remainder)) {
+    events.push(delegatedUsageFact(callId, remainder));
+  }
+  return events;
 }
 
 export function contextStarted(data: FactOf<"context.started">["data"]): SessionEvent {

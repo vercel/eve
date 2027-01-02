@@ -9,6 +9,7 @@ export const usageSchemas = {
     conforming<UsageRecordedData>()(
       z.object({
         kind: z.string(),
+        modelId: z.string().min(1).optional(),
         owner: z
           .union([z.object({ runId: id }), z.object({ callId: id }), z.object({ changeId: id })])
           .optional(),
