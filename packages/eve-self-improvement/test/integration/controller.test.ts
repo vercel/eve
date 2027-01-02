@@ -1260,6 +1260,7 @@ test("recurring code evidence reaches coding and the report only gets aggregate 
       findingId: analysis.finding.id,
       hypothesis: "Ambiguous responses lack a normalized status.",
       change: "Preserve a status if available.",
+      paths: ["agent/tools/search.ts"],
       regression: "Check the status and the ambiguous control.",
     }),
   );
@@ -1423,6 +1424,57 @@ test("the analyst can close a finding without inventing a change", async () => {
       JSON.stringify({ findingId: "other", decision: "no-action", reason: "x" }),
     ),
   );
+});
+
+test("a malformed hypothesis does not put a finding on cooldown", async () => {
+  const e = experiment();
+  reset({ ...e, status: "analyzing", attempts: 0 });
+  for (const reply of [
+    {},
+    { hypothesis: "Missing status", change: "Preserve it", regression: "" },
+  ]) {
+    await assert.rejects(
+      acceptAnalysis(active.lease, JSON.stringify({ findingId: e.finding.id, ...reply })),
+      /regression/,
+    );
+  }
+  assert.equal(active.experiment!.status, "analyzing");
+  assert.ok(!records.has(`investigation:${e.finding.id}`));
+});
+
+test("missing, invalid or forbidden planned files close the finding without a coding attempt", async (t) => {
+  const previous = c.policy.maxFiles;
+  c.policy.maxFiles = 2;
+  t.after(() => {
+    c.policy.maxFiles = previous;
+  });
+  const plan = {
+    findingId: "failure-fixture",
+    hypothesis: "The tool loses the provider status.",
+    change: "Preserve the status.",
+    regression: "Reproduce a synthetic timeout.",
+  };
+  for (const paths of [
+    undefined,
+    [],
+    [null],
+    ["   "],
+    ["agent/*.ts"],
+    ["C:/agent/source.ts"],
+    [" .github/workflows/check.yml"],
+    ["agent/a.ts", "agent/a.ts"],
+    ["agent/a.ts", "agent/b.ts", "agent/c.ts"],
+    ["../private.ts"],
+    [".github/workflows/check.yml"],
+  ]) {
+    reset({ ...experiment(), status: "analyzing", attempts: 0 });
+    const result = await acceptAnalysis(active.lease, JSON.stringify({ ...plan, paths }));
+    assert.equal(result.action, "done", JSON.stringify(paths) ?? "missing paths");
+    assert.equal(active.experiment!.attempts, 0);
+    const report = await finish(active.lease);
+    assert.equal(report.status, "rejected");
+    assert.match(report.experiment!.reason!, /path|file/i);
+  }
 });
 
 test("a long no-action reason is accepted and stored truncated", async () => {
@@ -2060,12 +2112,20 @@ test("no-action advances through the top-10 queue in the same cycle, records inv
   assert.equal(firstRecord.createdAt, now);
   assert.equal(firstRecord.updatedAt, now);
 
+  const protectedPaths = c.policy.protectedPaths;
+  c.policy.protectedPaths = ["agent/telemetry/"];
+  t.after(() => {
+    c.policy.protectedPaths = protectedPaths;
+  });
+  const secondId = active.experiment!.id;
   const third = await acceptAnalysis(
     active.lease,
     JSON.stringify({
       findingId: secondFinding.id,
-      decision: "no-action",
-      reason: "Cannot distinguish slack unavailable at boundary yet.",
+      hypothesis: "Unavailable responses lose their failure category.",
+      change: "Classify the unavailable status in telemetry.",
+      paths: ["test/classify.ts", "agent/telemetry/classify.ts"],
+      regression: "Check unavailable and unknown responses.",
     }),
   );
   assert.equal(third.action, "analyze");
@@ -2073,21 +2133,32 @@ test("no-action advances through the top-10 queue in the same cycle, records inv
   assert.equal(thirdFinding.metric, "failure");
   assert.equal(thirdFinding.target, "git__gh");
   assert.equal(active.experiment!.triage?.length, 2);
+  const skipped = records.get(`experiment:${secondId}`) as Experiment;
+  assert.equal(skipped.status, "rejected");
+  assert.equal(skipped.attempts, 0);
+  const record = records.get(`investigation:${secondFinding.id}`) as InvestigationRecord;
+  assert.equal(record.lastOutcome, "no-action");
+  assert.match(record.lastReason!, /protected/i);
 
+  const paths = ["app/api/issues/[id]/route.ts", "test/gh.ts"];
   const coding = await acceptAnalysis(
     active.lease,
     JSON.stringify({
       findingId: thirdFinding.id,
       hypothesis: "gh api calls pass invalid jq expressions.",
       change: "Validate or guide jq expressions before invoking gh api.",
+      paths,
       regression: "Synthetic invalid jq expression is rejected cleanly.",
     }),
   );
   assert.equal(coding.action, "code");
+  assert.equal(active.experiment!.attempts, 1);
+  assert.deepEqual(JSON.parse(coding.payload!).hypothesis.paths, paths);
   assert.equal(active.experiment!.queue, undefined);
   assert.equal(JSON.parse(coding.payload!).queue, undefined);
   const report = await finish(active.lease);
   assert.equal(report.triage?.length, 2);
+  assert.equal(report.triage?.[1]?.reason, record.lastReason);
   assert.equal(report.findings.length, 3);
 
   currentBase = MERGED;
@@ -2151,6 +2222,7 @@ test("proposal preserves rejection streak so closing its PR advances cooldown to
       findingId: finding.id,
       hypothesis: "Fix retry bug",
       change: "Retry on transient error",
+      paths: ["agent/tools/search.ts"],
       regression: "Check retry succeeds once",
     }),
   );

@@ -190,3 +190,53 @@ test("resuming a delegated task keeps recovery commitments in the controller", a
     assert.ok(!result.payload.includes(e.recoveryRounds[0]!.seal));
   }
 });
+
+test("only the active analyst can locate files at the experiment base before coding", async (t) => {
+  reset();
+  const e = active.experiment!;
+  e.coordinatorSession = "coordinator";
+  const find = (
+    await import("../../extension/subagents/coordinator/subagents/analyst/tools/find_paths.js")
+  ).default;
+  const { GitHub } = await import("../../extension/lib/providers.js");
+  const calls: string[] = [];
+  t.mock.method(GitHub.prototype, "api", async (path: string) => {
+    calls.push(path);
+    const paths = ["agent/tools/lookup.ts", ".github/workflows/lookup.yml", "test/other.ts"];
+    return {
+      tree: [
+        ...paths.map((path) => ({ path, type: "blob", mode: "100644" })),
+        { path: "lookup-link", type: "blob", mode: "120000" },
+        ...Array.from({ length: 31 }, (_, i) => ({
+          path: `src/many-${i}.ts`,
+          type: "blob",
+          mode: "100644",
+        })),
+      ],
+    };
+  });
+  const lookup = async (query: string, parent = "coordinator") =>
+    find.execute!({ query }, {
+      session: {
+        id: "analyst",
+        auth: { current: { authenticator: "basic", principalId: "owner", principalType: "user" } },
+        parent: { sessionId: parent, rootSessionId: e.rootSession },
+      },
+    } as never);
+  await assert.rejects(lookup("lookup"), /active analysis/);
+  e.status = "analyzing";
+  await assert.rejects(lookup("lookup", "other"), /authorized analyst/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await lookup("LOOKUP"), {
+    matches: [
+      { path: "agent/tools/lookup.ts", allowed: true },
+      { path: ".github/workflows/lookup.yml", allowed: false },
+    ],
+    truncated: false,
+  });
+  assert.deepEqual(calls, [`/repos/fixture/agent/git/trees/${e.base}?recursive=1`]);
+  const result = await lookup("many-");
+  assert.ok("matches" in result);
+  assert.equal(result.truncated, true);
+  assert.equal(result.matches.length, 30);
+});

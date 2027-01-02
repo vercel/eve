@@ -284,8 +284,8 @@ export async function permitted(
   if (space?.type === "direct" && space.visibility === "private") return true;
   return operation === "cycle" && Boolean(ctx.session.schedule) && space?.type !== "shared";
 }
-export function checkPath(c: Config, path: string): void {
-  if (
+export function isCandidatePath(c: Config, path: string): boolean {
+  return !(
     !safePath(path) ||
     path
       .split("/")
@@ -297,6 +297,9 @@ export function checkPath(c: Config, path: string): void {
       ) ||
     path.startsWith(".github/workflows/") ||
     c.policy.protectedPaths.some((p) => path === p || path.startsWith(`${p.replace(/\/$/, "")}/`))
-  )
+  );
+}
+export function checkPath(c: Config, path: string): void {
+  if (!isCandidatePath(c, path))
     throw new Error("A candidate path is outside the configured change policy");
 }
