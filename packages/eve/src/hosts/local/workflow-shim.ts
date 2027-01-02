@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readBoundedBytes } from "#attachments/limited-read.js";
 import {
   contextScopeValue,
+  snapshotAsyncContext,
   withContextScopeValue,
   withoutActiveContextScope,
 } from "#context/container.js";
@@ -380,7 +381,76 @@ const runBodyStep = workflowToolStep(
   ),
 );
 
+interface SandboxLease {
+  readonly callId: string;
+  readonly ready: Promise<<R>(fn: () => R) => R>;
+  readonly target: { readonly ctx: ToolContext };
+  release(): Promise<void>;
+}
+
+function openSandboxLease(ctx: ToolContext, host: RunHost): SandboxLease {
+  const target = { ctx: {} as ToolContext };
+  let letGo!: () => void;
+  const released = new Promise<void>((resolve) => (letGo = resolve));
+  let markReady!: (runIn: <R>(fn: () => R) => R) => void;
+  const ready = new Promise<<R>(fn: () => R) => R>((resolve) => (markReady = resolve));
+  const step = runBodyStep(ctx, target, host, async () => {
+    markReady(snapshotAsyncContext());
+    await released;
+  });
+  const settled = step.then(
+    () => undefined,
+    () => undefined,
+  );
+  return {
+    callId: ctx.callId,
+    ready: Promise.race([ready, step.then(() => ready)]),
+    target,
+    async release() {
+      letGo();
+      await settled;
+    },
+  };
+}
+
+function attachStepCapabilities(ctx: ToolContext): {
+  readonly release: () => Promise<void> | undefined;
+} {
+  const host = requireHost("attachStepCapabilities");
+  let lease: SandboxLease | undefined;
+  const release = (): Promise<void> | undefined => {
+    const current = lease;
+    lease = undefined;
+    return current?.release();
+  };
+  const runStep = async <T>(use: (stepCtx: ToolContext) => Promise<T>): Promise<T> => {
+    assertNoLostLockLease(host.runId());
+    const target = { ctx: {} as ToolContext };
+    return (await runBodyStep(ctx, target, host, () => use(target.ctx))) as T;
+  };
+  Object.assign(ctx, {
+    getSandbox: (async (...args: Parameters<ToolContext["getSandbox"]>) => {
+      if (lease !== undefined && lease.callId !== ctx.callId) await release();
+      if (lease === undefined) {
+        assertNoLostLockLease(host.runId());
+        lease = openSandboxLease(ctx, host);
+      }
+      const { ready, target } = lease;
+      const runIn = await ready;
+      return await runIn(() => target.ctx.getSandbox(...args));
+    }) as ToolContext["getSandbox"],
+    getToken: (async (...args: Parameters<ToolContext["getToken"]>) =>
+      await runStep((stepCtx) => stepCtx.getToken(...args))) as ToolContext["getToken"],
+    to: ((...args: Parameters<ToolContext["to"]>) => ({
+      send: async (...sendArgs: Parameters<ReturnType<ToolContext["to"]>["send"]>) =>
+        await runStep((stepCtx) => stepCtx.to(...args).send(...sendArgs)),
+    })) as ToolContext["to"],
+  });
+  return { release };
+}
+
 const workflowShim: InProcessWorkflowShim = {
+  attachStepCapabilities: attachStepCapabilities as InProcessWorkflowShim["attachStepCapabilities"],
   createHook<T = unknown>(options?: { readonly token?: string }) {
     const host = requireHost("createHook");
     const ownerRunId = host.runId();
