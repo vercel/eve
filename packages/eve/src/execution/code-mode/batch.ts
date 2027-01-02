@@ -374,8 +374,6 @@ async function runCallToolsBatch(
       outcomes = await Promise.all(
         state.pendingBatchOutcomes.calls.map((c, i) => {
           if (!check.has(i)) return outcomes[i]!;
-          // A call that settled after the batch parked only kept the model-facing
-          // output; the program needs the tool's own value from the call row.
           const row = calls[c.callId];
           const out =
             outcomes[i]!.ok && row?.status === "settled" && row.outcome === "completed"

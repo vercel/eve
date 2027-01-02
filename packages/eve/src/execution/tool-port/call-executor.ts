@@ -571,8 +571,6 @@ export async function runClearedToolCall(
     }
     toolResults.push({
       input: args,
-      // A program gets the tool's own value (e.g. bash `status: "running"`), not the
-      // task receipt meant for the model, so it matches the tool's output schema.
       output:
         inlineDetached && input.programCall === true && inlinePendingOutput !== undefined
           ? inlinePendingOutput
