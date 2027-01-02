@@ -215,3 +215,52 @@ it("preserves a call row whose id is __proto__ in snapshot tables", () => {
   expect(events.call(view, "__proto__")).toMatchObject({ callId: "__proto__", name: "lookup" });
   expect(events.calls(view).map((c) => c.callId)).toContain("__proto__");
 });
+
+it("exposes optional byModel on usage(view) when delegated usage carries a model breakdown", () => {
+  const flash = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0005,
+    inputTokens: 500,
+    outputTokens: 100,
+  };
+  const pro = {
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    costUsd: 0.0009,
+    inputTokens: 700,
+    outputTokens: 150,
+  };
+  const view = events.foldEvents(
+    events.emptySessionView(),
+    stampTestEvents([
+      ...opening.slice(0, 3),
+      {
+        type: "usage.recorded",
+        data: {
+          byModel: {
+            "deepseek/deepseek-v4-pro": pro,
+            "deepseek/deepseek-v4.1-flash": flash,
+          },
+          kind: "model",
+          owner: { callId: "call_work_1" },
+          usage: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.0014,
+            inputTokens: 1200,
+            outputTokens: 250,
+          },
+        },
+      },
+    ] as SessionEvent[]),
+  );
+  const recorded = events.usage(view);
+  expect(recorded.total).toMatchObject({ costUsd: 0.0014, inputTokens: 1200, outputTokens: 250 });
+  expect(recorded.byKind.model).toMatchObject({ inputTokens: 1200, outputTokens: 250 });
+  expect(recorded.byModel).toEqual({
+    "deepseek/deepseek-v4-pro": pro,
+    "deepseek/deepseek-v4.1-flash": flash,
+  });
+  expect(Object.isFrozen(recorded.byModel)).toBe(true);
+});

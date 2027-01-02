@@ -419,104 +419,123 @@ describe("delegated per-model usage attribution", () => {
 
   it("attributes detached late delivery and cancelled child spend with byModel through parent accounting", async () => {
     const parentEvents: UsageRecordedData[] = [];
-    let releaseLateChild!: () => void;
-    const lateChildGate = new Promise<void>((resolve) => {
-      releaseLateChild = resolve;
-    });
-    let slowToolStarted!: () => void;
-    const slowToolStartedPromise = new Promise<void>((resolve) => {
-      slowToolStarted = resolve;
+    let notifyLateRecorded!: () => void;
+    const lateRecorded = new Promise<void>((resolve) => {
+      notifyLateRecorded = resolve;
     });
 
-    const session = createCoreSession({
-      agent: {
-        model: createScriptedModel(
-          [
-            {
-              toolCall: {
-                id: "call_bg_1",
-                input: { background: true, prompt: "slow work" },
-                name: "bg_worker",
-              },
-              usage: { inputTokens: 100, outputTokens: 10 },
-            },
-            { text: "started background worker", usage: { inputTokens: 50, outputTokens: 5 } },
-            {
-              toolCall: { id: "wait_bg_1", input: {}, name: "eve__task_wait" },
-              usage: { inputTokens: 20, outputTokens: 2 },
-            },
-            { text: "received background worker", usage: { inputTokens: 40, outputTokens: 4 } },
-          ],
-          { modelId: "gpt-parent", provider: "openai" },
-        ).model,
-        modelContextWindowTokens: 128_000,
-        name: "parent",
-        subagents: {
-          bg_worker: {
-            description: "Detached background worker",
-            model: createScriptedModel(
-              [
-                {
-                  toolCall: { id: "slow_1", input: {}, name: "wait_gate" },
-                  usage: { inputTokens: 300, outputTokens: 30 },
-                },
-                { text: "bg done", usage: { inputTokens: 200, outputTokens: 20 } },
-              ],
-              { modelId: "deepseek/deepseek-v4.1-flash", provider: "deepseek" },
-            ).model,
-            modelContextWindowTokens: 128_000,
-            tools: {
-              wait_gate: defineTool({
-                description: "Waits on test gate",
-                execute: async () => {
-                  slowToolStarted();
-                  await lateChildGate;
-                  return "released";
-                },
-                inputSchema: z.strictObject({}),
-              }),
+    const lateAgent = await createAgent({
+      hooks: {
+        usage: defineHook({
+          events: {
+            "usage.recorded": (event) => {
+              parentEvents.push(event.data);
+              if (event.data.kind === "delegated-late") notifyLateRecorded();
             },
           },
+        }),
+      },
+      model: scriptedModel({
+        modelId: "gpt-6.3-astra",
+        provider: "openai",
+        turns: [
+          {
+            costUsd: 0.002,
+            inputTokens: 100,
+            outputTokens: 20,
+            toolCalls: [{ input: {}, toolCallId: "call_late_1", toolName: "serve_work" }],
+          },
+          { costUsd: 0.003, inputTokens: 200, outputTokens: 30, text: "served-done" },
+        ],
+      }),
+      subagents: {
+        editor: {
+          description: "Late Pro editor",
+          model: scriptedModel({
+            modelId: "deepseek-v4-pro",
+            provider: "deepseek",
+            turns: [{ costUsd: 0.0009, inputTokens: 700, outputTokens: 150, text: "edited-late" }],
+          }),
+        },
+        reader: {
+          description: "Initial Flash reader",
+          model: scriptedModel({
+            modelId: "deepseek-v4.1-flash",
+            provider: "deepseek",
+            turns: [{ costUsd: 0.0005, inputTokens: 500, outputTokens: 100, text: "read-first" }],
+          }),
         },
       },
-      onEvent: (publication) => {
-        if (!Array.isArray(publication)) return;
-        for (const event of publication) {
-          if (event.type === "usage.recorded") parentEvents.push(event.data);
-        }
+      tools: {
+        serve_work: defineWorkflowTool({
+          description: "Replies with reader spend, then runs editor after call settlement.",
+          inputSchema: z.strictObject({}),
+          serve: async (receive, ctx) => {
+            await receive();
+            const readRes = await (await ctx.agent("reader").send("read it")).result();
+            ctx.reply({ read: readRes.reply });
+            await (await ctx.agent("editor").send("edit after reply")).result();
+          },
+        }),
       },
-      sessionId: "detached-late-parent",
     });
 
+    const harness = await createInProcessEvalHarness(lateAgent);
     try {
-      const turn1 = await session.send("start bg");
-      expect(turn1.settledTurn?.output).toBe("started background worker");
-      await slowToolStartedPromise;
-      releaseLateChild();
-
-      const turn2 = await session.send("collect");
-      expect(turn2.settledTurn?.output).toBe("received background worker");
-
-      const lateEvents = parentEvents.filter(
-        (e) => e.byModel !== undefined && "deepseek/deepseek-v4.1-flash" in e.byModel,
-      );
-      expect(lateEvents).toHaveLength(1);
-      expect(lateEvents[0]).toEqual(
-        expect.objectContaining({
-          byModel: {
-            "deepseek/deepseek-v4.1-flash": expect.objectContaining({
-              inputTokens: 500,
-              outputTokens: 50,
-            }),
+      const res = await harness.run(
+        defineEval({
+          test: async (t) => {
+            const turn = (await t.send("Run serve_work")).expectOk();
+            turn.messageIncludes("served-done");
+            await lateRecorded;
           },
-          usage: expect.objectContaining({ inputTokens: 500, outputTokens: 50 }),
         }),
+        { timeoutMs: 30_000 },
       );
+      expect(res.error, `eval failed: ${res.error}`).toBeUndefined();
+      expect(res.verdict).toBe("passed");
 
-      const finalUsage = await session.usage();
-      expect(finalUsage.inputTokens).toBe(100 + 50 + 20 + 40 + 500);
+      const ownedFlash = parentEvents.filter(
+        (e) => e.owner !== undefined && "callId" in e.owner && e.owner.callId === "call_late_1",
+      );
+      expect(ownedFlash).toHaveLength(1);
+      expect(ownedFlash[0]).toEqual({
+        byModel: {
+          "deepseek/deepseek-v4.1-flash": expect.objectContaining({
+            costUsd: 0.0005,
+            inputTokens: 500,
+            outputTokens: 100,
+          }),
+        },
+        kind: "model",
+        owner: { callId: "call_late_1" },
+        usage: expect.objectContaining({
+          costUsd: 0.0005,
+          inputTokens: 500,
+          outputTokens: 100,
+        }),
+      });
+
+      const lateEvents = parentEvents.filter((e) => e.kind === "delegated-late");
+      expect(lateEvents).toHaveLength(1);
+      expect(lateEvents[0]).toEqual({
+        byModel: {
+          "deepseek/deepseek-v4-pro": expect.objectContaining({
+            costUsd: 0.0009,
+            inputTokens: 700,
+            outputTokens: 150,
+          }),
+        },
+        kind: "delegated-late",
+        usage: expect.objectContaining({
+          costUsd: 0.0009,
+          inputTokens: 700,
+          outputTokens: 150,
+        }),
+      });
+      expect(lateEvents[0]?.owner).toBeUndefined();
     } finally {
-      await session.close();
+      await harness.close();
     }
 
     const cancelEvents: UsageRecordedData[] = [];
