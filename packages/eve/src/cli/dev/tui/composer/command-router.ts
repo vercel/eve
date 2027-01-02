@@ -70,10 +70,6 @@ export class CommandRouter {
         this.finishCommand({ kind: "dismiss" });
         lifecycle?.requestStop();
         return "exit";
-      case "agents":
-        this.finishCommand({ kind: "dismiss" });
-        renderer.openAgentSwitcher?.();
-        return;
       case "cancel": {
         const working = activeTurn(store.snapshot.view) !== undefined;
         if (working) this.#options.cancelTurn();

@@ -1,5 +1,5 @@
 import { eveVersionTag } from "#cli/banner.js";
-import { clipVisible, stripTerminalControls, visibleLength } from "#shared/terminal-text.js";
+import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 
 import type { DevDiagnostics } from "../diagnostics.js";
 import { buildAgentHeader } from "./session/agent-header.js";
@@ -63,10 +63,7 @@ import { inputContextLabel } from "./modals/question-panel.js";
 import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
-import { AgentPager } from "./composer/agent-pager.js";
-import { ROOT_AGENT_ID, type AgentTreeNode } from "./composer/agent-switcher.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
-import type { TerminalKey } from "./terminal/key-stream.js";
 import {
   ProgramStatusReporter,
   supportsProgramStatus,
@@ -79,6 +76,7 @@ import {
   type TraceViewerRenderer,
 } from "./traces/trace-viewer-session.js";
 import { turnActivity, type TranscriptOptions } from "./transcript/transcript.js";
+import { renderTaskPanelRows } from "./transcript/task-activity.js";
 import { TurnClock } from "./session/turn-clock.js";
 import {
   TypeaheadController,
@@ -121,7 +119,6 @@ const TURN_STATS_MIN_INPUT_TOKENS = 20_000;
 export class TerminalRenderer implements AgentTUIRenderer {
   readonly #host: TerminalHost;
   readonly #programStatus: ProgramStatusReporter;
-  readonly #pager = new AgentPager();
   readonly #blocks = new BlockStream();
   readonly #logCapture: LogCapture;
   readonly #typeahead: TypeaheadController;
@@ -140,7 +137,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #promptHistory = new PromptHistory();
   readonly #killRing = new KillRing();
   readonly #turnClock = new TurnClock();
-  readonly #childTurnClock = new TurnClock();
   readonly #startupQueue = new MessageQueue();
 
   #view?: AgentTUIConversationView;
@@ -164,7 +160,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #lastTurnStats?: { elapsedMs: number } & TokenUsage;
   #draft: LineState = EMPTY_LINE;
   #applyDraft?: (next: LineState) => void;
-  #syncActiveEditor?: (next: LineState) => void;
   #cancelRequested = false;
   #rejectActiveReader?: (error: Error) => void;
   #flowlessStatus?: string;
@@ -225,7 +220,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
       onKey: (key) => {
         this.#killRing.interruptYank(key);
         this.#acknowledgeSettledStatus();
-        this.#handleViewportScrollKey(key);
       },
       onBackgroundColor: (background) => this.#traceView?.setTerminalBackground(background),
       onProcessExit: () => this.#programStatus.clear(),
@@ -452,8 +446,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#draft = next;
         this.#host.showCaret();
         this.#syncInput(editor);
-        if (this.#pager.activeAgentId === ROOT_AGENT_ID) this.#syncTypeahead(next.text);
-        else this.#typeahead.clear();
+        this.#syncTypeahead(next.text);
         this.#paint();
       };
       this.#applyDraft = apply;
@@ -462,7 +455,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
       };
       const interrupt = () => {
         this.#applyDraft = undefined;
-        this.#syncActiveEditor = undefined;
         keyHandle?.release();
         keyHandle = undefined;
         this.#typeahead.clear();
@@ -470,23 +462,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
         this.#stop();
         reject(interruptedError());
       };
-      const setEditor = (next: LineState) => {
-        editor = next;
-        this.#draft = next;
-        this.#childTurnClock.reset();
-        this.#syncInput(next);
-        if (this.#pager.activeAgentId === ROOT_AGENT_ID) this.#syncTypeahead(next.text);
-        else this.#typeahead.clear();
-        this.#paint();
-      };
-      this.#syncActiveEditor = setEditor;
       const cancel = () => {
-        const activeId = this.#pager.activeAgentId;
-        if (activeId === ROOT_AGENT_ID) this.#cancelRequested = true;
-        else this.#pager.markCancelling(activeId);
-        finish(
-          activeId === ROOT_AGENT_ID ? { type: "cancel" } : { type: "cancel", agentId: activeId },
-        );
+        this.#cancelRequested = true;
+        finish({ type: "cancel" });
       };
 
       keyHandle = this.#host.pushKeyConsumer((key) => {
@@ -494,56 +472,29 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#exitArmed = false;
           this.#paint();
         }
-        if (this.#pager.switcherOpen) {
-          this.#pager.handleSwitcherKey(key, this.#draft, {
-            onSwitch: setEditor,
-            onCloseAgent: (agentId) => finish({ type: "close-agent", agentId }),
-            onPaint: () => this.#paint(),
-          });
-          return;
-        }
-        if (this.#pager.activeNode()?.readOnly === true) {
-          if (key.type === "escape") {
-            const switched = this.#pager.switchTo(ROOT_AGENT_ID, this.#draft);
-            if (switched.changed) setEditor(switched.draft);
-          } else if (key.type === "ctrl-c") {
-            if (this.#exitArmed) {
-              this.#requestExit();
-              interrupt();
-            } else {
-              this.#exitArmed = true;
-              this.#paint();
-            }
-          }
-          return;
-        }
         const edited = this.#killRing.apply(editor, key, { multiline: true });
         if (edited !== undefined) {
           apply(edited);
           return;
         }
-        const activeId = this.#pager.activeAgentId;
-        const onRoot = activeId === ROOT_AGENT_ID;
-        const working = onRoot
-          ? this.#view?.working === true
-          : this.#pager.resolveChildView(activeId)?.working === true;
-        const cancelling = onRoot ? this.#cancelRequested : this.#pager.isCancelling(activeId);
+        const working = this.#view?.working === true;
+        const cancelling = this.#cancelRequested;
         switch (key.type) {
           case "up":
           case "ctrl-p":
-            if (onRoot && this.#typeahead.move(-1)) {
+            if (this.#typeahead.move(-1)) {
               this.#paint();
               break;
             }
             {
               const moved = movePromptLine(editor, "up", promptInputBudget(this.#host.width()));
               if (moved !== undefined) apply(moved);
-              else if (onRoot) recall(this.#promptHistory.previous(editor.text));
+              else recall(this.#promptHistory.previous(editor.text));
             }
             break;
           case "down":
           case "ctrl-n":
-            if (onRoot && this.#typeahead.move(1)) {
+            if (this.#typeahead.move(1)) {
               this.#paint();
               break;
             }
@@ -552,22 +503,18 @@ export class TerminalRenderer implements AgentTUIRenderer {
               if (moved !== undefined) {
                 apply(moved);
               } else {
-                const next = onRoot ? this.#promptHistory.next() : undefined;
+                const next = this.#promptHistory.next();
                 if (next !== undefined) apply(lineOf(next));
-                else if (editor.text.length === 0 && this.#pager.hasMultipleAgents) {
-                  this.openAgentSwitcher();
-                }
               }
             }
             break;
           case "tab": {
-            if (!onRoot) break;
             const completed = this.#typeahead.acceptTab();
             if (completed !== undefined) apply(lineOf(completed));
             break;
           }
           case "escape":
-            if (onRoot && this.#typeahead.dismiss()) {
+            if (this.#typeahead.dismiss()) {
               this.#paint();
               break;
             }
@@ -576,28 +523,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
                 cancel();
                 break;
               }
-              if (onRoot) {
-                this.#cancelRequested = false;
-                finish({ type: "interrupt" });
-                break;
-              }
-            }
-            if (!onRoot) {
-              const switched = this.#pager.switchTo(ROOT_AGENT_ID, this.#draft);
-              if (switched.changed) setEditor(switched.draft);
+              this.#cancelRequested = false;
+              finish({ type: "interrupt" });
             }
             break;
           case "enter": {
-            if (!onRoot) {
-              const prompt = editor.text;
-              if (prompt.trim().length === 0) break;
-              this.#pager.viewport.setAnchor(undefined);
-              this.#draft = EMPTY_LINE;
-              this.#pager.clearDraft(activeId);
-              this.#syncInput(EMPTY_LINE);
-              finish({ type: "submit", text: prompt, agentId: activeId });
-              break;
-            }
             const action = this.#typeahead.resolveEnter(editor.text);
             if (action.kind === "complete") {
               apply(lineOf(action.text));
@@ -605,7 +535,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
-            this.#pager.viewport.setAnchor(undefined);
             if (promptCommandSpec(prompt)?.spec.history !== "omit") this.#promptHistory.add(prompt);
             this.#draft = EMPTY_LINE;
             this.#syncInput(EMPTY_LINE);
@@ -653,50 +582,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
     });
   }
 
-  onAgentFocusChange(listener: (agentId: string) => void): void {
-    this.#pager.onFocusChange(listener);
-  }
-
-  setFocusedChildView(agentId: string, view: AgentTUIConversationView | undefined): void {
-    const active = this.#pager.setFocusedChildView(agentId, view);
-    if (view !== undefined && active) {
-      if (view.working && view.resuming !== true && !this.#childTurnClock.armed) {
-        this.#childTurnClock.arm(view.data.usage);
-      } else if (!view.working) {
-        this.#childTurnClock.reset();
-      }
-      this.#syncActivityTicker();
-      this.#paint();
-    }
-  }
-
-  setAgentTree(nodes: readonly AgentTreeNode[]): void {
-    const { restoredDraft } = this.#pager.setAgentTree(nodes, this.#draft);
-    if (restoredDraft !== undefined) {
-      if (this.#syncActiveEditor !== undefined) {
-        this.#syncActiveEditor(restoredDraft);
-      } else {
-        this.#draft = restoredDraft;
-        this.#syncInput(restoredDraft);
-        this.#syncTypeahead(restoredDraft.text);
-      }
-    }
-    this.#syncActivityTicker();
-    this.#paint();
-  }
-
-  openAgentSwitcher(): void {
-    if (this.#pager.openSwitcher()) this.#paint();
-  }
-
-  clearCancelRequested(agentId?: string): void {
-    if (agentId === undefined || agentId === ROOT_AGENT_ID) {
-      if (!this.#cancelRequested) return;
-      this.#cancelRequested = false;
-    } else {
-      if (!this.#pager.isCancelling(agentId)) return;
-      this.#pager.clearCancelling(agentId);
-    }
+  clearCancelRequested(): void {
+    if (!this.#cancelRequested) return;
+    this.#cancelRequested = false;
     this.#paint();
   }
 
@@ -795,7 +683,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   reset(): void {
     this.#blocks.reset();
-    this.#pager.reset();
     this.#clearConversationState();
     this.#blockedStatus = undefined;
     this.#settledStatus = undefined;
@@ -818,7 +705,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#blocks.appendSessionBoundary(this.#transcriptOptions(), this.#theme, (block) =>
       this.#beforePushBlock(block),
     );
-    this.#pager.reset();
     this.#clearConversationState();
     this.#paint();
   }
@@ -827,9 +713,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const content = stripTerminalControls(text);
     if (content.trim().length === 0) return;
     this.#start();
-    const target =
-      this.#pager.activeAgentId === ROOT_AGENT_ID ? this.#blocks : this.#pager.childBlocks;
-    target.push({ kind: "notice", body: content, live: false }, (block) =>
+    this.#blocks.push({ kind: "notice", body: content, live: false }, (block) =>
       this.#beforePushBlock(block),
     );
     this.#paint();
@@ -839,19 +723,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
     text: string,
     options?: { readonly merge?: boolean; readonly notice?: boolean },
   ): void {
-    if (this.#pager.activeNode()?.readOnly === true) {
-      const switched = this.#pager.switchTo(ROOT_AGENT_ID, this.#draft);
-      if (switched.changed) {
-        if (this.#syncActiveEditor !== undefined) {
-          this.#syncActiveEditor(switched.draft);
-        } else {
-          this.#draft = switched.draft;
-          this.#syncInput(switched.draft);
-          this.#syncTypeahead(switched.draft.text);
-          this.#paint();
-        }
-      }
-    }
     const apply = this.#inputActive ? this.#applyDraft : undefined;
     const current = apply === undefined ? this.#draft.text : this.#inputText;
     if (current.length > 0 && options?.merge !== true) return;
@@ -977,7 +848,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #stop(): void {
-    this.#pager.reset();
     if (this.#host.altScreen.active) this.#host.altScreen.exit();
     this.#hitlDrawer = undefined;
     const closeTransientPanel = this.#transientPanelClose;
@@ -1039,11 +909,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #hasLiveSessionActivity(): boolean {
-    return (
-      this.#view?.working === true ||
-      this.#blocks.transcript.tasks.length > 0 ||
-      this.#pager.hasWorkingActivity
-    );
+    return this.#view?.working === true || this.#blocks.transcript.tasks.length > 0;
   }
 
   #stopTicker(): void {
@@ -1263,32 +1129,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const width = this.#host.width();
     const height = this.#host.height();
-    const displayedId = this.#pager.displayedAgentId();
-
-    if (displayedId !== ROOT_AGENT_ID) {
-      if (!this.#host.altScreen.active) {
-        this.#host.altScreen.enter({ cursor: "hidden", mouse: true });
-      }
-      const allRows = this.#displayedTranscriptRows(displayedId, width);
-      const footer = this.#footerRows(width);
-      const viewportHeight = Math.max(0, height - footer.length);
-      const sliced = this.#pager.viewport.slice(allRows, viewportHeight);
-      if (sliced.hiddenBelow > 0 && footer[0] === "") {
-        const hint = this.#theme.colors.dim(
-          `${this.#theme.glyph.arrowDown} ${sliced.hiddenBelow} below`,
-        );
-        const hintWidth = visibleLength(hint);
-        footer[0] =
-          hintWidth >= width ? clipVisible(hint, width) : `${" ".repeat(width - hintWidth)}${hint}`;
-      }
-      const padding =
-        sliced.rows.length < viewportHeight
-          ? Array.from({ length: viewportHeight - sliced.rows.length }, () => "")
-          : [];
-      this.#host.altScreen.paint([...sliced.rows, ...padding, ...footer], height);
-      return;
-    }
-
     if (this.#host.altScreen.active) {
       this.#host.altScreen.exit();
       this.#host.live.hideCursor();
@@ -1315,35 +1155,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     if (committed.length > 0) this.#host.live.flush(committed, liveRows);
     else this.#host.live.update(liveRows);
-  }
-
-  #displayedTranscriptRows(displayedId: string, width: number): string[] {
-    const childRows = this.#pager.renderChildRows({
-      displayedId,
-      width,
-      transcriptOptions: this.#transcriptOptions(),
-      isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
-      renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
-    });
-    if (childRows !== undefined) return childRows;
-    const headerRows =
-      this.#startupHeader !== undefined
-        ? [
-            ...this.#startupPreamble.map((row) => clipVisible(row, width)),
-            ...this.#renderAgentHeaderRows(),
-          ]
-        : this.#renderAgentHeaderRows();
-    return this.#blocks.renderAllRows({
-      width,
-      headerRows,
-      isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
-      renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
-    });
-  }
-
-  #handleViewportScrollKey(key: TerminalKey): void {
-    if (!this.#host.altScreen.active || this.#traceView !== undefined) return;
-    if (this.#pager.handleScrollKey(key, this.#host.height())) this.#paint();
   }
 
   #replayTranscript(): void {
@@ -1392,20 +1203,22 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #taskPanelRows(width: number, maxRows?: number): string[] {
-    return this.#pager.renderPassiveRailRows({
+    const tasks = this.#blocks.transcript.tasks;
+    if (this.#subagents === "hidden" || tasks.length === 0) return [];
+    const options: Parameters<typeof renderTaskPanelRows>[1] = {
       width,
-      ...(maxRows !== undefined && { maxRows }),
-      hideSubagents: this.#subagents === "hidden",
       theme: this.#theme,
-      rootTasks: this.#blocks.transcript.tasks,
-      fallbackRootView: this.#view,
-    });
+      nowMs: Date.now(),
+      ...(this.#view !== undefined && { activity: turnActivity(this.#view, tasks) }),
+      ...(this.#turnClock.startedAtMs !== undefined && {
+        turnElapsedMs: Math.max(0, Date.now() - this.#turnClock.startedAtMs),
+      }),
+      ...(maxRows !== undefined && { maxRows }),
+    };
+    return renderTaskPanelRows(tasks, options);
   }
 
   #footerRows(width: number): string[] {
-    const displayedId = this.#pager.displayedAgentId();
-    const viewingChild = displayedId !== ROOT_AGENT_ID;
-    const activeView = viewingChild ? this.#pager.resolveChildView(displayedId) : this.#view;
     return renderFooter({
       width,
       height: this.#host.height(),
@@ -1419,14 +1232,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
       startupPhase: this.#startupPhase,
       startupStartedAt: this.#startupStartedAt,
       hasStartupEditor: this.#startupEditor !== undefined,
-      view: activeView,
-      tasks: viewingChild
-        ? this.#pager.childBlocks.transcript.tasks
-        : this.#blocks.transcript.tasks,
+      view: this.#view,
+      tasks: this.#blocks.transcript.tasks,
       taskPanelRows: (w, maxRows) => this.#taskPanelRows(w, maxRows),
       startupQueue: this.#startupQueue,
       flowlessStatus: this.#flowlessStatus,
-      cancelRequested: viewingChild ? this.#pager.isCancelling(displayedId) : this.#cancelRequested,
+      cancelRequested: this.#cancelRequested,
       inputActive: this.#inputActive,
       inputText: this.#inputText,
       inputCursor: this.#inputCursor,
@@ -1434,17 +1245,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
       caretVisible: this.#host.caretVisible,
       exitArmed: this.#exitArmed,
       promptPlaceholderActive: this.#promptPlaceholderActive,
-      hasUserMessage: viewingChild ? true : this.#hasUserMessage,
+      hasUserMessage: this.#hasUserMessage,
       initialPromptPlaceholder: this.#initialPromptPlaceholder,
-      inlineHint: viewingChild ? undefined : this.#typeahead.inlineHint(),
-      typeaheadRows: viewingChild
-        ? []
-        : this.#typeahead.drawerRows(this.#inputText, this.#theme, width),
-      turnClock: viewingChild ? this.#childTurnClock : this.#turnClock,
-      usage: viewingChild
-        ? (activeView?.data.usage ?? { inputTokens: 0, outputTokens: 0 })
-        : this.#usage(),
-      lastTurnStats: viewingChild ? undefined : this.#lastTurnStats,
+      inlineHint: this.#typeahead.inlineHint(),
+      typeaheadRows: this.#typeahead.drawerRows(this.#inputText, this.#theme, width),
+      turnClock: this.#turnClock,
+      usage: this.#usage(),
+      lastTurnStats: this.#lastTurnStats,
       assistantResponseStats: this.#assistantResponseStats,
       devBuildStatus: this.#logCapture.visibleDevBuildStatus,
       logLevelHintActive: this.#logCapture.logLevelHintActive,
@@ -1452,9 +1259,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
       agentHeader: this.#agentHeader,
       vercelStatus: this.#vercelStatus,
       remoteConnection: this.#remoteConnection,
-      agentSwitcherRows: this.#pager.renderSwitcherRows(width, this.#theme),
-      agentBreadcrumb: this.#pager.renderBreadcrumb(width, this.#theme, activeView),
-      agentReadOnly: this.#pager.activeNode()?.readOnly === true,
     });
   }
 }

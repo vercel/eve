@@ -1,7 +1,6 @@
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
 import type { ConversationState, FollowAgents } from "#client/conversation-state.js";
 import type { AgentInfoResult, Client } from "#client/index.js";
-import { ClientError } from "#client/client-error.js";
 import {
   attachSessionStore,
   createSessionHandleStore,
@@ -51,7 +50,6 @@ import {
   localFailureHint,
 } from "./session/errors.js";
 import { HitlAdapter } from "./modals/hitl-adapter.js";
-import { buildAgentTree, ROOT_AGENT_ID, type AgentTreeNode } from "./composer/agent-switcher.js";
 import { coalesceQueuedMessages, MessageQueue } from "./composer/message-queue.js";
 import {
   parsePromptCommand,
@@ -178,14 +176,6 @@ export class EveTUIRunner {
   #disposed = false;
   #sentMessage?: { readonly text: string; deliveryId?: string };
   #cancelRequested = false;
-  readonly #readOnlyChildIds = new Set<string>();
-  readonly #closedChildIds = new Set<string>();
-  #agentTree: readonly AgentTreeNode[] = [];
-  #focusedChild?: {
-    readonly id: string;
-    readonly store: SessionStore;
-    readonly unsubscribe: () => void;
-  };
   #renderedResuming = false;
   #resumeTask?: Promise<void>;
   #inputController?: AbortController;
@@ -308,7 +298,6 @@ export class EveTUIRunner {
     if (this.#lifecycle?.signal.aborted === true) onStop();
     else this.#lifecycle?.signal.addEventListener("abort", onStop, { once: true });
     const unsubscribe = this.#store.subscribe(() => this.#renderSnapshot());
-    this.#renderer.onAgentFocusChange?.((agentId) => this.#focusChildSession(agentId));
     attachSessionStore(this.#store);
     try {
       await this.#run();
@@ -317,7 +306,6 @@ export class EveTUIRunner {
     } finally {
       this.#lifecycle?.signal.removeEventListener("abort", onStop);
       this.#disposed = true;
-      this.#disposeFocusedChild();
       this.#inputController?.abort();
       unsubscribe();
       detachSessionStore(this.#store);
@@ -397,37 +385,13 @@ export class EveTUIRunner {
         initialDraft = undefined;
         if (input === undefined) continue;
         if (input.type === "cancel") {
-          this.#cancelTurn(input.agentId);
-          continue;
-        }
-        if (input.type === "close-agent") {
-          this.#closeChildSession(input.agentId);
+          this.#cancelTurn();
           continue;
         }
         if (input.type === "interrupt") {
           this.#replaceSession(
             "Stopped following the turn and started a new session. Earlier context was cleared; the interrupted turn may still be running on the server.",
           );
-          continue;
-        }
-        if (input.agentId !== undefined && input.agentId !== ROOT_AGENT_ID) {
-          const localCommand = parsePromptCommand(input.text);
-          if (
-            localCommand !== null &&
-            (localCommand.type === "agents" ||
-              localCommand.type === "exit" ||
-              localCommand.type === "help" ||
-              localCommand.type === "cancel")
-          ) {
-            if (localCommand.type === "cancel") {
-              this.#cancelTurn(input.agentId);
-              continue;
-            }
-            const outcome = await this.#commands.run(localCommand, title);
-            if (outcome === "exit") return;
-            continue;
-          }
-          this.#submitChildMessage(input.agentId, input.text);
           continue;
         }
         prompt = input.text;
@@ -789,88 +753,6 @@ export class EveTUIRunner {
     return input;
   }
 
-  #focusChildSession(agentId: string): void {
-    if (this.#focusedChild?.id === agentId) return;
-    this.#disposeFocusedChild();
-    if (agentId === ROOT_AGENT_ID || this.#client === undefined || this.#disposed) return;
-    const store = new SessionStore({
-      client: this.#client,
-      followAgents: true,
-      initialSession: { sessionId: agentId, streamIndex: 0 },
-    });
-    const emit = () => {
-      if (this.#disposed || this.#focusedChild?.id !== agentId) return;
-      const snapshot = store.snapshot;
-      if (snapshot.status === "resuming") return;
-      if (snapshot.events.length === 0 && snapshot.error !== undefined) return;
-      const data = tuiSessionData(snapshot);
-      this.#renderer.setFocusedChildView?.(
-        agentId,
-        conversationView(
-          snapshot,
-          data,
-          this.#appRoot === undefined ? undefined : localFailureHint,
-        ),
-      );
-    };
-    const unsubscribe = store.subscribe(emit);
-    this.#focusedChild = { id: agentId, store, unsubscribe };
-    attachSessionStore(store);
-    void store.resume().catch(() => {});
-  }
-
-  #disposeFocusedChild(): void {
-    const focused = this.#focusedChild;
-    if (focused === undefined) return;
-    this.#focusedChild = undefined;
-    focused.unsubscribe();
-    detachSessionStore(focused.store);
-    this.#renderer.setFocusedChildView?.(focused.id, undefined);
-  }
-
-  #submitChildMessage(agentId: string, message: string): void {
-    const client = this.#client;
-    if (client === undefined) return;
-    const node = this.#agentTree.find((candidate) => candidate.id === agentId);
-    const focusedStore = this.#focusedChild?.id === agentId ? this.#focusedChild.store : undefined;
-    const turnPolicy =
-      focusedStore !== undefined
-        ? hasOpenTurn(focusedStore.snapshot)
-          ? "steer"
-          : "queue"
-        : node?.status === "working"
-          ? "steer"
-          : "queue";
-    void client.sessions
-      .attach(agentId)
-      .send(message, { turnPolicy })
-      .catch((error: unknown) => {
-        if (this.#disposed || isAbortError(error)) return;
-        if (error instanceof ClientError && (error.status === 403 || error.status === 404)) {
-          this.#readOnlyChildIds.add(agentId);
-          this.#pushAgentTree(this.#store.snapshot);
-          if (this.#focusedChild?.id === agentId) {
-            this.#renderer.restoreDraft?.(message, { notice: false });
-          }
-          this.#renderer.renderNotice?.(
-            `Direct input is not available for ${node?.name ?? agentId}; switched to read-only.`,
-          );
-          return;
-        }
-        this.#renderSendError("Error", error);
-      });
-  }
-
-  #pushAgentTree(snapshot: SessionStoreSnapshot): void {
-    this.#agentTree = buildAgentTree(snapshot, {
-      rootName: this.#environment.agentInfo?.agent.name ?? this.#name,
-      canWriteChild: this.#client !== undefined,
-      readOnlyIds: this.#readOnlyChildIds,
-      closedIds: this.#closedChildIds,
-    });
-    this.#renderer.setAgentTree?.(this.#agentTree);
-  }
-
   #renderSnapshot(): void {
     const snapshot = this.#store.snapshot;
     if (snapshot.status === "resuming") {
@@ -885,7 +767,6 @@ export class EveTUIRunner {
   }
 
   #flushSnapshot(snapshot: SessionStoreSnapshot): void {
-    if (snapshot.status !== "resuming") this.#pushAgentTree(snapshot);
     const data = tuiSessionData(snapshot);
     this.#renderer.renderConversation?.(
       conversationView(snapshot, data, this.#appRoot === undefined ? undefined : localFailureHint),
@@ -972,49 +853,15 @@ export class EveTUIRunner {
   }
 
   #clearRunnerState(): void {
-    this.#disposeFocusedChild();
-    this.#readOnlyChildIds.clear();
-    this.#closedChildIds.clear();
-    this.#agentTree = [];
     this.#hitl.reset();
     this.#observers.reset();
   }
 
-  #closeChildSession(agentId: string): void {
-    const client = this.#client;
-    if (client === undefined || agentId === ROOT_AGENT_ID) return;
-    if (this.#focusedChild?.id === agentId) this.#disposeFocusedChild();
-    this.#closedChildIds.add(agentId);
-    this.#pushAgentTree(this.#store.snapshot);
-    void client.sessions
-      .attach(agentId)
-      .end({ reason: "Closed from TUI" })
-      .catch((error: unknown) => {
-        if (this.#disposed || isAbortError(error)) return;
-        this.#closedChildIds.delete(agentId);
-        this.#pushAgentTree(this.#store.snapshot);
-        this.#renderer.renderNotice?.(`Couldn't close the subagent: ${toErrorMessage(error)}`);
-      });
-  }
-
-  #cancelTurn(agentId?: string): void {
-    if (agentId !== undefined && agentId !== ROOT_AGENT_ID && this.#client !== undefined) {
-      const focusedStore =
-        this.#focusedChild?.id === agentId ? this.#focusedChild.store : undefined;
-      const cancelPromise =
-        focusedStore !== undefined
-          ? focusedStore.cancel()
-          : this.#client.sessions.attach(agentId).cancel();
-      void cancelPromise.catch((error: unknown) => {
-        this.#renderer.clearCancelRequested?.(agentId);
-        this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
-      });
-      return;
-    }
+  #cancelTurn(): void {
     this.#cancelRequested = true;
     void this.#store.cancel().catch((error: unknown) => {
       this.#cancelRequested = false;
-      this.#renderer.clearCancelRequested?.(ROOT_AGENT_ID);
+      this.#renderer.clearCancelRequested?.();
       this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
     });
   }

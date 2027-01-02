@@ -2,7 +2,6 @@ import type { AgentInfoResult } from "#client/index.js";
 import type { ModelAccessChange } from "#shared/model-connection.js";
 
 import type { AgentTUIConversationView } from "./transcript/conversation-view.js";
-import type { AgentTreeNode } from "./composer/agent-switcher.js";
 import type { PromptCommand, PromptCommandSpec } from "./composer/prompt-commands.js";
 import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
@@ -39,9 +38,8 @@ export type AgentTUISessionOptions = {
 };
 
 export type AgentTUIInput =
-  | { type: "submit"; text: string; agentId?: string }
-  | { type: "cancel"; agentId?: string }
-  | { type: "close-agent"; agentId: string }
+  | { type: "submit"; text: string }
+  | { type: "cancel" }
   | { type: "interrupt" };
 
 export type AgentTUIInputContext = {
@@ -142,11 +140,7 @@ export type AgentTUIRenderer = {
   readonly traceViewer?: TraceViewerRenderer;
   readInput?(options?: AgentTUISessionOptions): Promise<AgentTUIInput | undefined>;
   renderConversation?(view: AgentTUIConversationView): void;
-  setAgentTree?(nodes: readonly AgentTreeNode[]): void;
-  setFocusedChildView?(agentId: string, view: AgentTUIConversationView | undefined): void;
-  onAgentFocusChange?(listener: (agentId: string) => void): void;
-  openAgentSwitcher?(): void;
-  clearCancelRequested?(agentId?: string): void;
+  clearCancelRequested?(): void;
   renderError?(title: string, message: string): void;
   setSessionId?(sessionId: string): void;
   readToolApproval?(

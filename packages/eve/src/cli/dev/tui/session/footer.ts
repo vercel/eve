@@ -180,9 +180,6 @@ export interface FooterState {
   readonly agentHeader?: AgentTUIAgentHeader;
   readonly vercelStatus?: VercelStatusSnapshot;
   readonly remoteConnection?: RemoteConnectionSnapshot;
-  readonly agentSwitcherRows?: readonly string[];
-  readonly agentBreadcrumb?: string;
-  readonly agentReadOnly?: boolean;
 }
 
 export function renderFooter(state: FooterState): string[] {
@@ -250,22 +247,6 @@ export function renderFooter(state: FooterState): string[] {
       );
     }
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");
-  }
-
-  if (state.agentSwitcherRows !== undefined) {
-    rows.push(...state.agentSwitcherRows, "");
-    pushStatusLine(rows, state);
-    return rows;
-  }
-
-  if (state.agentBreadcrumb !== undefined) {
-    rows.push(state.agentBreadcrumb);
-  }
-
-  if (state.agentReadOnly === true) {
-    rows.push("");
-    pushStatusLine(rows, state);
-    return rows;
   }
 
   if (state.inputActive) {
