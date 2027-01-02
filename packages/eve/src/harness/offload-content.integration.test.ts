@@ -2,17 +2,14 @@ import { MockLanguageModelV4 } from "ai/test";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createChannelAddress } from "#channel/channel-address.js";
-import { defineDynamic } from "#dynamic/definition.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { markMockModel } from "#internal/mock-model-identity.js";
-import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
-import { defineInstructions } from "#public/instructions/index.js";
 import { defineMcpClientConnection } from "#definitions/authoring/connections/mcp.js";
-import { createBundledRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
+import { defineDynamic } from "#dynamic/definition.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { defineInstructions } from "#public/instructions/index.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
+import { createStatefulMcpServer } from "#testing/stateful-mcp-server.js";
 import { defineTool } from "#tools/definition.js";
 import { offloadContent } from "#tools/offload-content.js";
 
@@ -89,13 +86,7 @@ describe("offloadContent on an MCP tool turn", () => {
         provider: "eve-test",
       }),
     );
-    const test = await createTestRuntime({
-      agent: {
-        definition: defineAgent({
-          model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-        } as never),
-        name: "offload-mcp",
-      },
+    const agent = createAgent({
       connections: {
         issues: defineMcpClientConnection({
           description: "Repository issues.",
@@ -104,6 +95,9 @@ describe("offloadContent on an MCP tool turn", () => {
         }),
       },
       instructions: { agent: defineInstructions({ content: "You are a triage assistant." }) },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
+      name: "offload-mcp",
+      sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
       tools: {
         read_result: defineTool({
           description: "Read a saved tool result and count its open issues.",
@@ -118,18 +112,15 @@ describe("offloadContent on an MCP tool turn", () => {
         }),
       },
     });
-    await test.run(async () => {
-      const runtime = createLocalRuntime({
-        compiledArtifactsSource: createBundledRuntimeCompiledArtifactsSource(),
-      });
-      const address = createChannelAddress({
-        adapter: { kind: "http" },
-        channelName: "http",
-        continuationToken: "offload-mcp",
-        runtime,
-      });
-      await (await address.send("How many of these issues are open?", { auth: null })).result();
-    });
+    try {
+      await (
+        await agent
+          .session("offload-mcp")
+          .send("How many of these issues are open?", { auth: null })
+      ).result();
+    } finally {
+      await agent.close();
+    }
 
     expect(prompts).toHaveLength(4);
     expect(prompts[2]).not.toContain("Body of issue 50.");

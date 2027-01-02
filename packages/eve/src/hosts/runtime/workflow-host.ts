@@ -48,6 +48,159 @@ export interface AgentInvocationExecution {
 }
 
 const loadOwnedRun = () => import("#hosts/workflow/invocation/owned-run.js");
+const loadInProcessShim = () => import("#hosts/workflow/tools/in-process-shim.js");
+
+export async function readRemoteChildBinding(sessionId: string, childSessionId: string) {
+  const { readRemoteChildBinding: read } = await import("#hosts/workflow/runtime/child-binding.js");
+  return read(sessionId, childSessionId);
+}
+
+export async function dispatchInProcessWebhook(token: string, request: Request) {
+  const { dispatchInProcessWebhook: dispatch } = await loadInProcessShim();
+  return dispatch(token, request);
+}
+
+export async function runWithInProcessWorkflowHost<T>(
+  host: import("#execution/run-host.js").RunHost,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const { runWithInProcessWorkflowHost: run } = await loadInProcessShim();
+  return run(host, fn);
+}
+
+export interface InProcessWorkflowAgentTurnResult {
+  readonly data?: unknown;
+  readonly error?: unknown;
+  readonly interactions?: readonly import("#channel/types.js").RelayedInteractionEvent[];
+  readonly nextStreamIndex?: number;
+  readonly reply?: string;
+  readonly status: string;
+  readonly usage?: import("#shared/token-usage.js").TokenUsage;
+}
+
+export interface InProcessWorkflowAgentRuntime {
+  readonly agentNodeId?: string;
+  readonly agentReference?: (
+    sessionId?: string,
+  ) => import("#execution/session/session-agent.js").SessionAgentReference | undefined;
+  readonly agents?: Readonly<Record<string, { readonly description: string }>>;
+  readonly agentsFor?: (
+    sessionId: string,
+  ) => Promise<Readonly<Record<string, { readonly description: string }>>>;
+  readonly callbackBaseUrl?: () => string | undefined;
+  readonly captureDynamicRemotes?: (
+    sessionId?: string,
+  ) => Readonly<
+    Record<
+      string,
+      Omit<
+        Pick<
+          import("#compiler/types.js").ResolvedRuntimeRemoteAgentNode,
+          | "auth"
+          | "description"
+          | "forwardPrincipal"
+          | "headers"
+          | "name"
+          | "path"
+          | "resolveUrl"
+          | "url"
+        >,
+        "path"
+      > & { readonly path?: string }
+    >
+  >;
+  readonly delegated?: boolean;
+  readonly readSandboxState?: (
+    sessionId: string,
+  ) => Promise<import("#sandbox/state.js").SandboxState | undefined>;
+  readonly readToolStubs?: (
+    sessionId: string,
+  ) => Promise<import("#tool-stubs/types.js").StubScope | undefined>;
+  readonly remoteAgents?: Readonly<
+    Record<
+      string,
+      Omit<
+        Pick<
+          import("#compiler/types.js").ResolvedRuntimeRemoteAgentNode,
+          | "auth"
+          | "description"
+          | "forwardPrincipal"
+          | "headers"
+          | "name"
+          | "path"
+          | "resolveUrl"
+          | "url"
+        >,
+        "path"
+      > & { readonly path?: string }
+    >
+  >;
+  readonly remoteAgentsFor?: (
+    sessionId: string,
+  ) => Promise<
+    Readonly<
+      Record<
+        string,
+        Omit<
+          Pick<
+            import("#compiler/types.js").ResolvedRuntimeRemoteAgentNode,
+            | "auth"
+            | "description"
+            | "forwardPrincipal"
+            | "headers"
+            | "name"
+            | "path"
+            | "resolveUrl"
+            | "url"
+          >,
+          "path"
+        > & { readonly path?: string }
+      >
+    >
+  >;
+  readonly rootSessionIdFor?: (sessionId: string) => string | undefined;
+  readonly toolStubsHost?: import("#execution/tool-stub-host.js").ToolStubHost;
+  send(
+    sessionId: string,
+    message: MessageContent,
+    options?: {
+      readonly auth?: SessionAuthContext | null;
+      readonly initiator?: SessionAuthContext | null;
+      readonly model?: import("#tools/workflow-definition.js").AgentSessionModelSelection;
+      readonly name?: string;
+      readonly outputSchema?: import("#shared/json.js").JsonObject;
+      readonly parent?: import("#shared/session-types.js").SessionParent;
+      readonly parentSandboxSessionId?: string;
+      readonly parentSessionId?: string;
+      readonly steeredBy?: readonly SessionAuthContext[];
+      readonly toolStubs?: import("#tool-stubs/types.js").StubScope;
+    },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  respond?(
+    sessionId: string,
+    answers: readonly {
+      readonly interactionId: string;
+      readonly optionId?: string;
+      readonly text?: string;
+    }[],
+    options?: { readonly auth?: SessionAuthContext | null },
+  ): Promise<InProcessWorkflowAgentTurnResult>;
+  waitForResume?(sessionId: string, startIndex: number): Promise<InProcessWorkflowAgentTurnResult>;
+  cancel(sessionId: string, name?: string): Promise<void>;
+  end(sessionId: string, name?: string): Promise<void>;
+}
+
+export async function createInProcessWorkflowRunsPort(options: {
+  readonly agentRuntime?: InProcessWorkflowAgentRuntime;
+  readonly onWake: (
+    sessionId: string,
+    wake: import("#kernel/continuation.js").ContinuationWakePayload,
+  ) => Promise<void> | void;
+}) {
+  const { createInProcessWorkflowRunsPort: create } =
+    await import("#hosts/workflow/tools/in-process-runs.js");
+  return create(options);
+}
 
 export const workflowRuns = {
   async createAgentInvocationExecution(

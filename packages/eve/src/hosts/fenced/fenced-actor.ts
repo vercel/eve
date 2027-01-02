@@ -11,6 +11,7 @@ import { createActorPublisher } from "#hosts/fenced/actor-publisher.js";
 import type { HarnessStack } from "#definitions/harness/stack.js";
 import type { KernelConfig } from "#execution/core/step-wait.js";
 import type {
+  HarnessSession,
   HarnessStepInput,
   SessionPublication,
   SettledTurn,
@@ -70,6 +71,7 @@ import {
   chunksOutside,
   createInitialSessionRecord,
   deleteHistoryChunks,
+  deliveryDedupeKeysOf,
   deliveryIdOf,
   hasTurnPayload,
   hasUndispatchedChannelLines,
@@ -121,13 +123,18 @@ export interface FencedActorConfig {
   readonly isOwnerAlive?: (ownerId: string) => Promise<boolean> | boolean;
   readonly rootSessionIdOf?: (sessionId: string) => string | undefined;
   readonly channelHost?: ActorChannelHost;
-  readonly lines?: Pick<ActorLineStore, "drain" | "emitProgress">;
+  readonly lines?: Pick<ActorLineStore, "drain" | "emitProgress" | "hasLiveReaders">;
   readonly onEvent?: (
     sessionId: string,
     publication: SessionPublication,
     messages?: readonly ModelMessage[],
     context?: { readonly beforeView: SessionView },
   ) => Promise<void> | void;
+  readonly importPendingHistory?: (
+    state: HarnessSession["state"],
+    input: HarnessStepInput,
+  ) => HarnessStepInput;
+  readonly onSessionEnded?: (sessionId: string) => Promise<void> | void;
 }
 
 export interface ActorDeliverResult {
@@ -147,6 +154,7 @@ export interface ActorDeliverResult {
 
 export interface ActorAccepted {
   readonly duplicate?: boolean;
+  readonly duplicateWithDifferentId?: true;
   readonly nextLineSeq?: number;
 }
 
@@ -154,10 +162,13 @@ export interface ActorDeliverOptions {
   readonly abortSignal?: AbortSignal;
   readonly channelMeta?: ChannelDeliveryMeta;
   readonly detached?: boolean;
+  readonly idempotencyKey?: string;
   readonly onAccepted?: (accepted: ActorAccepted) => void;
+  readonly userStatePatch?: import("#shared/json.js").JsonObject;
 }
 
 export interface ActorInterruptOptions {
+  readonly deliveryId?: string;
   readonly turnId?: string | null;
   readonly onMatch?: () => void;
 }
@@ -180,12 +191,12 @@ export interface FencedActorRuntime {
     sessionId: string,
     options?: ActorInterruptOptions,
   ): Promise<ActorDeliverResult | undefined>;
-  clear(sessionId: string): Promise<ActorDeliverResult>;
+  clear(sessionId: string, deliveryId?: string): Promise<ActorDeliverResult>;
   compact(
     sessionId: string,
-    options?: { readonly abortSignal?: AbortSignal },
+    options?: { readonly abortSignal?: AbortSignal; readonly deliveryId?: string },
   ): Promise<ActorDeliverResult>;
-  end(sessionId: string, reason?: string): Promise<ActorDeliverResult>;
+  end(sessionId: string, reason?: string, deliveryId?: string): Promise<ActorDeliverResult>;
   scanDueAlarms(at?: number): Promise<readonly string[]>;
   getRecord(sessionId: string): Promise<SessionRecord | undefined>;
   getTurnState(sessionId: string): Promise<ActiveTurnSnapshot>;
@@ -355,7 +366,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           ...initialRecord(sessionId, ts),
           ...(lines !== undefined && { nextLineSeq: 0 }),
         };
-        const id = deliveryIdOf(opts.input);
+        const dedupeKeys = deliveryDedupeKeysOf(opts.input);
         const active =
           isSessionLeaseActive(current, ts) &&
           !(
@@ -364,9 +375,13 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             current.fence === deadLease.fence
           );
         const queued =
-          id !== undefined && current.pendingInputs.some((pending) => deliveryIdOf(pending) === id);
+          dedupeKeys.length > 0 &&
+          current.pendingInputs.some((pending) =>
+            deliveryDedupeKeysOf(pending).some((key) => dedupeKeys.includes(key)),
+          );
         if (
-          (id !== undefined && current.deliveredIds?.includes(id) === true) ||
+          (dedupeKeys.length > 0 &&
+            dedupeKeys.some((key) => current.deliveredIds?.includes(key) === true)) ||
           (queued && active)
         ) {
           return { kind: "done", result: { acquired: false, duplicate: true, record: current } };
@@ -482,6 +497,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
     async (id) => (await acquire(id, { create: true }))!,
     (id, turnId) => acquire(id, { cancel: turnId ?? true }),
     (id, claim, local) => driveClaimed(id, claim, local),
+    (id) => acquire(id),
   );
 
   async function driveClaimed(
@@ -573,6 +589,9 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         lines !== undefined || channelHost?.dispatchProgress !== undefined
           ? {
               kind: "ephemeral",
+              hasLiveListeners: () =>
+                channelHost?.dispatchProgress !== undefined ||
+                lines?.hasLiveReaders?.(sessionId) === true,
               emit: (event) => {
                 lines?.emitProgress(sessionId, [event]);
                 return dispatchChannelProgress(channelHost, log, {
@@ -779,6 +798,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       shutdownSignal?.aborted === true ||
       (handoverDeadline !== undefined && now() >= handoverDeadline);
     let lastResult: ActorDeliverResult | undefined;
+    let sessionEnded = false;
 
     try {
       await drain();
@@ -820,6 +840,7 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
           slice,
           shouldHandover,
         );
+        if (ended) sessionEnded = true;
         const released = drive.record.ownerId !== ownerId;
         session = slice.session;
         settledTurn = turn ?? settledTurn;
@@ -894,6 +915,11 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
       }
       if (local.driving === 0 && local.controls.length > 0) controls.redrive(sessionId, local);
       else forget(sessionId, local);
+      if (sessionEnded && config.onSessionEnded !== undefined) {
+        void Promise.resolve(config.onSessionEnded(sessionId)).catch((error: unknown) => {
+          log.warn("onSessionEnded callback failed", { error, sessionId });
+        });
+      }
     }
   }
 
@@ -904,8 +930,19 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
 
   return {
     cancel: controls.cancel,
-    clear: (sessionId) => controls.runControl(sessionId, "clear"),
-    compact: (sessionId, options) => controls.runControl(sessionId, "compact", options),
+    clear: (sessionId, deliveryId) =>
+      controls.runControl(
+        sessionId,
+        deliveryId !== undefined ? { deliveryId, kind: "clear" } : "clear",
+      ),
+    compact: (sessionId, options) =>
+      controls.runControl(
+        sessionId,
+        options?.deliveryId !== undefined
+          ? { deliveryId: options.deliveryId, kind: "compact" }
+          : "compact",
+        options,
+      ),
 
     deliver: (sessionId, input, options) =>
       claimed(sessionId, async (local) => {
@@ -913,7 +950,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         if (detached && options?.abortSignal?.aborted === true) {
           throw options.abortSignal.reason;
         }
-        const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
+        const { addressed, deliveryId } = addressDeliveryInput(
+          input,
+          options?.channelMeta,
+          options?.idempotencyKey,
+          options?.userStatePatch,
+        );
         const pending =
           !detached || options?.abortSignal !== undefined
             ? registerDeliveryWaiter(local, deliveryId, options?.abortSignal)
@@ -929,8 +971,22 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
             if (!detached) pending?.waiter.reject(error);
           });
         }
+        const keys = deliveryDedupeKeysOf(addressed);
+        const sameIdKnown =
+          claim.record.deliveredIds?.includes(deliveryId) === true ||
+          claim.record.pendingInputs.some((entry) => deliveryIdOf(entry) === deliveryId);
+        const duplicateWithDifferentId =
+          claim.ended !== true &&
+          !sameIdKnown &&
+          (claim.duplicate === true ||
+            claim.record.pendingInputs.some((entry) =>
+              deliveryDedupeKeysOf(entry).some((key) => keys.includes(key)),
+            ));
         options?.onAccepted?.({
-          ...(claim.ended !== true && { duplicate: claim.duplicate === true }),
+          ...(claim.ended !== true && {
+            duplicate: claim.duplicate === true || duplicateWithDifferentId,
+          }),
+          ...(duplicateWithDifferentId && { duplicateWithDifferentId: true as const }),
           nextLineSeq: claim.record.nextLineSeq,
         });
         if (!claim.acquired) {
@@ -972,7 +1028,12 @@ export function createFencedActorRuntime(config: FencedActorConfig): FencedActor
         return await pending!.outcome.catch(attachDeliveryIdOnError(deliveryId));
       }),
 
-    end: (sessionId, reason) => controls.runControl(sessionId, { kind: "end", reason }),
+    end: (sessionId, reason, deliveryId) =>
+      controls.runControl(sessionId, {
+        ...(deliveryId !== undefined && { deliveryId }),
+        kind: "end",
+        reason,
+      }),
     getRecord: readRecord,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await readRecord(sessionId), now()),

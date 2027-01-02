@@ -1,9 +1,8 @@
 // @linux-only: in-memory workflow tool cancellation
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { createAgent } from "#embed/create-agent.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { mockModel } from "#evals/mock-model.js";
-import { createSession } from "#hosts/local/dev-session.js";
 import { installWorkflowSandboxLoader } from "#shared/workflow-sandbox.js";
 import { defineTool } from "#tools/definition.js";
 import { workflow } from "#tools/provided/workflow.js";
@@ -11,7 +10,7 @@ import { workflow } from "#tools/provided/workflow.js";
 it("cancels and drains an unfinished inline tool before continuing a cancelled workflow", async () => {
   const started = Promise.withResolvers<void>();
   const events: string[] = [];
-  const agent = await createAgent({
+  const agent = createAgent({
     name: "program-cleanup",
     instructions: "Process requests.",
     model: mockModel({
@@ -49,7 +48,7 @@ it("cancels and drains an unfinished inline tool before continuing a cancelled w
     },
   });
   const restore = installWorkflowSandboxLoader(() => import("run"));
-  const session = await createSession(agent);
+  const session = agent.session("program-cleanup");
   try {
     const turn = await session.send("Run the workflow.");
     await started.promise;
@@ -60,5 +59,6 @@ it("cancels and drains an unfinished inline tool before continuing a cancelled w
   } finally {
     restore();
     await (await session.end()).result();
+    await agent.close();
   }
 });

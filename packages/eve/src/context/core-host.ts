@@ -30,9 +30,10 @@ import type { SessionEvent } from "#protocol/session-event.js";
 import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
+import type { Answer } from "#shared/input.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { RuntimeSandboxSession, SandboxSession } from "#shared/sandbox-session.js";
-import type { SessionAuthContext } from "#shared/session-types.js";
+import type { RemoteAgentBinding, SessionAuthContext } from "#shared/session-types.js";
 import type { WebSearchSelection } from "#shared/web-search.js";
 import type { ApprovedCall, ToolContext } from "#tools/definition.js";
 
@@ -157,6 +158,7 @@ export interface AuthorizationPort {
 }
 
 export interface StepLifecycleScope {
+  readonly instrumentation?: import("#harness/types.js").SessionInstrumentation;
   readonly session: HarnessSession;
   readonly signInCompletions?: SignInCompletions;
   readonly stepInput?: HarnessStepInput;
@@ -167,6 +169,15 @@ export interface StepLifecycleScope {
   dispose?(): Promise<void>;
   onEnd?(reason: "completed" | "failed" | "cancelled"): Promise<void>;
   idleWakeAt?(): number | undefined;
+  wrapHandleEvent?(
+    handleEvent: (
+      publication: import("#harness/types.js").SessionPublication,
+      messages?: readonly import("ai").ModelMessage[],
+    ) => Promise<void>,
+  ): (
+    publication: import("#harness/types.js").SessionPublication,
+    messages?: readonly import("ai").ModelMessage[],
+  ) => Promise<void> | void;
 }
 
 export interface StepLifecyclePort {
@@ -274,20 +285,36 @@ export type WorkflowRunEntry =
 export interface WorkflowRunStartRequest {
   readonly auth: import("#kernel/continuation.js").DetachedTaskAuthSnapshot;
   readonly callId: string;
+  readonly capabilities?: import("#shared/session-types.js").SessionCapabilities;
+  readonly delegated?: boolean;
   readonly entry: WorkflowRunEntry;
   readonly executeInput?: JsonValue;
   readonly hookToken: string;
   readonly input: JsonObject;
   readonly sequence: number;
+  readonly sessionId?: string;
   readonly stepIndex: number;
   readonly toolName: string;
   readonly turnId: string;
   readonly workflowId: string;
 }
 
+export type RemoteAnswerDeliveryResult =
+  | { readonly kind: "delivered"; readonly receipt?: string }
+  | { readonly kind: "gone" };
+
 export interface WorkflowRunsPort {
   start(request: WorkflowRunStartRequest): Promise<WorkflowRunAddress>;
   send(address: WorkflowRunAddress, command: JsonObject): Promise<boolean>;
+  sendRemoteAnswer?(
+    address: WorkflowRunAddress,
+    input: {
+      readonly idempotencyKey?: string;
+      readonly remote: RemoteAgentBinding & { readonly sessionId: string };
+      readonly responderAuth?: SessionAuthContext | null;
+      readonly response: Answer;
+    },
+  ): Promise<RemoteAnswerDeliveryResult>;
   interrupt(address: WorkflowRunAddress): Promise<void>;
   stop(
     targets: readonly { readonly address: WorkflowRunAddress; readonly ends: boolean }[],

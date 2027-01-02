@@ -73,10 +73,18 @@ export class ScheduleDispatcher {
   async trigger(input: ScheduleDispatchInput): Promise<ScheduleDispatchResult> {
     const scope = new ContextContainer();
     scope.set(ScheduleIdKey, input.scheduleId);
+    const scheduledRuntime: Runtime = {
+      ...this.runtime,
+      createSession: async (run) =>
+        await this.runtime.createSession({
+          ...run,
+          schedule: run.schedule ?? { definition: input.scheduleId },
+        }),
+    };
     return await contextStorage.run(scope, async () => {
-      if (input.run) return await this.runHandler(input.scheduleId, this.runtime, input.run);
+      if (input.run) return await this.runHandler(input.scheduleId, scheduledRuntime, input.run);
       if (input.markdown !== undefined)
-        return { sessions: [await this.runMarkdown(input.markdown)] };
+        return { sessions: [await this.runMarkdown(input.markdown, input.scheduleId)] };
       throw new Error(
         `Schedule "${input.scheduleId}" has neither "run" nor "markdown" — at least one must be set.`,
       );
@@ -142,6 +150,11 @@ export class ScheduleDispatcher {
       continuationToken: scheduledToken(run),
       continuationConflictCommand:
         run.idempotencyKey === undefined ? undefined : run.continuationConflictCommand,
+      schedule: {
+        definition: input.collectionId,
+        instance: occurrence.name,
+        occurrenceId: occurrence.executionId,
+      },
     });
     return await contextStorage.run(scope, async () => {
       const runtime: Runtime = {
@@ -233,7 +246,7 @@ export class ScheduleDispatcher {
     return { sessions };
   }
 
-  private async runMarkdown(markdown: string): Promise<Delivery> {
+  private async runMarkdown(markdown: string, scheduleId: string): Promise<Delivery> {
     const delivery = createChannelDeliveryMetadata({
       channelKind: "schedule",
       channelName: "schedule",
@@ -243,6 +256,7 @@ export class ScheduleDispatcher {
       adapter: SCHEDULE_ADAPTER,
       auth: SCHEDULE_APP_AUTH,
       input: { message: markdown },
+      schedule: { definition: scheduleId },
     });
     return commandDelivery(
       this.runtime,

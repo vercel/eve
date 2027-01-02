@@ -331,6 +331,7 @@ export interface ChannelDeliveryMeta {
   readonly channelKey: string;
   readonly continuationToken?: string;
   readonly statePatch?: JsonObject;
+  readonly userStatePatch?: JsonObject;
 }
 
 export interface ChannelBindingRecord {
@@ -345,9 +346,11 @@ export interface ChannelBindingRecord {
 
 export interface PendingDelivery extends HarnessStepInput {
   readonly deliveryId?: string;
+  readonly idempotencyKey?: string;
   readonly inputText?: string;
   readonly clientContext?: readonly string[];
   readonly channelMeta?: ChannelDeliveryMeta;
+  readonly userStatePatch?: JsonObject;
 }
 
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
@@ -377,6 +380,8 @@ const PENDING_DELIVERY_KEYS = [
   "auth",
   "initiator",
   "steeredBy",
+  "toolStubs",
+  "typedAnswers",
   "principalPolicy",
   "turnPolicy",
 ] as const;
@@ -385,8 +390,12 @@ export function toPendingDelivery(input: HarnessStepInput | PendingDelivery): Pe
   const out: Record<string, unknown> = {};
   const deliveryId = deliveryIdOf(input);
   if (deliveryId !== undefined) out.deliveryId = deliveryId;
+  if ("idempotencyKey" in input && typeof input.idempotencyKey === "string")
+    out.idempotencyKey = input.idempotencyKey;
   if ("channelMeta" in input && input.channelMeta !== undefined)
     out.channelMeta = input.channelMeta;
+  if ("userStatePatch" in input && input.userStatePatch !== undefined)
+    out.userStatePatch = input.userStatePatch;
   const inputText =
     readInputText(input) ??
     ("inputText" in input && typeof input.inputText === "string" ? input.inputText : undefined);
@@ -426,7 +435,9 @@ export function fromPendingDelivery(
     channelMeta: _channelMeta,
     clientContext,
     deliveryId: _deliveryId,
+    idempotencyKey: _idempotencyKey,
     inputText,
+    userStatePatch: _userStatePatch,
     ...rest
   } = pending;
   return attachClientContext(attachInputText({ ...rest }, inputText), clientContext);
@@ -613,6 +624,23 @@ export function deliveryIdOf(
   if (input === undefined) return undefined;
   if ("deliveryId" in input && typeof input.deliveryId === "string") return input.deliveryId;
   return input.deliveries?.[0]?.deliveryId;
+}
+
+export function deliveryDedupeKeysOf(
+  input: PendingDelivery | HarnessStepInput | undefined,
+): readonly string[] {
+  if (input === undefined) return [];
+  const keys: string[] = [];
+  const deliveryId = deliveryIdOf(input);
+  if (deliveryId !== undefined) keys.push(deliveryId);
+  if (
+    "idempotencyKey" in input &&
+    typeof input.idempotencyKey === "string" &&
+    !keys.includes(input.idempotencyKey)
+  ) {
+    keys.push(input.idempotencyKey);
+  }
+  return keys;
 }
 
 export function isSessionLeaseActive(record: SessionRecord, now: number): boolean {

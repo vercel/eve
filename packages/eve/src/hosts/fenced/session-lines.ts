@@ -26,7 +26,8 @@ export interface ActorLineStore extends SessionLineStore {
   drain(record: SessionRecord, progress?: readonly StagedLineProgress[]): Promise<void>;
   emitProgress(sessionId: string, events: readonly SessionEvent[], after?: number): void;
   has(sessionId: string): Promise<boolean>;
-  onProgress(sessionId: string, listener: ProgressListener): () => void;
+  hasLiveReaders?(sessionId: string): boolean;
+  onProgress(sessionId: string, listener: ProgressListener, startIndex?: number): () => void;
   refresh(sessionId: string): Promise<void>;
 }
 
@@ -36,6 +37,7 @@ export interface StoredLineStore extends ActorLineStore {
   appendActive(sessionId: string, chunk: Uint8Array): Promise<boolean>;
   close(sessionId: string): Promise<void>;
   expire(sessionId: string): Promise<void>;
+  isExpired(sessionId: string): boolean;
 }
 
 type ProgressListener = (after: number, events: readonly SessionEvent[]) => void;
@@ -43,6 +45,7 @@ type ProgressListener = (after: number, events: readonly SessionEvent[]) => void
 const DRAIN_CONCURRENCY = 16;
 const READ_BATCH_SIZE = 16;
 const MAX_CACHED_LINES = 256;
+const MAX_CACHED_PROGRESS = 256;
 const MAX_LIVE_TAILS = 512;
 
 interface Tail {
@@ -55,6 +58,7 @@ interface Tail {
   readers: number;
   failure?: { readonly reason: unknown };
   readonly cache: Map<number, string>;
+  readonly progress: StagedLineProgress[];
   readonly listeners: Set<ProgressListener>;
   readonly waiters: Set<() => void>;
 }
@@ -66,9 +70,18 @@ const newTail = (): Tail => ({
   ended: false,
   expired: false,
   listeners: new Set(),
+  progress: [],
   readers: 0,
   waiters: new Set(),
 });
+
+function recordProgress(tail: Tail, after: number, events: readonly SessionEvent[]): void {
+  if (events.length === 0) return;
+  tail.progress.push({ after, events });
+  if (tail.progress.length > MAX_CACHED_PROGRESS) {
+    tail.progress.splice(0, tail.progress.length - MAX_CACHED_PROGRESS);
+  }
+}
 
 const lineDecoder = new TextDecoder();
 
@@ -210,7 +223,6 @@ function createLineState(storage: SessionStorage) {
       if (live.size <= MAX_LIVE_TAILS) break;
       if (
         id !== sessionId &&
-        !candidate.expired &&
         candidate.readers === 0 &&
         candidate.listeners.size === 0 &&
         candidate.waiters.size === 0
@@ -249,6 +261,7 @@ function createLineState(storage: SessionStorage) {
     if (progress !== undefined && !tail.closed) {
       for (const { after, events } of progress) {
         if (events.length === 0) continue;
+        recordProgress(tail, after, events);
         for (const listener of tail.listeners) listener(after, events);
       }
     }
@@ -327,11 +340,17 @@ function createLineState(storage: SessionStorage) {
       const tail = live.get(sessionId);
       if (tail === undefined || tail.closed || tail.expired || events.length === 0) return;
       const position = after ?? tail.count;
+      recordProgress(tail, position, events);
       for (const listener of tail.listeners) listener(position, events);
     },
-    onProgress(sessionId, listener) {
+    onProgress(sessionId, listener, startIndex = 0) {
       const tail = live.get(sessionId);
-      tail?.listeners.add(listener);
+      if (tail !== undefined) {
+        for (const entry of tail.progress) {
+          if (entry.after > startIndex) listener(entry.after, entry.events);
+        }
+        tail.listeners.add(listener);
+      }
       return () => tail?.listeners.delete(listener);
     },
     prepare: (sessionId) =>
@@ -346,6 +365,12 @@ function createLineState(storage: SessionStorage) {
       }));
     },
     has: async (sessionId) => live.has(sessionId) || (await stored(sessionId)) !== undefined,
+    hasLiveReaders(sessionId) {
+      const tail = live.get(sessionId);
+      return (
+        tail !== undefined && (tail.readers > 0 || tail.listeners.size > 0 || tail.waiters.size > 0)
+      );
+    },
     assertReadable: async (sessionId) => void (await tailOf(sessionId)),
     tail: async (sessionId) => (await tailOf(sessionId)).count - 1,
     tailInfo: async (sessionId) => ({ tailIndex: (await tailOf(sessionId)).count - 1 }),
@@ -508,11 +533,13 @@ export function createStoredLineStore(storage: SessionStorage): StoredLineStore 
       const tail = live.get(sessionId);
       if (tail !== undefined) {
         tail.cache.clear();
+        tail.progress.length = 0;
         tail.closed = tail.ended = tail.expired = true;
         wakeAll(tail.waiters);
       }
       for (const key of await storage.list(linesPrefix(sessionId))) await storage.delete(key);
     },
+    isExpired: (sessionId) => live.get(sessionId)?.expired === true,
     open(sessionId) {
       if (live.has(sessionId)) throw new Error(`Session "${sessionId}" already has a stream.`);
       const tail = newTail();
@@ -586,12 +613,16 @@ export async function* streamStoredLines(
   let arrived: (() => void) | undefined;
   const wake = () => arrived?.();
   const unsubscribeProgress = follow
-    ? lines.onProgress(sessionId, (after, events) => {
-        for (const event of events) {
-          progress.push({ after, line: { $eve: "progress", progress: event } });
-        }
-        wake();
-      })
+    ? lines.onProgress(
+        sessionId,
+        (after, events) => {
+          for (const event of events) {
+            progress.push({ after, line: { $eve: "progress", progress: event } });
+          }
+          wake();
+        },
+        startIndex,
+      )
     : undefined;
   const unsubscribeExternal =
     follow && subscribeSession !== undefined
@@ -626,6 +657,9 @@ export async function* streamStoredLines(
         if (isStoredLine(parsed)) yield { line: parsed, seq: position };
         if (!follow && tailIndex !== undefined && position >= tailIndex) return;
         position += 1;
+        while (progress[0] !== undefined && progress[0].after <= position) {
+          yield { line: progress.shift()!.line, seq: position - 1 };
+        }
       }
     }
   } finally {

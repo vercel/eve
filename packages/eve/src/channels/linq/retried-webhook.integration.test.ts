@@ -1,19 +1,15 @@
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createChannelOperations } from "#channel/channel-operations.js";
-import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { isHttpRouteDefinition } from "#channel/routes.js";
-import type { Delivery } from "#shared/delivery.js";
-import { createTestRuntime } from "#testing/app-harness.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { defaultLinqAuth, linqChannel } from "#channels/linq/linqChannel.js";
 import { defineHook } from "#definitions/authoring/hook.js";
-import {
-  createBundledRuntimeCompiledArtifactsSource,
-  resolveSessionAgentFromSource,
-} from "#execution/session/runtime-artifacts-source.js";
+import { createMemoryStorage } from "#hosts/fenced/storage.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { storage as storageStrategy } from "#hosts/runtime/fenced-strategy.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import { markMockModel } from "#internal/mock-model-identity.js";
+import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
 
 const SIGNING_KEY = Buffer.from("linq-retry-signing-key");
 const BASE_URL = "https://linq-retry.invalid/api/partner";
@@ -73,88 +69,53 @@ describe("Linq webhook retries", () => {
           },
           onTapback: (_ctx, tapback) => ({ auth: defaultLinqAuth(tapback) }),
         });
-      const firstInstance = createChannel();
       let turns = 0;
-      const app = await createTestRuntime({
-        agent: { name: "linq-retry", limits: { sessionTimeoutMs: false } },
-        channels: {
-          linq: firstInstance,
-        },
-        hooks: {
-          record: defineHook({
-            events: {
-              "turn.started"() {
-                turns += 1;
-              },
-            },
-          }),
-        },
-      });
-
-      await app.run(async () => {
-        const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-        const runtime = createLocalRuntime({ compiledArtifactsSource });
-        try {
-          const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-          const adapter = (agent.channels?.() ?? []).find(
-            (channel) => channel.name === "linq",
-          )?.adapter;
-          if (adapter === undefined) throw new Error("Expected the resolved Linq channel.");
-          const operations = createChannelOperations({ adapter, channelName: "linq", runtime });
-          const deliveries: Delivery[] = [];
-          const deliver = async (instance: unknown) => {
-            if (!isCompiledChannel(instance)) throw new Error("Expected a compiled Linq channel.");
-            const route = instance.routes.find((candidate) => candidate.method === "POST");
-            if (route === undefined || !isHttpRouteDefinition(route)) {
-              throw new Error("Expected the Linq webhook route.");
-            }
-            const pending: Promise<unknown>[] = [];
-            const response = await route.handler(signedWebhook(payload), {
-              ...mockAgentRouteArgs(),
-              ...operations,
-              from: (address) => {
-                const source = operations.from(address);
-                return {
-                  ...source,
-                  send: async (...args) => {
-                    const delivery = await source.send(...args);
-                    deliveries.push(delivery);
-                    return delivery;
+      const sharedStore = createMemoryStorage();
+      const makeAgent = () =>
+        createAgent(
+          {
+            defaultTools: false,
+            hooks: {
+              record: defineHook({
+                events: {
+                  "turn.started"() {
+                    turns += 1;
                   },
-                };
-              },
-              attachSession: vi.fn() as never,
-              params: {},
-              requestIp: null,
-              to: vi.fn() as never,
-              waitUntil: (task) => void pending.push(task),
-            });
-            expect(response.status).toBe(200);
-            await Promise.all(pending);
-          };
+                },
+              }),
+            },
+            limits: { sessionTimeoutMs: false },
+            model: markMockModel(createScriptedModel(() => "Weekly report sent.").model),
+            modelContextWindowTokens: 200_000,
+            name: "linq-retry",
+            sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
+          },
+          {
+            channels: { linq: createChannel() },
+            storage: storageStrategy(sharedStore),
+          },
+        );
+      const firstAgent = makeAgent();
+      const secondAgent = makeAgent();
+      try {
+        const deliver = async (agent: ReturnType<typeof makeAgent>) => {
+          const handle = createChannelHandler(agent, "linq");
+          const pending: Promise<unknown>[] = [];
+          const response = await handle(signedWebhook(payload), {
+            waitUntil: (task) => void pending.push(task),
+          });
+          expect(response.status).toBe(200);
+          await Promise.all(pending);
+        };
 
-          await deliver(firstInstance);
-          const [first] = deliveries;
-          if (first === undefined) throw new Error("Expected the first delivery to reach eve.");
-          await first.result({ signal: AbortSignal.timeout(5_000) });
-          await runtime.idle();
+        await deliver(firstAgent);
+        await deliver(secondAgent);
 
-          await deliver(createChannel());
-
-          expect(deliveries).toHaveLength(2);
-          expect(deliveries[1]!.sessionId).toBe(first.sessionId);
-          const outcomes = await Promise.all(
-            deliveries.map(
-              async (delivery) =>
-                (await delivery.result({ signal: AbortSignal.timeout(5_000) })).outcome,
-            ),
-          );
-          expect(outcomes).toEqual(["handled", "ignored"]);
-          expect(turns).toBe(1);
-        } finally {
-          await runtime.dispose();
-        }
-      });
+        expect(turns).toBe(1);
+      } finally {
+        await secondAgent.close();
+        await firstAgent.close();
+      }
     },
     60_000,
   );

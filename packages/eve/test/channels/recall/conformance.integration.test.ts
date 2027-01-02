@@ -4,12 +4,6 @@ import { type BrokenCell, describeConformance } from "#testing/channel-conforman
 import { recallDriver } from "./recall-driver.js";
 
 const RECALL_BROKEN = {
-  "a message while a question without free text is pending withdraws it, and the next message gets a reply":
-    {
-      reason:
-        "the queue turn policy holds the message until the turn ends, but the turn is waiting on the question",
-      symptom: /Timed out waiting for a reply to/u,
-    },
   "completing a sign-in stops showing its link and code": {
     reason:
       "Recall can't delete a chat message it sent, so the challenge stays in the meeting chat",
