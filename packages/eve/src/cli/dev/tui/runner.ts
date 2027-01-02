@@ -322,7 +322,7 @@ export class EveTUIRunner {
         getDraft: () => terminalRenderer?.getDraftText() ?? "",
         setDraft: (text) => this.#renderer.restoreDraft?.(text, { notice: false }),
         setAgentHeader: (header) => this.#renderer.renderAgentHeader?.(header),
-        setStartupPhase: (phase) => this.#renderer.setStartupPhase?.(phase as never),
+        setStartupPhase: (phase) => this.#renderer.setStartupPhase?.(phase),
         pushOverlay: (overlay) => terminalRenderer?.pushOverlay(overlay) ?? { close: () => {} },
         enterAltScreen: (view) => terminalRenderer?.enterAltScreen(view) ?? { close: () => {} },
         askApproval: async (request) =>
@@ -521,14 +521,15 @@ export class EveTUIRunner {
           continue;
         }
       }
-      const parsedBuiltin = parsePromptCommand(text);
-      const command =
-        parsedBuiltin !== null &&
-        this.#composedTui?.disabledCommands.has(
-          parsedBuiltin.type === "extension" ? parsedBuiltin.name : parsedBuiltin.type,
-        ) === true
-          ? null
-          : parsedBuiltin;
+      const command = parsePromptCommand(text);
+      if (command !== null) {
+        const builtinName = command.type === "extension" ? command.name : command.type;
+        if (this.#composedTui?.disabledCommands.has(builtinName) === true) {
+          this.#commands.finishCommand({ kind: "dismiss" });
+          this.#renderer.renderNotice?.(`/${builtinName} is not available in this session.`);
+          continue;
+        }
+      }
       if (command === null) {
         if (this.#serverBootState === "pending") {
           if (!this.#enqueuePendingStartupMessage(text)) initialDraft = text;
@@ -1059,7 +1060,7 @@ function matchTuiCommand(
   const body = trimmed.slice(1);
   if (body.length === 0) return undefined;
   const space = body.search(/\s/u);
-  const token = (space < 0 ? body : body.slice(0, space)).toLowerCase();
+  const token = space < 0 ? body : body.slice(0, space);
   const argument = space < 0 ? "" : body.slice(space + 1).trim();
   const direct = commands.get(token);
   if (direct !== undefined) return { name: token, command: direct, argument };

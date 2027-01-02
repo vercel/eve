@@ -141,6 +141,27 @@ describe("defineTui composition", () => {
     expect(isTuiDefinition(localDevLayer)).toBe(true);
     expect(isTuiDefinition(remoteDevLayer)).toBe(true);
   });
+
+  it("isolates throwing onEvent layers so subsequent layers still receive events", () => {
+    const received: string[] = [];
+    const composed = composeTui(
+      defineTui([
+        {
+          onEvent: () => {
+            throw new Error("boom");
+          },
+        },
+        {
+          onEvent: (event) => {
+            received.push(event.type);
+          },
+        },
+      ]),
+    );
+
+    composed.onEvent({ type: "session-change", sessionId: "ses_1" }, {} as TuiContext);
+    expect(received).toEqual(["session-change"]);
+  });
 });
 
 describe("TuiRuntime end-to-end customization", () => {
@@ -474,6 +495,90 @@ describe("TuiRuntime end-to-end customization", () => {
       input.send("\x03");
       input.send("\x03");
       await runPromise.catch(() => {});
+    }
+  });
+
+  it("reports disabled built-ins locally, matches mixed-case custom commands, and keeps HITL approvals visible over overlays and alt-screen views", async () => {
+    const input = new MockUserInput();
+    const screen = new MockScreen({ columns: 100, rows: 24 });
+    const recorded: Array<{ message: unknown; options: unknown }> = [];
+    const session = createFakeSessionHandle(recorded);
+
+    const tui = devTuiForTarget(
+      "remote",
+      defineTui({
+        commands: {
+          myCmd: {
+            description: "Mixed-case custom command",
+            aliases: ["MyAlias"],
+            run: (arg) => ({ summary: `myCmd:${arg}` }),
+          },
+        },
+      }),
+    );
+
+    const runtime = new TuiRuntime({
+      tui,
+      session,
+      name: "demo-agent",
+      input,
+      output: screen,
+      color: false,
+      unicode: true,
+    });
+
+    const runPromise = runtime.run();
+    try {
+      await screen.waitForText("demo-agent");
+
+      input.type("/deploy");
+      input.enter();
+      await screen.waitForText("/deploy is not available in this session.");
+      expect(recorded).toHaveLength(0);
+
+      input.type("/myCmd hello");
+      input.enter();
+      await screen.waitForText("myCmd:hello");
+      expect(recorded).toHaveLength(0);
+
+      const overlay = runtime.context.pushOverlay({
+        render: () => ["=== Custom Overlay ==="],
+        onKey: () => true,
+      });
+      await screen.waitForText("=== Custom Overlay ===");
+      const overlayApproval = runtime.context.askApproval({
+        approvalId: "apr_overlay",
+        toolCallId: "call_overlay",
+        toolName: "bash",
+        prompt: "Approve over overlay?",
+        input: { command: "ls" },
+      });
+      await screen.waitForText("Approve over overlay?");
+      input.enter();
+      expect((await overlayApproval).approved).toBe(true);
+      await screen.waitForText("=== Custom Overlay ===");
+      overlay.close();
+
+      const alt = runtime.context.enterAltScreen({
+        render: () => ["=== Custom Alt ==="],
+        onKey: () => true,
+      });
+      await screen.waitForText("=== Custom Alt ===");
+      const altApproval = runtime.context.askApproval({
+        approvalId: "apr_alt",
+        toolCallId: "call_alt",
+        toolName: "bash",
+        prompt: "Approve over alt?",
+        input: { command: "pwd" },
+      });
+      await screen.waitForText("Approve over alt?");
+      input.enter();
+      expect((await altApproval).approved).toBe(true);
+      await screen.waitForText("=== Custom Alt ===");
+      alt.close();
+    } finally {
+      runtime.stop();
+      await runPromise;
     }
   });
 });

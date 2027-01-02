@@ -191,10 +191,6 @@ export function renderFooter(state: FooterState): string[] {
   const c = theme.colors;
   const rows: string[] = [""];
 
-  if (state.customOverlayRows !== undefined && state.customOverlayRows.length > 0) {
-    return state.customOverlayRows.map((row) => clipVisible(row, width));
-  }
-
   if (state.transientPanel !== undefined) {
     const drawer = state.transientPanel(width);
     return [...drawer.rows, ...drawer.controls];
@@ -207,6 +203,10 @@ export function renderFooter(state: FooterState): string[] {
     return [...activity.slice(0, -1), ...drawer.rows, ...drawer.controls].map((row) =>
       clipVisible(row, width),
     );
+  }
+
+  if (state.customOverlayRows !== undefined && state.customOverlayRows.length > 0) {
+    return state.customOverlayRows.map((row) => clipVisible(row, width));
   }
 
   const setupDrawer = state.setupFlowDrawer?.();

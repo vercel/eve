@@ -267,6 +267,19 @@ function validateLayer(layer: TuiLayerDefinition): TuiLayerDefinition {
       if (typeof value !== "object" || value === null || Array.isArray(value)) {
         throw new Error('TUI layer "commands" must be a record of command definitions.');
       }
+      for (const [cmdName, cmd] of Object.entries(value)) {
+        if (cmd === undefined) continue;
+        if (
+          typeof cmd !== "object" ||
+          cmd === null ||
+          typeof (cmd as { description?: unknown }).description !== "string" ||
+          typeof (cmd as { run?: unknown }).run !== "function"
+        ) {
+          throw new Error(
+            `TUI command "${cmdName}" must be an object with a string "description" and function "run".`,
+          );
+        }
+      }
       continue;
     }
     if (FUNCTION_STAGES.has(key) && typeof value !== "function") {
@@ -292,17 +305,28 @@ export function defineTui(input: TuiInput): TuiDefinition {
   });
 }
 
+const MAX_LAYER_DEPTH = 64;
+
 export function flattenTuiLayers(definition: TuiDefinition): readonly TuiLayerDefinition[] {
   const out: TuiLayerDefinition[] = [];
-  const visit = (layers: readonly TuiLayerDefinition[]) => {
+  const visiting = new Set<TuiLayerDefinition>();
+  const visit = (layers: readonly TuiLayerDefinition[], depth: number) => {
+    if (depth > MAX_LAYER_DEPTH) {
+      throw new Error(`TUI layer nesting exceeds maximum depth of ${MAX_LAYER_DEPTH}.`);
+    }
     for (const layer of layers) {
-      if (layer.use !== undefined) {
-        for (const child of layer.use) visit(child.layers);
+      if (visiting.has(layer)) {
+        throw new Error("Circular TUI layer reference detected.");
       }
+      visiting.add(layer);
+      if (layer.use !== undefined) {
+        for (const child of layer.use) visit(child.layers, depth + 1);
+      }
+      visiting.delete(layer);
       out.push(layer);
     }
   };
-  visit(definition.layers);
+  visit(definition.layers, 0);
   return out;
 }
 
@@ -402,7 +426,7 @@ export function composeTui(definition: TuiDefinition): ComposedTui {
         try {
           handler(event, ctx);
         } catch {
-          return;
+          continue;
         }
       }
     },

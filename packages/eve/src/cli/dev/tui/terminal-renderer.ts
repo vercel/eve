@@ -7,6 +7,7 @@ import {
   composeTui,
   type ComposedTui,
   type TuiAltScreenView,
+  type TuiCommand,
   type TuiContext,
   type TuiDefinition,
   type TuiOverlay,
@@ -520,20 +521,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#paint();
         }
         if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
-          let fellThrough = false;
           const consumed = this.#composedTui.onKey(
             {
               key,
               editor,
-              modalOpen: this.#hitlDrawer !== undefined || this.#customOverlays.length > 0,
+              modalOpen:
+                this.#hitlDrawer !== undefined ||
+                this.#transientPanel !== undefined ||
+                this.#customOverlays.length > 0 ||
+                this.#customAltViews.length > 0,
               ctx: this.#tuiContext,
             },
-            () => {
-              fellThrough = true;
-              return false;
-            },
+            () => false,
           );
-          if (consumed && !fellThrough) {
+          if (consumed) {
             this.#paint();
             return;
           }
@@ -601,15 +602,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
-            const matchedSpec = findCommandSpec(prompt, this.#resolvedCommands);
+            const matchedSpec = findCommandSpec(
+              prompt,
+              this.#resolvedCommands,
+              this.#composedTui?.commands,
+            );
+            const parsedBuiltin = parsePromptCommand(prompt);
             if (matchedSpec?.history !== "omit") this.#promptHistory.add(prompt);
             this.#draft = EMPTY_LINE;
             this.#syncInput(EMPTY_LINE);
-            if (matchedSpec !== undefined) {
+            if (matchedSpec !== undefined || parsedBuiltin !== null) {
               this.#blocks.pushCommandEcho(stripTerminalControls(prompt.trim()), (block) =>
                 this.#beforePushBlock(block),
               );
-              if (working && parsePromptCommand(prompt)?.type === "cancel") {
+              if (working && parsedBuiltin?.type === "cancel") {
                 this.#cancelRequested = true;
               }
             } else {
@@ -792,15 +798,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): Promise<AgentTUIToolApprovalResponse> {
     this.#start(options);
     const wasInputActive = this.#inputActive;
+    const previousReject = this.#rejectActiveReader;
     this.#blockedStatus = { state: "blocked", kind: "permission", msg: request.toolName };
     this.#syncProgramStatus();
     try {
       return await runToolApprovalModal(this.#modalContext(), request);
     } finally {
       this.#blockedStatus = undefined;
+      this.#rejectActiveReader = previousReject;
       this.#inputActive = wasInputActive && this.#applyDraft !== undefined;
       this.#syncProgramStatus();
-      if (this.#inputActive) this.#paint();
+      if (this.#inputActive || this.#customAltViews.length > 0 || this.#customOverlays.length > 0) {
+        this.#paint();
+      }
     }
   }
 
@@ -810,6 +820,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): Promise<AgentTUIInputQuestionResponse | undefined> {
     this.#start(options);
     const wasInputActive = this.#inputActive;
+    const previousReject = this.#rejectActiveReader;
     this.#promptPlaceholderActive = false;
     this.#blockedStatus = { state: "blocked", kind: "question", msg: question.prompt };
     this.#syncProgramStatus();
@@ -817,9 +828,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
       return await runInputQuestionModal(this.#modalContext(), question);
     } finally {
       this.#blockedStatus = undefined;
+      this.#rejectActiveReader = previousReject;
       this.#inputActive = wasInputActive && this.#applyDraft !== undefined;
       this.#syncProgramStatus();
-      if (this.#inputActive) this.#paint();
+      if (this.#inputActive || this.#customAltViews.length > 0 || this.#customOverlays.length > 0) {
+        this.#paint();
+      }
     }
   }
 
@@ -1308,7 +1322,11 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const height = this.#host.height();
 
     const activeAltEntry = this.#customAltViews.at(-1);
-    if (activeAltEntry !== undefined) {
+    if (
+      activeAltEntry !== undefined &&
+      this.#hitlDrawer === undefined &&
+      this.#transientPanel === undefined
+    ) {
       if (!this.#host.altScreen.active) {
         this.#host.altScreen.enter({ cursor: "hidden", mouse: activeAltEntry.view.mouse ?? false });
       }
@@ -1454,6 +1472,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #footerRows(width: number): string[] {
+    const renderCtx = this.#composedTui === undefined ? undefined : this.#tuiRenderContext(width);
     return renderFooter({
       width,
       height: this.#host.height(),
@@ -1494,18 +1513,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
       agentHeader: this.#agentHeader,
       vercelStatus: this.#vercelStatus,
       remoteConnection: this.#remoteConnection,
-      ...(this.#composedTui !== undefined && {
-        customOverlayRows: this.#composedTui.overlay(this.#tuiRenderContext(width), () => {
-          const active = this.#customOverlays.at(-1);
-          return active === undefined ? [] : active.overlay.render(this.#tuiRenderContext(width));
+      ...(this.#composedTui !== undefined &&
+        renderCtx !== undefined && {
+          customOverlayRows: this.#composedTui.overlay(renderCtx, () => {
+            const active = this.#customOverlays.at(-1);
+            return active === undefined ? [] : active.overlay.render(renderCtx);
+          }),
+          renderAbovePrompt: (defaultRows: string[]) =>
+            this.#composedTui!.abovePrompt(renderCtx, () => defaultRows),
+          renderPrompt: (defaultRows: string[]) =>
+            this.#composedTui!.prompt(renderCtx, () => defaultRows),
+          renderStatusLine: (defaultLines: string[]) =>
+            this.#composedTui!.statusLine(renderCtx, () => defaultLines),
         }),
-        renderAbovePrompt: (defaultRows: string[]) =>
-          this.#composedTui!.abovePrompt(this.#tuiRenderContext(width), () => defaultRows),
-        renderPrompt: (defaultRows: string[]) =>
-          this.#composedTui!.prompt(this.#tuiRenderContext(width), () => defaultRows),
-        renderStatusLine: (defaultLines: string[]) =>
-          this.#composedTui!.statusLine(this.#tuiRenderContext(width), () => defaultLines),
-      }),
     });
   }
 }
@@ -1542,15 +1562,18 @@ function mergePromptCommands(
 function findCommandSpec(
   raw: string,
   commands: readonly PromptCommandSpec[],
+  customCommands?: ReadonlyMap<string, TuiCommand>,
 ): PromptCommandSpec | undefined {
   const trimmed = raw.trim();
   if (!trimmed.startsWith("/")) return undefined;
+  const body = trimmed.slice(1);
+  if (body.length === 0) return undefined;
+  const space = body.search(/\s/u);
+  const token = space < 0 ? body : body.slice(0, space);
+  const hasArgument = space >= 0;
   for (const spec of commands) {
-    for (const alias of [spec.name, ...spec.aliases]) {
-      const token = `/${alias}`;
-      if (trimmed === token) return spec;
-      if (spec.takesArgument && trimmed.startsWith(`${token} `)) return spec;
-    }
+    if (![spec.name, ...spec.aliases].includes(token)) continue;
+    if (!hasArgument || spec.takesArgument || customCommands?.has(spec.name) === true) return spec;
   }
   return undefined;
 }
