@@ -69,5 +69,12 @@ describe("LiveRegion", () => {
     expect(writes).toHaveLength(2);
     expect(writes[1]).not.toContain("\x1b[0J");
     expect(screen.snapshot()).toBe("row 0\nrow 1 updated\nrow 2");
+
+    screen.write("\rOVERWRITTEN");
+    expect(screen.snapshot()).toContain("OVERWRITTEN");
+    live.invalidate();
+    live.update(["row 0", "row 1 updated", "row 2"]);
+    expect(writes).toHaveLength(3);
+    expect(screen.snapshot()).toBe("row 0\nrow 1 updated\nrow 2");
   });
 });

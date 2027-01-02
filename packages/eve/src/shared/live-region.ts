@@ -83,6 +83,10 @@ export class LiveRegion {
     this.#lastLiveRows = [];
   }
 
+  invalidate(): void {
+    this.#lastLiveRows = [];
+  }
+
   #paint(committedRows: readonly string[], liveRows: readonly string[]): void {
     if (committedRows.length === 0 && sameRows(this.#lastLiveRows, liveRows)) {
       return;

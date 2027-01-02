@@ -206,6 +206,7 @@ export class TerminalHost {
   }
 
   dispatchSyntheticKey(key: TerminalKey): void {
+    if (key.type === "ctrl-r") this.live.invalidate();
     this.activeKeyConsumer?.(key);
   }
 
@@ -299,6 +300,7 @@ export class TerminalHost {
   }
 
   #dispatchKey(key: TerminalKey): void {
+    if (key.type === "ctrl-r") this.live.invalidate();
     this.#callbacks.onKey(key);
     this.activeKeyConsumer?.(key);
   }
