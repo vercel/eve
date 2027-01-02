@@ -17,7 +17,6 @@ import {
   failure,
   turn as readTurn,
 } from "#protocol/session-projection/public-view.js";
-import { sessionTables } from "#protocol/session-projection/session-view.js";
 import { probeAgentInfo } from "#services/dev-client/agent-info-probe.js";
 import type { DevelopmentCredentialGate } from "#services/dev-client/credential-gate.js";
 import { inspectApplication } from "#services/inspect-application.js";
@@ -178,6 +177,7 @@ export class EveTUIRunner {
   #cancelRequested = false;
   #renderedResuming = false;
   #resumeTask?: Promise<void>;
+  readonly #endedTasks = new Set<string>();
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -236,16 +236,8 @@ export class EveTUIRunner {
       isStartupActive: () => this.#startupActive,
     });
 
-    const followAgents: FollowAgents = (child) => {
-      if (this.#store === undefined) return true;
-      const snapshot = this.#store.snapshot;
-      if ("taskId" in child.owner) {
-        if (snapshot.status === "resuming") return false;
-        const tables = sessionTables(snapshot.view);
-        if (tables.tasks[child.owner.taskId]?.status === "ended") return false;
-      }
-      return true;
-    };
+    const followAgents: FollowAgents = (child) =>
+      child.depth > 1 || !("taskId" in child.owner) || !this.#endedTasks.has(child.owner.taskId);
 
     this.#store =
       options.session !== undefined || options.createSession !== undefined
@@ -262,7 +254,11 @@ export class EveTUIRunner {
             }),
           });
     this.#store.setCallbacks({
-      onEvent: (event) => this.#observers.recordEvent(event, () => this.#store.snapshot.view),
+      onEvent: (event) => {
+        if (event.type === "task.ended") this.#endedTasks.add(event.data.taskId);
+        else if (event.type === "task.started") this.#endedTasks.delete(event.data.taskId);
+        this.#observers.recordEvent(event, () => this.#store.snapshot.view);
+      },
       onSessionChange: (session) => {
         if (session !== undefined) this.#renderer.setSessionId?.(session.sessionId);
       },
@@ -389,6 +385,7 @@ export class EveTUIRunner {
           continue;
         }
         if (input.type === "interrupt") {
+          if (this.#store.snapshot.status === "resuming") continue;
           this.#replaceSession(
             "Stopped following the turn and started a new session. Earlier context was cleared; the interrupted turn may still be running on the server.",
           );
@@ -510,6 +507,7 @@ export class EveTUIRunner {
       this.#resetConversation();
       return true;
     }
+    const superseded = () => this.#store.snapshot.session?.sessionId !== this.#initialSessionId;
     try {
       if (this.#client !== undefined && this.#initialSessionId !== undefined) {
         for await (const _ of this.#client.sessions.attach(this.#initialSessionId).stream({
@@ -521,17 +519,18 @@ export class EveTUIRunner {
           break;
         }
       }
-      if (this.#isStopped() || this.#store.snapshot.session?.sessionId !== this.#initialSessionId) {
+      if (this.#isStopped() || superseded()) {
         return !this.#isStopped();
       }
       await this.#store.resume();
-      if (this.#isStopped()) return false;
+      if (this.#isStopped() || superseded()) return !this.#isStopped();
       if (this.#initialSessionId !== undefined) {
         this.#renderer.setSessionId?.(this.#initialSessionId);
       }
       return true;
     } catch (error) {
       if (this.#isStopped() || isAbortError(error)) return false;
+      if (superseded()) return true;
       if (!this.#observers.isReportedError(error)) {
         this.#renderer.renderError?.("Session unavailable", this.#formatTransportError(error));
       }
@@ -853,11 +852,13 @@ export class EveTUIRunner {
   }
 
   #clearRunnerState(): void {
+    this.#endedTasks.clear();
     this.#hitl.reset();
     this.#observers.reset();
   }
 
   #cancelTurn(): void {
+    if (this.#store.snapshot.status === "resuming") return;
     this.#cancelRequested = true;
     void this.#store.cancel().catch((error: unknown) => {
       this.#cancelRequested = false;

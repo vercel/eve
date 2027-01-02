@@ -17,7 +17,6 @@ export class BlockStream {
   readonly #committedIds = new Set<string>();
   readonly #transcriptBlocks: Block[] = [];
   readonly #committedTranscriptRows: string[] = [];
-  #committedWidth?: number;
   #pendingCommittedRows: string[] = [];
   #lastCommitted?: PreviousBlock;
   #updateSequence = 0;
@@ -210,7 +209,6 @@ export class BlockStream {
     this.#committedIds.clear();
     this.#lastCommitted = undefined;
     this.#committedTranscriptRows.length = 0;
-    this.#committedWidth = undefined;
     this.#transcriptBlocks.length = 0;
     this.#agentHeaderRendered = false;
     this.#agentHeaderBody = undefined;
@@ -326,32 +324,5 @@ export class BlockStream {
       committed: [...headerRows, ...this.#committedTranscriptRows],
       liveRows: [...clipLiveRows(flat, maxBlockRows, width, theme), ...footer],
     };
-  }
-
-  renderAllRows(input: {
-    readonly width: number;
-    readonly headerRows: readonly string[];
-    readonly isHiddenLog: (block: Block) => boolean;
-    readonly renderBlock: (
-      block: DisplayBlock,
-      width: number,
-      previous: PreviousBlock | undefined,
-    ) => string[];
-  }): string[] {
-    const { width, headerRows, isHiddenLog, renderBlock } = input;
-    if (this.#committedWidth !== width && this.#transcriptBlocks.length > 0) {
-      this.rebuildCommitted(width, isHiddenLog, renderBlock);
-    }
-    this.#committedWidth = width;
-    let previous = this.#lastCommitted;
-    const liveTail: string[] = [];
-    for (const { display: block } of groupToolBlocksForDisplay(this.#blocks, {
-      logCoalescing: "runs",
-    })) {
-      if (isHiddenLog(block)) continue;
-      liveTail.push(...renderBlock(block, width, previous));
-      previous = previousBlockOf(block);
-    }
-    return [...headerRows, ...this.#committedTranscriptRows, ...liveTail];
   }
 }

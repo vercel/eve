@@ -21,6 +21,7 @@ import {
   isPanelRoutedTool,
   readWriteFileInput,
   toolBaseName,
+  toolDisplayTitle,
   type ToolPresentationContext,
 } from "./tool-presentation.js";
 import {
@@ -226,8 +227,7 @@ export class ConversationTranscript {
     const placed = this.#placeBlocks(blocks);
     const arrivals = this.#taskActivity(view, taskCalls, options, now);
     for (const block of arrivals) {
-      const taskMatch = block.id?.match(/^task:([^:]+):/u);
-      const taskCallId = taskMatch?.[1];
+      const taskCallId = block.subagentCallId ?? block.id?.match(/^task:([^:]+):/u)?.[1];
       const startId = taskCallId === undefined ? undefined : `task:${taskCallId}:start`;
       const startIndex =
         startId !== undefined && taskCallId !== undefined && !knownTaskCalls.has(taskCallId)
@@ -237,7 +237,8 @@ export class ConversationTranscript {
         let insertAt = startIndex + 1;
         while (
           insertAt < placed.length &&
-          placed[insertAt]?.id?.startsWith(`task:${taskCallId}:`)
+          (placed[insertAt]?.id?.startsWith(`task:${taskCallId}:`) ||
+            placed[insertAt]?.subagentCallId === taskCallId)
         ) {
           insertAt += 1;
         }
@@ -673,11 +674,15 @@ export function turnActivity(view: AgentTUIConversationView, tasks: readonly Tas
       return waitingLabel(
         tasks.length > 0
           ? tasks
-          : current.tasks.map((task) => ({
-              kind: task.kind === "agent" ? ("agent" as const) : ("tool" as const),
-              name: stripTerminalControls(task.name),
-              toolName: task.name,
-            })),
+          : current.tasks.map((task) => {
+              const sanitized = stripTerminalControls(task.name);
+              const kind = task.kind === "agent" ? ("agent" as const) : ("tool" as const);
+              return {
+                kind,
+                name: kind === "agent" ? agentDisplayName(sanitized) : toolDisplayTitle(sanitized),
+                toolName: task.name,
+              };
+            }),
       );
     case "waiting-on-interaction": {
       const signIns = current.interactions.flatMap((row) =>
