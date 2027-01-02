@@ -241,7 +241,7 @@ export function renderFooter(state: FooterState): string[] {
     if (state.cancelRequested) {
       rows.push(
         clipVisible(
-          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Esc again to stop waiting")}`,
+          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Esc again to start a new session")}`,
           width,
         ),
       );

@@ -136,7 +136,8 @@ export class TerminalHost {
     options.beforeRelease?.();
     if (this.altScreen.active) {
       this.altScreen.exit();
-    } else if (options.frameKept) {
+    }
+    if (options.frameKept) {
       this.live.release();
     } else {
       this.live.clear();

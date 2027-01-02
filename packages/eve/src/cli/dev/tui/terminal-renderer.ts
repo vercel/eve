@@ -173,7 +173,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #paintDeferred = false;
   #exitRequested = false;
   #exitArmed = false;
-  #armExitOnNextPrompt = false;
   #activityPulseStartedAtMs = Date.now();
   #painting = false;
   #paintAgain = false;
@@ -400,8 +399,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (this.#view?.working !== true) this.#commitTurnStats();
     this.#inputActive = true;
     this.#promptPlaceholderActive = true;
-    this.#exitArmed = this.#armExitOnNextPrompt;
-    this.#armExitOnNextPrompt = false;
+    this.#exitArmed = false;
     let editor: LineState =
       options?.initialDraft === undefined
         ? this.#draft
@@ -477,7 +475,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
           apply(edited);
           return;
         }
-        const working = this.#view?.working === true;
+        const working = this.#view?.working === true && this.#view.resuming !== true;
         const cancelling = this.#cancelRequested;
         switch (key.type) {
           case "up":
@@ -1202,20 +1200,27 @@ export class TerminalRenderer implements AgentTUIRenderer {
     return (block.depth ?? 0) === 0 && leadsWithGap(block, previous) ? ["", ...rows] : rows;
   }
 
-  #taskPanelRows(width: number, maxRows?: number): string[] {
+  #taskPanelRows(
+    width: number,
+    maxRows = Math.max(8, Math.floor(this.#host.height() / 2)),
+  ): string[] {
     const tasks = this.#blocks.transcript.tasks;
-    if (this.#subagents === "hidden" || tasks.length === 0) return [];
-    const options: Parameters<typeof renderTaskPanelRows>[1] = {
+    if (tasks.length === 0) return [];
+    const working =
+      this.#view?.working === true &&
+      this.#view.resuming !== true &&
+      this.#flowlessStatus === undefined;
+    const now = Date.now();
+    const activity =
+      working && this.#view !== undefined ? turnActivity(this.#view, tasks) : "Working";
+    return renderTaskPanelRows(tasks, {
       width,
       theme: this.#theme,
-      nowMs: Date.now(),
-      ...(this.#view !== undefined && { activity: turnActivity(this.#view, tasks) }),
-      ...(this.#turnClock.startedAtMs !== undefined && {
-        turnElapsedMs: Math.max(0, Date.now() - this.#turnClock.startedAtMs),
-      }),
-      ...(maxRows !== undefined && { maxRows }),
-    };
-    return renderTaskPanelRows(tasks, options);
+      nowMs: now,
+      maxRows,
+      activity: activity.startsWith("Waiting for ") ? "Waiting" : activity,
+      turnElapsedMs: working ? Math.max(0, now - (this.#turnClock.startedAtMs ?? now)) : undefined,
+    });
   }
 
   #footerRows(width: number): string[] {
