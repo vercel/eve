@@ -124,11 +124,25 @@ export function runUsageRecorded(runId: string, usage: Usage): SessionEvent {
   return fact("usage.recorded", { kind: "model", owner: { runId }, usage });
 }
 
-export function delegatedUsageFact(callId: string | undefined, usage: Usage): SessionEvent {
+export function delegatedUsageFact(
+  callId: string | undefined,
+  usage: Usage,
+  childSessionId?: string,
+): SessionEvent {
   const recorded = usageOf(usage);
-  return callId === undefined
-    ? fact("usage.recorded", { kind: "delegated-late", usage: recorded })
-    : fact("usage.recorded", { kind: "model", owner: { callId }, usage: recorded });
+  const data: {
+    kind: string;
+    owner?: { readonly callId: string };
+    usage: Usage;
+    childSessionId?: string;
+  } =
+    callId === undefined
+      ? { kind: "delegated-late", usage: recorded }
+      : { kind: "model", owner: { callId }, usage: recorded };
+  if (childSessionId !== undefined) {
+    data.childSessionId = childSessionId;
+  }
+  return fact("usage.recorded", data);
 }
 
 export function contextStarted(data: FactOf<"context.started">["data"]): SessionEvent {

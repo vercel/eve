@@ -311,8 +311,9 @@ export function recordDelegatedUsage(
   view: SessionView,
   callId: string | undefined,
   usage: Usage,
+  childSessionId?: string,
 ): Transition {
-  return unchanged(view, [delegatedUsageFact(callId, usage)]);
+  return unchanged(view, [delegatedUsageFact(callId, usage, childSessionId)]);
 }
 
 export function settle(

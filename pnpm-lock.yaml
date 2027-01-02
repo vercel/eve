@@ -959,6 +959,9 @@ importers:
       '@eve/board':
         specifier: workspace:*
         version: link:../../packages/eve-board
+      '@eve/goals':
+        specifier: workspace:*
+        version: link:../../packages/eve-goals
       '@eve/recall':
         specifier: workspace:*
         version: link:../../packages/eve-recall
@@ -1134,6 +1137,31 @@ importers:
       '@eve-e2e/config':
         specifier: workspace:*
         version: link:../e2e-config
+      '@workflow/world-postgres':
+        specifier: 'catalog:'
+        version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
+      eve:
+        specifier: workspace:*
+        version: link:../../../packages/eve
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  e2e/fixtures/agent-goals:
+    dependencies:
+      '@eve-e2e/config':
+        specifier: workspace:*
+        version: link:../e2e-config
+      '@eve/goals':
+        specifier: workspace:*
+        version: link:../../../packages/eve-goals
       '@workflow/world-postgres':
         specifier: 'catalog:'
         version: 5.9.0(@electric-sql/pglite@0.5.16)(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@upstash/redis@1.41.1)(kysely@0.29.8)(sql.js@1.14.2)(supports-color@10.2.2)(typescript@7.1.2)
@@ -2324,6 +2352,22 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.6
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.2
+
+  packages/eve-goals:
+    dependencies:
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.6
+      eve:
+        specifier: workspace:*
+        version: link:../eve
       typescript:
         specifier: 'catalog:'
         version: 7.1.2
