@@ -566,4 +566,60 @@ describe("turn caller binding", () => {
       },
     });
   });
+
+  it("sends usageByModel as a top-level sibling beside strict outcome for remote success, failure, and cancellation callbacks", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true }), { status: 202 });
+    });
+
+    const caller = {
+      callId: "call-skew",
+      replyTo: {
+        kind: "callback" as const,
+        token: "remote-token",
+        url: "https://parent.example/eve/v1/callback/remote-token",
+      },
+      subagentName: "research",
+    };
+    const usageByModel = { "deepseek/deepseek-v4.1-flash": USAGE };
+
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "terminal",
+      sessionId: "child-session",
+      settled: { output: "ok", usage: USAGE, usageByModel },
+    });
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      settled: { isError: true, output: "boom", usage: USAGE, usageByModel },
+    });
+    await notifyCancelledTaskCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      usage: USAGE,
+      usageByModel,
+    });
+
+    expect(sentBodies).toHaveLength(3);
+    for (const body of sentBodies) {
+      expect(body.usageByModel).toEqual(usageByModel);
+      const outcome = body.outcome as Record<string, unknown>;
+      expect(Object.keys(outcome).sort()).toEqual(["kind", "result", "usageDelta"]);
+      expect("usageByModel" in outcome).toBe(false);
+    }
+    expect(
+      (sentBodies[0]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("succeeded");
+    expect(
+      (sentBodies[1]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("failed");
+    expect(
+      (sentBodies[2]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("cancelled");
+  });
 });

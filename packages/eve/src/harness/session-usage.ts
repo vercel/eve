@@ -5,6 +5,7 @@ import type { SessionView } from "#protocol/session-projection/tables.js";
 import {
   addTokenUsage,
   addUsageByModel,
+  isSafeModelId,
   usageByModelSince,
   usageSince,
 } from "#shared/token-usage-math.js";
@@ -60,8 +61,11 @@ export function markUsageReported<T extends { readonly state?: SessionStateMap }
   modelId?: string,
 ): T {
   const reportedByModel =
-    modelId !== undefined && modelId.length > 0
-      ? addUsageByModel(reportedUsageByModel(session.state), { [modelId]: usage })
+    modelId !== undefined && isSafeModelId(modelId)
+      ? addUsageByModel(
+          reportedUsageByModel(session.state),
+          Object.assign(Object.create(null) as Record<string, TokenUsage>, { [modelId]: usage }),
+        )
       : reportedUsageByModel(session.state);
   return withReported(session, addTokenUsage(reportedUsage(session.state), usage), reportedByModel);
 }

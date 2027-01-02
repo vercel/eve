@@ -7,13 +7,8 @@ import type { SessionProjection } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { JsonObject } from "#shared/json.js";
-import {
-  addTokenUsage,
-  isPositiveTokenUsage,
-  isUsageReading,
-  usageSince,
-} from "#shared/token-usage-math.js";
-import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import { isUsageReading, validateUsageByModel } from "#shared/token-usage-math.js";
+import type { UsageByModel } from "#shared/token-usage.js";
 
 export function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
@@ -130,53 +125,39 @@ export function runUsageRecorded(runId: string, usage: Usage): SessionEvent {
   return fact("usage.recorded", { kind: "model", owner: { runId }, usage });
 }
 
+function normalizeByModel(
+  total: Usage,
+  byModel: UsageByModel | undefined,
+): { readonly [modelId: string]: Usage } | undefined {
+  if (byModel === undefined) return undefined;
+  const validated = validateUsageByModel(total, byModel);
+  if (!validated.ok || validated.byModel === undefined) return undefined;
+  const normalized = Object.create(null) as Record<string, Usage>;
+  for (const [modelId, spent] of Object.entries(validated.byModel)) {
+    normalized[modelId] = usageOf(spent);
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export function delegatedUsageFact(
   callId: string | undefined,
   usage: Usage,
-  modelId?: string,
+  byModel?: UsageByModel,
 ): SessionEvent {
   const recorded = usageOf(usage);
+  const validatedByModel = normalizeByModel(recorded, byModel);
   return callId === undefined
-    ? fact("usage.recorded", { kind: "delegated-late", modelId, usage: recorded })
-    : fact("usage.recorded", { kind: "model", modelId, owner: { callId }, usage: recorded });
-}
-
-const COST_REMAINDER_EPSILON = 1e-12;
-
-function hasPositiveRemainder(remainder: TokenUsage): boolean {
-  if (
-    remainder.inputTokens > 0 ||
-    remainder.outputTokens > 0 ||
-    remainder.cacheReadTokens > 0 ||
-    remainder.cacheWriteTokens > 0
-  ) {
-    return true;
-  }
-  return (
-    (remainder.costUsd !== undefined && remainder.costUsd > COST_REMAINDER_EPSILON) ||
-    (remainder.marketCostUsd !== undefined && remainder.marketCostUsd > COST_REMAINDER_EPSILON)
-  );
-}
-
-export function delegatedUsageFacts(
-  callId: string | undefined,
-  usage: Usage,
-  byModel?: UsageByModel,
-): SessionEvent[] {
-  const entries = Object.entries(byModel ?? {}).filter(
-    ([modelId, spent]) => modelId.length > 0 && isPositiveTokenUsage(spent),
-  );
-  if (entries.length === 0) return [delegatedUsageFact(callId, usage)];
-  const events = entries.map(([modelId, spent]) => delegatedUsageFact(callId, spent, modelId));
-  const attributed = entries.reduce<TokenUsage | undefined>(
-    (sum, [, spent]) => (sum === undefined ? spent : addTokenUsage(sum, spent)),
-    undefined,
-  );
-  const remainder = usageSince(usageOf(usage), attributed);
-  if (hasPositiveRemainder(remainder)) {
-    events.push(delegatedUsageFact(callId, remainder));
-  }
-  return events;
+    ? fact("usage.recorded", {
+        ...(validatedByModel !== undefined && { byModel: validatedByModel }),
+        kind: "delegated-late",
+        usage: recorded,
+      })
+    : fact("usage.recorded", {
+        ...(validatedByModel !== undefined && { byModel: validatedByModel }),
+        kind: "model",
+        owner: { callId },
+        usage: recorded,
+      });
 }
 
 export function contextStarted(data: FactOf<"context.started">["data"]): SessionEvent {

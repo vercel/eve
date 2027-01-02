@@ -15,6 +15,7 @@ import { interactionSchemas } from "#protocol/session-events/families/interactio
 import type { AgentTurnOutcome, AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import { jsonValueSchema } from "#shared/json-schemas.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { isSafeModelId, validateUsageByModel } from "#shared/token-usage-math.js";
 import {
   parseProtocolTwoInputCallback,
   PROTOCOL_TWO_INPUT_CALLBACK_KINDS,
@@ -89,19 +90,20 @@ const agentTurnResultSchema: z.ZodType<AgentTurnResult> = z.discriminatedUnion("
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
 
-const usageByModelWithCostSchema = z.record(z.string().min(1), tokenUsageWithCostSchema);
+const usageByModelWithCostSchema = z.record(
+  z.string().refine(isSafeModelId),
+  tokenUsageWithCostSchema,
+);
 
 const agentTurnOutcomeWithCostSchema: z.ZodType<AgentTurnOutcome> = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("parked"),
     result: agentTurnResultSchema,
-    usageByModel: usageByModelWithCostSchema.optional(),
     usageDelta: tokenUsageWithCostSchema,
   }),
   z.strictObject({
     kind: z.literal("terminal"),
     result: agentTurnResultSchema,
-    usageByModel: usageByModelWithCostSchema.optional(),
     usageDelta: tokenUsageWithCostSchema,
   }),
 ]);
@@ -113,6 +115,7 @@ const sessionResultCallbackSchema = z.discriminatedUnion("kind", [
     outcome: agentTurnOutcomeWithCostSchema,
     output: jsonValueSchema.optional(),
     subagentName: z.string().min(1),
+    usageByModel: usageByModelWithCostSchema.optional(),
   }),
   z.object({
     callId: z.string().min(1),
@@ -120,6 +123,7 @@ const sessionResultCallbackSchema = z.discriminatedUnion("kind", [
     kind: z.literal("turn.failed"),
     outcome: agentTurnOutcomeWithCostSchema,
     subagentName: z.string().min(1),
+    usageByModel: usageByModelWithCostSchema.optional(),
   }),
 ]);
 
@@ -230,24 +234,43 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     return Response.json({ error: "Unsupported callback kind.", ok: false }, { status: 400 });
   }
 
+  const rawUsageByModel = Reflect.get(value, "usageByModel");
+  if (
+    rawUsageByModel !== undefined &&
+    (rawUsageByModel === null ||
+      typeof rawUsageByModel !== "object" ||
+      Array.isArray(rawUsageByModel) ||
+      Object.keys(rawUsageByModel).some((key) => !isSafeModelId(key)))
+  ) {
+    return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
+  }
+
   const parsed = sessionResultCallbackSchema.safeParse(value);
   if (!parsed.success) {
     return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
   }
   const payload = parsed.data;
+  const validatedUsageByModel = validateUsageByModel(
+    payload.outcome.usageDelta,
+    payload.usageByModel,
+  );
+  if (!validatedUsageByModel.ok) {
+    return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
+  }
+  const usageByModel = validatedUsageByModel.byModel;
+  const outcome: AgentTurnOutcome =
+    usageByModel !== undefined ? { ...payload.outcome, usageByModel } : payload.outcome;
 
   if (payload.kind === "turn.completed") {
     return {
       callId: payload.callId,
       kind: "subagent-result",
       origin: "child",
-      outcome: payload.outcome,
+      outcome,
       output: payload.output ?? "",
       subagentName: payload.subagentName,
       usage: payload.outcome.usageDelta,
-      ...(payload.outcome.usageByModel !== undefined && {
-        usageByModel: payload.outcome.usageByModel,
-      }),
+      ...(usageByModel !== undefined && { usageByModel }),
     };
   }
 
@@ -256,11 +279,9 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     isError: true,
     kind: "subagent-result",
     origin: "child",
-    outcome: payload.outcome,
+    outcome,
     output: payload.error,
     subagentName: payload.subagentName,
-    ...(payload.outcome.usageByModel !== undefined && {
-      usageByModel: payload.outcome.usageByModel,
-    }),
+    ...(usageByModel !== undefined && { usageByModel }),
   };
 }

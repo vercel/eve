@@ -5,9 +5,12 @@ import { z } from "zod";
 
 import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
+import { createCoreSession } from "#embed/core-session.js";
 import { defineEval } from "#evals/define-eval.js";
 import { defineHook } from "#public/hooks/index.js";
 import type { UsageRecordedData } from "#protocol/session-events/families/usage.js";
+import { createScriptedModel } from "#testing/scripted-model.js";
+import { defineTool } from "#tools/definition.js";
 import { defineWorkflowTool } from "#tools/workflow-definition.js";
 
 const USAGE_ZERO = {
@@ -108,7 +111,7 @@ function scriptedModel(input: {
 }
 
 describe("delegated per-model usage attribution", () => {
-  it("emits one usage.recorded event per child model for a mixed-model workflow tool call", async () => {
+  it("emits one usage.recorded event with byModel for a mixed-model workflow tool call", async () => {
     const parentEvents: UsageRecordedData[] = [];
     const agent = await createAgent({
       hooks: {
@@ -182,36 +185,28 @@ describe("delegated per-model usage attribution", () => {
         (data) =>
           data.owner !== undefined && "callId" in data.owner && data.owner.callId === "call_work_1",
       );
-      expect(delegated).toHaveLength(2);
-      expect(delegated).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            kind: "model",
-            modelId: "deepseek/deepseek-v4.1-flash",
-            owner: { callId: "call_work_1" },
-            usage: expect.objectContaining({
-              costUsd: 0.0005,
-              inputTokens: 500,
-              outputTokens: 100,
-            }),
+      expect(delegated).toHaveLength(1);
+      expect(delegated[0]).toEqual({
+        byModel: {
+          "deepseek/deepseek-v4-pro": expect.objectContaining({
+            costUsd: 0.0009,
+            inputTokens: 700,
+            outputTokens: 150,
           }),
-          expect.objectContaining({
-            kind: "model",
-            modelId: "deepseek/deepseek-v4-pro",
-            owner: { callId: "call_work_1" },
-            usage: expect.objectContaining({
-              costUsd: 0.0009,
-              inputTokens: 700,
-              outputTokens: 150,
-            }),
+          "deepseek/deepseek-v4.1-flash": expect.objectContaining({
+            costUsd: 0.0005,
+            inputTokens: 500,
+            outputTokens: 100,
           }),
-        ]),
-      );
-
-      const delegatedInput = delegated.reduce((sum, item) => sum + item.usage.inputTokens, 0);
-      const delegatedCost = delegated.reduce((sum, item) => sum + (item.usage.costUsd ?? 0), 0);
-      expect(delegatedInput).toBe(1200);
-      expect(delegatedCost).toBeCloseTo(0.0014, 10);
+        },
+        kind: "model",
+        owner: { callId: "call_work_1" },
+        usage: expect.objectContaining({
+          costUsd: expect.closeTo(0.0014, 10),
+          inputTokens: 1200,
+          outputTokens: 250,
+        }),
+      });
 
       const totalInput = parentEvents.reduce((sum, item) => sum + item.usage.inputTokens, 0);
       const totalCost = parentEvents.reduce((sum, item) => sum + (item.usage.costUsd ?? 0), 0);
@@ -320,31 +315,28 @@ describe("delegated per-model usage attribution", () => {
           "callId" in data.owner &&
           data.owner.callId === "call_nested_1",
       );
-      expect(delegated).toHaveLength(2);
-      expect(delegated).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            kind: "model",
-            modelId: "deepseek/deepseek-v4.1-flash",
-            owner: { callId: "call_nested_1" },
-            usage: expect.objectContaining({
-              costUsd: 0.001,
-              inputTokens: 1000,
-              outputTokens: 190,
-            }),
+      expect(delegated).toHaveLength(1);
+      expect(delegated[0]).toEqual({
+        byModel: {
+          "deepseek/deepseek-v4-pro": expect.objectContaining({
+            costUsd: 0.0009,
+            inputTokens: 700,
+            outputTokens: 150,
           }),
-          expect.objectContaining({
-            kind: "model",
-            modelId: "deepseek/deepseek-v4-pro",
-            owner: { callId: "call_nested_1" },
-            usage: expect.objectContaining({
-              costUsd: 0.0009,
-              inputTokens: 700,
-              outputTokens: 150,
-            }),
+          "deepseek/deepseek-v4.1-flash": expect.objectContaining({
+            costUsd: expect.closeTo(0.001, 10),
+            inputTokens: 1000,
+            outputTokens: 190,
           }),
-        ]),
-      );
+        },
+        kind: "model",
+        owner: { callId: "call_nested_1" },
+        usage: expect.objectContaining({
+          costUsd: expect.closeTo(0.0019, 10),
+          inputTokens: 1700,
+          outputTokens: 340,
+        }),
+      });
 
       const totalInput = parentEvents.reduce((sum, item) => sum + item.usage.inputTokens, 0);
       const totalCost = parentEvents.reduce((sum, item) => sum + (item.usage.costUsd ?? 0), 0);
@@ -352,6 +344,271 @@ describe("delegated per-model usage attribution", () => {
       expect(totalCost).toBeCloseTo(0.0069, 10);
     } finally {
       await harness.close();
+    }
+  });
+
+  it("has no phantom spend or double charge across 4 nested mixed-model subagents", async () => {
+    const childNotifications: Array<[string, number]> = [];
+    const budgetReadings: number[] = [];
+    interface NestedAgentSpec {
+      readonly description: string;
+      readonly model: ReturnType<typeof createScriptedModel>["model"];
+      readonly modelContextWindowTokens: number;
+      readonly name: string;
+      readonly subagents?: Readonly<Record<string, NestedAgentSpec>>;
+    }
+    function makeAgent(
+      name: string,
+      child: NestedAgentSpec | null,
+      amount: number,
+    ): NestedAgentSpec {
+      const steps = [
+        ...(child
+          ? [
+              {
+                toolCall: { id: `${child.name}-call`, input: { prompt: "go" }, name: child.name },
+                usage: { inputTokens: amount, outputTokens: 1 },
+              },
+            ]
+          : []),
+        { text: `${name} done`, usage: { inputTokens: amount, outputTokens: 1 } },
+      ];
+      return {
+        description: name,
+        model: createScriptedModel(steps, { modelId: name, provider: "mock" }).model,
+        modelContextWindowTokens: 128_000,
+        name,
+        ...(child !== null && { subagents: { [child.name]: child } }),
+      };
+    }
+
+    const root = makeAgent(
+      "root",
+      makeAgent("child", makeAgent("grand", makeAgent("leaf", null, 50), 20), 10),
+      5,
+    );
+    const session = createCoreSession({
+      agent: {
+        ...root,
+        limits: {
+          sessionUsage: ({ total }) => {
+            budgetReadings.push(total.inputTokens);
+            return total.inputTokens > 500;
+          },
+        },
+      },
+      onChildUsage: ({ childSessionId, delta }) => {
+        childNotifications.push([childSessionId, delta.inputTokens]);
+      },
+      sessionId: "nested-4-model-root",
+    });
+
+    try {
+      const res = await session.send("go");
+      const total = await session.usage();
+      expect(res.settledTurn?.output).toBe("root done");
+      expect([
+        childNotifications.reduce((sum, [, n]) => sum + n, 0),
+        budgetReadings.at(-1),
+        total.inputTokens,
+      ]).toEqual([110, 115, 120]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("attributes detached late delivery and cancelled child spend with byModel through parent accounting", async () => {
+    const parentEvents: UsageRecordedData[] = [];
+    let releaseLateChild!: () => void;
+    const lateChildGate = new Promise<void>((resolve) => {
+      releaseLateChild = resolve;
+    });
+    let slowToolStarted!: () => void;
+    const slowToolStartedPromise = new Promise<void>((resolve) => {
+      slowToolStarted = resolve;
+    });
+
+    const session = createCoreSession({
+      agent: {
+        model: createScriptedModel(
+          [
+            {
+              toolCall: {
+                id: "call_bg_1",
+                input: { background: true, prompt: "slow work" },
+                name: "bg_worker",
+              },
+              usage: { inputTokens: 100, outputTokens: 10 },
+            },
+            { text: "started background worker", usage: { inputTokens: 50, outputTokens: 5 } },
+            {
+              toolCall: { id: "wait_bg_1", input: {}, name: "eve__task_wait" },
+              usage: { inputTokens: 20, outputTokens: 2 },
+            },
+            { text: "received background worker", usage: { inputTokens: 40, outputTokens: 4 } },
+          ],
+          { modelId: "gpt-parent", provider: "openai" },
+        ).model,
+        modelContextWindowTokens: 128_000,
+        name: "parent",
+        subagents: {
+          bg_worker: {
+            description: "Detached background worker",
+            model: createScriptedModel(
+              [
+                {
+                  toolCall: { id: "slow_1", input: {}, name: "wait_gate" },
+                  usage: { inputTokens: 300, outputTokens: 30 },
+                },
+                { text: "bg done", usage: { inputTokens: 200, outputTokens: 20 } },
+              ],
+              { modelId: "deepseek/deepseek-v4.1-flash", provider: "deepseek" },
+            ).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              wait_gate: defineTool({
+                description: "Waits on test gate",
+                execute: async () => {
+                  slowToolStarted();
+                  await lateChildGate;
+                  return "released";
+                },
+                inputSchema: z.strictObject({}),
+              }),
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (!Array.isArray(publication)) return;
+        for (const event of publication) {
+          if (event.type === "usage.recorded") parentEvents.push(event.data);
+        }
+      },
+      sessionId: "detached-late-parent",
+    });
+
+    try {
+      const turn1 = await session.send("start bg");
+      expect(turn1.settledTurn?.output).toBe("started background worker");
+      await slowToolStartedPromise;
+      releaseLateChild();
+
+      const turn2 = await session.send("collect");
+      expect(turn2.settledTurn?.output).toBe("received background worker");
+
+      const lateEvents = parentEvents.filter(
+        (e) => e.byModel !== undefined && "deepseek/deepseek-v4.1-flash" in e.byModel,
+      );
+      expect(lateEvents).toHaveLength(1);
+      expect(lateEvents[0]).toEqual(
+        expect.objectContaining({
+          byModel: {
+            "deepseek/deepseek-v4.1-flash": expect.objectContaining({
+              inputTokens: 500,
+              outputTokens: 50,
+            }),
+          },
+          usage: expect.objectContaining({ inputTokens: 500, outputTokens: 50 }),
+        }),
+      );
+
+      const finalUsage = await session.usage();
+      expect(finalUsage.inputTokens).toBe(100 + 50 + 20 + 40 + 500);
+    } finally {
+      await session.close();
+    }
+
+    const cancelEvents: UsageRecordedData[] = [];
+    let cancelToolStarted!: () => void;
+    const cancelToolStartedPromise = new Promise<void>((resolve) => {
+      cancelToolStarted = resolve;
+    });
+    const cancelSession = createCoreSession({
+      agent: {
+        model: createScriptedModel(
+          async (options) => {
+            const promptText = JSON.stringify(options.prompt);
+            if (!promptText.includes("Task ") && !promptText.includes("call_cancel_child")) {
+              return {
+                toolCall: {
+                  id: "call_cancel_child",
+                  input: { background: true, prompt: "work" },
+                  name: "cancellable",
+                },
+                usage: { inputTokens: 100, outputTokens: 10 },
+              };
+            }
+            if (!promptText.includes("call_do_cancel")) {
+              await cancelToolStartedPromise;
+              const match = /Task (\S+) started\./u.exec(promptText);
+              const taskId = match?.[1] ?? "cancellable";
+              return {
+                toolCall: { id: "call_do_cancel", input: { taskId }, name: "eve__task_cancel" },
+                usage: { inputTokens: 50, outputTokens: 5 },
+              };
+            }
+            return { text: "cancelled child", usage: { inputTokens: 40, outputTokens: 4 } };
+          },
+          { modelId: "gpt-parent", provider: "openai" },
+        ).model,
+        modelContextWindowTokens: 128_000,
+        name: "cancel-parent",
+        subagents: {
+          cancellable: {
+            description: "Cancellable worker",
+            model: createScriptedModel(
+              [
+                {
+                  toolCall: { id: "hang_1", input: {}, name: "hang" },
+                  usage: { inputTokens: 420, outputTokens: 42 },
+                },
+                { text: "never reached", usage: { inputTokens: 999, outputTokens: 99 } },
+              ],
+              { modelId: "deepseek/deepseek-v4-pro", provider: "deepseek" },
+            ).model,
+            modelContextWindowTokens: 128_000,
+            tools: {
+              hang: defineTool({
+                description: "Blocks until aborted",
+                execute: async (_input, ctx) => {
+                  cancelToolStarted();
+                  await new Promise<void>((resolve) => {
+                    ctx.abortSignal?.addEventListener("abort", () => resolve(), { once: true });
+                  });
+                  return "aborted";
+                },
+                inputSchema: z.strictObject({}),
+              }),
+            },
+          },
+        },
+      },
+      onEvent: (publication) => {
+        if (!Array.isArray(publication)) return;
+        for (const event of publication) {
+          if (event.type === "usage.recorded") cancelEvents.push(event.data);
+        }
+      },
+      sessionId: "cancel-child-parent",
+    });
+
+    try {
+      const res = await cancelSession.send("start and cancel");
+      expect(res.settledTurn?.output).toBe("cancelled child");
+
+      const attributedCancel = cancelEvents.filter(
+        (e) => e.byModel !== undefined && "deepseek/deepseek-v4-pro" in e.byModel,
+      );
+      expect(attributedCancel).toHaveLength(1);
+      expect(attributedCancel[0]?.byModel?.["deepseek/deepseek-v4-pro"]).toMatchObject({
+        inputTokens: 420,
+        outputTokens: 42,
+      });
+      const total = await cancelSession.usage();
+      expect(total.inputTokens).toBe(100 + 50 + 40 + 420);
+    } finally {
+      await cancelSession.close();
     }
   });
 });

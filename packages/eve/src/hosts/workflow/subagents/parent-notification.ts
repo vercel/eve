@@ -250,15 +250,18 @@ async function postSettledTurnCallback(input: {
   readonly url: string;
 }): Promise<void> {
   const { sessionId } = input;
+  const { usageByModel: outcomeUsageByModel, ...wireOutcome } = input.result.outcome;
+  const usageByModel = outcomeUsageByModel ?? input.result.usageByModel;
   if (input.result.isError === true) {
     await postCallbackPayload({
       payload: {
         callId: input.result.callId,
         error: input.result.output,
         kind: "turn.failed",
-        outcome: input.result.outcome,
+        outcome: wireOutcome,
         sessionId,
         subagentName: input.result.subagentName,
+        ...(usageByModel !== undefined && { usageByModel }),
       },
       url: input.url,
     });
@@ -269,10 +272,11 @@ async function postSettledTurnCallback(input: {
     payload: {
       callId: input.result.callId,
       kind: "turn.completed",
-      outcome: input.result.outcome,
+      outcome: wireOutcome,
       output: input.result.output,
       sessionId,
       subagentName: input.result.subagentName,
+      ...(usageByModel !== undefined && { usageByModel }),
     },
     url: input.url,
   });

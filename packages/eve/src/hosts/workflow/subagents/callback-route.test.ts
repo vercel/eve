@@ -277,27 +277,34 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
     }
   });
 
-  it("preserves usageByModel on turn.completed callbacks and accepts legacy payloads without it", async () => {
-    const usageByModel = {
-      "deepseek/deepseek-v4.1-flash": {
-        cacheReadTokens: 0,
-        cacheWriteTokens: 0,
-        costUsd: 0.0005,
-        inputTokens: 500,
-        outputTokens: 100,
-      },
+  it("reads top-level usageByModel beside strict outcome, preserves wire skew backcompat, and validates totals", async () => {
+    const flash = {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0005,
+      inputTokens: 500,
+      outputTokens: 100,
     };
+    const pro = {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0009,
+      inputTokens: 700,
+      outputTokens: 150,
+    };
+    const usageByModel = { "deepseek/deepseek-v4.1-flash": flash };
+
     const withBreakdown = await post({
       callId: "call-with-models",
       kind: "turn.completed",
       outcome: {
         kind: "terminal",
         result: { kind: "succeeded", output: "ok" },
-        usageByModel,
-        usageDelta: usageByModel["deepseek/deepseek-v4.1-flash"],
+        usageDelta: flash,
       },
       output: "ok",
       subagentName: "reader",
+      usageByModel,
     });
     expect(withBreakdown.status).toBe(202);
     expect(resumeRunnableHook).toHaveBeenLastCalledWith(
@@ -307,12 +314,26 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         results: [
           expect.objectContaining({
             callId: "call-with-models",
-            usageByModel,
             outcome: expect.objectContaining({ usageByModel }),
+            usageByModel,
           }),
         ],
       }),
     );
+
+    const nestedInsideOutcome = await post({
+      callId: "call-nested",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "ok" },
+        usageByModel,
+        usageDelta: flash,
+      },
+      output: "ok",
+      subagentName: "reader",
+    });
+    expect(nestedInsideOutcome.status).toBe(400);
 
     const legacyFlat = await post({
       callId: "call-legacy",
@@ -343,5 +364,74 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       inputTokens: 1200,
       outputTokens: 250,
     });
+
+    const excessive = await post({
+      callId: "call-excessive",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "ok" },
+        usageDelta: flash,
+      },
+      output: "ok",
+      subagentName: "reader",
+      usageByModel: {
+        "deepseek/deepseek-v4-pro": pro,
+        "deepseek/deepseek-v4.1-flash": flash,
+      },
+    });
+    expect(excessive.status).toBe(400);
+
+    const floatValid = await post({
+      callId: "call-float",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "ok" },
+        usageDelta: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0006,
+          inputTokens: 300,
+          outputTokens: 30,
+        },
+      },
+      output: "ok",
+      subagentName: "reader",
+      usageByModel: {
+        "model/a": {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0001 + 0.0003,
+          inputTokens: 200,
+          outputTokens: 20,
+        },
+        "model/b": {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0002,
+          inputTokens: 100,
+          outputTokens: 10,
+        },
+      },
+    });
+    expect(floatValid.status).toBe(202);
+
+    const pollutedBody = JSON.parse(
+      JSON.stringify({
+        callId: "call-polluted",
+        kind: "turn.completed",
+        outcome: {
+          kind: "terminal",
+          result: { kind: "succeeded", output: "ok" },
+          usageDelta: flash,
+        },
+        output: "ok",
+        subagentName: "reader",
+      }),
+    );
+    pollutedBody.usageByModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
+    const polluted = await post(pollutedBody);
+    expect(polluted.status).toBe(400);
   });
 });

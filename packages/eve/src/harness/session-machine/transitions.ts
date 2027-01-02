@@ -7,7 +7,7 @@ import {
   contextStarted,
   controlAdmitted,
   deliveryApplied,
-  delegatedUsageFacts,
+  delegatedUsageFact,
   errorInfoOf,
   fact,
   runSettledFacts,
@@ -314,7 +314,7 @@ export function recordDelegatedUsage(
   usage: Usage,
   byModel?: import("#shared/token-usage.js").UsageByModel,
 ): Transition {
-  return unchanged(view, delegatedUsageFacts(callId, usage, byModel));
+  return unchanged(view, [delegatedUsageFact(callId, usage, byModel)]);
 }
 
 export function settle(
@@ -352,8 +352,7 @@ export function settle(
           view.projection.view.tasks[recorded.taskId]?.startedBy.callId === result.callId));
     if (recorded !== undefined && !ownsRunningTask && recorded.status !== "settled") {
       events.push(callSettledFrom(result));
-      if (usage !== undefined)
-        events.push(...delegatedUsageFacts(result.callId, usage, usageByModel));
+      if (usage !== undefined) events.push(delegatedUsageFact(result.callId, usage, usageByModel));
     }
   }
   const complete = batches.filter(isBatchComplete);

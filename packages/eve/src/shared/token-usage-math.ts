@@ -54,19 +54,28 @@ export function usageSince(total: TokenUsage, counted: TokenUsage | undefined): 
   };
 }
 
+const FORBIDDEN_MODEL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const COST_SUMMATION_EPSILON = 1e-12;
+
+export function isSafeModelId(modelId: string): boolean {
+  return modelId.length > 0 && !FORBIDDEN_MODEL_KEYS.has(modelId);
+}
+
 export function addUsageByModel(
   a: UsageByModel | undefined,
   b: UsageByModel | undefined,
 ): UsageByModel | undefined {
   if (a === undefined && b === undefined) return undefined;
-  const merged: Record<string, TokenUsage> = {};
+  const merged = Object.create(null) as Record<string, TokenUsage>;
   if (a !== undefined) {
     for (const [modelId, usage] of Object.entries(a)) {
+      if (!isSafeModelId(modelId)) continue;
       merged[modelId] = usage;
     }
   }
   if (b !== undefined) {
     for (const [modelId, usage] of Object.entries(b)) {
+      if (!isSafeModelId(modelId)) continue;
       const existing = merged[modelId];
       merged[modelId] = existing === undefined ? usage : addTokenUsage(existing, usage);
     }
@@ -79,9 +88,11 @@ export function usageByModelSince(
   counted: UsageByModel | undefined,
 ): UsageByModel | undefined {
   if (total === undefined) return undefined;
-  const delta: Record<string, TokenUsage> = {};
+  const delta = Object.create(null) as Record<string, TokenUsage>;
   for (const [modelId, usage] of Object.entries(total)) {
-    const previous = counted?.[modelId];
+    if (!isSafeModelId(modelId)) continue;
+    const previous =
+      counted !== undefined && Object.hasOwn(counted, modelId) ? counted[modelId] : undefined;
     const diff = usageSince(usage, previous);
     const changed =
       diff.inputTokens > 0 ||
@@ -107,7 +118,80 @@ export function sameUsageByModel(
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
     const usageA = a[key];
-    if (usageA === undefined || !sameTokenUsage(usageA, b[key])) return false;
+    const usageB = Object.hasOwn(b, key) ? b[key] : undefined;
+    if (usageA === undefined || !sameTokenUsage(usageA, usageB)) return false;
   }
   return true;
+}
+
+export function validateUsageByModel(
+  total: TokenUsage,
+  byModel: UsageByModel | undefined,
+): { readonly ok: true; readonly byModel?: UsageByModel } | { readonly ok: false } {
+  if (byModel === undefined) return { ok: true };
+  const clean = Object.create(null) as Record<string, TokenUsage>;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let costUsd = 0;
+  let hasCost = false;
+  let marketCostUsd = 0;
+  let hasMarketCost = false;
+  let count = 0;
+
+  for (const [modelId, spent] of Object.entries(byModel)) {
+    if (!isSafeModelId(modelId)) return { ok: false };
+    if (
+      !isUsageReading(spent.inputTokens) ||
+      !isUsageReading(spent.outputTokens) ||
+      !isUsageReading(spent.cacheReadTokens) ||
+      !isUsageReading(spent.cacheWriteTokens) ||
+      (spent.costUsd !== undefined && !isUsageReading(spent.costUsd)) ||
+      (spent.marketCostUsd !== undefined && !isUsageReading(spent.marketCostUsd))
+    ) {
+      return { ok: false };
+    }
+    if (!isPositiveTokenUsage(spent)) continue;
+    clean[modelId] = spent;
+    inputTokens += spent.inputTokens;
+    outputTokens += spent.outputTokens;
+    cacheReadTokens += spent.cacheReadTokens;
+    cacheWriteTokens += spent.cacheWriteTokens;
+    if (spent.costUsd !== undefined) {
+      costUsd += spent.costUsd;
+      hasCost = true;
+    }
+    if (spent.marketCostUsd !== undefined) {
+      marketCostUsd += spent.marketCostUsd;
+      hasMarketCost = true;
+    }
+    count += 1;
+  }
+
+  if (count === 0) return { ok: true };
+  if (
+    inputTokens > total.inputTokens ||
+    outputTokens > total.outputTokens ||
+    cacheReadTokens > total.cacheReadTokens ||
+    cacheWriteTokens > total.cacheWriteTokens
+  ) {
+    return { ok: false };
+  }
+  const tolerance = COST_SUMMATION_EPSILON * Math.max(1, count);
+  if (hasCost) {
+    if (total.costUsd === undefined) {
+      if (costUsd > 0) return { ok: false };
+    } else if (costUsd > total.costUsd + tolerance) {
+      return { ok: false };
+    }
+  }
+  if (hasMarketCost) {
+    if (total.marketCostUsd === undefined) {
+      if (marketCostUsd > 0) return { ok: false };
+    } else if (marketCostUsd > total.marketCostUsd + tolerance) {
+      return { ok: false };
+    }
+  }
+  return { byModel: clean, ok: true };
 }

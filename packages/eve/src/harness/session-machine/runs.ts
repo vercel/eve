@@ -1,5 +1,5 @@
 import {
-  delegatedUsageFacts,
+  delegatedUsageFact,
   fact,
   runRequested,
   runSettledFacts,
@@ -66,16 +66,8 @@ export function recordUsage(input: {
   ]);
 }
 
-export type LateSpend = Usage | { readonly usage: Usage; readonly byModel?: UsageByModel };
-
-export function recordLateSpend(spends: readonly LateSpend[]): Commit {
-  return commitOf(
-    spends.flatMap((spend) =>
-      "usage" in spend
-        ? delegatedUsageFacts(undefined, spend.usage, spend.byModel)
-        : delegatedUsageFacts(undefined, spend),
-    ),
-  );
+export function recordLateSpend(spends: readonly Usage[]): Commit {
+  return commitOf(spends.map((spend) => delegatedUsageFact(undefined, spend)));
 }
 
 export function taskSpend(
@@ -90,14 +82,14 @@ export function taskSpend(
 ): Transition {
   const settled = input.settling.filter((event) => event.type === "call.settled");
   const call = settled.find((event) => event.data.callId === input.sourceCallId) ?? settled[0];
-  const events =
+  const event =
     call === undefined
-      ? delegatedUsageFacts(undefined, input.spend, input.spendByModel).map((event) => ({
-          ...event,
+      ? {
+          ...delegatedUsageFact(undefined, input.spend, input.spendByModel),
           scope: { taskId: input.taskId },
-        }))
-      : delegatedUsageFacts(call.data.callId, input.spend, input.spendByModel);
-  return transition({ events, turn: view.turn });
+        }
+      : delegatedUsageFact(call.data.callId, input.spend, input.spendByModel);
+  return transition({ events: [event], turn: view.turn });
 }
 
 export function lateTaskSpend(
@@ -106,7 +98,7 @@ export function lateTaskSpend(
   spendByModel?: UsageByModel,
 ): Transition {
   return transition({
-    events: spend === undefined ? [] : delegatedUsageFacts(undefined, spend, spendByModel),
+    events: spend === undefined ? [] : [delegatedUsageFact(undefined, spend, spendByModel)],
     turn: view.turn,
   });
 }
