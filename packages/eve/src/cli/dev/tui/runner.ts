@@ -526,7 +526,11 @@ export class EveTUIRunner {
         const builtinName = command.type === "extension" ? command.name : command.type;
         if (this.#composedTui?.disabledCommands.has(builtinName) === true) {
           this.#commands.finishCommand({ kind: "dismiss" });
-          this.#renderer.renderNotice?.(`/${builtinName} is not available in this session.`);
+          this.#renderer.renderNotice?.(
+            this.#remoteConnection !== undefined
+              ? `/${builtinName} needs eve dev running the local server (it is not available when connected to a remote agent).`
+              : `/${builtinName} is not available in this session.`,
+          );
           continue;
         }
       }
