@@ -1,4 +1,5 @@
 import type { SpanContext } from "@opentelemetry/api";
+import type { ContextReader } from "#context/key.js";
 
 import type {
   InstrumentationParentLineage,
@@ -60,10 +61,12 @@ export interface AgentActionTraceState {
   readonly sessionId: string;
   readonly stepIndex: number;
   readonly toolEndTimeMs?: number;
+  readonly traceSessionId?: string;
   readonly turnId: string;
 }
 
 export interface AgentTraceStateStore {
+  forContext?(context: ContextReader | undefined): AgentTraceStateStore;
   get<K extends keyof AgentTraceValues>(
     kind: K,
     key: string,
@@ -84,6 +87,15 @@ export interface AgentTraceStateStore {
   ):
     | readonly [string, AgentTraceValues[K]][]
     | PromiseLike<readonly [string, AgentTraceValues[K]][]>;
+}
+
+export function bindTraceStateStore(
+  store: AgentTraceStateStore,
+  context: ContextReader | undefined,
+): AgentTraceStateStore {
+  return context === undefined || store.forContext === undefined
+    ? store
+    : store.forContext(context);
 }
 export interface AgentTraceValues {
   session: AgentSessionTraceState;

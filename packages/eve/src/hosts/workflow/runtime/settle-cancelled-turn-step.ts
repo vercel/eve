@@ -1,6 +1,7 @@
 import { resolveCoreHost } from "#context/core-host.js";
 import { sessionAgent } from "#definitions/agent.js";
 import { forgetSessionLive } from "#definitions/cached-slot.js";
+import { revokeOpenSignInCallbackSecrets } from "#execution/connections/sign-in-secret.js";
 import type { SessionStore, StepRuntime } from "#execution/core/step-session.js";
 import { defaultContinuationDrivers } from "#execution/default-continuation-drivers.js";
 import type { DurableSessionState } from "#execution/durable-session-store.js";
@@ -12,6 +13,7 @@ import {
 } from "#execution/publish-session-events.js";
 import { type WithSessionStateDelta } from "#execution/session/state-delta.js";
 import { withSessionStateDelta } from "#execution/session/step-state-delta.js";
+import { readHitlState } from "#harness/hitl/index.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
 import {
   applyTransition,
@@ -56,6 +58,10 @@ export async function settleCancelledTurn(
   try {
     const step = { ...(await restoreSessionStep(input)), history: input.history };
     const durableState = step.durableSession.state;
+    await revokeOpenSignInCallbackSecrets(
+      storedProjection(durableState).view,
+      readHitlState(durableState).signIns,
+    );
     const detached = detachedContinuations(durableState).filter(
       (entry) => entry.task?.status !== "idle" && entry.task?.status !== "cancelled",
     );

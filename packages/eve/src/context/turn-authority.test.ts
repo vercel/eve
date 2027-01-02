@@ -5,6 +5,7 @@ import { ContextKey } from "#context/key.js";
 import { AuthKey, InitiatorAuthKey, SteeredByKey, TurnDeliveryIdsKey } from "#context/keys.js";
 import { serializeContext } from "#execution/session/serialize-context.js";
 import {
+  buildSessionValue,
   clearTurnSteeredBy,
   isTurnSteered,
   readTurnAuthority,
@@ -74,6 +75,37 @@ describe("TurnAuthority", () => {
     expect(ctx.has(SteeredByKey)).toBe(false);
   });
 
+  it("preserves explicit null InitiatorAuthKey when fallbackInitiatorToCurrent is enabled and omits undefined lineage in buildSessionValue", () => {
+    const unsetCtx = new ContextContainer();
+    unsetCtx.set(AuthKey, alice);
+    expect(sessionAuthSummary(unsetCtx, { fallbackInitiatorToCurrent: true })).toEqual({
+      current: alice,
+      initiator: alice,
+    });
+
+    const explicitNullCtx = new ContextContainer();
+    explicitNullCtx.set(AuthKey, alice);
+    explicitNullCtx.set(InitiatorAuthKey, null);
+    expect(sessionAuthSummary(explicitNullCtx, { fallbackInitiatorToCurrent: true })).toEqual({
+      current: alice,
+      initiator: null,
+    });
+
+    const session = buildSessionValue(explicitNullCtx, {
+      metadata: { tier: "pro" },
+      sequence: 0,
+      sessionId: "sess-1",
+      turnId: "turn_0",
+    });
+    expect("parent" in session).toBe(false);
+    expect("predecessor" in session).toBe(false);
+    expect(session).toEqual({
+      auth: { current: alice, initiator: null },
+      sessionId: "sess-1",
+      turn: { id: "turn_0", metadata: { tier: "pro" }, sequence: 0 },
+    });
+  });
+
   it("copies and updates serialized checkpoint authority without dropping or leaking steeredBy", () => {
     const sourceCtx = new ContextContainer();
     sourceCtx.set(AuthKey, alice);
@@ -99,10 +131,14 @@ describe("TurnAuthority", () => {
   it("isolates connection authorization resolver, token, and in-flight caches in detached auth scopes (security 1385)", async () => {
     const resolversKey = new ContextKey<Map<string, string>>(
       "eve.connectionAuthorizationResolvers",
+      { persistence: "virtual" },
     );
-    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens");
+    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens", {
+      persistence: "virtual",
+    });
     const inFlightKey = new ContextKey<Map<string, string>>(
       "eve.connectionAuthorizationInFlightTokens",
+      { persistence: "virtual" },
     );
     const sharedKey = new ContextKey<string>("eve.test.sharedNonCredential");
 
@@ -144,7 +180,9 @@ describe("TurnAuthority", () => {
   });
 
   it("yields scoped SessionKey and credential cache keys in entries() even when absent on parent", async () => {
-    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens");
+    const tokensKey = new ContextKey<Record<string, string>>("eve.connectionAuthorizationTokens", {
+      persistence: "virtual",
+    });
     const parent = new ContextContainer();
     parent.set(AuthKey, alice);
 

@@ -7,7 +7,7 @@ import {
   signInsEnded,
 } from "#execution/hitl/sign-in-callbacks.js";
 import { mergeCoreHost } from "#context/core-host.js";
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding, RemoteReplySecretBinding } from "#execution/child-binding.js";
 import type { RunAgentSessions } from "#execution/run-host.js";
 import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
 import { createSessionWorkflowRunsPort } from "#execution/tools/workflow/runs-port.js";
@@ -130,14 +130,28 @@ import { getAdapterKind } from "#channel/adapter.js";
 import { admitDeliveries } from "#harness/session-machine/deliveries.js";
 import { eventsOf } from "#harness/publication.js";
 import { createTurnEventHandler } from "#execution/session/turn-event-handler.js";
+import { forgetSessionLive } from "#definitions/cached-slot.js";
 import {
-  forgetSessionLive,
   installStack as installDefinitions,
   restoreStack as restoreDefinitions,
-} from "#definitions/cached-slot.js";
+} from "#runtime-stack/runtime-effects.js";
 import { bindMemoryInstrumentation } from "#memory/definition.js";
-import { PendingAuthorizationResultKey } from "#harness/authorization.js";
-import { CallbackBaseUrlKey } from "#execution/hitl/authorization-attempts.js";
+import { dropClosedSignInResults } from "#connections/auth-ports.js";
+import {
+  mergePendingAuthorizationResults,
+  PendingAuthorizationResultKey,
+} from "#harness/authorization.js";
+import {
+  recordSignInCallbackSecret,
+  revokeSignInCallbackSecret,
+  revokeSignInCallbackSecretsForEvents,
+  revokeSignInCallbackSecretsForUrls,
+} from "#execution/connections/sign-in-secret.js";
+import {
+  CallbackBaseUrlKey,
+  RecordSignInCallbackSecretKey,
+  RevokeSignInCallbackSecretKey,
+} from "#execution/hitl/authorization-attempts.js";
 import { readHitlState } from "#harness/hitl/index.js";
 import {
   createDurableSessionValues,
@@ -250,6 +264,11 @@ export interface SessionStepHost {
     parentSessionId: string,
     binding: RemoteChildBinding,
   ) => Promise<void>;
+  readonly recordRemoteReplySecret?: (
+    parentSessionId: string,
+    secret: string,
+    binding: Omit<RemoteReplySecretBinding, "active">,
+  ) => Promise<void>;
   readonly startWorkflowRun?: StartWorkflowToolRun;
   readonly toolStubs?: ToolStubHost;
   readonly deliver?: DurableHost["deliver"];
@@ -332,6 +351,7 @@ async function runSessionStepBody(
   durableSession = matchedSignIns.durableSession;
   delivery = matchedSignIns.delivery;
   const completedAuths = matchedSignIns.completedAuths;
+  const deferredExternalSignIns = matchedSignIns.deferredExternalSignIns;
 
   const hasMessagePayload =
     delivery?.payloads.some((payload) => payload.message !== undefined) === true;
@@ -377,13 +397,16 @@ async function runSessionStepBody(
     ...hydrateDurableSession(durableSession),
     history: validateHarnessModelMessages(input.history),
   };
-  const sandboxIdleTimeoutMs = (session: HarnessSession) =>
-    sessionSandboxIdleTimeoutMs({
+  const sandboxIdleTimeoutMs = (session: HarnessSession) => {
+    const channel = ctx.get(ChannelKey);
+    return sessionSandboxIdleTimeoutMs({
       agent,
-      channelState: ctx.get(ChannelKey)?.state,
+      channelKind: channel?.kind,
+      channelState: channel?.state,
       sandboxState: session.sandboxState,
       sessionId: durableSession.sessionId,
     });
+  };
   const instrumentation = bindSessionInstrumentation({
     agentName: agent.id,
     ctx,
@@ -441,13 +464,37 @@ async function runSessionStepBody(
       publisher,
     });
     const handleEvent: HandleEventFn = async (publication, messages) => {
-      const completesCompaction = eventsOf(publication).some(
+      const events = eventsOf(publication);
+      const completesCompaction = events.some(
         (event) =>
           event.type === "context.settled" &&
           event.data.kind === "compaction" &&
           event.data.outcome === "completed",
       );
       if (completesCompaction) compacted = true;
+      await revokeSignInCallbackSecretsForEvents(currentProjection(ctx).view, events);
+      if (deferredExternalSignIns.size > 0 && host.deliver !== undefined) {
+        const baseUrl = ctx.get(CallbackBaseUrlKey);
+        if (baseUrl !== undefined) {
+          const own = ownCallbacks(durableSession.sessionId, baseUrl);
+          const tables = currentProjection(ctx).view;
+          const settled = events.flatMap((event) => {
+            if (event.type !== "interaction.settled") return [];
+            const { interactionId, outcome, reason } = event.data;
+            if (!deferredExternalSignIns.delete(interactionId)) return [];
+            if (outcome === "accepted" || outcome === "declined") {
+              const signIn = tables.interactions[interactionId]?.request.signIn;
+              return signIn === undefined
+                ? []
+                : signInsAnswered(tables, { interactionId, outcome, signIn }, own);
+            }
+            return signInsEnded(tables, { interactionId, reason: reason ?? outcome }, own);
+          });
+          if (settled.length > 0) {
+            await settleSignIns(signInDelivery(host.deliver), settled);
+          }
+        }
+      }
       await emitTurnEvent(publication, messages);
     };
     const previousAdapterState =
@@ -497,12 +544,32 @@ async function runSessionStepBody(
       if (resolved !== undefined && delivery.auth !== undefined && resolved.auth === undefined) {
         resolved = { ...resolved, auth: delivery.auth };
       }
+      if (
+        resolved !== undefined &&
+        resolved.message !== undefined &&
+        (delivery.urlGrants?.length ?? 0) > 0
+      ) {
+        resolved = {
+          ...resolved,
+          urlGrants: [...(resolved.urlGrants ?? []), ...delivery.urlGrants!],
+        };
+      }
     }
+    const open = openRequests(storedProjection(durableSession.state).view);
+    const openIds = new Set(open.map((row) => row.interactionId));
+    const openQuestionIds = new Set(
+      open.filter((row) => row.request.kind === "question").map((row) => row.interactionId),
+    );
+    const resolvedHasMessage = resolved?.message !== undefined;
+    const hasIncomingLiveAnswers =
+      !resolvedHasMessage &&
+      (resolved?.answers ?? []).some((answer) => openIds.has(answer.interactionId));
     const answers =
       delivery?.auth === undefined
         ? undefined
         : attributeAnswers({
-            owner: startedBetweenTurns ? undefined : (previousAuth ?? null),
+            owner:
+              startedBetweenTurns && !hasIncomingLiveAnswers ? undefined : (previousAuth ?? null),
             responder: delivery.auth,
             state: durableSession.state,
             stepInput: resolved,
@@ -510,21 +577,18 @@ async function runSessionStepBody(
     if (answers !== undefined) resolved = answers;
     const ignoredActiveDelivery =
       delivery !== undefined && resolved === undefined && !startedBetweenTurns;
-    const openQuestionIds = new Set(
-      openRequests(storedProjection(durableSession.state).view)
-        .filter((row) => row.request.kind === "question")
-        .map((row) => row.interactionId),
-    );
+    const retainedAnswers = resolved?.answers ?? [];
+    const hasLiveAnswers =
+      !resolvedHasMessage && retainedAnswers.some((answer) => openIds.has(answer.interactionId));
     const hasQuestionAnswers =
-      answers !== undefined &&
-      (answers.answers ?? []).some((answer) => openQuestionIds.has(answer.interactionId));
+      hasLiveAnswers && retainedAnswers.some((answer) => openQuestionIds.has(answer.interactionId));
     const postPrincipal = resolvePostDeliverPrincipal({
       currentAuth: ctx.get(AuthKey),
       deferCallerSteeredClear: prePrincipal.deferCallerSteeredClear,
       deliveryAuth: delivery?.auth,
       deliverySteeredBy: delivery?.steeredBy,
       hadInitiator,
-      hasAnswers: answers !== undefined,
+      hasAnswers: hasLiveAnswers,
       hasQuestionAnswers,
       hasDelivery: delivery !== undefined,
       ignoredActiveDelivery,
@@ -532,13 +596,12 @@ async function runSessionStepBody(
       principalPolicy: delivery?.principalPolicy,
       previousAuth,
       previousSteeredBy,
-      resolvedHasMessage: resolved?.message !== undefined,
+      resolvedHasMessage,
       sessionStarted: initialEmissionState.sessionStarted,
       startedBetweenTurns,
     });
     if (postPrincipal.clearInitiator) ctx.delete(InitiatorAuthKey);
-    if (postPrincipal.turnAuth === undefined) ctx.delete(AuthKey);
-    else ctx.set(AuthKey, postPrincipal.turnAuth);
+    ctx.set(AuthKey, postPrincipal.turnAuth ?? null);
     if (postPrincipal.steeredBy !== undefined) setSteeredBy(ctx, postPrincipal.steeredBy);
     const shouldDeferCallerClear = postPrincipal.shouldDeferCallerClear;
     if (ignoredActiveDelivery) {
@@ -602,7 +665,7 @@ async function runSessionStepBody(
     const publishAdmission = async (runtime: ReturnType<typeof buildRuntimeIdentity>) => {
       const facts = admissionFacts(runtime);
       if (facts.length === 0) return;
-      const created = sessionProvider.create(ctx, initialSession);
+      const created = sessionProvider.create(ctx, initialSession, resolved?.metadata);
       ctx.setVirtualContext(SessionKey, created.value);
       const registry = await connectionProvider.create(ctx, initialSession);
       if (registry !== undefined) ctx.setVirtualContext(ConnectionRegistryKey, registry.value);
@@ -776,6 +839,7 @@ async function runSessionStepBody(
                 startedWorkflowRun = true;
               },
               recordRemoteBinding: host.recordRemoteBinding,
+              recordRemoteReplySecret: host.recordRemoteReplySecret,
             });
       const hostOverrides =
         workflowRuns === undefined && sessions === undefined
@@ -854,9 +918,20 @@ async function runSessionStepBody(
               if (firstCall && input.input?.control === undefined) {
                 startSessionPrewarmers(ctx, "turn");
               }
+              if (host.callbackBaseUrl !== undefined) {
+                ctx.setVirtualContext(CallbackBaseUrlKey, host.callbackBaseUrl);
+              }
               ctx.setVirtualContext(HandleEventKey, handleEvent);
               if (host.deliver !== undefined)
                 ctx.setVirtualContext(ResumeSignInKey, signInDelivery(host.deliver));
+              ctx.setVirtualContext(
+                RecordSignInCallbackSecretKey,
+                ({ attemptId, connectionName, secret, sessionId }) =>
+                  recordSignInCallbackSecret(sessionId, secret, { attemptId, connectionName }),
+              );
+              ctx.setVirtualContext(RevokeSignInCallbackSecretKey, ({ secret, sessionId }) =>
+                revokeSignInCallbackSecret(sessionId, secret),
+              );
               const stubs = ctx.get(ToolStubsKey);
               if (stubs !== undefined) {
                 ctx.setVirtualContext(ToolStubPlaybackKey, toolStubPlayback(host.toolStubs, stubs));
@@ -994,19 +1069,15 @@ function signInCompletionsOf(matches: readonly MatchedAuthorizationCallback[]): 
         result.callback.params.error === SIGN_IN_DECLINED ? [result.attemptId] : [],
       ),
     ),
+    deferred: new Set(
+      matches.flatMap(({ result }) =>
+        result.callback.params.error !== SIGN_IN_DECLINED &&
+        (result.source === "external" || result.callback.params.error !== undefined)
+          ? [result.attemptId]
+          : [],
+      ),
+    ),
   };
-}
-
-function dropClosedSignInResults(ctx: ContextContainer): void {
-  const results = ctx.get(PendingAuthorizationResultKey);
-  if (results === undefined) return;
-  const { interactions } = currentProjection(ctx).view;
-  const open = results.filter(
-    (result) => interactions[signInInteractionId(result)]?.status === "open",
-  );
-  if (open.length === results.length) return;
-  ctx.delete(PendingAuthorizationResultKey);
-  if (open.length > 0) ctx.set(PendingAuthorizationResultKey, open);
 }
 
 function stoppedForPerson(result: StepResult): boolean {
@@ -1059,41 +1130,61 @@ async function matchStepSignIns(
   host: SessionStepHost,
 ): Promise<{
   readonly completedAuths: ReturnType<typeof matchAuthorizationCallbacks>["matches"] | undefined;
+  readonly deferredExternalSignIns: Set<string>;
   readonly delivery: NonNullable<TurnStepInput["input"]>["delivery"];
   readonly durableSession: ReturnType<typeof readDurableSession>;
 }> {
+  dropClosedSignInResults(ctx);
+  const deferredExternalSignIns = new Set<string>();
   const { signIns } = readHitlState(durableSession.state);
   if (signIns.length === 0 || delivery === undefined) {
-    return { completedAuths: undefined, delivery, durableSession };
+    return { completedAuths: undefined, deferredExternalSignIns, delivery, durableSession };
   }
   const { matches, remainingPayloads } = matchAuthorizationCallbacks(signIns, delivery.payloads);
   const remaining = { ...delivery, payloads: remainingPayloads };
   if (matches.length === 0) {
-    return { completedAuths: undefined, delivery: remaining, durableSession };
+    return {
+      completedAuths: undefined,
+      deferredExternalSignIns,
+      delivery: remaining,
+      durableSession,
+    };
+  }
+  await revokeSignInCallbackSecretsForUrls(matches.map(({ challenge }) => challenge.hookUrl));
+  const isDeferredExternal = (result: MatchedAuthorizationCallback["result"]): boolean =>
+    result.source === "external" && result.callback.params.error !== SIGN_IN_DECLINED;
+  for (const { challenge, result } of matches) {
+    if (isDeferredExternal(result)) {
+      deferredExternalSignIns.add(signInInteractionId(challenge));
+    }
   }
   const baseUrl = ctx.get(CallbackBaseUrlKey);
   if (baseUrl !== undefined && host.deliver !== undefined) {
     const own = ownCallbacks(durableSession.sessionId, baseUrl);
     const tables = checkpointProjection.view;
-    await settleSignIns(
-      signInDelivery(host.deliver),
-      matches.flatMap(({ challenge, result }) => {
-        const answer = ownSignInAnswer(tables, challenge, result.callback);
-        if (answer !== undefined) return signInsAnswered(tables, answer, own);
-        const error = result.callback.params["error"];
-        return error === undefined
-          ? []
-          : signInsEnded(
-              tables,
-              { interactionId: signInInteractionId(challenge), reason: error },
-              own,
-            );
-      }),
-    );
+    const immediate = matches.flatMap(({ challenge, result }) => {
+      if (isDeferredExternal(result)) return [];
+      const answer = ownSignInAnswer(tables, challenge, result.callback);
+      if (answer !== undefined) return signInsAnswered(tables, answer, own);
+      const error = result.callback.params["error"];
+      return error === undefined
+        ? []
+        : signInsEnded(
+            tables,
+            { interactionId: signInInteractionId(challenge), reason: error },
+            own,
+          );
+    });
+    if (immediate.length > 0) {
+      await settleSignIns(signInDelivery(host.deliver), immediate);
+    }
   }
   ctx.set(
     PendingAuthorizationResultKey,
-    matches.map((match) => match.result),
+    mergePendingAuthorizationResults(
+      ctx.get(PendingAuthorizationResultKey),
+      matches.map((match) => match.result),
+    ),
   );
   const view = sessionView(checkpointProjection, durableSession.state);
   const transition = matchSignIns(view, {
@@ -1102,6 +1193,7 @@ async function matchStepSignIns(
   if (transition.events.length !== 0) throw new Error("matchSignIns must not emit events.");
   return {
     completedAuths: matches,
+    deferredExternalSignIns,
     delivery: remainingPayloads.length === 0 ? undefined : remaining,
     durableSession: saveTransition(durableSession, transition),
   };

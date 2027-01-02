@@ -8,7 +8,9 @@ import { createAgent } from "#embed/create-agent.js";
 import { installedDurableHost, installedInProcessRuntime } from "#execution/hosts.js";
 import { runWithInProcessWorkflowHost } from "#hosts/local/workflow-shim.js";
 import { createWebhook } from "#hosts/workflow/runtime/index.js";
+import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/http/dev-client-address.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
+import { EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH } from "#protocol/routes.js";
 import { sessions } from "#public/server/index.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
@@ -240,6 +242,53 @@ describe("in-process HTTP dev server", () => {
     } finally {
       if (previousBaseUrl === undefined) delete process.env.WORKFLOW_LOCAL_BASE_URL;
       else process.env.WORKFLOW_LOCAL_BASE_URL = previousBaseUrl;
+      await server.close();
+    }
+  });
+
+  it("guards GET /eve/v1/dev/runtime-artifacts to local development callers", async () => {
+    const model = markMockModel(
+      new MockLanguageModelV4({
+        doStream: async () => textStreamResult("ok"),
+        modelId: "in-process-artifacts-guard",
+        provider: "eve-test",
+      }),
+    );
+    const agent = await createAgent({
+      model,
+      modelContextWindowTokens: 200_000,
+      name: "artifacts-guard-agent",
+      sandbox: JustBashSandbox.environment(),
+    });
+
+    const previousEveDev = process.env.EVE_DEV;
+    process.env.EVE_DEV = "1";
+    const server = await startInProcessHttpServer({ agent, serverId: "dev-srv-1" });
+    try {
+      const artifactsUrl = `${server.url}${EVE_DEV_RUNTIME_ARTIFACTS_ROUTE_PATH}`;
+
+      const localResponse = await fetch(artifactsUrl);
+      expect(localResponse.status).toBe(200);
+      await expect(localResponse.json()).resolves.toMatchObject({
+        revision: expect.any(String),
+        serverId: "dev-srv-1",
+      });
+
+      const crossSiteResponse = await fetch(artifactsUrl, {
+        headers: { origin: "https://other.example" },
+      });
+      expect(crossSiteResponse.status).toBe(403);
+
+      const remotePeerResponse = await fetch(artifactsUrl, {
+        headers: { [DEVELOPMENT_PROXY_PEER_HEADER]: "192.0.2.10" },
+      });
+      expect(remotePeerResponse.status).toBe(403);
+    } finally {
+      if (previousEveDev === undefined) {
+        delete process.env.EVE_DEV;
+      } else {
+        process.env.EVE_DEV = previousEveDev;
+      }
       await server.close();
     }
   });

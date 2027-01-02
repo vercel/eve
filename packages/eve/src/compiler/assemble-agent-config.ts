@@ -1,7 +1,5 @@
+import type { RuntimeAgentDefinition, StaticAgentEntry } from "#agent-config/types.js";
 import type { ProgrammaticModuleNamespace } from "#compiler/source-graph.js";
-import { getBoundSandboxEnvironment, isSandboxEnvironment } from "#context/sandbox-environment.js";
-import type { StaticAgentEntry } from "#execution/session/runtime-artifacts-source.js";
-import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { IncompatibleBundleFormatError } from "#shared/bundle-format.js";
 import type { HostBuildMetadata } from "#shared/host-metadata.js";
@@ -86,15 +84,7 @@ export const staticResourceKey = (nodeId: string | undefined, sourceId: string):
     ? sourceId
     : `${nodeId}::${sourceId}`;
 
-export function extractSandboxProviderName(sandbox: unknown): string | undefined {
-  if (isSandboxEnvironment(sandbox)) return sandbox.provider;
-  if (typeof sandbox === "function") return getBoundSandboxEnvironment(sandbox)?.provider;
-  const env =
-    typeof sandbox === "object" && sandbox !== null
-      ? (sandbox as { readonly environment?: unknown }).environment
-      : undefined;
-  return isSandboxEnvironment(env) ? env.provider : undefined;
-}
+export { extractSandboxProviderName } from "#agent-config/sandbox.js";
 
 export async function resolveEntryChannelModules(
   modulesByNode: Readonly<Record<string, Readonly<Record<string, ProgrammaticModuleNamespace>>>>,

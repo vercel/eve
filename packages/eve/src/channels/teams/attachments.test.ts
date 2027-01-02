@@ -196,6 +196,89 @@ describe("createTeamsFetchFile", () => {
     ).resolves.toMatchObject({ mediaType: "image/png" });
     expect(apiFetch).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    "https://169.254.169.254/latest/meta-data",
+    "https://127.0.0.1/internal",
+    "https://10.0.0.1/secret",
+    "https://192.168.1.1/secret",
+    "https://[::1]/internal",
+    "https://[::ffff:169.254.169.254]/latest/meta-data",
+    "https://localhost/internal",
+  ])("rejects blocked destination %s even when allowedHosts is '*'", async (url) => {
+    const apiFetch = vi.fn();
+    const policy = normalizeTeamsFilesPolicy({ allowedHosts: "*", enabled: true });
+    const fetchFile = createTeamsFetchFile(policy, {
+      credentials: { tokenProvider: () => "connector-token" },
+      fetch: apiFetch,
+    });
+
+    await expect(fetchFile(url)).resolves.toBeNull();
+    expect(apiFetch).not.toHaveBeenCalled();
+    expect(collectTeamsFileParts([{ contentType: "image/png", contentUrl: url }], policy)).toEqual(
+      [],
+    );
+  });
+
+  it.each([
+    "https://user:pass@smba.trafficmanager.net/attachments/image",
+    "https://user@files.example.com/report.pdf",
+  ])("rejects URL credentials in %s", async (url) => {
+    const apiFetch = vi.fn();
+    const policy = normalizeTeamsFilesPolicy({ allowedHosts: "*", enabled: true });
+    const fetchFile = createTeamsFetchFile(policy, {
+      credentials: { tokenProvider: () => "connector-token" },
+      fetch: apiFetch,
+    });
+
+    await expect(fetchFile(url)).resolves.toBeNull();
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it("passes an abort signal timeout and cancels redirect response bodies", async () => {
+    const canceled = vi.fn();
+    const redirectBody = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+      },
+      cancel() {
+        canceled();
+      },
+    });
+    const apiFetch = vi.fn<typeof fetch>().mockImplementationOnce(async (_url, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return new Response(redirectBody, {
+        headers: { location: "https://169.254.169.254/latest/meta-data" },
+        status: 302,
+      });
+    });
+    const fetchFile = createTeamsFetchFile(
+      normalizeTeamsFilesPolicy({ allowedHosts: "*", enabled: true }),
+      { credentials: { tokenProvider: () => "connector-token" }, fetch: apiFetch },
+    );
+
+    await expect(fetchFile("https://files.example.com/start")).rejects.toThrow("not allowed");
+    expect(canceled).toHaveBeenCalledTimes(1);
+  });
+
+  it("wraps invalid redirect Location headers in EveAttachmentError instead of throwing TypeError", async () => {
+    const apiFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(null, {
+        headers: { location: "http://[invalid" },
+        status: 302,
+      }),
+    );
+    const fetchFile = createTeamsFetchFile(
+      normalizeTeamsFilesPolicy({ allowedHosts: ["files.example.com"], enabled: true }),
+      { credentials: { tokenProvider: () => "connector-token" }, fetch: apiFetch },
+    );
+
+    await expect(fetchFile("https://files.example.com/start")).rejects.toMatchObject({
+      adapterKind: "teams",
+      kind: "resolver-threw",
+      message: expect.stringMatching(/invalid location/),
+    });
+  });
 });
 
 describe("collectTeamsFileParts", () => {

@@ -1,4 +1,4 @@
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
+import { composeCatalogEntry } from "#approval/agent.js";
 import type { InvokeToolFn } from "#channel/invoke-tool.js";
 import type { InvocableToolCandidate } from "#channel/tool-eligibility.js";
 import { ROOT_RUNTIME_AGENT_NODE_ID } from "#context/key-names.js";
@@ -53,7 +53,13 @@ async function invokeToolRuntimeFromAgent(input: {
       sourceId: `tool:${name}`,
     });
   }
-  const tools: HarnessToolMap = withAgentApprovalOnEntries(rawTools, input.agent.config?.approval);
+  const agentApproval = input.agent.config?.approval;
+  const tools: HarnessToolMap = new Map(
+    [...rawTools].map(([name, definition]) => [
+      name,
+      composeCatalogEntry(definition, agentApproval),
+    ]),
+  );
   const sandbox = await input.agent.sandbox();
   return {
     ...(input.agent.appRoot !== undefined && { appRoot: input.agent.appRoot }),

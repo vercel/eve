@@ -1,5 +1,17 @@
 # @eve/video
 
+## 0.1.5
+
+Released 2027-01-01 · [Compare with 0.1.4](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.4...%40eve%2Fvideo%400.1.5)
+
+### Bug Fixes
+
+- Enforce root directory containment checks when reading and writing local disk storage entries. ([#8482](https://github.com/vercel/eve/pull/8482))
+
+### Dependencies
+
+- Updated eve to 1.34.0.
+
 ## 0.1.4
 
 Released 2026-12-25 · [Compare with 0.1.3](https://github.com/vercel/eve/compare/%40eve%2Fvideo%400.1.3...%40eve%2Fvideo%400.1.4)

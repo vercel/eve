@@ -120,6 +120,7 @@ export function createDockerSandboxProvider(
   ): Promise<SandboxConnection<DockerSandboxExtensions>> {
     await ensureDaemon();
     let running = await inspectContainerRunning(containerName);
+    let initialNetworkPolicy: DockerSandboxRuntimeOptions["networkPolicy"];
     if (running === undefined) {
       if (!createIfMissing) {
         throw new SandboxSessionGoneError(
@@ -136,11 +137,12 @@ export function createDockerSandboxProvider(
         });
       }
       try {
+        const requestedPolicy = openOptions?.networkPolicy ?? "allow-all";
         await startDockerContainer({
           cli,
           containerName,
           image: artifact.imageReference,
-          initialNetworkPolicy: openOptions?.networkPolicy ?? "allow-all",
+          initialNetworkPolicy: requestedPolicy,
           options,
           role: "session",
           tags: {
@@ -148,6 +150,7 @@ export function createDockerSandboxProvider(
             sessionId: context.session.id,
           },
         });
+        initialNetworkPolicy = requestedPolicy;
         running = true;
       } catch (error) {
         running = /is already in use/u.test(toErrorMessage(error))
@@ -165,21 +168,28 @@ export function createDockerSandboxProvider(
     return createDockerConnection({
       cli,
       containerIdentity: await resolveDockerHandleIdentity(cli, containerName),
+      initialNetworkPolicy,
     });
   }
 
   return {
     async onSessionEnd(context, state, { signal }) {
+      const containerName =
+        state != null
+          ? requireDockerSessionState(state, context).containerName
+          : dockerSessionName(context);
       await ensureDaemon();
-      const containerName = state?.containerName ?? dockerSessionName(context);
       const removed = await cli.run(["rm", "-f", containerName], { signal });
       if (removed.exitCode !== 0 && !/no such container/iu.test(removed.stderr)) {
         expectDockerSuccess(removed, `delete sandbox session container "${containerName}"`);
       }
     },
     async onSessionIdle(context, state, { signal }) {
+      const containerName =
+        state != null
+          ? requireDockerSessionState(state, context).containerName
+          : dockerSessionName(context);
       await ensureDaemon();
-      const containerName = state?.containerName ?? dockerSessionName(context);
       const stopped = await cli.run(["stop", "-t", "0", containerName], { signal });
       if (stopped.exitCode !== 0 && !/no such container/iu.test(stopped.stderr)) {
         expectDockerSuccess(stopped, `stop idle sandbox session container "${containerName}"`);
@@ -254,7 +264,11 @@ export function createDockerSandboxProvider(
             await copyDockerResources(cli, buildContainerIdentity, resourcesPath);
           }
           await context.populate(
-            createDockerConnection({ cli, containerIdentity: buildContainerIdentity }),
+            createDockerConnection({
+              cli,
+              containerIdentity: buildContainerIdentity,
+              initialNetworkPolicy: "allow-all",
+            }),
             resourcesPath === undefined ? undefined : { mountedAt: DOCKER_RESOURCES_MOUNT_PATH },
           );
           if (resourcesPath !== undefined) {
@@ -292,7 +306,7 @@ export function createDockerSandboxProvider(
       return { imageReference };
     },
     async resume(context, artifactValue, stateValue) {
-      const state = requireDockerSessionState(stateValue);
+      const state = requireDockerSessionState(stateValue, context);
       return await openDockerSession(context, undefined, artifactValue, state.containerName, false);
     },
     async start(context, openOptions, artifactValue) {
@@ -329,8 +343,18 @@ function requirePreparedDockerArtifact(artifact: SandboxJson): DockerSandboxPrep
   return { imageReference: artifact.imageReference };
 }
 
-function requireDockerSessionState(state: SandboxJson): DockerSandboxSessionState {
-  if (!isObject(state) || state.version !== 2 || typeof state.containerName !== "string") {
+function requireDockerSessionState(
+  state: SandboxJson,
+  context: SandboxSessionContext,
+): DockerSandboxSessionState {
+  const expected = dockerSessionName(context);
+  if (
+    !isObject(state) ||
+    state.version !== 2 ||
+    typeof state.containerName !== "string" ||
+    state.containerName.startsWith("-") ||
+    state.containerName !== expected
+  ) {
     throw invalidSandboxSessionStateError("Docker sandbox");
   }
   return { containerName: state.containerName, version: 2 };

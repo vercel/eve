@@ -68,7 +68,7 @@ The [`@workflow/world-postgres`](https://www.npmjs.com/package/@workflow/world-p
 
 5. Build and start the server as usual with `eve build` and `eve start`.
 
-eve runs the Postgres world's queued work inside each process, so nothing outside the process needs `/.well-known/workflow/v1/flow`. On this world that route accepts deliveries without authentication, so block it at your proxy. Forward `/.well-known/workflow/v1/webhook/` only if your agent calls `createWebhook()`.
+eve runs the Postgres world's queued work inside each process (`registerHandler`), so `/.well-known/workflow/v1/flow` returns `404` over HTTP; blocking it at your proxy is still recommended. Forward `/.well-known/workflow/v1/webhook/` only if your agent calls `createWebhook()`.
 
 ### Tune the Postgres world
 

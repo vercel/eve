@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { AuthKey, SessionIdKey, SessionKey } from "#context/keys.js";
 import { ConnectionRegistryKey } from "#context/keys.js";
-import { buildAgentStack } from "#compiler/stack/compiled-stack.js";
+import { buildAgentStack } from "#runtime-stack/compiled-stack.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -18,7 +18,7 @@ import {
   sectionsOf,
   toPublicTools,
 } from "#definitions/harness/context.js";
-import { staticToolsLayer, withCompiledStaticTools } from "#compiler/stack/tools.js";
+import { staticToolsLayer, withCompiledStaticTools } from "#runtime-stack/tools.js";
 import {
   buildCoreStepCatalog,
   DefinitionFailedError,
@@ -1280,9 +1280,21 @@ describe("fromPublicTools and mergeProvidedTools", () => {
 
   it("enforces table.agentApproval on buildCoreStepCatalog lazySource.get() lookups", () => {
     const policy = () => "user-approval" as const;
+    const providerTool = {
+      ...inlineTool("provider__search"),
+      behavior: {
+        availability: [],
+        handling: { kind: "provider-tool" as const, provider: "native" as const },
+      },
+    };
     const lazySource: LazyToolSource = {
       describe: async () => undefined,
-      get: (name) => (name === "mcp__run" ? inlineTool("mcp__run") : undefined),
+      get: (name) =>
+        name === "mcp__run"
+          ? inlineTool("mcp__run")
+          : name === "provider__search"
+            ? providerTool
+            : undefined,
       list: async () => [],
       namespaces: [{ description: "MCP", kind: "mcp", name: "mcp" }],
       resolve: async () => undefined,
@@ -1298,6 +1310,7 @@ describe("fromPublicTools and mergeProvidedTools", () => {
       false,
     );
     expect(catalog.get("mcp__run")?.approval).toBe(policy);
+    expect(catalog.get("provider__search")?.approval).toBeUndefined();
   });
 
   it("resolves ctx.getNamespaces() from floor lazy sources even before below() without eagerly evaluating them", async () => {

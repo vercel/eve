@@ -5,6 +5,7 @@ import type { LanguageModel, ModelMessage, ToolSet, UserContent } from "ai";
 
 import type { ApprovalResponse, ApprovalResponseAuth } from "#approval/definition.js";
 import {
+  activeAlsContext,
   type ContextContainer,
   contextScopeValue,
   withContextScopeValue,
@@ -26,6 +27,7 @@ import type {
   ScopedAuthorizationRequiredError,
 } from "#shared/authorization-errors.js";
 import type { SessionEvent } from "#protocol/session-event.js";
+import type { RuntimeIdentity } from "#protocol/session-events/families/session.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import type { RenderAttachment } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
@@ -172,7 +174,7 @@ export interface StepLifecyclePort {
   openStep?(input: {
     readonly abortSignal?: AbortSignal;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly input?: HarnessStepInput;
     readonly now?: () => number;
     readonly session: HarnessSession;
@@ -181,7 +183,7 @@ export interface StepLifecyclePort {
     readonly abortSignal?: AbortSignal;
     readonly cancelTurn?: (cancel: { readonly hook: string; readonly reason?: string }) => void;
     readonly ctx: ContextContainer;
-    readonly harness: import("#definitions/harness/stack.js").HarnessStack;
+    readonly harness: import("#definitions/harness/stack-model.js").HarnessStack;
     readonly history: readonly ModelMessage[];
     readonly publication: SessionPublication;
     readonly view: SessionView;
@@ -233,7 +235,7 @@ export interface ModelErrorsPort {
 export interface GatewayModelPort {
   attributionHeaders?(
     profile: ModelProfile,
-    runtimeIdentity: import("#harness/types.js").KernelConfig["runtimeIdentity"],
+    runtimeIdentity: RuntimeIdentity | undefined,
   ): Record<string, string> | undefined;
   withTraceContext?(
     model: LanguageModel,
@@ -443,20 +445,28 @@ export function withCoreHost<T>(host: HostPorts, run: () => T): T {
   return withContextScopeValue(CORE_HOST_SCOPE, scopedHostStateOf(host), run);
 }
 
-export function coreHost(): CoreHost {
-  return contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.raw ?? hostState.active;
+function selectCoreHostState(ctx?: Pick<ContextReader, "get">): ScopedHostState {
+  const explicit = ctx?.get(CoreHostKey);
+  if (explicit !== undefined) return { raw: explicit, resolved: explicit };
+  const scoped = contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE);
+  if (scoped !== undefined) return scoped;
+  const active = ctx === undefined ? activeAlsContext()?.get(CoreHostKey) : undefined;
+  if (active !== undefined) return { raw: active, resolved: active };
+  return { raw: hostState.active, resolved: hostState.resolved };
 }
 
-export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost");
+export function coreHost(ctx?: Pick<ContextReader, "get">): CoreHost {
+  return selectCoreHostState(ctx).raw;
+}
+
+export const CoreHostKey = /*#__PURE__*/ new ContextKey<ResolvedCoreHost>("eve.coreHost", {
+  persistence: "virtual",
+});
 
 export function hostOf(ctx?: Pick<ContextReader, "get">): CoreHost {
-  return ctx?.get(CoreHostKey) ?? coreHost();
+  return selectCoreHostState(ctx).raw;
 }
 
 export function resolvedCoreHost(ctx?: Pick<ContextReader, "get">): ResolvedCoreHost {
-  return (
-    ctx?.get(CoreHostKey) ??
-    contextScopeValue<ScopedHostState>(CORE_HOST_SCOPE)?.resolved ??
-    hostState.resolved
-  );
+  return selectCoreHostState(ctx).resolved;
 }

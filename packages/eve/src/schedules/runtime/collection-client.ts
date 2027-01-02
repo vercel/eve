@@ -106,6 +106,7 @@ const NO_SCHEDULED_RUNS: Runtime = {
 
 export const ScheduleDispatchTargetKey = new ContextKey<ScheduleDispatchTarget>(
   "eve.schedules.dispatchTarget",
+  { persistence: "virtual" },
 );
 
 function resolveScheduleDispatchTarget(ctx: Pick<ContextReader, "get">): ScheduleDispatchTarget {

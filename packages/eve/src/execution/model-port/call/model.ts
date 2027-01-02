@@ -1,7 +1,7 @@
 import { gateway as defaultGateway, type LanguageModel } from "ai";
 
 import type { GatewayModelPort } from "#context/core-host.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import {
   evaluateStepModel,
   stepModel,

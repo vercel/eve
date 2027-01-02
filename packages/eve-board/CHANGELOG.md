@@ -1,5 +1,34 @@
 # @eve/board
 
+## 0.8.1
+
+Released 2027-01-01 · [Compare with 0.8.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.8.0...%40eve%2Fboard%400.8.1)
+
+### Bug Fixes
+
+- Add an optional `wakeAuth` setting on board channel definitions for configuring wake route authentication. ([#8482](https://github.com/vercel/eve/pull/8482))
+
+### Dependencies
+
+- Updated eve to 1.34.0.
+
+## 0.8.0
+
+Released 2027-01-01 · [Compare with 0.7.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.7.0...%40eve%2Fboard%400.8.0)
+
+### Features
+
+- Add the `cancel_task` tool so agents can cancel open (`waiting`, `ready`, `blocked`, `claimed`, or `failed`) board tasks by ID with a reason within their authorized channel scope, handling already-terminal tasks idempotently. ([#8360](https://github.com/vercel/eve/pull/8360))
+- Overlap independent Board wake reads and typing updates with turn dispatch and emit distinct OpenTelemetry spans for Board pre-send stages versus session enqueue. ([#8412](https://github.com/vercel/eve/pull/8412))
+
+### Bug Fixes
+
+- Always offer `complete_task`, `block_task`, `fail_task`, and `release_task` and validate task claim state when called, allowing sessions woken with a multi-tenant task claim to release the task before the turn ends without re-waking the same profile. ([#8353](https://github.com/vercel/eve/pull/8353))
+
+### Dependencies
+
+- Updated eve to 1.33.0.
+
 ## 0.7.0
 
 Released 2026-12-19 · [Compare with 0.6.0](https://github.com/vercel/eve/compare/%40eve%2Fboard%400.6.0...%40eve%2Fboard%400.7.0)

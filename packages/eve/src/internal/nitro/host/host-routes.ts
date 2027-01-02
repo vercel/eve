@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import type { NitroEventHandler } from "nitro/types";
 
 import { isBuiltInHealthHandler } from "#eve-channel/support.js";
-import { resolveConnectionValue } from "#compiler/stack/connection-definition.js";
+import { resolveConnectionValue } from "#agent-config/connections.js";
 import type { RuntimeAgentDefinition } from "#hosts/runtime/blueprint.js";
 import {
   flattenAgentConfigExtensions,
@@ -35,6 +35,7 @@ import {
   renderWorkflowFileHandler,
   ROUTE_CONFIG_ID,
 } from "#internal/nitro/host/route-handlers.js";
+import type { PrivateVercelFunctionKind } from "#internal/nitro/routes/private-function-guard.js";
 import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
@@ -48,7 +49,15 @@ import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-
 
 const backlogLog = createLogger("build.workflow-backlog");
 
-export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
+export type HostRouteVercelFunction = PrivateVercelFunctionKind;
+
+export type HostRouteAuthPolicy =
+  | "channel-auth"
+  | "verified-webhook"
+  | "private-vercel-function"
+  | "local-dev-only"
+  | "public-discovery"
+  | "internal-cluster";
 
 type HostRoute =
   | {
@@ -75,6 +84,7 @@ type HostRoute =
       readonly kind: "schedule-consumer";
       readonly method: "POST";
       readonly path: string;
+      readonly privateVercelFunction: "schedule-queue";
       readonly vercelFunction: "schedule-queue";
     }
   | { readonly kind: "workflow-backlog"; readonly method: "GET"; readonly path: string }
@@ -83,8 +93,20 @@ type HostRoute =
       readonly method: "ALL";
       readonly path: string;
       readonly directQueuePrefix?: string;
+      readonly privateVercelFunction?: "workflow-queue";
       readonly vercelFunction: "workflow-queue";
     };
+
+export const HOST_ROUTE_AUTH_CLASSIFICATION = {
+  channel: "channel-auth",
+  "channel-preflight": "public-discovery",
+  "connection-event": "verified-webhook",
+  "development-schedule": "local-dev-only",
+  "development-session": "local-dev-only",
+  "schedule-consumer": "private-vercel-function",
+  "workflow-backlog": "internal-cluster",
+  workflow: "private-vercel-function",
+} as const satisfies Record<HostRoute["kind"], HostRouteAuthPolicy>;
 
 export interface HostScheduleTask extends ScheduleRegistration {
   readonly nitroTaskName: string;
@@ -185,6 +207,7 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       kind: "schedule-consumer",
       method: "POST",
       path: staticVercelFunctionPath(EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH),
+      privateVercelFunction: "schedule-queue",
       vercelFunction: "schedule-queue",
     });
   }
@@ -196,6 +219,7 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
     method: "ALL",
     path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
     vercelFunction: "workflow-queue",
+    ...(input.vercel && { privateVercelFunction: "workflow-queue" }),
     ...(hasDirectWorkflowQueue(input) && {
       directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
     }),
@@ -339,6 +363,7 @@ export async function renderHostRoutes(
           renderHostHandler({
             handlerExport: "handleScheduleCollectionConsumer",
             modulePath: "src/internal/nitro/routes/schedule-collection-consumer.ts",
+            privateVercelFunction: route.privateVercelFunction,
           }),
           { method: route.method, route: route.path },
         );
@@ -439,6 +464,7 @@ async function writeWorkflowFileHandler(
                   ? undefined
                   : relativeImportSpecifier(directory, input.workflowWorldPluginPath),
             },
+      privateVercelFunction: route.privateVercelFunction,
       workflowsImportSpecifier: relativeImportSpecifier(
         directory,
         input.workflowArtifacts.workflowsPath,

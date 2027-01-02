@@ -1,10 +1,18 @@
 import type { DeliverPayload } from "#channel/types.js";
-import type { AuthorizationChallenge, AuthorizationResult } from "#harness/authorization.js";
+import type {
+  AuthorizationCallbackSource,
+  AuthorizationChallenge,
+  AuthorizationResult,
+} from "#harness/authorization.js";
 import type { AuthorizationCallback } from "#shared/connection-types.js";
 
 export interface MatchedAuthorizationCallback {
   readonly challenge: AuthorizationChallenge;
   readonly result: { readonly name: string; readonly attemptId: string } & AuthorizationResult;
+}
+
+function readCallbackSource(value: unknown): AuthorizationCallbackSource | undefined {
+  return value === "external" || value === "internal" ? value : undefined;
 }
 
 export function matchAuthorizationCallbacks(
@@ -24,6 +32,7 @@ export function matchAuthorizationCallbacks(
           attemptId?: string;
           callback: AuthorizationCallback;
           connectionName: string;
+          source?: unknown;
         }
       | undefined;
     if (callback === undefined) {
@@ -45,6 +54,7 @@ export function matchAuthorizationCallbacks(
       continue;
     }
 
+    const source = readCallbackSource(callback.source);
     matchedAttemptKeys.add(attemptKey);
     matches.push({
       challenge,
@@ -56,6 +66,7 @@ export function matchAuthorizationCallbacks(
         name: challenge.name,
         principal: challenge.principal,
         resume: challenge.resume,
+        ...(source !== undefined && { source }),
       },
     });
   }

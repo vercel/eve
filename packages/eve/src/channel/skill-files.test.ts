@@ -98,4 +98,13 @@ describe("readSkillFile", () => {
       await expect(read).resolves.toEqual(expected);
     }
   });
+
+  it.each(["", ".", "..", "../outside", "a/b", "a\\b", "a\0b"])(
+    "rejects invalid skill name %j as invalid-path",
+    async (skill) => {
+      await expect(
+        readSkillFile({ path: "SKILL.md", skill, source: memory }),
+      ).rejects.toMatchObject({ code: "invalid-path" });
+    },
+  );
 });

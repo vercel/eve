@@ -27,11 +27,15 @@ import {
   isUploadsDisabled,
 } from "#channel/upload-policy.js";
 import { DEFAULT_UPLOAD_POLICY, type UploadPolicy } from "#channel/upload-policy.js";
+import { REDIRECT_STATUSES } from "#execution/public-destination.js";
 
 const log = createLogger("slack.attachments");
 
 const THREAD_LOOKBACK_MESSAGES = 10;
 const FILE_FETCH_TIMEOUT_MS = 30_000;
+const MAX_FILE_REDIRECTS = 3;
+const SLACK_MISSING_FILES_READ_MESSAGE =
+  "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.";
 
 export function collectSlackFileParts(
   attachments: readonly SlackAttachment[] | undefined,
@@ -194,7 +198,7 @@ export function createSlackFetchFile(input: {
 }): (url: string, context?: FetchFileContext) => Promise<FetchFileResult | null> {
   const api = resolveSlackTransportOptions(input.api);
   return async (url, context) => {
-    if (!isConfiguredSlackFileUrl(api, url) && !isSlackFileUrl(url)) {
+    if (!isAllowedSlackFileUrl(api, url)) {
       return null;
     }
     const appId = context?.state.appId;
@@ -203,10 +207,7 @@ export function createSlackFetchFile(input: {
       ...(typeof appId === "string" && appId.length > 0 && { appId }),
       teamId: typeof installationTeamId === "string" ? installationTeamId : undefined,
     });
-    const response = await (api?.fetch ?? fetch)(url, {
-      headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS),
-    });
+    const response = await fetchSlackFileResponse(url, token, api);
     if (!response.ok) {
       throw new EveAttachmentError({
         adapterKind: "slack",
@@ -220,8 +221,7 @@ export function createSlackFetchFile(input: {
       throw new EveAttachmentError({
         adapterKind: "slack",
         kind: "resolver-threw",
-        message:
-          "Slack returned an HTML sign-in page instead of file bytes. The bot token may be missing the files:read scope. Add the scope, reinstall the Slack app, and retry.",
+        message: SLACK_MISSING_FILES_READ_MESSAGE,
       });
     }
     return {
@@ -235,9 +235,87 @@ export function createSlackFetchFile(input: {
   };
 }
 
+async function fetchSlackFileResponse(
+  url: string,
+  token: string,
+  api: SlackTransportOptions | undefined,
+): Promise<Response> {
+  const fetcher = api?.fetch ?? fetch;
+  const signal = AbortSignal.timeout(FILE_FETCH_TIMEOUT_MS);
+  const initialUrl = new URL(url);
+  let currentUrl = initialUrl;
+
+  for (let redirectCount = 0; redirectCount <= MAX_FILE_REDIRECTS; redirectCount += 1) {
+    const headers: Record<string, string> =
+      currentUrl.origin === initialUrl.origin ? { authorization: `Bearer ${token}` } : {};
+    const response = await fetcher(currentUrl.href, {
+      headers,
+      redirect: "manual",
+      signal,
+    });
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      return response;
+    }
+    await response.body?.cancel().catch(() => {});
+    if (redirectCount === MAX_FILE_REDIRECTS) {
+      throw slackAttachmentError(`Slack file fetch exceeded ${MAX_FILE_REDIRECTS} redirects.`);
+    }
+    const location = response.headers.get("location");
+    if (location === null) {
+      throw slackAttachmentError(
+        `Slack file fetch redirect from host ${currentUrl.hostname} had no location.`,
+      );
+    }
+    const nextUrl = URL.parse(location, currentUrl);
+    if (nextUrl === null) {
+      throw slackAttachmentError(
+        `Slack file fetch redirect from host ${currentUrl.hostname} had an invalid location.`,
+      );
+    }
+    if (!isAllowedSlackFileUrl(api, nextUrl.href)) {
+      if (isSlackSignInUrl(nextUrl)) {
+        throw slackAttachmentError(SLACK_MISSING_FILES_READ_MESSAGE);
+      }
+      throw slackAttachmentError(
+        `Slack file fetch redirect to host ${nextUrl.hostname} is not allowed.`,
+      );
+    }
+    currentUrl = nextUrl;
+  }
+
+  throw slackAttachmentError(`Slack file fetch exceeded ${MAX_FILE_REDIRECTS} redirects.`);
+}
+
+function slackAttachmentError(message: string): EveAttachmentError {
+  return new EveAttachmentError({
+    adapterKind: "slack",
+    kind: "resolver-threw",
+    message,
+  });
+}
+
+function isAllowedSlackFileUrl(api: SlackTransportOptions | undefined, url: string): boolean {
+  return isConfiguredSlackFileUrl(api, url) || isSlackFileUrl(url);
+}
+
+function isSlackSignInUrl(url: URL): boolean {
+  return (
+    url.protocol === "https:" &&
+    url.port === "" &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.hostname === "slack.com" || url.hostname.endsWith(".slack.com"))
+  );
+}
+
 function isSlackFileUrl(url: string): boolean {
   const parsed = URL.parse(url);
-  if (parsed?.protocol !== "https:") {
+  if (
+    parsed?.protocol !== "https:" ||
+    parsed.port !== "" ||
+    parsed.username !== "" ||
+    parsed.password !== ""
+  ) {
     return false;
   }
   if (parsed.hostname === "files.slack.com") {

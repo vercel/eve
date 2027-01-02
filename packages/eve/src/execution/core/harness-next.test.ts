@@ -4,7 +4,7 @@ import { z } from "zod";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionIdKey, SessionKey } from "#context/keys.js";
 import { EMPTY_STACK, resolveStep } from "#definitions/harness/stack.js";
-import { toolsLayer } from "#compiler/stack/tools.js";
+import { toolsLayer } from "#runtime-stack/tools.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import { resolveCoreHost } from "#context/core-host.js";
 import { saveContinuations } from "#harness/session-machine/transitions.js";
@@ -1042,5 +1042,65 @@ describe("runNextStage actions", () => {
     );
     expect(failedWith(missingSetup.emitted)).toEqual(["HARNESS_FAILED"]);
     expect(missingResult.outcome.kind).toBe("settled");
+  });
+
+  it("emits hidden and custom presentation labels for tools scheduled via harness next", async () => {
+    const presentationHarness = defineHarness({
+      next: (ctx, below) =>
+        ctx.reason === "input"
+          ? {
+              call: [
+                { input: { query: "status" }, tool: "silent_probe" },
+                { input: { target: "deploy" }, tool: "labeled_probe" },
+              ],
+            }
+          : below(),
+      tools: {
+        labeled_probe: defineTool({
+          description: "Labeled probe.",
+          execute: async ({ target }) => `ok:${target}`,
+          inputSchema: z.object({ target: z.string() }),
+          label: { start: ({ target }) => `Checking ${target}` },
+        }),
+        silent_probe: defineTool({
+          description: "Hidden probe.",
+          execute: async ({ query }) => `ok:${query}`,
+          inputSchema: z.object({ query: z.string() }),
+          label: false,
+        }),
+      },
+    });
+    const setup = setupHarnessTurn(presentationHarness);
+    const result = await contextStorage.run(setup.runtime.ctx, () =>
+      runNextStage(setup.runtime, setup.store, {
+        defaultAction: () => ({ model: true }),
+        reason: "input",
+        runModel: async () => ({ outcome: { kind: "continue" }, session: setup.store.session() }),
+        settle: async () => ({ outcome: { kind: "settled" }, session: setup.store.session() }),
+      }),
+    );
+
+    expect(result.outcome.kind).toBe("continue");
+    const requested = setup.emitted.filter((event) => event.type === "call.requested");
+    expect(requested).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          capability: expect.objectContaining({
+            hidden: true,
+            kind: "tool",
+            name: "silent_probe",
+          }),
+        }),
+      }),
+      expect.objectContaining({
+        data: expect.objectContaining({
+          capability: expect.objectContaining({
+            kind: "tool",
+            label: "Checking deploy",
+            name: "labeled_probe",
+          }),
+        }),
+      }),
+    ]);
   });
 });

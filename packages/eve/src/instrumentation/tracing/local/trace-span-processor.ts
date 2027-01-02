@@ -1,4 +1,5 @@
-import { mkdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 
 import { JsonTraceSerializer } from "@opentelemetry/otlp-transformer";
@@ -17,6 +18,8 @@ const log = createLogger("harness.local-trace-span-processor");
 
 const LOCAL_TRACE_SCHEMA_DIRECTORY = "v1";
 const LOCAL_TRACE_SEGMENTS_DIRECTORY = "segments";
+const LOCAL_TRACE_DIRECTORY_MODE = 0o700;
+const LOCAL_TRACE_FILE_MODE = 0o600;
 
 function resolveLocalTraceStoreDirectory(appRoot: string): string {
   return join(appRoot, ".eve", "traces");
@@ -66,8 +69,16 @@ export class LocalTraceSpanProcessor implements SpanProcessor {
       .then(async () => {
         const traceDirectory = resolveLocalTraceDirectory(this.#appRoot, traceId);
         const segmentsDirectory = resolveLocalTraceSegmentsDirectory(this.#appRoot, traceId);
-        await mkdir(segmentsDirectory, { recursive: true });
-        await atomicWriteFile(join(segmentsDirectory, `${spanId}.otlp.json`), payload);
+        await ensurePrivateDirectoryChain(this.#appRoot, [
+          { name: ".eve", tighten: false },
+          { name: "traces", tighten: true },
+          { name: LOCAL_TRACE_SCHEMA_DIRECTORY, tighten: true },
+          { name: traceId, tighten: true },
+          { name: LOCAL_TRACE_SEGMENTS_DIRECTORY, tighten: true },
+        ]);
+        await atomicWriteFile(join(segmentsDirectory, `${spanId}.otlp.json`), payload, {
+          mode: LOCAL_TRACE_FILE_MODE,
+        });
         if (conversationId !== undefined) {
           await indexLocalTraceConversation({ conversationId, traceDirectory });
         }
@@ -83,6 +94,37 @@ export class LocalTraceSpanProcessor implements SpanProcessor {
   shutdown(): Promise<void> {
     return this.forceFlush();
   }
+}
+
+async function ensurePrivateDirectoryChain(
+  appRoot: string,
+  segments: readonly { readonly name: string; readonly tighten: boolean }[],
+): Promise<void> {
+  let current = appRoot;
+  for (const segment of segments) {
+    current = join(current, segment.name);
+    try {
+      await mkdir(current, segment.tighten ? { mode: LOCAL_TRACE_DIRECTORY_MODE } : undefined);
+    } catch (error) {
+      if (!isAlreadyPresent(error)) throw error;
+    }
+    if (process.platform === "win32") continue;
+    const handle = await open(
+      current,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+    try {
+      if (segment.tighten) {
+        await handle.chmod(LOCAL_TRACE_DIRECTORY_MODE);
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+}
+
+function isAlreadyPresent(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "EEXIST";
 }
 
 function isReadableSpan(value: unknown): value is ReadableSpanLike {

@@ -14,18 +14,16 @@ import {
   type ToolSignIn,
 } from "#execution/tool-port/call-executor.js";
 import type { HandleEventFn, HarnessToolLookup } from "#harness/types.js";
-import { isConnectionAuthorizationFailedError } from "#shared/authorization-errors.js";
-import { callSignInsSettledCommit } from "#harness/session-machine/transitions.js";
+import { signInsSettledCommit } from "#harness/session-machine/transitions.js";
 import type {
   ApprovalAsk,
   ApprovedCall,
   SessionView,
   StepCoordinates,
 } from "#harness/session-machine/view.js";
-import { toErrorMessage } from "#shared/errors.js";
 import { definedFields } from "#shared/objects.js";
 import type { AuthorizationChallenge, SignInCompleted } from "#harness/authorization.js";
-import { signInAttemptKey } from "#harness/hitl/sign-ins.js";
+import { signInAttemptKey, signInFailureDetails } from "#harness/hitl/sign-ins.js";
 
 export { APPROVED_CALL_INTERRUPTED_MESSAGE } from "#execution/tool-port/call-executor.js";
 
@@ -40,48 +38,37 @@ export function signInReports(input: {
 }): SignInReports {
   const reported = new Map<string, Promise<void>>();
   const settle = async (
-    call: ApprovedCall,
     challenge: AuthorizationChallenge,
     failure: Error | string | undefined,
   ): Promise<void> => {
-    const refused = isConnectionAuthorizationFailedError(failure) ? failure : undefined;
-    const commit = callSignInsSettledCommit(
+    const commit = signInsSettledCommit(
       input.view(),
-      { ...call, signIns: [challenge] },
-      failure === undefined
-        ? undefined
-        : {
-            reason:
-              refused === undefined ? toErrorMessage(failure) : (refused.reason ?? refused.message),
-            ...(refused !== undefined && { retryable: refused.retryable }),
-          },
+      [challenge],
+      failure === undefined ? undefined : signInFailureDetails(failure),
     );
     if (commit !== undefined) await input.publish(commit);
   };
   const reportOne = (
-    call: ApprovedCall,
     challenge: AuthorizationChallenge,
     failure: Error | string | undefined,
   ): Promise<void> => {
     const key = signInAttemptKey(challenge);
     let pending = reported.get(key);
     if (pending === undefined) {
-      pending = settle(call, challenge, failure);
+      pending = settle(challenge, failure);
       reported.set(key, pending);
     }
     return pending;
   };
   return {
     report: async (call, failure) => {
-      await Promise.all(
-        (call.signIns ?? []).map((challenge) => reportOne(call, challenge, failure)),
-      );
+      await Promise.all((call.signIns ?? []).map((challenge) => reportOne(challenge, failure)));
     },
     completed: (calls) => async (result, failure) => {
       if (result.attemptId === undefined) return;
       for (const call of calls) {
         const challenge = call.signIns?.find(({ attemptId }) => attemptId === result.attemptId);
-        if (challenge !== undefined) await reportOne(call, challenge, failure);
+        if (challenge !== undefined) await reportOne(challenge, failure);
       }
     },
   };

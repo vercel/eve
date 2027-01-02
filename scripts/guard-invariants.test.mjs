@@ -8,7 +8,10 @@ import * as ts from "typescript/ast";
 import { API } from "typescript/sync";
 import { collectComments } from "./comment-policy.mjs";
 import { createSourceFileCache, createTsProgram, declarationsOf } from "./guard-ast.mjs";
-import { checkRule93PackagingAndCiIntegrity } from "./guard-invariants.mjs";
+import {
+  checkRule103NitroHostRouteInvariants,
+  checkRule93PackagingAndCiIntegrity,
+} from "./guard-invariants.mjs";
 import {
   checkAdapterBoundary,
   checkDomainImports,
@@ -37,6 +40,10 @@ import {
   checkRule96WorkflowQuarantine,
   checkRule97NoFunctionToStringCacheKey,
   checkRule98NoHarnessLayerPrepareHooks,
+  checkRule101RuntimeValueSccs,
+  checkRule102PhaseDag,
+  collectRule101ValueImports,
+  findRuntimeValueSccs,
   checkWorkflowBoundary,
   WORKFLOW_ENTRY_CALLERS,
   WORKFLOW_QUARANTINE_FILES,
@@ -71,13 +78,15 @@ test("rule 13 detects parenthesized, unparenthesized, and multiline spread terna
   assert.equal(state.current.get("packages/eve/src/a.ts"), 4);
 });
 
-test("rule 19 flags new AsyncLocalStorage() and ignores comments/strings", () => {
+test("rule 19 flags new AsyncLocalStorage(), value imports of async_hooks, and nodeBuiltin('node:async_hooks') while ignoring type imports, comments, and strings", () => {
   const state = { allowlist: new Set(), current: new Set(), lines: new Map() };
   checkRule19(
     makeFile(
       "packages/eve/src/a.ts",
       `// new AsyncLocalStorage()
-       const s = "new AsyncLocalStorage()";`,
+       import type { AsyncLocalStorage } from "node:async_hooks";
+       import type * as AsyncHooks from "node:async_hooks";
+       const s = "new AsyncLocalStorage() node:async_hooks";`,
     ),
     state,
   );
@@ -88,6 +97,25 @@ test("rule 19 flags new AsyncLocalStorage() and ignores comments/strings", () =>
     state,
   );
   assert.ok(state.current.has("packages/eve/src/b.ts"));
+
+  checkRule19(
+    makeFile(
+      "packages/eve/src/c.ts",
+      `import { AsyncLocalStorage } from "node:async_hooks";
+       const snap = AsyncLocalStorage.snapshot();`,
+    ),
+    state,
+  );
+  assert.ok(state.current.has("packages/eve/src/c.ts"));
+
+  checkRule19(makeFile("packages/eve/src/d.ts", `import * as ah from "async_hooks";`), state);
+  assert.ok(state.current.has("packages/eve/src/d.ts"));
+
+  checkRule19(
+    makeFile("packages/eve/src/e.ts", `const mod = nodeBuiltin("node:async_hooks");`),
+    state,
+  );
+  assert.ok(state.current.has("packages/eve/src/e.ts"));
 });
 
 test("rule 21 flags top-level authored name/id on define* calls and ignores nested keys", () => {
@@ -456,11 +484,8 @@ test("rules 74–79 reject upward and cross-domain imports without changing test
     ["testing/example.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.test.ts", 'import("#testing/fixture.js");', undefined],
     ["execution/example.ts", 'import("#computer-use/commands.js");', 78],
-    [
-      "public/internal/git.ts",
-      'export * from "#extensions/git/extension/lib/tooling.js";',
-      undefined,
-    ],
+    ["public/internal/git.ts", 'export * from "#extensions/git/extension/lib/tooling.js";', 78],
+    ["public/internal/git.ts", 'export * from "#shared/github-tooling.js";', undefined],
     ["public/internal/git.ts", 'export * from "#extensions/new-extension/index.js";', 78],
     ["client/example.ts", 'import("#evals/runner/run-evals.js");', 78],
     ["cli/run.ts", 'import("#evals/runner/run-evals.js");', undefined],
@@ -588,6 +613,14 @@ test("guard allowlists and baselines reference only existing source files", () =
   );
   for (const [key, value] of Object.entries(baseline)) {
     if (key.startsWith("_")) continue;
+    if (key === "rule101_runtimeValueSccs") {
+      for (const scc of value) {
+        for (const rel of scc) {
+          if (!existsSync(join(eveSrc, rel))) missing.push(`${key}: ${rel}`);
+        }
+      }
+      continue;
+    }
     const paths = Array.isArray(value) ? value : Object.keys(value);
     for (const rel of paths) {
       if (!existsSync(join(repoRoot, rel))) missing.push(`${key}: ${rel}`);
@@ -662,6 +695,9 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["context/example.ts", 'import type { T } from "#internal/session-history.js";', undefined],
     ["context/example.ts", 'import { x } from "#shared/json.js";', undefined],
     ["context/example.ts", 'import { x } from "#execution/session/session-agent.js";', 86],
+    ["context/example.ts", 'import { x } from "#execution/core/step-session.js";', 86],
+    ["context/example.ts", 'import { x } from "#definitions/harness/stack.js";', 86],
+    ["context/example.ts", 'import { x } from "#protocol/session-event.js";', undefined],
     ["context/example.ts", 'import { z } from "zod";', undefined],
     ["context/example.ts", 'import { generateText } from "ai";', undefined],
     // Rule 87: extended leaf domains (acp, source-change, setup, memory, framework)
@@ -677,7 +713,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
       undefined,
     ],
     ["execution/example.ts", 'import "#memory/index.js";', 87],
-    ["compiler/stack/compiled-stack.ts", 'import "#memory/definition.js";', undefined],
+    ["runtime-stack/compiled-stack.ts", 'import "#memory/definition.js";', undefined],
     ["public/memory/index.ts", 'import "#memory/index.js";', undefined],
     ["execution/example.ts", 'import "#framework/host-inventory.js";', 87],
     ["compiler/channel-route-plan.ts", 'import "#framework/host-inventory.js";', undefined],
@@ -711,6 +747,29 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["client/example.ts", 'import { x } from "zod";', undefined],
     ["client/example.ts", 'import { x } from "#backcompat/events.js";', undefined],
     ["client/example.ts", 'import { useState } from "react";', undefined],
+    // Rule 99: execution/compaction/strategies/ cannot import #execution/core/*
+    [
+      "execution/compaction/strategies/default.ts",
+      'import { x } from "#execution/core/default-harness.js";',
+      99,
+    ],
+    [
+      "execution/compaction/strategies/default.ts",
+      'import { x } from "#execution/compaction/strategies/budget.js";',
+      undefined,
+    ],
+    // Rule 100: definitions/harness/* cannot import #definitions/harness/stack.js
+    [
+      "definitions/harness/model-stage.ts",
+      'import { runOnion } from "#definitions/harness/stack.js";',
+      100,
+    ],
+    ["definitions/harness/context.ts", 'import type { ToolTable } from "./stack.js";', 100],
+    [
+      "definitions/harness/call-stage.ts",
+      'import { runOnion } from "#definitions/harness/stack-model.js";',
+      undefined,
+    ],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];
@@ -893,16 +952,19 @@ test("rule 94 counts ambient ALS calls and ignores comments, strings, tests, and
   checkRule94(
     makeFile(
       "packages/eve/src/execution/sample.ts",
-      `// loadContext() contextStorage.getStore()
-       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k)";
+      `// loadContext() contextStorage.getStore() activeAlsContext()
+       const s = "withContextScopeValue(k, v, fn) contextScopeValue(k) readActiveContextKey(k)";
        const a = loadContext();
        const b = contextStorage.getStore();
        const c = withContextScopeValue(k, v, () => contextScopeValue(k));
+       const d = activeAlsContext();
+       const e = readActiveContextKey(k);
+       updateActiveVirtualContext(k, (cur) => cur);
        other.getStore();`,
     ),
     state,
   );
-  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 4);
+  assert.equal(state.ambientContextByFile.get("packages/eve/src/execution/sample.ts"), 7);
 
   checkRule94(
     makeFile(
@@ -1134,4 +1196,369 @@ test("rule 98 bans prepare* hooks on HarnessLayer", () => {
     clean,
   );
   assert.deepEqual(clean, []);
+});
+
+test("rule 96 enforces dynamic-only workflow imports on new runtime bridge leaves", () => {
+  for (const bridge of [
+    "hosts/runtime/subagent-adapter.ts",
+    "hosts/runtime/workflow-callbacks.ts",
+    "hosts/runtime/workflow-run-reader.ts",
+  ]) {
+    const staticViolations = [];
+    checkRule96WorkflowQuarantine(
+      makeFile(`packages/eve/src/${bridge}`, `import { x } from "#hosts/workflow/runtime.js";`),
+      staticViolations,
+    );
+    assert.equal(staticViolations.length, 1);
+    assert.equal(staticViolations[0].rule, 96);
+
+    const dynamicViolations = [];
+    checkRule96WorkflowQuarantine(
+      makeFile(
+        `packages/eve/src/${bridge}`,
+        `export const load = () => import("#hosts/workflow/runtime.js");`,
+      ),
+      dynamicViolations,
+    );
+    assert.deepEqual(dynamicViolations, []);
+  }
+});
+
+test("rule 101 detects runtime value-import SCCs, ignores type-only imports, and enforces shrink-only baseline", () => {
+  const state = { edgesByFile: new Map() };
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/a.ts",
+      `import { b } from "#b.js"; export type T = import("#c.js").C; export const a = b;`,
+    ),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/b.ts",
+      `import { a } from "#a.js"; import type { C } from "#c.js"; export const b = a;`,
+    ),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile("packages/eve/src/c.ts", `import { a } from "#a.js"; export type C = typeof a;`),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/extensions/custom-skills/extension/a.ts",
+      `import { b } from "#extensions/custom-skills/extension/b.js"; export const a = b;`,
+    ),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/extensions/custom-skills/extension/b.ts",
+      `import { a } from "#extensions/custom-skills/extension/a.js"; export const b = a;`,
+    ),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/computer-use/extension/a.ts",
+      `import { b } from "#computer-use/extension/b.js"; export const a = b;`,
+    ),
+    state,
+  );
+  collectRule101ValueImports(
+    makeFile(
+      "packages/eve/src/computer-use/extension/b.ts",
+      `import { a } from "#computer-use/extension/a.js"; export const b = a;`,
+    ),
+    state,
+  );
+
+  assert.deepEqual(findRuntimeValueSccs(state.edgesByFile), [["a.ts", "b.ts"]]);
+
+  const unbaselined = [];
+  checkRule101RuntimeValueSccs(state.edgesByFile, [], unbaselined);
+  assert.equal(unbaselined.length, 1);
+  assert.equal(unbaselined[0].rule, 101);
+
+  const baselined = [];
+  checkRule101RuntimeValueSccs(state.edgesByFile, [["a.ts", "b.ts"]], baselined);
+  assert.deepEqual(baselined, []);
+
+  const grown = [];
+  checkRule101RuntimeValueSccs(state.edgesByFile, [["a.ts"]], grown);
+  assert.equal(grown.length, 1);
+  assert.equal(grown[0].rule, 101);
+
+  const inlineState = { edgesByFile: new Map() };
+  collectRule101ValueImports(
+    makeFile("packages/eve/src/x.ts", `import { type Y } from "#y.js"; export type X = Y;`),
+    inlineState,
+  );
+  collectRule101ValueImports(
+    makeFile("packages/eve/src/y.ts", `export { type X } from "#x.js"; export type Y = string;`),
+    inlineState,
+  );
+  assert.deepEqual(findRuntimeValueSccs(inlineState.edgesByFile), [["x.ts", "y.ts"]]);
+
+  const erasedState = { edgesByFile: new Map() };
+  collectRule101ValueImports(
+    makeFile("packages/eve/src/x.ts", `import type { Y } from "#y.js"; export type X = Y;`),
+    erasedState,
+  );
+  collectRule101ValueImports(
+    makeFile("packages/eve/src/y.ts", `export type { X } from "#x.js"; export type Y = string;`),
+    erasedState,
+  );
+  assert.deepEqual(findRuntimeValueSccs(erasedState.edgesByFile), []);
+});
+
+test("rule 102 enforces compilation and lowering phase DAG boundaries", () => {
+  const cases = [
+    ["agent-config/example.ts", 'import { x } from "#internal/helper.js";', 102],
+    ["agent-config/example.ts", 'import type { T } from "#compiler/types.js";', 102],
+    ["agent-config/example.ts", 'import { x } from "#hosts/runtime/blueprint.js";', 102],
+    ["agent-config/example.ts", 'import { x } from "#models/definition.js";', 102],
+    ["agent-config/example.ts", 'import { type DefinedModel } from "#models/definition.js";', 102],
+    [
+      "agent-config/example.ts",
+      'import type { DefinedModel } from "#models/definition.js";',
+      undefined,
+    ],
+    ["agent-config/example.ts", 'import { x } from "#shared/objects.js";', undefined],
+    ["compiler/example.ts", 'import { x } from "#lowering/lower-agent-config.js";', 102],
+    ["compiler/example.ts", 'import { x } from "#runtime-stack/tools.js";', 102],
+    ["compiler/example.ts", 'import { x } from "#sandbox/skill-package.js";', 102],
+    ["compiler/example.ts", 'import { x } from "#agent-config/channels.js";', undefined],
+    ["lowering/example.ts", 'import { x } from "#compiler/build-manifest.js";', 102],
+    ["lowering/example.ts", 'import { x } from "#internal/helper.js";', 102],
+    ["lowering/example.ts", 'import { x } from "#hosts/local/runtime.js";', 102],
+    ["lowering/example.ts", 'import "#hosts/register-eve-host.js";', undefined],
+    ["lowering/example.ts", 'import { x } from "#runtime-stack/tools.js";', undefined],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkRule102PhaseDag(makeFile(`packages/eve/src/${file}`, code), violations);
+    if (expected === undefined) {
+      assert.deepEqual(violations, [], `expected no violation for ${file}: ${code}`);
+    } else {
+      assert.equal(violations.length, 1, `expected rule ${expected} for ${file}: ${code}`);
+      assert.equal(violations[0].rule, expected);
+    }
+  }
+});
+
+test("rule 103 enforces Nitro host route auth classification and private Vercel function guards", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "eve-rule103-"));
+  const hostDir = join(dir, "packages/eve/src/internal/nitro/host");
+  mkdirSync(hostDir, { recursive: true });
+  const write = (hostRoutes, routeHandlers) => {
+    writeFileSync(join(hostDir, "host-routes.ts"), hostRoutes);
+    writeFileSync(join(hostDir, "route-handlers.ts"), routeHandlers);
+  };
+  const validHandlers = `
+    function renderPrivateFunctionGuard(privateVercelFunction: string | undefined) {
+      if (privateVercelFunction === undefined) return { imports: [], statement: [] };
+      return {
+        imports: ['import { rejectUnlessPrivateFunction } from "guard";'],
+        statement: ['const rejected = rejectUnlessPrivateFunction("q"); if (rejected) return rejected;'],
+      };
+    }
+    export function renderHostHandler(input: { readonly privateVercelFunction?: string }) {
+      const guard = renderPrivateFunctionGuard(input.privateVercelFunction);
+      return [...guard.imports, ...guard.statement].join("\\n");
+    }
+  `;
+  const validRoutes = `
+    type HostRoute =
+      | { readonly kind: "channel"; readonly path: string }
+      | { readonly kind: "workflow"; readonly path: string; readonly vercelFunction: "workflow-queue"; readonly privateVercelFunction?: "workflow-queue" };
+    export const HOST_ROUTE_AUTH_CLASSIFICATION = {
+      channel: "channel-auth",
+      workflow: "private-vercel-function",
+    } as const;
+    export function build(vercel: boolean) {
+      return [{ kind: "workflow", path: "/w", vercelFunction: "workflow-queue", ...(vercel && { privateVercelFunction: "workflow-queue" }) }];
+    }
+    export function renderHostRoutes(table: { routes: HostRoute[] }) {
+      for (const route of table.routes) {
+        switch (route.kind) {
+          case "channel":
+            break;
+          case "workflow":
+            writeWorkflowFileHandler(route);
+            break;
+        }
+      }
+    }
+    function writeWorkflowFileHandler(route: Extract<HostRoute, { kind: "workflow" }>) {
+      return renderWorkflowFileHandler({
+        privateVercelFunction: route.privateVercelFunction,
+      });
+    }
+  `;
+  try {
+    write(validRoutes, validHandlers);
+    assert.deepEqual(
+      await checkRule103NitroHostRouteInvariants(createSourceFileCache(api), dir),
+      [],
+    );
+
+    write(
+      `
+        type HostRoute =
+          | { readonly kind: "channel"; readonly path: string }
+          | { readonly kind: "unclassified"; readonly path: string }
+          | { readonly kind: "unguarded"; readonly path: string; readonly vercelFunction: "workflow-queue" };
+        export const HOST_ROUTE_AUTH_CLASSIFICATION = {
+          channel: "channel-auth",
+        } as const;
+        export function build() {
+          return [{ kind: "unguarded", path: "/u", vercelFunction: "workflow-queue" }];
+        }
+      `,
+      `
+        function renderPrivateFunctionGuard(privateVercelFunction: string | undefined) {
+          return { imports: [], statement: [] };
+        }
+        export function renderHostHandler(input: { readonly privateVercelFunction?: string }) {
+          return "export default () => new Response()";
+        }
+      `,
+    );
+    const violations = await checkRule103NitroHostRouteInvariants(createSourceFileCache(api), dir);
+    assert.ok(violations.length >= 5);
+    assert.ok(violations.every((v) => v.rule === 103));
+    assert.ok(
+      violations.some((v) =>
+        v.message.includes('missing an auth classification for `HostRoute["kind"]` "unclassified"'),
+      ),
+    );
+    assert.ok(
+      violations.some((v) =>
+        v.message.includes("declares `vercelFunction` without `privateVercelFunction`"),
+      ),
+    );
+    assert.ok(
+      violations.some((v) =>
+        v.message.includes(
+          "Route object literal sets `vercelFunction` without wiring `privateVercelFunction`",
+        ),
+      ),
+    );
+    assert.ok(
+      violations.some((v) =>
+        v.message.includes("must emit a `rejectUnlessPrivateFunction(...)` guard"),
+      ),
+    );
+    assert.ok(
+      violations.some((v) =>
+        v.message.includes("`renderHostHandler` accepts `privateVercelFunction`"),
+      ),
+    );
+
+    write(
+      `
+        type HostRoute =
+          | { readonly kind: "schedule-consumer"; readonly path: string; readonly vercelFunction: "schedule-queue"; readonly privateVercelFunction: "schedule-queue" }
+          | { readonly kind: "workflow"; readonly path: string; readonly vercelFunction: "workflow-queue"; readonly privateVercelFunction?: "workflow-queue" };
+        export const HOST_ROUTE_AUTH_CLASSIFICATION = {
+          "schedule-consumer": "private-vercel-function",
+          workflow: "private-vercel-function",
+        } as const;
+        export function build() {
+          return [
+            { kind: "schedule-consumer", path: "/s", vercelFunction: "schedule-queue", privateVercelFunction: "schedule-queue" },
+            { kind: "workflow", path: "/w", vercelFunction: "workflow-queue", privateVercelFunction: undefined },
+          ];
+        }
+        export function renderHostRoutes(table: { routes: HostRoute[] }) {
+          for (const route of table.routes) {
+            switch (route.kind) {
+              case "schedule-consumer":
+                renderHostHandler({ handlerExport: "h", modulePath: "m" });
+                break;
+              case "workflow":
+                renderWorkflowFileHandler({ privateVercelFunction: undefined });
+                break;
+            }
+          }
+        }
+      `,
+      `
+        type NamedHandlerInput = { readonly privateVercelFunction?: string; readonly direct?: boolean };
+        function renderPrivateFunctionGuard(privateVercelFunction: string | undefined) {
+          if (privateVercelFunction === undefined) return { imports: [], statement: [] };
+          return {
+            imports: ['import { rejectUnlessPrivateFunction } from "guard";'],
+            statement: ['const rejected = rejectUnlessPrivateFunction("q"); if (rejected) return rejected;'],
+          };
+        }
+        export function renderTwoBranch(input: NamedHandlerInput) {
+          const guard = renderPrivateFunctionGuard(input.privateVercelFunction);
+          if (input.direct) {
+            return [...guard.imports, ...guard.statement, ...guard.statement].join("\\n");
+          }
+          return [...guard.imports, "export default () => new Response()"].join("\\n");
+        }
+        export const renderArrow = (input: NamedHandlerInput) => {
+          return "export default () => new Response()";
+        };
+      `,
+    );
+    const blindSpotViolations = await checkRule103NitroHostRouteInvariants(
+      createSourceFileCache(api),
+      dir,
+    );
+    assert.ok(
+      blindSpotViolations.some((v) =>
+        v.message.includes(
+          '`renderHostHandler` call for Vercel-function route "schedule-consumer" does not forward `privateVercelFunction`',
+        ),
+      ),
+    );
+    assert.ok(
+      blindSpotViolations.some((v) =>
+        v.message.includes(
+          '`renderWorkflowFileHandler` call for Vercel-function route "workflow" does not forward `privateVercelFunction`',
+        ),
+      ),
+    );
+    assert.ok(
+      blindSpotViolations.some((v) =>
+        v.message.includes(
+          "Route object literal sets `vercelFunction` without wiring `privateVercelFunction`",
+        ),
+      ),
+    );
+    assert.ok(
+      blindSpotViolations.some((v) =>
+        v.message.includes("`renderTwoBranch` accepts `privateVercelFunction`"),
+      ),
+    );
+    assert.ok(
+      blindSpotViolations.some((v) =>
+        v.message.includes("`renderArrow` accepts `privateVercelFunction`"),
+      ),
+    );
+
+    write(
+      `
+        type ExtraRoute = { readonly kind: "extra"; readonly path: string; readonly vercelFunction: "workflow-queue" };
+        type HostRoute = { readonly kind: "channel"; readonly path: string } | ExtraRoute;
+        export const HOST_ROUTE_AUTH_CLASSIFICATION = { channel: "channel-auth" } as const;
+      `,
+      validHandlers,
+    );
+    const nonLiteralViolations = await checkRule103NitroHostRouteInvariants(
+      createSourceFileCache(api),
+      dir,
+    );
+    assert.ok(
+      nonLiteralViolations.some((v) =>
+        v.message.includes("`HostRoute` union variants must be inline object type literals"),
+      ),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

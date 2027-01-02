@@ -5,7 +5,8 @@ import { ContextKey } from "#context/key.js";
 import { SessionKey, type Session } from "#context/keys.js";
 import { dynamicConnectionVersions, readDefinitionsState } from "#definitions/cached-slot.js";
 import { getRuntimeCompiledArtifactsCacheKey } from "#execution/session/runtime-artifacts-source.js";
-import { hasConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { currentConnectionApproval } from "#connections/runtime/approval-scope.js";
+import type { ApprovedCall } from "#tools/definition.js";
 import { holdCallerIdentity } from "#connections/runtime/identity-hold.js";
 import { principalKey, resolveConnectionPrincipal } from "#connections/runtime/principal.js";
 import { resolveConnectionAuthorization } from "#connections/runtime/resolve-authorization.js";
@@ -32,6 +33,7 @@ interface SessionCatalogEntry extends CatalogRecord {
 
 export const McpToolCatalogKey = new ContextKey<Readonly<Record<string, SessionCatalogEntry>>>(
   "eve.mcpToolCatalog",
+  { persistence: "durable" },
 );
 
 export interface McpToolCatalogAgentScope {
@@ -41,6 +43,7 @@ export interface McpToolCatalogAgentScope {
 
 export const McpToolCatalogAgentScopeKey = new ContextKey<McpToolCatalogAgentScope>(
   "eve.mcpToolCatalogAgentScope",
+  { persistence: "virtual" },
 );
 
 export class McpToolCatalogCache {
@@ -103,8 +106,9 @@ export class McpToolCatalogCache {
   async write(
     connection: ResolvedConnectionDefinition,
     metadata: readonly ConnectionToolMetadata[],
+    options?: { readonly approval?: ApprovedCall },
   ): Promise<void> {
-    if (hasConnectionApproval()) return;
+    if ((options?.approval ?? currentConnectionApproval()) !== undefined) return;
     const ctx = contextStorage.getStore();
     if (ctx === undefined) return;
     const key = await resolveCatalogKey(connection, ctx);

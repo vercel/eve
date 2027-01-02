@@ -58,15 +58,19 @@ export class ResponseTooLargeError extends Error {
 
 export interface PublicDestinationPolicy {
   readonly allowLoopback: boolean;
+  readonly allowPrivateNetworks?: boolean;
 }
 
-export interface PublicDestinationRequestInit {
+export interface PublicDestinationStreamInit {
   readonly body?: string;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly maxResponseSize: number;
   readonly method?: string;
   readonly redirect?: "error" | "manual";
   readonly signal?: AbortSignal;
+}
+
+export interface PublicDestinationRequestInit extends PublicDestinationStreamInit {
+  readonly maxResponseSize: number;
 }
 
 export function assertPublicHostname(hostname: string, policy: PublicDestinationPolicy): void {
@@ -79,6 +83,32 @@ export async function requestPublicDestination(
   urlInput: string | URL,
   policy: PublicDestinationPolicy,
   init: PublicDestinationRequestInit,
+): Promise<Response> {
+  return await sendPublicNodeRequest(
+    urlInput,
+    policy,
+    init,
+    "gzip, deflate, br",
+    (req, res, method) => handleResponse(req, res, method, init),
+  );
+}
+
+export async function streamPublicDestination(
+  urlInput: string | URL,
+  policy: PublicDestinationPolicy,
+  init: PublicDestinationStreamInit = {},
+): Promise<Response> {
+  return await sendPublicNodeRequest(urlInput, policy, init, "identity", async (req, res, method) =>
+    handleStreamResponse(req, res, method, init),
+  );
+}
+
+async function sendPublicNodeRequest(
+  urlInput: string | URL,
+  policy: PublicDestinationPolicy,
+  init: PublicDestinationStreamInit,
+  defaultAcceptEncoding: string,
+  onResponse: (req: ClientRequest, res: IncomingMessage, method: string) => Promise<Response>,
 ): Promise<Response> {
   const parsedUrl = typeof urlInput === "string" ? new URL(urlInput) : urlInput;
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
@@ -94,7 +124,7 @@ export async function requestPublicDestination(
 
   const requestUrl = stripUrlCredentials(parsedUrl);
   const method = (init.method ?? "GET").toUpperCase();
-  const headers = buildRequestHeaders(init.headers, init.body);
+  const headers = buildRequestHeaders(init.headers, init.body, defaultAcceptEncoding);
   const sendRequest = requestUrl.protocol === "https:" ? https.request : http.request;
   const options: RequestOptions = {
     agent: false,
@@ -124,7 +154,13 @@ export async function requestPublicDestination(
     const req: ClientRequest = sendRequest(requestUrl, options, (res) => {
       responseReceived = true;
       activeResponse = res;
-      void handleResponse(req, res, method, init).then(resolveOnce, rejectOnce);
+      try {
+        void onResponse(req, res, method).then(resolveOnce, rejectOnce);
+      } catch (error) {
+        res.destroy();
+        req.destroy();
+        rejectOnce(error);
+      }
     });
 
     req.on("upgrade", (_res, socket) => {
@@ -158,6 +194,153 @@ export async function requestPublicDestination(
     } else {
       req.end();
     }
+  });
+}
+
+function handleStreamResponse(
+  req: ClientRequest,
+  res: IncomingMessage,
+  method: string,
+  init: PublicDestinationStreamInit,
+): Response {
+  const status = res.statusCode ?? 0;
+  const statusText = sanitizeStatusText(res.statusMessage ?? "");
+
+  if (init.redirect === "error" && REDIRECT_STATUSES.has(status)) {
+    destroyQuietly(res, req);
+    throw new TypeError("Unexpected redirect response.");
+  }
+
+  if (status < 200 || status > 599) {
+    destroyQuietly(res, req);
+    throw new TypeError(`Invalid HTTP status code: ${status}`);
+  }
+
+  const headers = buildResponseHeaders(res.rawHeaders);
+
+  if (
+    NULL_BODY_STATUSES.has(status) ||
+    method === "HEAD" ||
+    (init.redirect === "manual" && REDIRECT_STATUSES.has(status) && headers.has("location"))
+  ) {
+    destroyQuietly(res, req);
+    return new Response(null, { headers, status, statusText });
+  }
+
+  const encodings = parseContentEncodings(headers.get("content-encoding"));
+  if (encodings === "too-many") {
+    destroyQuietly(res, req);
+    throw new Error(`Too many content-encoding layers (exceeds ${MAX_CONTENT_ENCODINGS}).`);
+  }
+
+  if (encodings.length > 0) {
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+  }
+
+  return new Response(createStreamingBody(req, res, encodings, init.signal), {
+    headers,
+    status,
+    statusText,
+  });
+}
+
+function createStreamingBody(
+  req: ClientRequest,
+  res: IncomingMessage,
+  encodings: readonly string[],
+  signal: AbortSignal | undefined,
+): ReadableStream<Uint8Array<ArrayBuffer>> {
+  const ownedStreams: Array<Readable | Transform> = [res];
+  let source: Readable = res;
+
+  if (encodings.length > 0) {
+    const decoders = encodings.map((encoding) => DECODERS[encoding]!());
+    for (const decoder of decoders) {
+      decoder.on("error", IGNORE_ERROR);
+    }
+    ownedStreams.push(...decoders);
+    for (let index = 0; index < decoders.length; index += 1) {
+      source = compose(source, decoders[index]!);
+      if (index + 1 < decoders.length) {
+        source.on("error", IGNORE_ERROR);
+      }
+      ownedStreams.push(source);
+    }
+  }
+
+  let closed = false;
+  let onAbort: (() => void) | undefined;
+  const cleanup = () => {
+    if (signal !== undefined && onAbort !== undefined) {
+      signal.removeEventListener("abort", onAbort);
+      onAbort = undefined;
+    }
+  };
+
+  return new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      onAbort = () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        destroyQuietly(...ownedStreams, req);
+        controller.error(abortReason(signal!));
+      };
+      if (signal !== undefined) {
+        if (signal.aborted) {
+          onAbort();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      source.on("data", (rawChunk: unknown) => {
+        if (closed) return;
+        const bytes = toUint8Array(rawChunk);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        controller.enqueue(copy);
+        if ((controller.desiredSize ?? 1) <= 0) {
+          source.pause();
+        }
+      });
+      source.on("end", () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        controller.close();
+      });
+      source.on("error", (error: unknown) => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        destroyQuietly(...ownedStreams, req);
+        controller.error(signal?.aborted ? abortReason(signal) : error);
+      });
+      source.on("close", () => {
+        if (closed) return;
+        closed = true;
+        cleanup();
+        if (signal?.aborted) {
+          controller.error(abortReason(signal));
+        } else if (res.complete) {
+          controller.close();
+        } else {
+          controller.error(new Error("Response stream closed before completion."));
+        }
+      });
+    },
+    pull() {
+      if (!closed) {
+        source.resume();
+      }
+    },
+    cancel() {
+      if (closed) return;
+      closed = true;
+      cleanup();
+      destroyQuietly(...ownedStreams, req);
+    },
   });
 }
 
@@ -481,6 +664,7 @@ function stripUrlCredentials(url: URL): URL {
 function buildRequestHeaders(
   input: Readonly<Record<string, string>> | undefined,
   body: string | undefined,
+  defaultAcceptEncoding: string,
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   let hasAcceptEncoding = false;
@@ -496,7 +680,7 @@ function buildRequestHeaders(
   }
 
   if (!hasAcceptEncoding) {
-    headers["accept-encoding"] = "gzip, deflate, br";
+    headers["accept-encoding"] = defaultAcceptEncoding;
   }
 
   if (body !== undefined && !hasContentLength) {

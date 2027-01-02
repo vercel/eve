@@ -28,6 +28,7 @@ interface MockSandboxInput {
   readonly delete?: () => Promise<void> | void;
   readonly id?: string;
   readonly name?: string;
+  readonly networkPolicy?: SandboxNetworkPolicy;
   readonly initialFiles?: Readonly<Record<string, string>>;
   readonly commands?: Readonly<Record<string, SandboxCommandResult>>;
   readonly run?: (
@@ -44,7 +45,9 @@ export interface MockSandboxWrite {
 export interface MockSandbox {
   readonly access: SandboxAccess;
   readonly session: NetworkPolicySandboxSession;
-  readonly connection: SandboxConnection<Pick<NetworkPolicySandboxSession, "setNetworkPolicy">>;
+  readonly connection: SandboxConnection<
+    Pick<NetworkPolicySandboxSession, "getNetworkPolicy" | "setNetworkPolicy">
+  >;
   readonly commandLog: readonly string[];
   readonly removedPaths: readonly string[];
   readonly networkPolicyUpdates: readonly SandboxNetworkPolicy[];
@@ -62,6 +65,7 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   const commandLog: string[] = [];
   const removedPaths: string[] = [];
   const networkPolicyUpdates: SandboxNetworkPolicy[] = [];
+  let currentNetworkPolicy: SandboxNetworkPolicy = input.networkPolicy ?? "allow-all";
 
   for (const [path, contents] of Object.entries(input.initialFiles ?? {})) {
     const resolved = resolveWorkspacePath(path);
@@ -151,11 +155,18 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   }
 
   const baseSession: NetworkPolicySandboxSession = {
+    getNetworkPolicy(): SandboxNetworkPolicy {
+      return currentNetworkPolicy;
+    },
+    get networkPolicy(): SandboxNetworkPolicy {
+      return currentNetworkPolicy;
+    },
     name: input.name ?? "sbx_mock",
     resolvePath(path: string): string {
       return resolveWorkspacePath(path);
     },
     async setNetworkPolicy(policy: SandboxNetworkPolicy): Promise<void> {
+      currentNetworkPolicy = policy;
       networkPolicyUpdates.push(policy);
     },
     async run(options: SandboxRunOptions): Promise<SandboxCommandResult> {
@@ -214,7 +225,10 @@ export function mockSandbox(input: MockSandboxInput = {}): MockSandbox {
   };
   const session = baseSession;
   const connection: MockSandbox["connection"] = {
-    extensions: { setNetworkPolicy: session.setNetworkPolicy },
+    extensions: {
+      getNetworkPolicy: session.getNetworkPolicy,
+      setNetworkPolicy: session.setNetworkPolicy,
+    },
     readFile: async ({ path }) => fileBytes.get(path) ?? null,
     removePath,
     spawn: async (options) => await session.spawn(options),

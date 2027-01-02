@@ -5,7 +5,9 @@ import { runOutsideWorkflowStep } from "#context/workflow-step.js";
 import { evaluateSteerWork, hasSteerWorkStage } from "#definitions/harness/stack.js";
 import { ContinuationWakesKey, inspectContinuations } from "#execution/core/continuation-driver.js";
 import { runNextStage } from "#execution/core/harness-next.js";
-import { withCoreHost, type HostPorts } from "#context/core-host.js";
+import { CoreHostKey, hostOf, withCoreHost, type HostPorts } from "#context/core-host.js";
+import { SignInCompletedKey } from "#harness/authorization.js";
+import { signInAttemptKey, signInFailureDetails } from "#harness/hitl/sign-ins.js";
 import {
   HitlHandlersRequiredError,
   resolveHitlHandlers,
@@ -46,15 +48,11 @@ import {
   controlled,
   join,
   settle,
+  signInsSettledCommit,
 } from "#harness/session-machine/transitions.js";
 import { committedEndingStep, endingStepKeys } from "#harness/session-machine/view.js";
-import type {
-  HarnessStepInput,
-  KernelConfig,
-  StepFn,
-  StepInstrumentation,
-  StepResult,
-} from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
+import type { HarnessStepInput, StepFn, StepInstrumentation, StepResult } from "#harness/types.js";
 import { withUsageSink } from "#harness/usage-sink.js";
 import {
   attachClientContext,
@@ -106,14 +104,21 @@ export async function clearSession(runtime: StepRuntime, store: SessionStore): P
     }
   }
   const delivery = controlDeliveryFor(store.view(), runtime.config.controlDelivery);
-  await store.apply(
-    controlled(delivery, "clear", (cause) =>
-      clear(store.view(), {
-        cause,
-        ...(preservedDetached.length > 0 && { preservedDetached }),
-      }),
-    ),
+  const clearing = controlled(delivery, "clear", (cause) =>
+    clear(store.view(), {
+      cause,
+      ...(preservedDetached.length > 0 && { preservedDetached }),
+    }),
   );
+  const authorization =
+    runtime.hostPorts.auth?.authorization ?? hostOf(runtime.ctx).auth?.authorization;
+  await authorization?.settleEndingSignIns(
+    runtime.ctx,
+    store.session().sessionId,
+    store.view().projection.view,
+    clearing.events,
+  );
+  await store.apply(clearing);
   return {
     outcome: { kind: "idle" },
     session: store.session(),
@@ -162,6 +167,7 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
           if (emit !== undefined) await emit(publication, messages);
           else live.record(publication);
         };
+        const previousCoreHost = ctx.get(CoreHostKey);
         const { runtime, store } = createStepRuntimeAndStore({
           config,
           consumeDeferCallerSteeredClear,
@@ -176,12 +182,50 @@ export function createKernel(inputConfig: KernelConfig): StepFn {
             frameworkTools = names;
           },
         });
+        const completionChallenges = config.signInCompletions?.challenges ?? [];
+        const previousSignInCompleted = ctx.get(SignInCompletedKey);
+        if (completionChallenges.length > 0) {
+          const reported = new Map<string, Promise<void>>();
+          ctx.setVirtualContext(SignInCompletedKey, async (result, failure) => {
+            if (result.attemptId === undefined) {
+              await previousSignInCompleted?.(result, failure);
+              return;
+            }
+            const challenge = completionChallenges.find(
+              ({ attemptId }) => attemptId === result.attemptId,
+            );
+            if (challenge === undefined) {
+              await previousSignInCompleted?.(result, failure);
+              return;
+            }
+            const key = signInAttemptKey(challenge);
+            let pending = reported.get(key);
+            if (pending === undefined) {
+              pending = (async () => {
+                const commit = signInsSettledCommit(
+                  store.view(),
+                  [challenge],
+                  failure === undefined ? undefined : signInFailureDetails(failure),
+                );
+                if (commit !== undefined) await store.publish(commit);
+              })();
+              reported.set(key, pending);
+            }
+            await pending;
+          });
+        }
         try {
           const result = await runOutsideWorkflowStep(() =>
             withUsageSink(ctx, publish, () => driveKernel(runtime, store, input, generation)),
           );
           return { ...result, session: saveProjection(result.session, live.read()) };
         } finally {
+          if (previousCoreHost === undefined) ctx.delete(CoreHostKey);
+          else ctx.setVirtualContext(CoreHostKey, previousCoreHost);
+          if (completionChallenges.length > 0) {
+            if (previousSignInCompleted === undefined) ctx.delete(SignInCompletedKey);
+            else ctx.setVirtualContext(SignInCompletedKey, previousSignInCompleted);
+          }
           generation.dispose();
         }
       };

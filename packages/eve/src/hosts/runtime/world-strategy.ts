@@ -26,7 +26,7 @@ import {
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { RuntimeBlobBackend, StoredBlobRecord } from "./attachments.js";
-import { toCoreAgentInput } from "./blueprint.js";
+import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
   registerSessionStrategy,
@@ -450,13 +450,14 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           const { queueHandler } = await ensureWorld();
           return await queueHandler(request);
         },
-        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+        hasPendingSignIn: (sessionId, connectionName, attemptId, token) =>
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
             readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
+            ...(token !== undefined && { token }),
           }),
         async info() {
           return agentIdentity(init.agent);

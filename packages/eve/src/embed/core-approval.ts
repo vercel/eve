@@ -1,4 +1,3 @@
-import { withAgentApprovalOnEntries } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { section, SECTION_ORDER, stackOf, type HarnessLayer } from "#definitions/harness/stack.js";
 import { assembleCoreAgent, type CoreAgent, type CoreAgentInput } from "#embed/bare-core-agent.js";
@@ -27,20 +26,11 @@ function coreAgentApprovalLayer(approval: Approval): HarnessLayer {
   return {
     id: "eve.agent-approval",
     label: "agent approval",
-    resolveTools: async (_run, below) => {
-      const lower = await below();
-      const raw = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [toolName, entry.definition] as const),
-      );
-      const wrapped = withAgentApprovalOnEntries(raw, approval);
-      const entries = new Map(
-        Array.from(lower.entries, ([toolName, entry]) => [
-          toolName,
-          { ...entry, definition: wrapped.get(toolName) ?? entry.definition },
-        ]),
-      );
-      return { ...lower, agentApproval: approval, catalog: undefined, entries };
-    },
+    resolveTools: async (_run, below) => ({
+      ...(await below()),
+      agentApproval: approval,
+      catalog: undefined,
+    }),
   };
 }
 

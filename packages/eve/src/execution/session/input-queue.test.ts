@@ -4,7 +4,7 @@ import {
   CONNECTION_EVENT_CHANNEL_KIND,
   SUBSCRIPTION_CHANNEL_KIND,
 } from "#channel/delivery-metadata.js";
-import { SessionInputQueue } from "#execution/session/input-queue.js";
+import { MAX_PENDING_AUTHORIZATIONS, SessionInputQueue } from "#execution/session/input-queue.js";
 import { principalOf } from "#execution/session/principal.js";
 
 function signInCallback(attemptId: string) {
@@ -76,6 +76,28 @@ describe("SessionInputQueue", () => {
       signInCallback("notion-1"),
     ]);
     expect(queue.takeAuthorizations(held)).toBeUndefined();
+  });
+
+  it("bounds queued authorization callbacks at MAX_PENDING_AUTHORIZATIONS while preserving earlier entries", () => {
+    const queue = new SessionInputQueue([]);
+    queue.enqueueAuthorization([signInCallback("")]);
+    expect(queue.pendingCount).toBe(0);
+
+    for (let index = 0; index < MAX_PENDING_AUTHORIZATIONS + 16; index += 1) {
+      queue.enqueueAuthorization([signInCallback(`linear-${String(index)}`)]);
+    }
+    queue.enqueueAuthorization([signInCallback("linear-0")]);
+
+    expect(queue.pendingCount).toBe(MAX_PENDING_AUTHORIZATIONS);
+    expect(queue.takeAuthorizations(new Set(["linear-0"]))).toEqual([signInCallback("linear-0")]);
+    expect(
+      queue.takeAuthorizations(new Set([`linear-${String(MAX_PENDING_AUTHORIZATIONS)}`])),
+    ).toBeUndefined();
+
+    queue.enqueueAuthorization([signInCallback(`linear-${String(MAX_PENDING_AUTHORIZATIONS)}`)]);
+    expect(
+      queue.takeAuthorizations(new Set([`linear-${String(MAX_PENDING_AUTHORIZATIONS)}`])),
+    ).toEqual([signInCallback(`linear-${String(MAX_PENDING_AUTHORIZATIONS)}`)]);
   });
 
   it("lets only the turn's own person steer it and keeps another person's message for its own turn", () => {

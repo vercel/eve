@@ -1,4 +1,4 @@
-import type { RemoteChildBinding } from "#execution/child-binding.js";
+import type { RemoteChildBinding } from "#channel/types.js";
 import type { SessionStreamTailInfo } from "#shared/session-line-store.js";
 import type { Session, SessionReplyOptions, SessionRespondOptions } from "#shared/session.js";
 export type { Session, SessionReplyOptions, SessionRespondOptions };

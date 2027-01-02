@@ -22,7 +22,9 @@ export interface VercelRouteTransform {
 export interface VercelRouteConfig {
   readonly destination?: string | VercelServiceRouteDestination;
   readonly handle?: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly src?: string;
+  readonly status?: number;
   readonly transforms?: readonly VercelRouteTransform[];
   readonly [key: string]: unknown;
 }

@@ -17,6 +17,7 @@ import { isObject } from "#shared/guards.js";
 const LOCAL_SANDBOX_METADATA_VERSION = 1;
 const LOCAL_SANDBOX_FILESYSTEM_DIRECTORY_NAME = "fs";
 const LOCAL_SANDBOX_METADATA_FILE_NAME = "metadata.json";
+const JUST_BASH_MAX_FILE_READ_SIZE_BYTES = 64 * 1024 * 1024;
 
 type JustBashModule = typeof import("just-bash");
 
@@ -73,7 +74,7 @@ export async function createBashSandbox(input: {
   const defaultFilesystem = runFilesystemMutationsTrusted(
     new justBash.ReadWriteFs({
       allowSymlinks: true,
-      maxFileReadSize: Number.MAX_SAFE_INTEGER,
+      maxFileReadSize: JUST_BASH_MAX_FILE_READ_SIZE_BYTES,
       root: filesystemRootPath,
     }),
     justBash.DefenseInDepthBox,
@@ -127,6 +128,7 @@ export async function createBashSandbox(input: {
     javascript: input.javascript,
     network: {
       dangerouslyAllowFullInternetAccess: true,
+      denyPrivateRanges: true,
     },
     python: input.python,
   });

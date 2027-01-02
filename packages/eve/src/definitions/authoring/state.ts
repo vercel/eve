@@ -74,7 +74,7 @@ export function mountedStateKeyName(mountId: string, name: string): string {
 }
 
 function createStateHandle<T>(name: string, initial: () => T): StateHandle<T> {
-  const key = new ContextKey<T>(name);
+  const key = new ContextKey<T>(name, { persistence: "durable" });
 
   return {
     get(): T {

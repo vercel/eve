@@ -18,6 +18,7 @@ import type { WorkflowToolRunContext } from "#execution/tools/workflow/run-conte
 import type { RuntimeSubagentResult } from "#shared/action-types.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
+import { narrowUrlGrants } from "#execution/core/seen-urls.js";
 import { normalizeRequestedOutputSchema } from "#subagents/invocation.js";
 import { serializeOutputSchema } from "#shared/schema-emission.js";
 import type {
@@ -129,6 +130,7 @@ class RunAgentSession implements AgentSession {
       callId: sender.from.callId,
       principal: principalOf(auth.current),
     });
+    const urlGrants = this.#remote ? undefined : narrowUrlGrants(sender.context.urlGrants, message);
     const sending: AgentSessionMessage = {
       auth,
       callId: sender.from.callId,
@@ -136,6 +138,7 @@ class RunAgentSession implements AgentSession {
       outputSchema,
       ...(replyId !== undefined && { replyId }),
       replyTo: hook.token,
+      ...(urlGrants !== undefined && urlGrants.length > 0 && { urlGrants }),
     };
     const delivery = this.#delivered.then(() => this.#deliver(sending, sender, reply));
     this.#delivered = delivery.catch(() => undefined);

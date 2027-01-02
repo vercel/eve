@@ -263,7 +263,7 @@ function assertSignedCommitSourceOrder() {
   );
   const graphql = GH_SIGNED_COMMIT_SOURCE.indexOf('fetch(api + "/graphql"');
   const fetch = GH_SIGNED_COMMIT_SOURCE.indexOf(
-    'git("fetch", "--no-tags", "origin", options.branch)',
+    'git("fetch", "--no-tags", "origin", "--", "refs/heads/" + options.branch)',
   );
   assert.ok(guard >= 0 && guard < firstRemoteRead && firstRemoteRead < graphql && graphql < fetch);
   assert.match(GH_SIGNED_COMMIT_SOURCE, /git\("reset", "--soft", "FETCH_HEAD"\)/u);

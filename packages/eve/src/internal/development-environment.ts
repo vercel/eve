@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { findEveProjectRoot } from "#internal/eve-project-root.js";
 import {
   DEVELOPMENT_ENV_FILE_NAMES,
+  isBlockedDevelopmentEnvKey,
   readDevelopmentEnvironmentValues,
 } from "#shared/development-env-files.js";
 import { MODEL_CONNECTION_ENV } from "#shared/model-helper.js";
@@ -108,7 +109,7 @@ function applyDevelopmentEnvironmentValues(input: {
   }
 
   for (const [key, value] of input.nextValues) {
-    if (input.protectedKeys.has(key)) {
+    if (input.protectedKeys.has(key) || isBlockedDevelopmentEnvKey(key)) {
       continue;
     }
 

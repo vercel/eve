@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   callTeamsConnectorApi,
@@ -11,8 +11,19 @@ import {
   triggerTeamsTypingIndicator,
   updateTeamsActivity,
 } from "#channels/teams/api.js";
+import { requestPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
+
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn(),
+}));
+
+const requestPublicDestinationMock = vi.mocked(requestPublicDestination);
 
 describe("Teams Connector API wrapper", () => {
+  beforeEach(() => {
+    requestPublicDestinationMock.mockReset();
+  });
   it("builds URL-encoded continuation tokens", () => {
     expect(
       teamsContinuationToken({
@@ -154,6 +165,73 @@ describe("Teams Connector API wrapper", () => {
     ).rejects.toThrow("HTTPS");
     expect(tokenProvider).not.toHaveBeenCalled();
     expect(apiFetch).not.toHaveBeenCalled();
+    expect(requestPublicDestinationMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["https://169.254.169.254/teams", "https://127.0.0.1/teams", "https://10.0.0.5/teams"])(
+    "rejects private or link-local connector serviceUrl %s before resolving credentials",
+    async (serviceUrl) => {
+      const tokenProvider = vi.fn(() => "test-only-token");
+      const apiFetch = vi.fn().mockResolvedValue(Response.json({ ok: true }));
+
+      await expect(
+        callTeamsConnectorApi({
+          credentials: { tokenProvider },
+          fetch: apiFetch,
+          path: "/v3/conversations/C/activities",
+          serviceUrl,
+        }),
+      ).rejects.toThrow(/blocked host/);
+
+      await expect(
+        callTeamsConnectorApi({
+          credentials: { tokenProvider },
+          path: "/v3/conversations/C/activities",
+          serviceUrl,
+        }),
+      ).rejects.toThrow(/blocked host/);
+
+      expect(tokenProvider).not.toHaveBeenCalled();
+      expect(apiFetch).not.toHaveBeenCalled();
+      expect(requestPublicDestinationMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("routes default connector calls through requestPublicDestination with allowLoopback false and blocks DNS rebinding", async () => {
+    requestPublicDestinationMock.mockResolvedValueOnce(Response.json({ id: "ACT-1" }));
+
+    const result = await callTeamsConnectorApi({
+      body: { text: "hello", type: "message" },
+      credentials: { tokenProvider: () => "connector-token" },
+      path: "/v3/conversations/C/activities",
+      serviceUrl: "https://smba.example.test/teams",
+    });
+
+    expect(result).toEqual({ body: { id: "ACT-1" }, ok: true, status: 200 });
+    expect(requestPublicDestinationMock).toHaveBeenCalledWith(
+      "https://smba.example.test/teams/v3/conversations/C/activities",
+      { allowLoopback: false },
+      expect.objectContaining({
+        body: JSON.stringify({ text: "hello", type: "message" }),
+        headers: {
+          authorization: "Bearer connector-token",
+          "content-type": "application/json; charset=utf-8",
+        },
+        method: "POST",
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+      }),
+    );
+
+    requestPublicDestinationMock.mockRejectedValueOnce(new UnsafeDestinationError());
+
+    await expect(
+      callTeamsConnectorApi({
+        credentials: { tokenProvider: () => "connector-token" },
+        path: "/v3/conversations/C/activities",
+        serviceUrl: "https://rebind.example.test/teams",
+      }),
+    ).rejects.toThrow('blocked host ("rebind.example.test")');
   });
 
   it("splits long text under the conservative Teams message budget", () => {

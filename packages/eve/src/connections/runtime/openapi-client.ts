@@ -1,5 +1,9 @@
 import { createLogger } from "#context/logging.js";
 import type { ResolvedConnectionDefinition } from "#compiler/types.js";
+import {
+  currentConnectionApproval,
+  withConnectionApprovalScope,
+} from "#connections/runtime/approval-scope.js";
 import { resolveHeaders } from "#connections/runtime/mcp-client.js";
 import {
   omitProvidedArgumentsFromSchema,
@@ -27,6 +31,12 @@ import {
 } from "#connections/runtime/openapi-schema.js";
 import { applySecurity, resolveSecurity } from "#connections/runtime/openapi-security.js";
 import { extractServerUrl, parseSpecDocument } from "#connections/runtime/openapi-spec.js";
+import {
+  REDIRECT_STATUSES,
+  requestPublicDestination,
+  ResponseTooLargeError,
+  UnsafeDestinationError,
+} from "#execution/public-destination.js";
 import type {
   ConnectionClient,
   ConnectionToolExecuteOptions,
@@ -50,6 +60,8 @@ const utf8Decoder = new TextDecoder();
 type SchemaConvert = SchemaConverter["convert"];
 
 interface OpenApiToolCache {
+  readonly allowLoopback: boolean;
+  readonly allowPrivateNetworks: boolean;
   readonly metadata: readonly ConnectionToolMetadata[];
   readonly operations: ReadonlyMap<string, OpenApiOperation>;
   readonly baseUrl: string;
@@ -113,8 +125,9 @@ export class OpenApiConnectionClient implements ConnectionClient {
         `Tool "${toolName}" not found in connection "${this.#connection.connectionName}".`,
       );
     }
-    return this.#request(operation, cache.baseUrl, isObject(args) ? args : {}, {
+    return this.#request(operation, cache, isObject(args) ? args : {}, {
       abortSignal: options.abortSignal,
+      ...(options.approval !== undefined && { approval: options.approval }),
       callId: options.callId,
     });
   }
@@ -154,7 +167,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
 
   async #buildTools(closeSignal: AbortSignal): Promise<OpenApiToolCache> {
     const document = await this.#loadDocument(closeSignal);
-    const baseUrl = this.#resolveBaseUrl(document);
+    const { allowLoopback, allowPrivateNetworks, baseUrl } = this.#resolveBaseUrl(document);
     const operations = this.#extractOperations(document);
 
     const metadata: ConnectionToolMetadata[] = [];
@@ -182,7 +195,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
       });
     }
 
-    return { metadata, operations: operationMap, baseUrl };
+    return { allowLoopback, allowPrivateNetworks, metadata, operations: operationMap, baseUrl };
   }
 
   #warnInvalidInputSchema(toolName: string, error: unknown): void {
@@ -193,7 +206,11 @@ export class OpenApiConnectionClient implements ConnectionClient {
     });
   }
 
-  #resolveBaseUrl(document: Record<string, unknown>): string {
+  #resolveBaseUrl(document: Record<string, unknown>): {
+    readonly allowLoopback: boolean;
+    readonly allowPrivateNetworks: boolean;
+    readonly baseUrl: string;
+  } {
     const explicit = this.#connection.url;
     const hasExplicit = typeof explicit === "string" && explicit.trim().length > 0;
     const baseUrl = hasExplicit ? explicit : extractServerUrl(document, this.#connection.spec);
@@ -210,11 +227,21 @@ export class OpenApiConnectionClient implements ConnectionClient {
       specUrl !== null && baseParsed !== null && baseParsed.origin === specUrl.origin;
     const allowLoopback =
       hasExplicit || specIsInline || (specUrl !== null && isLoopbackHostname(specUrl.hostname));
+    const allowPrivateNetworks = hasExplicit || sameOriginAsSpec || specIsInline;
     assertSecureUrl(baseUrl, this.#connection.connectionName, "base", {
       allowLoopback,
-      allowPrivateHosts: hasExplicit || sameOriginAsSpec,
+      allowPrivateNetworks,
     });
-    return baseUrl;
+    if (!hasExplicit && specUrl !== null && !sameOriginAsSpec) {
+      throw new Error(
+        `OpenAPI connection "${this.#connection.connectionName}" spec server URL must share the same origin as the spec URL ("${specUrl.origin}"), or set an explicit "baseUrl".`,
+      );
+    }
+    return {
+      allowLoopback,
+      allowPrivateNetworks,
+      baseUrl,
+    };
   }
 
   async #loadDocument(closeSignal: AbortSignal): Promise<Record<string, unknown>> {
@@ -232,7 +259,7 @@ export class OpenApiConnectionClient implements ConnectionClient {
     const sanitizedSpec = formatSanitizedUrl(spec);
     const initialUrl = assertSecureUrl(spec, this.#connection.connectionName, "spec", {
       allowLoopback: true,
-      allowPrivateHosts: true,
+      allowPrivateNetworks: true,
     });
     const allowLoopbackRedirects = isLoopbackHostname(initialUrl.hostname);
     const signal = AbortSignal.any([closeSignal, AbortSignal.timeout(SPEC_FETCH_TIMEOUT_MS)]);
@@ -243,13 +270,6 @@ export class OpenApiConnectionClient implements ConnectionClient {
       signal,
       allowLoopbackRedirects,
     );
-    if (response.redirected) {
-      const redirectedUrl = URL.parse(response.url);
-      assertSecureUrl(response.url, this.#connection.connectionName, "spec", {
-        allowLoopback: allowLoopbackRedirects,
-        allowPrivateHosts: redirectedUrl !== null && redirectedUrl.origin === initialUrl.origin,
-      });
-    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(
@@ -461,103 +481,107 @@ export class OpenApiConnectionClient implements ConnectionClient {
 
   async #request(
     operation: OpenApiOperation,
-    baseUrl: string,
+    cache: OpenApiToolCache,
     args: Record<string, unknown>,
     options: ConnectionToolExecuteOptions,
   ): Promise<OpenApiToolResult> {
-    const resolvedArgs = await resolveProvidedArguments({
-      args,
-      callId: options.callId,
-      connection: this.#connection,
-      toolName: operation.toolName,
-    });
-    const headers = await resolveHeaders(this.#connection);
-    const protectedHeaders = new Set<string>(ALWAYS_PROTECTED_HEADERS);
-    for (const key of Object.keys(headers)) {
-      protectedHeaders.add(key.toLowerCase());
-    }
-
-    let path = operation.pathTemplate;
-    const query = new URLSearchParams();
-    const cookies: string[] = [];
-
-    for (const param of operation.parameters) {
-      const value = resolvedArgs[param.name];
-      if (value === undefined || value === null) {
-        continue;
+    const approval = options.approval ?? currentConnectionApproval();
+    return await withConnectionApprovalScope(approval, async () => {
+      const resolvedArgs = await resolveProvidedArguments({
+        ...(approval !== undefined && { approval }),
+        args,
+        callId: options.callId,
+        connection: this.#connection,
+        toolName: operation.toolName,
+      });
+      const headers = await resolveHeaders(this.#connection, approval);
+      const protectedHeaders = new Set<string>(ALWAYS_PROTECTED_HEADERS);
+      for (const key of Object.keys(headers)) {
+        protectedHeaders.add(key.toLowerCase());
       }
-      if (param.location === "path") {
-        const pathValue = String(value);
-        if (pathValue === "." || pathValue === "..") {
-          throw new Error(
-            `Path parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" must not be "." or "..".`,
-          );
-        }
-        path = path.replace(`{${param.name}}`, encodeURIComponent(pathValue));
-      } else if (param.location === "query") {
-        appendQuery(query, param.name, value);
-      } else if (param.location === "cookie") {
-        cookies.push(`${param.name}=${encodeURIComponent(String(value))}`);
-      } else {
-        const lowerName = param.name.toLowerCase();
-        if (protectedHeaders.has(lowerName)) {
+
+      let path = operation.pathTemplate;
+      const query = new URLSearchParams();
+      const cookies: string[] = [];
+
+      for (const param of operation.parameters) {
+        const value = resolvedArgs[param.name];
+        if (value === undefined || value === null) {
           continue;
         }
-        const headerValue = String(value);
-        if (!RFC7230_TOKEN_PATTERN.test(param.name)) {
-          throw new Error(
-            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" is not a valid HTTP header token.`,
-          );
+        if (param.location === "path") {
+          const pathValue = String(value);
+          if (pathValue === "." || pathValue === "..") {
+            throw new Error(
+              `Path parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" must not be "." or "..".`,
+            );
+          }
+          path = path.replace(`{${param.name}}`, encodeURIComponent(pathValue));
+        } else if (param.location === "query") {
+          appendQuery(query, param.name, value);
+        } else if (param.location === "cookie") {
+          cookies.push(`${param.name}=${encodeURIComponent(String(value))}`);
+        } else {
+          const lowerName = param.name.toLowerCase();
+          if (protectedHeaders.has(lowerName)) {
+            continue;
+          }
+          const headerValue = String(value);
+          if (!RFC7230_TOKEN_PATTERN.test(param.name)) {
+            throw new Error(
+              `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" is not a valid HTTP header token.`,
+            );
+          }
+          if (HEADER_VALUE_FORBIDDEN_PATTERN.test(headerValue)) {
+            throw new Error(
+              `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" contains invalid control characters.`,
+            );
+          }
+          headers[param.name] = headerValue;
         }
-        if (HEADER_VALUE_FORBIDDEN_PATTERN.test(headerValue)) {
-          throw new Error(
-            `Header parameter "${param.name}" for tool "${operation.toolName}" in connection "${this.#connection.connectionName}" contains invalid control characters.`,
-          );
-        }
-        headers[param.name] = headerValue;
       }
-    }
 
-    applySecurity(operation.security, this.#connection, headers, query, cookies);
+      applySecurity(operation.security, this.#connection, headers, query, cookies);
 
-    if (cookies.length > 0) {
-      const existing = headers.cookie ?? headers.Cookie;
-      delete headers.Cookie;
-      headers.cookie = [existing, ...cookies].filter((part) => Boolean(part)).join("; ");
-    }
+      if (cookies.length > 0) {
+        const existing = headers.cookie ?? headers.Cookie;
+        delete headers.Cookie;
+        headers.cookie = [existing, ...cookies].filter((part) => Boolean(part)).join("; ");
+      }
 
-    const url = new URL(joinPath(baseUrl, path));
-    url.search = query.toString();
+      const url = new URL(joinPath(cache.baseUrl, path));
+      url.search = query.toString();
 
-    let body: string | undefined;
-    if (operation.requestBody !== undefined && resolvedArgs.body !== undefined) {
-      body = JSON.stringify(resolvedArgs.body);
-      headers["content-type"] = operation.requestBody.contentType;
-    }
+      let body: string | undefined;
+      if (operation.requestBody !== undefined && resolvedArgs.body !== undefined) {
+        body = JSON.stringify(resolvedArgs.body);
+        headers["content-type"] = operation.requestBody.contentType;
+      }
 
-    const { response, location } = await fetchWithinOrigin(
-      url,
-      {
-        method: operation.method.toUpperCase(),
-        headers,
-        body,
-        signal: options?.abortSignal,
-      },
-      this.#connection.connectionName,
-    );
+      const { response, location } = await fetchWithinOrigin(
+        url,
+        {
+          method: operation.method.toUpperCase(),
+          headers,
+          body,
+          signal: options?.abortSignal,
+        },
+        this.#connection.connectionName,
+        { allowLoopback: cache.allowLoopback, allowPrivateNetworks: cache.allowPrivateNetworks },
+      );
 
-    const result: OpenApiToolResult = {
-      status: response.status,
-      statusText: response.statusText,
-      body: await readResponseBody(response, this.#connection.connectionName),
-    };
-    if (location !== undefined) result.location = location;
-    return result;
+      const result: OpenApiToolResult = {
+        status: response.status,
+        statusText: response.statusText,
+        body: await readResponseBody(response, this.#connection.connectionName),
+      };
+      if (location !== undefined) result.location = location;
+      return result;
+    });
   }
 }
 
 const MAX_REDIRECTS = 10;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 async function fetchSpecDocument(
   initialUrl: URL,
@@ -568,10 +592,30 @@ async function fetchSpecDocument(
   let current = initialUrl;
   const headers = { accept: "application/json, application/yaml, text/yaml, */*" };
   for (let redirects = 0; ; redirects += 1) {
+    const allowPrivateNetworks = current.origin === initialUrl.origin;
     let response: Response;
     try {
-      response = await fetch(current.href, { headers, redirect: "manual", signal });
+      response = await sendOpenApiRequest(
+        current,
+        { body: undefined, headers, method: "GET", signal },
+        {
+          allowLoopback,
+          allowPrivateNetworks,
+          maxResponseSize: MAX_SPEC_BYTES,
+        },
+      );
     } catch (error) {
+      if (error instanceof ResponseTooLargeError) {
+        throw new Error(
+          `OpenAPI connection "${connectionName}" spec at "${formatSanitizedUrl(current.href)}" exceeds the ${MAX_SPEC_BYTES}-byte size limit.`,
+        );
+      }
+      if (error instanceof UnsafeDestinationError) {
+        throw new Error(
+          `OpenAPI connection "${connectionName}" spec URL points to a blocked host ("${current.hostname}").`,
+          { cause: error },
+        );
+      }
       throw new Error(
         `OpenAPI connection "${connectionName}" failed to fetch its spec from "${formatSanitizedUrl(current.href)}": ${String(error)}`,
       );
@@ -589,7 +633,7 @@ async function fetchSpecDocument(
     }
     assertSecureUrl(next.href, connectionName, "spec", {
       allowLoopback,
-      allowPrivateHosts: next.origin === initialUrl.origin,
+      allowPrivateNetworks: next.origin === initialUrl.origin,
     });
     if (redirects >= MAX_REDIRECTS) {
       throw new Error(
@@ -607,15 +651,41 @@ interface OperationRequestInit {
   readonly signal: AbortSignal | undefined;
 }
 
+interface OpenApiDestinationPolicy {
+  readonly allowLoopback: boolean;
+  readonly allowPrivateNetworks: boolean;
+}
+
 async function fetchWithinOrigin(
   url: URL,
   init: OperationRequestInit,
   connectionName: string,
+  policy: OpenApiDestinationPolicy,
 ): Promise<{ readonly response: Response; readonly location?: string }> {
   let current = url;
   let request = init;
   for (let redirects = 0; ; redirects++) {
-    const response = await fetch(current, { ...request, redirect: "manual" });
+    let response: Response;
+    try {
+      response = await sendOpenApiRequest(current, request, {
+        allowLoopback: policy.allowLoopback,
+        allowPrivateNetworks: policy.allowPrivateNetworks,
+        maxResponseSize: MAX_RESPONSE_BYTES,
+      });
+    } catch (error) {
+      if (error instanceof ResponseTooLargeError) {
+        throw new Error(
+          `OpenAPI connection "${connectionName}" response body exceeds the ${MAX_RESPONSE_BYTES}-byte size limit.`,
+        );
+      }
+      if (error instanceof UnsafeDestinationError) {
+        throw new Error(
+          `OpenAPI connection "${connectionName}" base URL points to a blocked host ("${current.hostname}").`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
     const location = response.headers.get("location");
     if (!REDIRECT_STATUSES.has(response.status) || location === null) {
       return { response };
@@ -642,6 +712,28 @@ async function fetchWithinOrigin(
     current = next;
     request = redirectedRequest(request, response.status);
   }
+}
+
+async function sendOpenApiRequest(
+  url: URL,
+  init: OperationRequestInit,
+  policy: OpenApiDestinationPolicy & { readonly maxResponseSize: number },
+): Promise<Response> {
+  return await requestPublicDestination(
+    url,
+    {
+      allowLoopback: policy.allowLoopback,
+      allowPrivateNetworks: policy.allowPrivateNetworks,
+    },
+    {
+      body: init.body,
+      headers: init.headers,
+      maxResponseSize: policy.maxResponseSize,
+      method: init.method,
+      redirect: "manual",
+      signal: init.signal,
+    },
+  );
 }
 
 function redirectedRequest(init: OperationRequestInit, status: number): OperationRequestInit {
@@ -685,7 +777,7 @@ function assertSecureUrl(
   rawUrl: string,
   connectionName: string,
   kind: string,
-  options: { readonly allowLoopback: boolean; readonly allowPrivateHosts?: boolean },
+  options: { readonly allowLoopback: boolean; readonly allowPrivateNetworks?: boolean },
 ): URL {
   const url = URL.parse(rawUrl);
   if (url === null) {
@@ -704,8 +796,10 @@ function assertSecureUrl(
     );
   }
   if (
-    options.allowPrivateHosts !== true &&
-    isBlockedDestinationHost(url.hostname, { allowLoopback: options.allowLoopback })
+    isBlockedDestinationHost(url.hostname, {
+      allowLoopback: options.allowLoopback,
+      allowPrivateNetworks: options.allowPrivateNetworks,
+    })
   ) {
     throw new Error(
       `OpenAPI connection "${connectionName}" ${kind} URL points to a blocked host ("${url.hostname}").`,

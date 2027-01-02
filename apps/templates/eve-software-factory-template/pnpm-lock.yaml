@@ -187,13 +187,13 @@ importers:
     dependencies:
       '@github-tools/eve-extension':
         specifier: ^0.13.0
-        version: 0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)
+        version: 0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)
       '@vercel/blob':
         specifier: ^2.9.0
         version: 2.9.0
       '@vercel/connect':
         specifier: 2.9.3
-        version: 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))
+        version: 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))
       '@vercel/sandbox':
         specifier: 3.9.0
         version: 3.9.0
@@ -201,8 +201,8 @@ importers:
         specifier: ^7.1.4
         version: 7.1.23(zod@4.6.7)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.6.7))
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1084,8 +1084,8 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1823,13 +1823,13 @@ snapshots:
   '@esbuild/win32-x64@0.27.7':
     optional: true
 
-  '@github-tools/eve-extension@0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)':
+  '@github-tools/eve-extension@0.13.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)':
     dependencies:
-      '@github-tools/sdk': 1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))
+      '@github-tools/sdk': 1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)(zod@4.6.7)
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))
+      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))
     transitivePeerDependencies:
       - '@ai-sdk/workflow'
       - '@nestjs/common'
@@ -1853,15 +1853,15 @@ snapshots:
       - vite
       - workflow
 
-  '@github-tools/sdk@1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)(zod@4.6.7)':
+  '@github-tools/sdk@1.22.0(@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7))))(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)(zod@4.6.7)':
     dependencies:
       ai: 7.1.23(zod@4.6.7)
-      evlog: 2.29.0(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)
+      evlog: 2.29.0(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000)
       octokit: 5.0.5
       zod: 4.6.7
     optionalDependencies:
-      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))
+      '@vercel/connect': 2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))
     transitivePeerDependencies:
       - '@nestjs/common'
       - '@nuxt/kit'
@@ -2219,12 +2219,12 @@ snapshots:
     dependencies:
       execa: 5.1.1
 
-  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))':
+  '@vercel/connect@2.9.3(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))':
     dependencies:
       '@vercel/oidc': 4.0.9
     optionalDependencies:
       ai: 7.1.23(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))
 
   '@vercel/detect-agent@1.2.5': {}
 
@@ -2374,7 +2374,7 @@ snapshots:
       '@esbuild/win32-ia32': 0.27.7
       '@esbuild/win32-x64': 0.27.7
 
-  eve@1.32.0(ai@7.1.23(zod@4.6.7)):
+  eve@1.34.0(ai@7.1.23(zod@4.6.7)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.6.7)
@@ -2390,10 +2390,10 @@ snapshots:
 
   eventsource-parser@3.1.1: {}
 
-  evlog@2.29.0(ai@7.1.23(zod@4.6.7))(eve@1.32.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000):
+  evlog@2.29.0(ai@7.1.23(zod@4.6.7))(eve@1.34.0(ai@7.1.23(zod@4.6.7)))(nitro@3.0.26123000):
     optionalDependencies:
       ai: 7.1.23(zod@4.6.7)
-      eve: 1.32.0(ai@7.1.23(zod@4.6.7))
+      eve: 1.34.0(ai@7.1.23(zod@4.6.7))
       nitro: 3.0.26123000
 
   execa@10.0.1:

@@ -1,4 +1,5 @@
 import { stageAttachmentsToSandbox } from "#execution/attachments/staging.js";
+import { delegatedUserMetadata } from "#execution/step/intake.js";
 import type { ContextAccessor } from "#context/key.js";
 import {
   createFrameworkUserMessage,
@@ -22,7 +23,7 @@ export async function preserveCancelledTurnMessage(
   return changeHistory(session, {
     append: [
       frameworkMessageKind === undefined
-        ? createUserMessage("user", content)
+        ? createUserMessage("user", content, delegatedUserMetadata(ctx, session, input?.urlGrants))
         : createFrameworkUserMessage(frameworkMessageKind, content),
     ],
   });

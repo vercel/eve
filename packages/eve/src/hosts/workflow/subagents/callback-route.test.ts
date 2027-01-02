@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const resumeRunnableHook = vi.hoisted(() => vi.fn());
 vi.mock("#hosts/workflow/session-inbox/owner.js", () => ({ resumeRunnableHook }));
 
-import { recordRemoteReplySecret } from "#execution/child-binding.js";
+import { recordRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
 import { registerInProcessRun } from "#execution/hosts.js";
 import { handleSessionCallbackRequest } from "#hosts/workflow/subagents/callback-route.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";

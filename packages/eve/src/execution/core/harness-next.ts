@@ -1,15 +1,16 @@
 import type { ModelMessage, ToolSet, TypedToolCall } from "ai";
 
 import { contextStorage } from "#context/container.js";
+import { hostOf } from "#context/core-host.js";
 import { harnessObserverContext } from "#definitions/harness/context.js";
 import { hasStage, once, runOnion, stepCatalogFromTable } from "#definitions/harness/stack.js";
 import { enforceBudget } from "#execution/core/budget.js";
 import { inspectContinuations } from "#execution/core/continuation-driver.js";
 import { parkOrDispatchBatch, resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import { toAiSdkMessage } from "#execution/model-port/message-codec.js";
+import { callsEndTurn } from "#execution/model-port/call/ends-turn.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
 import type { HarnessStepResult } from "#execution/model-port/step-hooks.js";
-import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   failTurn,
   prepareModelCall,
@@ -17,6 +18,7 @@ import {
   type SessionStore,
   type StepRuntime,
 } from "#execution/core/step-session.js";
+import { createPresentedRuntimeActionRequestFromToolCall } from "#execution/tool-port/action-presentation.js";
 import {
   executeCalls,
   raceAbort,
@@ -44,6 +46,7 @@ import type { CallRow } from "#protocol/session-projection/tables.js";
 import { earliestWakeAt, isRunnableContinuation } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { dueContinuations } from "#kernel/wait.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import type { EveModelMessage } from "#shared/eve-message.js";
 import type {
   HarnessAction,
@@ -54,7 +57,7 @@ import type {
 } from "#shared/harness-definition.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { isObject } from "#shared/guards.js";
-import type { JsonObject, JsonValue } from "#shared/json.js";
+import type { JsonValue } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
 
 const MAX_HARNESS_NEXT_STEPS = 25;
@@ -185,7 +188,17 @@ export async function runNextStage(
 
   if (action.cancel !== undefined) {
     commitNextInput(store, input);
-    await store.apply(cancel(store.view(), { cause: { policy: action.cancel } }));
+    const view = store.view();
+    const cancelled = cancel(view, { cause: { policy: action.cancel } });
+    const authorization =
+      runtime.hostPorts.auth?.authorization ?? hostOf(runtime.ctx).auth?.authorization;
+    await authorization?.settleEndingSignIns(
+      runtime.ctx,
+      store.session().sessionId,
+      view.projection.view,
+      cancelled.events,
+    );
+    await store.apply(cancelled);
     const { outputSchema: _clearedSchema, ...settledSession } = store.session();
     store.setSession(settledSession);
     return { outcome: { kind: "idle" }, session: settledSession };
@@ -409,23 +422,33 @@ async function executeHarnessCalls(
   const executableCalls: readonly ExecutableCall[] = toolCalls.map(
     ({ input, toolCallId: callId, toolName }) => ({ callId, input, toolName }),
   );
-  const schedulePromise = scheduleBatchIfConfigured(runtime.config.harness, store, executableCalls);
-  const schedule =
-    options.abortSignal === undefined
-      ? await schedulePromise
-      : await raceAbort(schedulePromise, options.abortSignal);
+  let schedule: Awaited<ReturnType<typeof scheduleBatchIfConfigured>>;
+  try {
+    const scheduled = scheduleBatchIfConfigured(runtime.config.harness, store, executableCalls);
+    schedule =
+      options.abortSignal === undefined
+        ? await scheduled
+        : await raceAbort(scheduled, options.abortSignal);
+  } catch (error) {
+    if (!(error instanceof DefinitionFailedError)) throw error;
+    return failTurn(runtime, store, error, "REACTION_FAILED");
+  }
 
   await store.publish(
     requestCalls(
-      toolCalls.map((c) => ({
-        action: {
-          callId: c.toolCallId,
-          input: c.input as JsonObject,
-          kind: "tool-call" as const,
-          toolName: c.toolName,
-        },
-        owner: { turnId },
-      })),
+      toolCalls.map((toolCall) => {
+        const { action, hidden, presentationLabel } =
+          createPresentedRuntimeActionRequestFromToolCall({
+            toolCall,
+            tools: catalog,
+          });
+        return {
+          action,
+          hidden,
+          label: presentationLabel,
+          owner: { turnId },
+        };
+      }),
     ),
   );
 

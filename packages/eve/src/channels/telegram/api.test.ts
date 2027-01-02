@@ -1,13 +1,39 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   callTelegramApi,
+  downloadTelegramFile,
   editTelegramMessageText,
+  resolveTelegramBotToken,
   sendTelegramChatAction,
   sendTelegramMessage,
   splitTelegramMessageText,
   telegramContinuationToken,
 } from "#channels/telegram/api.js";
+
+describe("resolveTelegramBotToken", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each(["", "   "])(
+    "rejects empty or whitespace static, callback, and env tokens (%j)",
+    async (blank) => {
+      await expect(resolveTelegramBotToken(blank)).rejects.toThrow("TELEGRAM_BOT_TOKEN");
+      await expect(resolveTelegramBotToken(() => blank)).rejects.toThrow("TELEGRAM_BOT_TOKEN");
+      await expect(resolveTelegramBotToken(async () => blank)).rejects.toThrow(
+        "TELEGRAM_BOT_TOKEN",
+      );
+      vi.stubEnv("TELEGRAM_BOT_TOKEN", blank);
+      await expect(resolveTelegramBotToken()).rejects.toThrow("TELEGRAM_BOT_TOKEN");
+    },
+  );
+
+  it("preserves non-empty tokens verbatim", async () => {
+    await expect(resolveTelegramBotToken(" 123:ABC ")).resolves.toBe(" 123:ABC ");
+    await expect(resolveTelegramBotToken(async () => " 456:DEF ")).resolves.toBe(" 456:DEF ");
+  });
+});
 
 describe("telegramContinuationToken", () => {
   it("builds a channel-local token from chat, topic, and conversation ids", () => {
@@ -196,5 +222,53 @@ describe("splitTelegramMessageText", () => {
     expect(chunks).toHaveLength(2);
     expect(chunks[0]!.length).toBeLessThanOrEqual(4096);
     expect(chunks[1]).toBe("bbbbbbbbbbbbbbbbbbbb");
+  });
+});
+
+describe("downloadTelegramFile", () => {
+  it("encodes path segments, disables redirects, and passes a timeout signal", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
+
+    await downloadTelegramFile({
+      apiBaseUrl: "https://telegram.example",
+      credentials: { botToken: "123:ABC" },
+      fetch: fetchMock,
+      filePath: "documents/my report 2026.pdf",
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://telegram.example/file/bot123:ABC/documents/my%20report%202026.pdf",
+      {
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+      },
+    );
+  });
+
+  it.each([
+    "",
+    "/documents/report.pdf",
+    "documents/report.pdf/",
+    "documents//report.pdf",
+    ".",
+    "..",
+    "documents/../secret.pdf",
+    "./report.pdf",
+    "documents\\report.pdf",
+    "documents/report.pdf?download=1",
+    "documents/report.pdf#section",
+    "documents/report.pdf\0.png",
+  ])("rejects invalid filePath %j before calling fetch", async (filePath) => {
+    const fetchMock = vi.fn();
+
+    await expect(
+      downloadTelegramFile({
+        apiBaseUrl: "https://telegram.example",
+        credentials: { botToken: "123:ABC" },
+        fetch: fetchMock,
+        filePath,
+      }),
+    ).rejects.toThrow("Telegram file_path is invalid.");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

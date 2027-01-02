@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV,
+  EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV,
+} from "#internal/application/build-output-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import {
   createEveVercelOptions,
   EVE_WORKFLOW_FLOW_ROUTE_PATH,
+  VERCEL_DOT_SEGMENT_ROUTE,
   VERCEL_SCHEDULES_FUNCTION_ROUTE,
 } from "#internal/nitro/host/vercel-build-output-config.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";
@@ -22,6 +27,7 @@ const CONSUMER_ROUTE = {
   kind: "schedule-consumer",
   method: "POST",
   path: EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
+  privateVercelFunction: "schedule-queue",
   vercelFunction: "schedule-queue",
 } as const;
 const DAILY_TASK = {
@@ -47,11 +53,59 @@ describe("createEveVercelOptions", () => {
       createEveVercelOptions({ agentName: "test-agent", enabled: true, routeTable })?.config,
     ).toEqual({
       version: 3,
+      routes: [VERCEL_DOT_SEGMENT_ROUTE],
       framework: {
         slug: EVE_PACKAGE_NAME,
         version: resolveInstalledPackageInfo().version,
       },
     });
+  });
+
+  it("blocks dot-segment paths while allowing legitimate routes", () => {
+    const pattern = new RegExp(VERCEL_DOT_SEGMENT_ROUTE.src);
+    for (const blocked of [
+      "/eve/v1/../../.well-known/workflow/v1/flow",
+      "/eve/v1/%2e%2e/%2e%2e/.well-known/workflow/v1/flow",
+      "/eve/v1/%2E./.well-known/workflow/v1/flow",
+      "/eve/v1/.%2e/.well-known/workflow/v1/flow",
+      "/eve/v1/..\\..\\.well-known/workflow/v1/flow",
+      "/eve/v1/..%5c..%5c.well-known/workflow/v1/flow",
+      "/eve/v1/..%5C..%5C.well-known/workflow/v1/flow",
+      "/eve/v1/%2e%2e%5c%2e%2e%5c.well-known/workflow/v1/flow",
+      "/eve/v1/foo/%2e%2e%2fbar",
+      "/eve/v1/%2f..%2fbar",
+      "/eve/v1/./health",
+      "/eve/v1/..",
+      "/..",
+      "/.",
+      "//../.well-known/workflow/v1/flow",
+      "/eve/v1/health\0",
+      "/eve/v1/health%00",
+      "/.well-known/workflow/v1/flow%00",
+      "/eve/v1/.%09./.%09./secret",
+      "/eve/v1/.%0a./secret",
+      "/eve/v1/.%0A./secret",
+      "/eve/v1/.%0d./secret",
+      "/eve/v1/.%0D./secret",
+      "/eve/v1/.\t./.\t./secret",
+      "/eve/v1/.\r./.\r./secret",
+      "/eve/v1/.\n./.\n./secret",
+    ]) {
+      expect(pattern.test(blocked), blocked).toBe(true);
+    }
+    for (const allowed of [
+      "/.well-known/workflow/v1/flow",
+      "/.well-known/workflow/v1/webhook/tok",
+      "/.well-known/agent-card.json",
+      "/eve/v1/health",
+      "/eve/v1/session/wrun_01ABC/stream",
+      "/eve/v1/session/user.name",
+      "/eve/v1/session/a..b",
+      "/eve/v1/connections/extensions%2Fcrm/callback",
+      "/robots.txt",
+    ]) {
+      expect(pattern.test(allowed), allowed).toBe(false);
+    }
   });
 
   it("declares the queue-triggered workflow flow function through functionRules", () => {
@@ -70,6 +124,7 @@ describe("createEveVercelOptions", () => {
           },
         ],
         environment: {
+          [EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV]: "1",
           WORKFLOW_PRECONDITION_GUARD: "1",
         },
       },
@@ -102,7 +157,10 @@ describe("createEveVercelOptions", () => {
           maxDeliveries: 10,
         },
       ],
-      environment: { WORKFLOW_PRECONDITION_GUARD: "1" },
+      environment: {
+        [EVE_INTERNAL_SCHEDULE_CONSUMER_FUNCTION_ENV]: "1",
+        WORKFLOW_PRECONDITION_GUARD: "1",
+      },
     });
     expect(Object.keys(withCollections?.functionRules ?? {})).toEqual([
       EVE_WORKFLOW_FLOW_ROUTE_PATH,
@@ -133,6 +191,7 @@ describe("createEveVercelOptions", () => {
     });
 
     expect(options?.functionRules[EVE_WORKFLOW_FLOW_ROUTE_PATH]!.environment).toEqual({
+      [EVE_INTERNAL_WORKFLOW_FLOW_FUNCTION_ENV]: "1",
       WORKFLOW_PRECONDITION_GUARD: "1",
       EVE_PUBLIC_ROUTE_PREFIX: "/eve/support",
     });

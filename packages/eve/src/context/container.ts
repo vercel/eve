@@ -15,6 +15,8 @@ export interface AlsContext extends ContextAccessor {
   setVirtualContext<T>(key: ContextKey<T>, value: T): void;
 }
 
+const CONTEXT_CONTAINER_BRAND = Symbol.for("eve.context-container");
+
 export class ContextContainer implements AlsContext {
   private readonly _durableValues = new Map<string, unknown>();
   private readonly _virtualValues = new Map<string, unknown>();
@@ -56,7 +58,12 @@ export class ContextContainer implements AlsContext {
       typeof valueOrUpdater === "function"
         ? (valueOrUpdater as (current: T | undefined) => T)(this.get(key))
         : valueOrUpdater;
-    this._durableValues.set(key.name, value);
+    if (key.persistence === "virtual") {
+      this._durableValues.delete(key.name);
+      this._virtualValues.set(key.name, value);
+    } else {
+      this._durableValues.set(key.name, value);
+    }
     return value;
   }
 
@@ -91,6 +98,16 @@ export class ContextContainer implements AlsContext {
   }
 }
 
+Object.defineProperty(ContextContainer.prototype, CONTEXT_CONTAINER_BRAND, { value: true });
+
+export function isContextContainer(value: unknown): value is ContextContainer {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { readonly [CONTEXT_CONTAINER_BRAND]?: unknown })[CONTEXT_CONTAINER_BRAND] === true
+  );
+}
+
 interface ContextScope {
   readonly context: AlsContext | undefined;
   readonly values?: ReadonlyMap<symbol, unknown>;
@@ -109,7 +126,10 @@ interface ScopeStorage<T> {
 }
 
 interface AsyncContextGlobals {
-  readonly AsyncLocalStorage?: new <T>() => ScopeStorage<T>;
+  readonly AsyncLocalStorage?: {
+    new <T>(): ScopeStorage<T>;
+    snapshot?(): <R>(fn: () => R) => R;
+  };
   readonly AsyncContext?: {
     readonly Variable: new <T>() => { get(): T | undefined; run<R>(value: T, fn: () => R): R };
   };
@@ -318,24 +338,34 @@ export function createFallbackScopeStorage<T>(): ScopeStorage<T> {
   };
 }
 
+function resolveNativeAsyncLocalStorage(): AsyncContextGlobals["AsyncLocalStorage"] {
+  const globals = globalThis as AsyncContextGlobals;
+  return globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+}
+
 export const hasNativeAsyncContext: boolean = (() => {
   const globals = globalThis as AsyncContextGlobals;
-  return (
-    (globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage) !==
-      undefined || globals.AsyncContext !== undefined
-  );
+  return resolveNativeAsyncLocalStorage() !== undefined || globals.AsyncContext !== undefined;
 })();
 
 function createScopeStorage<T>(): ScopeStorage<T> {
   const globals = globalThis as AsyncContextGlobals;
-  const NativeStorage =
-    globals.AsyncLocalStorage ?? nodeBuiltin("node:async_hooks")?.AsyncLocalStorage;
+  const NativeStorage = resolveNativeAsyncLocalStorage();
   if (NativeStorage !== undefined) return new NativeStorage<T>();
   if (globals.AsyncContext !== undefined) {
     const variable = new globals.AsyncContext.Variable<T>();
     return { getStore: () => variable.get(), run: (store, fn) => variable.run(store, fn) };
   }
   return createFallbackScopeStorage<T>();
+}
+
+export function snapshotAsyncContext(): <R>(fn: () => R) => R {
+  const NativeStorage = resolveNativeAsyncLocalStorage();
+  if (typeof NativeStorage?.snapshot === "function") {
+    return NativeStorage.snapshot();
+  }
+  const current = storage.getStore();
+  return (fn) => storage.run(current ?? { context: undefined }, fn);
 }
 
 const storage = eveGlobal("eve.context-storage", () => createScopeStorage<ContextScope>());

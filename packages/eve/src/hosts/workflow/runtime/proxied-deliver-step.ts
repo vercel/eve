@@ -524,6 +524,7 @@ export async function routeProxiedDeliver(
           ...sourceDelivery,
           deliveryMetadata: child.metadata.length === 0 ? undefined : child.metadata,
           payloads: child.payloads,
+          urlGrants: undefined,
         });
         for (const interactionId of child.answeredBy.keys()) delivered.add(interactionId);
       }

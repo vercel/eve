@@ -40,7 +40,7 @@ export async function resolveLinearAccessToken(
         process.env.LINEAR_API_KEY ??
         process.env.LINEAR_API_TOKEN);
 
-  if (!resolved) {
+  if (!resolved || resolved.trim().length === 0) {
     throw new Error(
       "linearChannel: missing Linear access token. Pass credentials.accessToken or set " +
         "LINEAR_AGENT_ACCESS_TOKEN, LINEAR_ACCESS_TOKEN, LINEAR_API_KEY, or LINEAR_API_TOKEN.",
@@ -56,7 +56,7 @@ export async function resolveLinearWebhookSecret(
   const resolved =
     typeof secret === "function" ? await secret() : (secret ?? process.env.LINEAR_WEBHOOK_SECRET);
 
-  if (!resolved) {
+  if (!resolved || resolved.trim().length === 0) {
     throw new Error(
       "linearChannel: missing webhook secret. Pass credentials.webhookSecret, set " +
         "LINEAR_WEBHOOK_SECRET, or supply credentials.webhookVerifier.",

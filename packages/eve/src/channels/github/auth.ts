@@ -77,6 +77,24 @@ interface CachedInstallationToken {
 
 const installationTokenCache = new Map<string, CachedInstallationToken>();
 const TOKEN_REFRESH_SKEW_MS = 60_000;
+const MAX_INSTALLATION_TOKEN_CACHE_ENTRIES = 1_000;
+
+function isInstallationTokenFresh(cached: CachedInstallationToken, nowMs: number): boolean {
+  return nowMs < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS;
+}
+
+function pruneInstallationTokenCache(nowMs: number): void {
+  for (const [key, entry] of installationTokenCache) {
+    if (!isInstallationTokenFresh(entry, nowMs)) {
+      installationTokenCache.delete(key);
+    }
+  }
+  while (installationTokenCache.size >= MAX_INSTALLATION_TOKEN_CACHE_ENTRIES) {
+    const oldestKey = installationTokenCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    installationTokenCache.delete(oldestKey);
+  }
+}
 
 export async function resolveGitHubAppId(appId?: GitHubAppId): Promise<string> {
   const source = appId ?? process.env.GITHUB_APP_ID;
@@ -84,6 +102,9 @@ export async function resolveGitHubAppId(appId?: GitHubAppId): Promise<string> {
     throw new Error("githubChannel: GITHUB_APP_ID is required.");
   }
   const value = typeof source === "function" ? await source() : source;
+  if (value === undefined || value === null || String(value).trim().length === 0) {
+    throw new Error("githubChannel: GITHUB_APP_ID is required.");
+  }
   return String(value);
 }
 
@@ -93,6 +114,9 @@ export async function resolveGitHubPrivateKey(privateKey?: GitHubPrivateKey): Pr
     throw new Error("githubChannel: GITHUB_APP_PRIVATE_KEY is required.");
   }
   const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) {
+    throw new Error("githubChannel: GITHUB_APP_PRIVATE_KEY is required.");
+  }
   return normalizeGitHubPrivateKey(value);
 }
 
@@ -103,7 +127,11 @@ export async function resolveGitHubWebhookSecret(
   if (!source) {
     throw new Error("githubChannel: GITHUB_WEBHOOK_SECRET is required.");
   }
-  return typeof source === "function" ? await source() : source;
+  const value = typeof source === "function" ? await source() : source;
+  if (!value || value.trim().length === 0) {
+    throw new Error("githubChannel: GITHUB_WEBHOOK_SECRET is required.");
+  }
+  return value;
 }
 
 export type GitHubBotNameResolver = () => Promise<string | undefined>;
@@ -188,14 +216,26 @@ export function hasGitHubInstallationAuth(input: {
   return input.credentials?.installationToken !== undefined || input.installationId !== undefined;
 }
 
-export async function resolveGitHubInstallationToken(input: {
-  readonly api?: GitHubAuthApiOptions;
-  readonly credentials?: GitHubChannelCredentials;
-  readonly installationId: number | undefined;
-}): Promise<string> {
+interface GitHubInstallationTokenScope {
+  readonly permissions?: Readonly<Record<string, "read" | "write">>;
+  readonly repositories?: readonly string[];
+}
+
+export async function resolveGitHubInstallationToken(
+  input: GitHubInstallationTokenScope & {
+    readonly api?: GitHubAuthApiOptions;
+    readonly credentials?: GitHubChannelCredentials;
+    readonly installationId: number | undefined;
+  },
+): Promise<string> {
   const installationToken = input.credentials?.installationToken;
   if (installationToken !== undefined) {
-    return typeof installationToken === "function" ? await installationToken() : installationToken;
+    const value =
+      typeof installationToken === "function" ? await installationToken() : installationToken;
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error("githubChannel: installationToken must not be empty.");
+    }
+    return value;
   }
 
   if (input.installationId === undefined) {
@@ -208,22 +248,38 @@ export async function resolveGitHubInstallationToken(input: {
     api: input.api,
     appId: input.credentials?.appId,
     installationId: input.installationId,
+    permissions: input.permissions,
     privateKey: input.credentials?.privateKey,
+    repositories: input.repositories,
   });
 }
 
-export async function createGitHubInstallationToken(input: {
-  readonly api?: GitHubAuthApiOptions;
-  readonly appId?: GitHubAppId;
-  readonly installationId: number;
-  readonly privateKey?: GitHubPrivateKey;
-}): Promise<string> {
+export async function createGitHubInstallationToken(
+  input: GitHubInstallationTokenScope & {
+    readonly api?: GitHubAuthApiOptions;
+    readonly appId?: GitHubAppId;
+    readonly installationId: number;
+    readonly privateKey?: GitHubPrivateKey;
+  },
+): Promise<string> {
   const appId = await resolveGitHubAppId(input.appId);
   const apiBaseUrl = input.api?.apiBaseUrl ?? "https://api.github.com";
-  const cacheKey = `${apiBaseUrl}:${appId}:${input.installationId}`;
+  const cacheKey = installationTokenCacheKey({
+    apiBaseUrl,
+    appId,
+    installationId: input.installationId,
+    permissions: input.permissions,
+    repositories: input.repositories,
+  });
+  const nowMs = Date.now();
   const cached = installationTokenCache.get(cacheKey);
-  if (cached !== undefined && Date.now() < cached.expiresAtMs - TOKEN_REFRESH_SKEW_MS) {
-    return cached.token;
+  if (cached !== undefined) {
+    if (isInstallationTokenFresh(cached, nowMs)) {
+      installationTokenCache.delete(cacheKey);
+      installationTokenCache.set(cacheKey, cached);
+      return cached.token;
+    }
+    installationTokenCache.delete(cacheKey);
   }
 
   const jwt = await createGitHubAppJwt({
@@ -231,16 +287,23 @@ export async function createGitHubInstallationToken(input: {
     privateKey: input.privateKey,
   });
   const apiFetch = input.api?.fetch ?? fetch;
+  const requestBody = installationTokenRequestBody(input);
+  const headers: Record<string, string> = {
+    accept: "application/vnd.github+json",
+    authorization: `Bearer ${jwt}`,
+    "x-github-api-version": "2022-11-28",
+  };
+  const init: RequestInit = {
+    headers,
+    method: "POST",
+  };
+  if (requestBody !== undefined) {
+    headers["content-type"] = "application/json";
+    init.body = requestBody;
+  }
   const response = await apiFetch(
     `${apiBaseUrl}/app/installations/${input.installationId}/access_tokens`,
-    {
-      headers: {
-        accept: "application/vnd.github+json",
-        authorization: `Bearer ${jwt}`,
-        "x-github-api-version": "2022-11-28",
-      },
-      method: "POST",
-    },
+    init,
   );
   const body = await parseJsonBody(response);
   if (!response.ok) {
@@ -248,13 +311,60 @@ export async function createGitHubInstallationToken(input: {
       `githubChannel: create installation token failed with HTTP ${response.status}.`,
     );
   }
-  if (!isObject(body) || typeof body.token !== "string") {
+  if (!isObject(body) || typeof body.token !== "string" || body.token.trim().length === 0) {
     throw new Error("githubChannel: installation token response did not include a token.");
   }
 
   const expiresAtMs = parseExpiryMs(body.expires_at);
-  installationTokenCache.set(cacheKey, { expiresAtMs, token: body.token });
+  const insertNowMs = Date.now();
+  const entry: CachedInstallationToken = { expiresAtMs, token: body.token };
+  if (isInstallationTokenFresh(entry, insertNowMs)) {
+    installationTokenCache.delete(cacheKey);
+    pruneInstallationTokenCache(insertNowMs);
+    installationTokenCache.set(cacheKey, entry);
+  }
   return body.token;
+}
+
+function installationTokenCacheKey(
+  input: GitHubInstallationTokenScope & {
+    readonly apiBaseUrl: string;
+    readonly appId: string;
+    readonly installationId: number;
+  },
+): string {
+  const repositories =
+    input.repositories === undefined ? null : [...new Set(input.repositories)].sort();
+  const permissions =
+    input.permissions === undefined
+      ? null
+      : Object.entries(input.permissions).sort(([left], [right]) =>
+          left < right ? -1 : left > right ? 1 : 0,
+        );
+  return JSON.stringify([
+    input.apiBaseUrl,
+    input.appId,
+    input.installationId,
+    repositories,
+    permissions,
+  ]);
+}
+
+function installationTokenRequestBody(input: GitHubInstallationTokenScope): string | undefined {
+  if (input.repositories === undefined && input.permissions === undefined) {
+    return undefined;
+  }
+  const payload: {
+    permissions?: Readonly<Record<string, "read" | "write">>;
+    repositories?: readonly string[];
+  } = {};
+  if (input.repositories !== undefined) {
+    payload.repositories = [...new Set(input.repositories)];
+  }
+  if (input.permissions !== undefined) {
+    payload.permissions = input.permissions;
+  }
+  return JSON.stringify(payload);
 }
 
 function base64UrlJson(value: unknown): string {

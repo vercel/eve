@@ -1,3 +1,4 @@
+import { CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME } from "#context/key-names.js";
 import {
   isScopedAuthorizationRequiredError,
   type ScopedAuthorization,
@@ -59,7 +60,8 @@ interface InFlightTokenEntry {
 type InFlightTokenMap = Map<string, InFlightTokenEntry>;
 
 const ConnectionAuthorizationInFlightTokensKey = new ContextKey<InFlightTokenMap>(
-  "eve.connectionAuthorizationInFlightTokens",
+  CONNECTION_AUTHORIZATION_IN_FLIGHT_TOKENS_KEY_NAME,
+  { persistence: "virtual" },
 );
 
 function inFlightTokenMap(ctx: AlsContext): InFlightTokenMap {
@@ -493,7 +495,7 @@ async function startScopedAuthorization(
     import("#execution/hitl/authorization-attempts.js"),
   ]);
   const ctx: AlsContext = loadContext();
-  const attempt = createAuthorizationAttempt(scope, ctx);
+  const attempt = await createAuthorizationAttempt(scope, ctx);
   if (attempt === undefined) return undefined;
 
   const interactive = authorization as InteractiveAuthorizationDefinition<JsonValue>;

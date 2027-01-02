@@ -3,9 +3,9 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 
 import { ConnectionRegistryImpl } from "#connections/runtime/registry.js";
-import { assembleAgentPlanLayers, type AgentPlan } from "#compiler/stack/agent-plan.js";
-import { connectionLayerFor, connectionsLayer } from "#compiler/stack/connections.js";
-import { toolLayerFor } from "#compiler/stack/tools.js";
+import { assembleAgentPlanLayers, type AgentPlan } from "#runtime-stack/agent-plan.js";
+import { connectionLayerFor, connectionsLayer } from "#runtime-stack/connections.js";
+import { toolLayerFor } from "#runtime-stack/tools.js";
 import type { HostPorts, StepLifecyclePort } from "#context/core-host.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { ConnectionRegistryKey, SessionIdKey, SessionKey } from "#context/keys.js";
@@ -18,9 +18,9 @@ import {
   dynamicLayer,
   forgetSessionLive,
   readDefinitionsState,
-  runEffects,
   slotsOf,
 } from "#definitions/cached-slot.js";
+import { runEffects } from "#runtime-stack/runtime-effects.js";
 import {
   DefinitionFailedError,
   resolveStep,

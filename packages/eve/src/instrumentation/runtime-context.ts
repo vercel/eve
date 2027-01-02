@@ -6,7 +6,6 @@ import type {
   SessionParent,
 } from "#channel/types.js";
 import type { AlsContext } from "#context/container.js";
-import { contextStorage } from "#context/container.js";
 import {
   AuthKey,
   ChannelInstrumentationKey,
@@ -83,7 +82,7 @@ export function buildTelemetryRuntimeContext(
 function buildInstrumentationModelStartedInput(
   input: Omit<BuildTelemetryRuntimeContextInput, "environment">,
 ): InstrumentationModelStartedInput {
-  const context = input.context ?? snapshotInstrumentationRuntimeContext(contextStorage.getStore());
+  const context = input.context ?? snapshotInstrumentationRuntimeContext(undefined);
   const projection = context.channel;
   let cachedModelInput: InstrumentationModelStartedInput["modelInput"] | undefined;
 

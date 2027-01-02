@@ -3,8 +3,69 @@ import { z } from "zod";
 
 import { createResumableToolDriver, defineResumableTool } from "#hosts/fenced/durable-tools.js";
 import { runCoreTurn } from "#testing/scripted-model.js";
-import { defineHarness } from "#shared/harness-definition.js";
+import { defineHarness } from "#public/experimental/harness/index.js";
+import { ALICE, coreTestSession } from "#testing/core-session.js";
+import { always } from "#tools/approval/policies.js";
 import { defineTool } from "#tools/definition.js";
+
+it.each(["approve", "deny"] as const)(
+  "dispatches a dependent write in a separate batch only after approval (%s)",
+  async (optionId) => {
+    const batches: string[][] = [];
+    const writes: string[] = [];
+    const write = (name: string) => () => {
+      writes.push(name);
+      return { written: name };
+    };
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          next(ctx, below) {
+            if (ctx.reason === "input") return { call: [{ tool: "sensitive_write" }] };
+            if (ctx.calls.some((call) => call.tool === "safe_write")) return { settle: "Updated." };
+            const sensitive = ctx.calls.find((call) => call.tool === "sensitive_write");
+            if (sensitive?.status === "completed") return { call: [{ tool: "safe_write" }] };
+            if (sensitive?.status === "denied") return { settle: "Not updated." };
+            return below();
+          },
+          scheduleToolCalls: (_ctx, calls) => {
+            batches.push(calls.map((call) => call.toolName));
+            return calls.map(() => ({ lock: "workspace" }));
+          },
+        }),
+        tools: {
+          sensitive_write: defineTool({
+            approval: always(),
+            description: "Update a protected record.",
+            execute: write("sensitive"),
+            inputSchema: z.object({}),
+          }),
+          safe_write: defineTool({
+            description: "Update a draft record.",
+            execute: write("safe"),
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+    });
+    expect((await session.send("Update the records.", { auth: ALICE })).status).toBe("parked");
+    const [approval] = await session.pending();
+    expect(batches).toEqual([["sensitive_write"]]);
+    expect(writes).toEqual([]);
+
+    expect(
+      (await session.answer(approval!.interactionId, { optionId }, { auth: ALICE })).status,
+    ).toBe("idle");
+    if (optionId === "approve") {
+      expect(batches).toEqual([["sensitive_write"], ["safe_write"]]);
+      expect(writes).toEqual(["sensitive", "safe"]);
+    } else {
+      expect(batches).toEqual([["sensitive_write"]]);
+      expect(writes).toEqual([]);
+    }
+  },
+);
 
 it.each(["model", "harness"] as const)(
   "uses the durable driver when the %s calls a builtin durable tool",

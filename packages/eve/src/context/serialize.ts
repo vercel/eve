@@ -1,8 +1,27 @@
+import {
+  parseAgentSessionRuntimeOverrides,
+  parseAnswerResponders,
+  parseDynamicSubagentAgentConfig,
+  parseSerializedSessionCallback,
+  parseStubScope,
+} from "#context/codecs.js";
 import { type AlsContext, ContextContainer } from "#context/container.js";
+import { SESSION_CALLBACK_CONTEXT_KEY_NAME, STUB_CONTEXT_KEY } from "#context/key-names.js";
 import { resolveKey } from "#context/key.js";
 import { createLogger, logError } from "#context/logging.js";
 
 const log = createLogger("context.serialize");
+
+const BUILTIN_CORE_KEY_DESERIALIZERS: ReadonlyMap<string, (value: unknown) => unknown> = new Map<
+  string,
+  (value: unknown) => unknown
+>([
+  [STUB_CONTEXT_KEY, parseStubScope],
+  [SESSION_CALLBACK_CONTEXT_KEY_NAME, parseSerializedSessionCallback],
+  ["eve.dynamicSubagentAgentConfig", parseDynamicSubagentAgentConfig],
+  ["eve.agentSessionRuntimeOverrides", parseAgentSessionRuntimeOverrides],
+  ["eve.answerResponders", parseAnswerResponders],
+]);
 
 export const STATE_LAYOUT_KEY = "eve.stateLayout";
 export const STATE_LAYOUT_VERSION = 1;
@@ -38,7 +57,7 @@ export function serializeCoreEntries(
 ): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (const [key, value] of ctx.entries()) {
-    if (skipKeys?.has(key.name) === true) continue;
+    if (key.persistence === "virtual" || skipKeys?.has(key.name) === true) continue;
     try {
       data[key.name] = key.codec ? key.codec.serialize(value) : value;
     } catch (error) {
@@ -66,8 +85,18 @@ export async function deserializeValidatedCoreEntries(
       log.warn("dropping unknown context key during deserialization", { key: name });
       continue;
     }
+    if (key.persistence === "virtual") {
+      log.warn("dropping virtual context key during deserialization", { key: name });
+      continue;
+    }
     try {
-      ctx.set(key, key.codec ? await key.codec.deserialize(raw, ctx) : raw);
+      const builtinDeserialize = BUILTIN_CORE_KEY_DESERIALIZERS.get(key.name);
+      const value = key.codec
+        ? await key.codec.deserialize(raw, ctx)
+        : builtinDeserialize
+          ? builtinDeserialize(raw)
+          : raw;
+      ctx.set(key, value);
     } catch (error) {
       logError(log, "failed to deserialize context key", error, { key: name });
       throw error;

@@ -307,7 +307,7 @@ export function createResumableToolDriver(
       return rec?.builtinId === undefined || reg.builtinId === rec.builtinId;
     };
     const fallbackDef = (): HarnessToolDefinition | undefined => {
-      if (!name || rec?.builtinId === undefined) return undefined;
+      if (!name || rec?.builtinId === undefined || rec.started !== true) return undefined;
       const tool = resolveBuiltinResumableFallback(rec.builtinId, rec.builtinMeta);
       const reg = tool && registrationOf(tool);
       if (reg?.kind !== "durable") return undefined;

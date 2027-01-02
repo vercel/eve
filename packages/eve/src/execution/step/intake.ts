@@ -1,11 +1,12 @@
 import type { AlsContext } from "#context/container.js";
+import type { ContextReader } from "#context/key.js";
 import { NOOP_ATTACHMENTS, type AttachmentStager } from "#context/core-host.js";
-import { UploadPolicyKey } from "#context/keys.js";
+import { ParentSessionKey, SessionCallbackKey, UploadPolicyKey } from "#context/keys.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
 import { runtimeResultCalls } from "#execution/tool-port/coordination.js";
 import { toolOutputScope } from "#execution/tool-port/project-tool-output.js";
+import { callsEndTurn } from "#execution/model-port/call/ends-turn.js";
 import { endsTurnTools } from "#execution/model-port/call/tools.js";
-import { callsEndTurn } from "#execution/step/after-model.js";
 import {
   anchorToTurn,
   createFrameworkUserMessage,
@@ -14,6 +15,7 @@ import {
   frameworkMessageKindForStepInput,
   type HarnessModelMessage,
   mergeUploadPolicies,
+  MESSAGE_ORIGIN_KEY,
   normalizeMessage,
   userContentOf,
   type UserModelMessage,
@@ -22,13 +24,14 @@ import { finishRun, settle } from "#harness/session-machine/transitions.js";
 import { recordLateSpend as recordLateSpendFact } from "#harness/session-machine/runs.js";
 import { activeTurnId, runtimeWait } from "#harness/session-machine/view.js";
 import { getTurnClientContextState } from "#harness/turn-client-context.js";
-import type { HarnessStepInput } from "#harness/types.js";
+import type { HarnessSessionBase, HarnessStepInput } from "#harness/types.js";
 import { readClientContext } from "#shared/client-context.js";
 import { holdingDetachedTaskIds } from "#kernel/continuation.js";
 import { nextTaskHold } from "#kernel/session-state.js";
 import { resolveRuntimeActionResultsForCallIds } from "#shared/action-results.js";
 import { stepSourceOf, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { URL_GRANTS_METADATA_KEY, type UrlGrant } from "#shared/url-grant.js";
 
 export function consumeTaskWake(
   _runtime: Pick<StepRuntime, "hostPorts">,
@@ -143,6 +146,24 @@ export interface TurnInput {
   readonly message: HarnessStepInput["message"];
 }
 
+export function delegatedUserMetadata(
+  ctx: Pick<ContextReader, "get">,
+  session: Pick<HarnessSessionBase, "rootSessionId" | "sessionId">,
+  urlGrants?: readonly UrlGrant[],
+): Record<string, unknown> | undefined {
+  const isLocalChild =
+    ctx.get(ParentSessionKey) !== undefined ||
+    (session.rootSessionId !== undefined && session.rootSessionId !== session.sessionId);
+  const isRemoteChild = ctx.get(SessionCallbackKey) !== undefined;
+  if (!isLocalChild && !isRemoteChild) return undefined;
+  const grants =
+    isLocalChild && !isRemoteChild && (urlGrants?.length ?? 0) > 0 ? urlGrants : undefined;
+  return {
+    [MESSAGE_ORIGIN_KEY]: "delegated",
+    ...(grants !== undefined && { [URL_GRANTS_METADATA_KEY]: grants }),
+  };
+}
+
 export async function prepareTurnInput(
   store: Pick<SessionStore, "position" | "session" | "view">,
   input: HarnessStepInput | undefined,
@@ -186,10 +207,11 @@ export async function prepareTurnInput(
     if (isContinuation(store, input)) {
       messages.push(anchorToTurn(note(CONTINUATION_NOTE), turnId));
     }
+    const userMetadata = delegatedUserMetadata(ctx, session, input?.urlGrants);
     messages.push(
       anchorToTurn(
         kind === undefined
-          ? createUserMessage("user", staged)
+          ? createUserMessage("user", staged, userMetadata)
           : createFrameworkUserMessage(kind, staged),
         turnId,
       ),

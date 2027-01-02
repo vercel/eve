@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -96,5 +96,44 @@ describe("just-bash persisted identities", () => {
       sandboxName: "session_golden",
     });
     await expect(resumed.sandbox.readTextFile({ path: "kept.txt" })).resolves.toBe("kept\n");
+  });
+
+  it("rejects mismatched rootPath pointing to another session on both resume() and onSessionEnd() without touching other session files", async () => {
+    const appRoot = await createScratchDirectory("eve-just-bash-cross-session-");
+    const provider = createProvider();
+    const prepared = await provider.prepare({ appRoot });
+
+    const other = await provider.start({
+      appRoot,
+      prepared,
+      sandboxName: "session_other",
+    });
+    await other.sandbox.writeFiles({
+      files: [{ content: new TextEncoder().encode("other-data\n"), path: "secret.txt" }],
+    });
+    const otherState = other.state;
+    const otherRoot = (otherState as { readonly rootPath: string }).rootPath;
+    await other.connection.stop();
+
+    await expect(
+      provider.openSession({
+        appRoot,
+        existing: otherState,
+        prepared,
+        sandboxName: "session_current",
+      }),
+    ).rejects.toThrow(/Invalid just-bash sandbox session state/u);
+
+    await expect(
+      provider.endSession({
+        appRoot,
+        sandboxName: "session_current",
+        state: otherState,
+      }),
+    ).rejects.toThrow(/Invalid just-bash sandbox session state/u);
+
+    await expect(readFile(join(otherRoot, "fs/workspace/secret.txt"), "utf8")).resolves.toBe(
+      "other-data\n",
+    );
   });
 });

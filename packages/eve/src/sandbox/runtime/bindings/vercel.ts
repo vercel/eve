@@ -33,6 +33,8 @@ import {
   applyInitialVercelNetworkPolicy,
   createVercelNetworkPolicySetter,
   ensureVercelSandboxBaseRuntime,
+  fromVercelNetworkPolicy,
+  readVercelSandboxNetworkPolicy,
   toVercelNetworkPolicy,
   withBaseSetupNetworkPolicy,
 } from "#sandbox/runtime/bindings/vercel-base-runtime.js";
@@ -83,6 +85,7 @@ import {
 } from "#sandbox/runtime/multiplexed-command.js";
 import { createSandboxProviderIdentity } from "#sandbox/runtime/provider-identity.js";
 import { isObject } from "#shared/guards.js";
+import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
 import {
   invalidPreparedSandboxArtifactError,
   invalidSandboxSessionStateError,
@@ -97,7 +100,9 @@ export type VercelSandboxSessionState = {
   readonly version: 3;
 };
 
-export type VercelSandboxExtensions = Pick<VercelSandboxSession, "name" | "setNetworkPolicy">;
+export type VercelSandboxExtensions = Pick<VercelSandboxSession, "name" | "setNetworkPolicy"> & {
+  readonly getNetworkPolicy?: () => SandboxNetworkPolicy | undefined;
+};
 
 interface CreateVercelSandboxInput {
   readonly createSandbox?: CreateVercelSandbox;
@@ -128,12 +133,16 @@ export function createVercelSandbox(
 
   return {
     async onSessionEnd(context, state, { signal }) {
+      const sandboxName =
+        state != null
+          ? requireVercelSessionState(state, context).sandboxName
+          : vercelSessionName(context.session.id);
       try {
         await retryVercelRateLimit(async () => {
           await deleteNamedVercelSandbox({
             createOptions,
             sandboxModule: await loadSandboxModule(),
-            sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+            sandboxName,
             signal,
           });
         }, signal);
@@ -142,12 +151,16 @@ export function createVercelSandbox(
       }
     },
     async onSessionIdle(context, state, { signal }) {
+      const sandboxName =
+        state != null
+          ? requireVercelSessionState(state, context).sandboxName
+          : vercelSessionName(context.session.id);
       try {
         await retryVercelRateLimit(async () => {
           const sandbox = await getNamedVercelSandbox({
             createOptions: signal === undefined ? createOptions : { ...createOptions, signal },
             sandboxModule: await loadSandboxModule(),
-            sandboxName: state?.sandboxName ?? vercelSessionName(context.session.id),
+            sandboxName,
           });
           if (sandbox === null) return;
           await stopVercelSandbox(sandbox, signal);
@@ -184,9 +197,9 @@ export function createVercelSandbox(
         );
       }
     },
-    async resume(_context, artifact, stateValue) {
+    async resume(context, artifact, stateValue) {
       const prepared = requirePreparedVercelTemplate(artifact);
-      const state = requireVercelSessionState(stateValue);
+      const state = requireVercelSessionState(stateValue, context);
       try {
         return await retryVercelRateLimit(async () => {
           const sandboxModule = await loadSandboxModule();
@@ -223,8 +236,15 @@ export function createVercelSandbox(
     },
     async start(context, options, artifact) {
       const sandboxName = vercelSessionName(context.session.id);
-      const sandbox = await openSession(context, options, artifact, sandboxName);
-      return { connection: createVercelConnection(sandbox), state: { sandboxName, version: 3 } };
+      const opened = await openSession(context, options, artifact, sandboxName);
+      return {
+        connection: createVercelConnection(
+          opened.sandbox,
+          { ok: true },
+          { current: opened.initialNetworkPolicy },
+        ),
+        state: { sandboxName, version: 3 },
+      };
     },
     toolSessions: true,
   };
@@ -234,7 +254,10 @@ export function createVercelSandbox(
     options: Readonly<VercelSandboxRuntimeOptions> | undefined,
     artifactValue: SandboxJson,
     sandboxName: string,
-  ): Promise<VercelSandbox> {
+  ): Promise<{
+    readonly initialNetworkPolicy: SandboxNetworkPolicy | undefined;
+    readonly sandbox: VercelSandbox;
+  }> {
     const artifact = requirePreparedVercelTemplate(artifactValue);
     const { mounts, networkPolicy, ...runtimeOptions } = options ?? {};
     const toolSession = context.kind === "tool-session";
@@ -278,7 +301,12 @@ export function createVercelSandbox(
           session: await ensureSession(ensureSessionInput),
         }),
       );
-      return session.sandbox;
+      const initialNetworkPolicy = session.created
+        ? (fromVercelNetworkPolicy(sessionCreateOptions.networkPolicy) ??
+          readVercelSandboxNetworkPolicy(session.sandbox) ??
+          "allow-all")
+        : readVercelSandboxNetworkPolicy(session.sandbox);
+      return { initialNetworkPolicy, sandbox: session.sandbox };
     } catch (error) {
       if (isVercelSnapshotUnavailableError(error) && artifact.snapshotId !== undefined) {
         throw new SandboxTemplateNotProvisionedError({
@@ -350,8 +378,18 @@ function vercelIdentityOptions(options: object | undefined): object | undefined 
   return Object.fromEntries(Object.entries(options).filter(([key]) => !excluded.has(key)));
 }
 
-function requireVercelSessionState(state: SandboxJson): VercelSandboxSessionState {
-  if (!isObject(state) || state.version !== 3 || typeof state.sandboxName !== "string") {
+function requireVercelSessionState(
+  state: SandboxJson,
+  context: SandboxSessionContext,
+): VercelSandboxSessionState {
+  const expected = vercelSessionName(context.session.id);
+  if (
+    !isObject(state) ||
+    state.version !== 3 ||
+    typeof state.sandboxName !== "string" ||
+    state.sandboxName.startsWith("-") ||
+    state.sandboxName !== expected
+  ) {
     throw invalidSandboxSessionStateError("Vercel sandbox");
   }
   return { sandboxName: state.sandboxName, version: 3 };
@@ -437,7 +475,16 @@ async function prepareTemplateSnapshot(
     input.context.log("preparing base runtime inside sandbox");
     await ensureVercelSandboxBaseRuntime(sandbox);
     await applyInitialVercelNetworkPolicy(sandbox, input.createOptions.networkPolicy);
-    const connection = createVercelConnection(sandbox);
+    const connection = createVercelConnection(
+      sandbox,
+      { ok: true },
+      {
+        current:
+          fromVercelNetworkPolicy(input.createOptions.networkPolicy) ??
+          readVercelSandboxNetworkPolicy(sandbox) ??
+          "allow-all",
+      },
+    );
     try {
       await input.context.populate(connection);
     } finally {
@@ -661,6 +708,9 @@ function isVercelSandboxReusable(sandbox: VercelSandbox): boolean {
 function createVercelConnection(
   sandbox: VercelSandbox,
   health: { ok: boolean } = { ok: true },
+  policyState: { current: SandboxNetworkPolicy | undefined } = {
+    current: readVercelSandboxNetworkPolicy(sandbox),
+  },
 ): SandboxConnection<VercelSandboxExtensions> {
   let timeout: ReturnType<typeof createVercelTimeout> | undefined;
   let disposed = false;
@@ -704,8 +754,13 @@ function createVercelConnection(
   const setNetworkPolicy = createVercelNetworkPolicySetter(sandbox);
   const connection: SandboxConnection<VercelSandboxExtensions> = {
     extensions: {
+      getNetworkPolicy: () => policyState.current ?? readVercelSandboxNetworkPolicy(sandbox),
       name: sandbox.name,
-      setNetworkPolicy: (policy, options) => runTracked(() => setNetworkPolicy(policy, options)),
+      setNetworkPolicy: (policy, options) =>
+        runTracked(async () => {
+          await setNetworkPolicy(policy, options);
+          policyState.current = policy;
+        }),
     },
     async readFile(options) {
       const release = await (await activeTimeout()).acquire(options.signal);
@@ -878,7 +933,7 @@ function createVercelConnection(
     },
     {
       isReusable: () => health.ok && isVercelSandboxReusable(sandbox),
-      reopen: () => createVercelConnection(sandbox, health),
+      reopen: () => createVercelConnection(sandbox, health, policyState),
     },
   );
 }

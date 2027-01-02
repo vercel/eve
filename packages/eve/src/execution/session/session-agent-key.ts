@@ -12,7 +12,9 @@ interface SerializedBundleReference {
   readonly source: RuntimeCompiledArtifactsSource;
 }
 
-export const SessionAgentKey = new ContextKey<SessionAgent>(SESSION_AGENT_CONTEXT_KEY_NAME);
+export const SessionAgentKey = new ContextKey<SessionAgent>(SESSION_AGENT_CONTEXT_KEY_NAME, {
+  persistence: "durable",
+});
 
 export function writeAgentReference(reference: SessionAgentReference): readonly [string, unknown] {
   switch (reference.kind) {
@@ -31,9 +33,25 @@ export function writeAgentReference(reference: SessionAgentReference): readonly 
 export function readAgentReference(
   data: Readonly<Record<string, unknown>>,
 ): SessionAgentReference | undefined {
-  const bundle = data[BUNDLE_CONTEXT_KEY_NAME] as SerializedBundleReference | undefined;
-  if (bundle !== undefined) return compiledReference(bundle);
-  return data[SESSION_AGENT_CONTEXT_KEY_NAME] as SessionAgentReference | undefined;
+  const bundle = data[BUNDLE_CONTEXT_KEY_NAME];
+  if (typeof bundle === "object" && bundle !== null && !Array.isArray(bundle)) {
+    const nodeId = (bundle as { readonly nodeId?: unknown }).nodeId;
+    if (nodeId === undefined || typeof nodeId === "string") {
+      return compiledReference(bundle as SerializedBundleReference);
+    }
+  }
+  const runtime = data[SESSION_AGENT_CONTEXT_KEY_NAME];
+  if (
+    typeof runtime === "object" &&
+    runtime !== null &&
+    !Array.isArray(runtime) &&
+    (runtime as { readonly kind?: unknown }).kind === "runtime" &&
+    typeof (runtime as { readonly id?: unknown }).id === "string" &&
+    (runtime as { readonly id: string }).id.length > 0
+  ) {
+    return { id: (runtime as { readonly id: string }).id, kind: "runtime" };
+  }
+  return undefined;
 }
 
 function compiledReference(stored: SerializedBundleReference): BundleReference {

@@ -2,6 +2,7 @@ import type { TokenUsage } from "#shared/token-usage.js";
 import type { DeliverHookPayload, RunInput, SessionCommand } from "#channel/types.js";
 import type { SessionCheckpoint } from "#execution/session/checkpoint.js";
 import type { AgentWorkflowRetentionDefinition } from "#shared/agent-definition.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 
 export const SESSION_HANDOFF_VERSION = 3;
 
@@ -15,6 +16,7 @@ export interface InitialWorkflowEntryInput {
   readonly retention?: AgentWorkflowRetentionDefinition;
   readonly sessionTimeoutMs?: number | false;
   readonly serializedContext: Record<string, unknown>;
+  readonly urlGrants?: readonly UrlGrant[];
 }
 
 export type SessionHandoffStart =

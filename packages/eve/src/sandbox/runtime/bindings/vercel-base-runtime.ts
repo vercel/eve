@@ -6,7 +6,10 @@ import type {
   VercelSandbox,
 } from "#sandbox/runtime/bindings/vercel-sdk-types.js";
 import type { VercelSandboxNetworkPolicyOptions } from "#public/sandbox/vercel.js";
-import type { SandboxNetworkPolicy } from "#shared/sandbox-network-policy.js";
+import {
+  isSandboxNetworkPolicy,
+  type SandboxNetworkPolicy,
+} from "#shared/sandbox-network-policy.js";
 
 export async function ensureVercelSandboxBaseRuntime(sandbox: VercelSandbox): Promise<void> {
   const timeout = createVercelTimeout(sandbox);
@@ -54,6 +57,22 @@ export function toVercelNetworkPolicy(
   policy: SandboxNetworkPolicy,
 ): NonNullable<VercelCreateOptions["networkPolicy"]> {
   return policy as NonNullable<VercelCreateOptions["networkPolicy"]>;
+}
+
+export function fromVercelNetworkPolicy(
+  policy: VercelCreateOptions["networkPolicy"],
+): SandboxNetworkPolicy | undefined {
+  return isSandboxNetworkPolicy(policy) ? policy : undefined;
+}
+
+export function readVercelSandboxNetworkPolicy(
+  sandbox: VercelSandbox,
+): SandboxNetworkPolicy | undefined {
+  const sessionPolicy =
+    typeof sandbox.currentSession === "function"
+      ? sandbox.currentSession()?.networkPolicy
+      : undefined;
+  return fromVercelNetworkPolicy(sessionPolicy ?? sandbox.networkPolicy);
 }
 
 async function runSandboxInitializationStep(

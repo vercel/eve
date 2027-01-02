@@ -98,7 +98,7 @@ export async function decideWithTracing<
       ? undefined
       : (runtime.hooks.forTrace?.(
           { agentName, ...session.conversation },
-          { ceiling: session.forwardedTracePolicy?.ceiling },
+          { ceiling: session.forwardedTracePolicy?.ceiling, ctx },
         ) ?? runtime.hooks);
   const run = async () => {
     await hooks?.publish({
@@ -178,7 +178,7 @@ async function startDecisionSpan(
   const turnContext =
     sessionId === undefined || turnId === undefined
       ? undefined
-      : await runtime.readTurnTraceContext?.(sessionId, turnId);
+      : await runtime.readTurnTraceContext?.(sessionId, turnId, session.context);
   const decision = resolveInstrumentationTraceDecision(
     settings,
     agentName,

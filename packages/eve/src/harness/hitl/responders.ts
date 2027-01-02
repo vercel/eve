@@ -29,7 +29,7 @@ import {
 } from "#harness/session-machine/view.js";
 import { workApprovalAsk } from "#harness/session-machine/suspended-steps.js";
 import type { HarnessStepInput, HarnessToolLookup } from "#harness/types.js";
-import { attachApprovalToolDirectory } from "#harness/tools.js";
+import { attachApprovalContext, attachApprovalToolDirectory } from "#harness/tools.js";
 import { createLogger, logError } from "#context/logging.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 import type { Answer } from "#shared/input.js";
@@ -86,9 +86,12 @@ export function checkResponders(
     if (found?.work.phase.kind !== "awaiting_approval") {
       const interaction = view.projection.view.interactions[response.interactionId];
       if (interaction?.status === "open" && interaction.request.kind === "question") {
-        const current = currentResponder(ctx);
-        const responder = auth !== undefined ? auth : current;
-        if (isUnauthenticatedQuestionResponder(current, responder)) {
+        const sessionAuth = ctx?.get(SessionKey)?.auth;
+        const expected =
+          authenticatedPrincipal(sessionAuth?.initiator) ??
+          authenticatedPrincipal(sessionAuth?.current);
+        const responder = auth !== undefined ? auth : currentResponder(ctx);
+        if (isUnauthenticatedQuestionResponder(expected, responder)) {
           refuse(UNAUTHENTICATED_QUESTION_FEEDBACK, responseId);
           continue;
         }
@@ -101,8 +104,10 @@ export function checkResponders(
       continue;
     }
     if (found.work.phase.approval.responseAuth !== true) {
-      const responder = auth !== undefined ? auth : currentResponder(ctx);
-      const requester = found.batch.requester ?? null;
+      const current = currentResponder(ctx);
+      const initiator = ctx?.get(SessionKey)?.auth.initiator;
+      const responder = authenticatedPrincipal(auth !== undefined ? auth : current);
+      const requester = effectiveRequester(found.batch.requester, initiator);
       if (requester !== null && responder === null) {
         refuse(UNAUTHENTICATED_FEEDBACK, responseId);
       } else if (requester !== null && responder !== null && !sameResponder(requester, responder)) {
@@ -116,8 +121,10 @@ export function checkResponders(
       continue;
     }
     if (responseId === undefined) continue;
-    const responder = auth !== undefined ? auth : buildCallbackContext(ctx).session.auth.current;
-    if (responder === null) {
+    const initiator = ctx?.get(SessionKey)?.auth.initiator;
+    const requester = effectiveRequester(found.batch.requester, initiator);
+    const responder = auth !== undefined ? auth : currentResponder(ctx);
+    if (responder === null || (requester !== null && authenticatedPrincipal(responder) === null)) {
       refuse(UNAUTHENTICATED_FEEDBACK, responseId);
       continue;
     }
@@ -286,7 +293,7 @@ async function weigh(input: {
     const requestContext = {
       callId: input.request.call.callId,
       interactionId: input.request.interactionId,
-      principal: input.batch.requester ?? null,
+      principal: effectiveRequester(input.batch.requester, context.session.auth.initiator),
       toolInput: snapshotValue(input.request.call.input),
       toolName: input.request.call.toolName,
     };
@@ -326,6 +333,7 @@ async function weigh(input: {
     }
     const directory = "directory" in tools ? (tools as StepCatalog).directory : undefined;
     attachApprovalToolDirectory(policyContext, directory);
+    attachApprovalContext(policyContext, input.ctx);
     const outcome = await withTimeout(policy(policyContext));
     if (outcome.status === "rejected") return { kind: "refused", reason: outcome.reason ?? "" };
     if (outcome.status !== "allowed") return { kind: "failed", reason: FAILED_REASON };
@@ -360,8 +368,22 @@ function challengesResolved(
   );
 }
 
+function authenticatedPrincipal(
+  auth: SessionAuthContext | null | undefined,
+): SessionAuthContext | null {
+  return auth == null || auth.principalType === "anonymous" ? null : auth;
+}
+
+function effectiveRequester(
+  requester: SessionAuthContext | null | undefined,
+  initiator: SessionAuthContext | null | undefined,
+): SessionAuthContext | null {
+  return authenticatedPrincipal(requester) ?? authenticatedPrincipal(initiator);
+}
+
 function currentResponder(ctx: ContextReader | undefined): SessionAuthContext | null {
-  return ctx?.get(AuthKey) ?? ctx?.get(SessionKey)?.auth.current ?? null;
+  const auth = ctx?.get(AuthKey);
+  return auth !== undefined ? auth : (ctx?.get(SessionKey)?.auth.current ?? null);
 }
 
 function decisionOf(response: Answer): "approve" | "deny" | undefined {

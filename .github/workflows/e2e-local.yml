@@ -26,6 +26,7 @@ jobs:
     uses: ./.github/workflows/check-bot-pr.yml
     with:
       workflow-file: e2e-local.yml
+      carry-approval: true
     permissions:
       contents: read
       pull-requests: read

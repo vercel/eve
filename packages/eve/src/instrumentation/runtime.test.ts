@@ -1,3 +1,4 @@
+import { createInstrumentationHooks } from "#instrumentation/hooks.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
@@ -18,10 +19,7 @@ import {
 import { setChannelContext } from "#execution/channel-context.js";
 import { commitOf } from "#harness/session-machine/commit.js";
 import { enterSessionProjectionAt } from "#harness/session-machine/current.js";
-import {
-  createInstrumentationHooks,
-  type InstrumentationHooks,
-} from "#instrumentation/lifecycle.js";
+import { type InstrumentationHooks } from "#instrumentation/lifecycle.js";
 import { instrumentMemoryOperation } from "#instrumentation/memory.js";
 import type { StepInstrumentation, StepInstrumentationAttempt } from "#harness/types.js";
 import {
@@ -540,7 +538,7 @@ describe("bindInstrumentationRuntime", () => {
         environment: "production",
         principalType: "anonymous",
       },
-      { ceiling: undefined },
+      { ceiling: undefined, ctx },
     );
   });
 
@@ -645,6 +643,7 @@ describe("bindInstrumentationRuntime", () => {
         scheduleId: "daily-report",
         title: "Prepare the daily report",
       }),
+      ctx,
     );
     expect(prepareSessionTrace.mock.invocationCallOrder[0]).toBeLessThan(
       prepareTurnTrace.mock.invocationCallOrder[0]!,
@@ -1215,13 +1214,11 @@ describe("bindSessionInstrumentation", () => {
       createRuntime({ capturesContent: true, publish: vi.fn() }, policy),
     );
     const ctx = createContext();
-    contextStorage.run(ctx, () => {
-      new ContextAgentTraceStateStore().set("session", "session-1", {
-        context: { spanId: "1".repeat(16), traceFlags: 1, traceId: "2".repeat(32) },
-        decision: { action: "record", recordInputs: false, recordOutputs: true },
-        rootSessionId: "session-1",
-        traceSessionId: "session-1",
-      });
+    new ContextAgentTraceStateStore(ctx).set("session", "session-1", {
+      context: { spanId: "1".repeat(16), traceFlags: 1, traceId: "2".repeat(32) },
+      decision: { action: "record", recordInputs: false, recordOutputs: true },
+      rootSessionId: "session-1",
+      traceSessionId: "session-1",
     });
 
     const instrumentation = bindSessionInstrumentation({

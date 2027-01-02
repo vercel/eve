@@ -1,4 +1,4 @@
-import { readRemoteReplySecret } from "#execution/child-binding.js";
+import { readRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
 import {
   isRemoteReplyHookToken,
   parseDirectSessionReplyHookToken,

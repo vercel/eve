@@ -171,8 +171,9 @@ export function fromAiSdkMessage(message: ModelMessage): EveModelMessage {
 function decodeFromAiSdkMessage(message: ModelMessage): EveModelMessage {
   const raw = message as RawMessageEnvelope;
   const rawMeta = isObject(raw.metadata) ? raw.metadata : undefined;
+  const rawOrigin = rawMeta?.[MESSAGE_ORIGIN_KEY];
   const origin: EveMessageOrigin | undefined =
-    rawMeta?.[MESSAGE_ORIGIN_KEY] === "injected" ? "injected" : undefined;
+    rawOrigin === "injected" || rawOrigin === "delegated" ? rawOrigin : undefined;
   const kind: EveMessageKind | undefined =
     typeof rawMeta?.[AUTHOR_KIND_KEY] === "string"
       ? rawMeta[AUTHOR_KIND_KEY]
@@ -231,12 +232,12 @@ function encodeToAiSdkMessage(message: EveModelMessage): ModelMessage {
     : undefined;
   const metadata = copySafeRecord(message.metadata);
   const finalMeta =
-    customKind !== undefined || message.origin === "injected"
+    customKind !== undefined || message.origin !== undefined
       ? {
           ...metadata,
           ...definedFields({
             [AUTHOR_KIND_KEY]: customKind,
-            [MESSAGE_ORIGIN_KEY]: message.origin === "injected" ? "injected" : undefined,
+            [MESSAGE_ORIGIN_KEY]: message.origin,
           }),
         }
       : metadata;

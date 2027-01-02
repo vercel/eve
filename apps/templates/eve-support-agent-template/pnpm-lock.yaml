@@ -192,8 +192,8 @@ importers:
         specifier: 2.8.2
         version: 2.8.2
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.23(zod@4.6.7))
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.23(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -520,8 +520,8 @@ packages:
     resolution: {integrity: sha512-5BDKWx8imeh01y6xqKfuXKoWY3/gtXCYUPIi7RwTd/p0euaLoY3xICjQWKxmMd3nvledRvKKjFxT9HbYvmgSnQ==}
     hasBin: true
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -931,7 +931,7 @@ snapshots:
       crossws: 0.4.17(srvx@1.0.11)
       srvx: 1.0.11
 
-  eve@1.32.0(ai@7.1.23(zod@4.6.7)):
+  eve@1.34.0(ai@7.1.23(zod@4.6.7)):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.23(zod@4.6.7)

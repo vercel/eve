@@ -191,7 +191,7 @@ importers:
     dependencies:
       '@agent-browser/eve':
         specifier: 0.44.0
-        version: 0.44.0(@vercel/sandbox@3.9.0)(eve@1.32.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
+        version: 0.44.0(@vercel/sandbox@3.9.0)(eve@1.34.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))
       '@ui-sdk/core':
         specifier: 0.1.0-beta.10
         version: 0.1.0-beta.10
@@ -211,8 +211,8 @@ importers:
         specifier: 7.1.4
         version: 7.1.4(zod@4.6.7)
       eve:
-        specifier: 1.32.0
-        version: 1.32.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+        specifier: 1.34.0
+        version: 1.34.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       geist:
         specifier: 1.7.2
         version: 1.7.2(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))
@@ -986,8 +986,8 @@ packages:
     resolution: {integrity: sha512-5BDKWx8imeh01y6xqKfuXKoWY3/gtXCYUPIi7RwTd/p0euaLoY3xICjQWKxmMd3nvledRvKKjFxT9HbYvmgSnQ==}
     hasBin: true
 
-  eve@1.32.0:
-    resolution: {integrity: sha512-DuFGmOdIcWcbYwYrr/2hgn7GUnuwI1qaz+uX60M6y3QrYSH7kZzLc2mz2snmTsptCLXbxMVrw5iN/gvuo1fpQg==}
+  eve@1.34.0:
+    resolution: {integrity: sha512-XSpfXzwQgAMzkJ+ai4352FV48Cuxj/DQ0RUqUJ0tCZiHJx1P8/CKcHNWeumQzSFluBaYgrul7VWZO8JcDKd5gQ==}
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1412,10 +1412,10 @@ packages:
 
 snapshots:
 
-  '@agent-browser/eve@0.44.0(@vercel/sandbox@3.9.0)(eve@1.32.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
+  '@agent-browser/eve@0.44.0(@vercel/sandbox@3.9.0)(eve@1.34.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8))':
     dependencies:
       '@agent-browser/sandbox': 0.44.0(@vercel/sandbox@3.9.0)
-      eve: 1.32.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
+      eve: 1.34.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8)
       zod: 4.4.3
     transitivePeerDependencies:
       - '@vercel/sandbox'
@@ -1906,7 +1906,7 @@ snapshots:
       crossws: 0.4.17(srvx@1.0.11)
       srvx: 1.0.11
 
-  eve@1.32.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
+  eve@1.34.0(ai@7.1.4(zod@4.6.7))(just-bash@3.6.0)(next@16.5.1(@opentelemetry/api@1.10.0)(@types/node@26.2.0)(react-dom@19.2.8(react@19.2.8))(react@19.2.8))(react@19.2.8):
     dependencies:
       '@opentelemetry/api': 1.10.0
       ai: 7.1.4(zod@4.6.7)

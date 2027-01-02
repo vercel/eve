@@ -2,6 +2,7 @@ import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { jsonSchema, type ModelMessage } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
 
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { SessionKey } from "#context/keys.js";
@@ -15,12 +16,17 @@ import {
 } from "#execution/tool-port/tool-scheduling.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
 import type { HarnessSession, HarnessToolMap } from "#harness/types.js";
+import { viewOfEvents } from "#protocol/session-projection/fold-events.js";
+import { failure } from "#protocol/session-projection/ui-selectors.js";
 import {
-  defineInternalHarness,
+  defineHarness,
   type Harness,
   type HarnessToolScheduleContext,
-} from "#shared/harness-definition.js";
-import { gate } from "#testing/core-session.js";
+} from "#public/experimental/harness/index.js";
+import { defineInternalHarness } from "#shared/harness-definition.js";
+import { ALICE, coreTestSession, gate, settlements, turnOutcomes } from "#testing/core-session.js";
+import { always } from "#tools/approval/policies.js";
+import { defineTool } from "#tools/definition.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import { type EdgeStreamResult } from "#testing/scripted-model.js";
 import { eachEvent } from "#testing/session-machine.js";
@@ -147,10 +153,11 @@ describe("tool-scheduling helpers", () => {
 
   it("merges record and positional directives across layers with outer precedence and read-only state", async () => {
     const counter = defineState("test.schedule.counter", () => 0);
-    const inner = defineInternalHarness({
-      scheduleToolCalls: (_ctx, calls) => calls.map(() => ({ eager: false, lock: "inner-lock" })),
+    const inner = defineHarness({
+      scheduleToolCalls: async (_ctx, calls) =>
+        calls.map(() => ({ eager: false, lock: "inner-lock" })),
     });
-    const outer = defineInternalHarness({
+    const outer = defineHarness({
       scheduleToolCalls: () => {
         expect(() => counter.update((n) => n + 1)).toThrow(/read-only/i);
         return {
@@ -237,7 +244,7 @@ describe("scheduleToolCalls integration", () => {
     const readStarted = gate();
     const readRelease = gate();
 
-    const harness = defineInternalHarness({
+    const harness = defineHarness({
       scheduleToolCalls: (_ctx, calls) =>
         calls.map((call) => {
           const path = (call.input as { readonly path?: string } | undefined)?.path;
@@ -307,7 +314,7 @@ describe("scheduleToolCalls integration", () => {
     const timeline: string[] = [];
     const eagerStarted = gate();
 
-    const harness = defineInternalHarness({
+    const harness = defineHarness({
       scheduleToolCalls: (_ctx, calls) =>
         calls.map((call) => ({
           eager: call.toolName === "fast_read",
@@ -346,6 +353,191 @@ describe("scheduleToolCalls integration", () => {
 
     expect(timeline).toEqual(["exec:fast_read", "stream:finish", "exec:deferred_write"]);
   });
+});
+
+describe("public tool batch scheduling", () => {
+  it.each(["approve", "deny"] as const)(
+    "checks the sensitive call before the next same-lock write and honors %s",
+    async (optionId) => {
+      const timeline: string[] = [];
+      const write = (name: string) => () => {
+        timeline.push(name);
+        return { written: name };
+      };
+      const session = coreTestSession({
+        agent: {
+          defaultTools: false,
+          eagerToolExecution: true,
+          harness: defineHarness({
+            scheduleToolCalls: (_ctx, calls) =>
+              calls.map(() => ({ eager: false, lock: "workspace" })),
+          }),
+          tools: {
+            sensitive_write: defineTool({
+              approval: async () => {
+                await Promise.resolve();
+                timeline.push("sensitive approval checked");
+                return "user-approval" as const;
+              },
+              description: "Update a protected record.",
+              execute: write("sensitive write"),
+              inputSchema: z.object({}),
+            }),
+            safe_write: defineTool({
+              description: "Update a draft record.",
+              execute: write("safe write"),
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        steps: [
+          {
+            toolCalls: [
+              { id: "sensitive", name: "sensitive_write", input: {} },
+              { id: "safe", name: "safe_write", input: {} },
+            ],
+          },
+          "Done.",
+        ],
+      });
+      expect((await session.send("Update the records.", { auth: ALICE })).status).toBe("parked");
+      const [approval] = await session.pending();
+      expect(approval).toBeDefined();
+      expect(timeline).toEqual(["sensitive approval checked", "safe write"]);
+
+      expect(
+        (await session.answer(approval!.interactionId, { optionId }, { auth: ALICE })).status,
+      ).toBe("idle");
+      expect(timeline.filter((entry) => entry.endsWith("write"))).toEqual(
+        optionId === "approve" ? ["safe write", "sensitive write"] : ["safe write"],
+      );
+      expect(settlements(await session.readEvents())).toContain(
+        `sensitive:${optionId === "approve" ? "completed" : "rejected"}`,
+      );
+    },
+  );
+
+  it("fails before dispatch when a harness-authored batch has an invalid schedule", async () => {
+    const execute = vi.fn(() => "written");
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          next: () => ({ call: [{ tool: "write" }] }),
+          scheduleToolCalls: () => ({ wrongId: { lock: "workspace" } }),
+        }),
+        tools: {
+          write: defineTool({ description: "Write a draft.", execute, inputSchema: z.object({}) }),
+        },
+      },
+    });
+    await session.send("Write a draft.");
+    const events = await session.readEvents();
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+    expect(failure(viewOfEvents(events).view, "turn_0")).toMatchObject({
+      code: "REACTION_FAILED",
+      message: expect.stringContaining('unknown tool call ID "wrongId"'),
+    });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("fails the parked turn before executing approvals when their resumed schedule is invalid", async () => {
+    const approvedWrite = vi.fn(() => "protected draft written");
+    const immediateWrite = vi.fn(() => "draft written");
+    const session = coreTestSession({
+      agent: {
+        defaultTools: false,
+        harness: defineHarness({
+          scheduleToolCalls: () => Array.from({ length: 3 }, () => ({ lock: "workspace" })),
+        }),
+        tools: {
+          protected_write: defineTool({
+            approval: always(),
+            description: "Update a protected draft.",
+            execute: approvedWrite,
+            inputSchema: z.object({}),
+          }),
+          write: defineTool({
+            description: "Write a draft.",
+            execute: immediateWrite,
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      steps: [
+        {
+          toolCalls: [
+            { id: "first", input: {}, name: "protected_write" },
+            { id: "second", input: {}, name: "protected_write" },
+            { id: "third", input: {}, name: "write" },
+          ],
+        },
+      ],
+    });
+    expect((await session.send("Write three drafts.", { auth: ALICE })).status).toBe("parked");
+    expect(immediateWrite).toHaveBeenCalledOnce();
+    const approvals = await session.pending();
+    expect(approvals).toHaveLength(2);
+    const approve = (id: string) => session.answer(id, { optionId: "approve" }, { auth: ALICE });
+    expect((await approve(approvals[0]!.interactionId)).status).toBe("parked");
+    expect((await approve(approvals[1]!.interactionId)).status).toBe("idle");
+
+    const events = await session.readEvents();
+    expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+    expect(failure(viewOfEvents(events).view, "turn_0")).toMatchObject({
+      code: "REACTION_FAILED",
+      message: expect.stringContaining("more directives than tool calls"),
+    });
+    expect(await session.pending()).toEqual([]);
+    expect(approvedWrite).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { result: false, error: "return an array of directives or a record" },
+    { result: [{ eager: false }, {}, {}], error: "more directives than tool calls" },
+    { result: { typo: { eager: false } }, error: 'unknown tool call ID "typo"' },
+    { result: [{}, null], error: 'directive for call "second" must be an object' },
+    { result: [{}, { eager: "false" }], error: '"eager" for call "second" must be a boolean' },
+    { result: [{}, { lock: 123 }], error: '"lock" for call "second" must be a string' },
+  ])(
+    "fails before dispatch when a batch schedule is invalid: $error",
+    async ({ result, error }) => {
+      const execute = vi.fn(() => "written");
+      const session = coreTestSession({
+        agent: {
+          defaultTools: false,
+          eagerToolExecution: true,
+          harness: defineHarness({
+            scheduleToolCalls: async (_ctx, calls) =>
+              calls.length === 1 ? [{ eager: false }] : (result as never),
+          }),
+          tools: {
+            write: defineTool({
+              description: "Write a draft.",
+              execute,
+              inputSchema: z.object({}),
+            }),
+          },
+        },
+        steps: [
+          {
+            toolCalls: [
+              { id: "first", input: {}, name: "write" },
+              { id: "second", input: {}, name: "write" },
+            ],
+          },
+        ],
+      });
+      await session.send("Write drafts.");
+      const events = await session.readEvents();
+      expect(turnOutcomes(events)).toEqual(["turn_0:failed"]);
+      expect(failure(viewOfEvents(events).view, "turn_0")).toMatchObject({
+        code: "REACTION_FAILED",
+        message: expect.stringContaining(error),
+      });
+      expect(execute).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("admitLengthCalls integration", () => {

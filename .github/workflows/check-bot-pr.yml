@@ -5,6 +5,11 @@ on:
       workflow-file:
         required: true
         type: string
+      carry-approval:
+        description: Let a standing maintainer approval cover later eve factory commits
+        required: false
+        type: boolean
+        default: false
     outputs:
       run:
         description: Run the suite on this event
@@ -25,7 +30,7 @@ jobs:
        github.event.review.commit_id == github.event.pull_request.head.sha)
     runs-on: ubuntu-latest
     outputs:
-      run: ${{ steps.normal.outputs.run || steps.review.outputs.run }}
+      run: ${{ steps.normal.outputs.run || steps.review.outputs.run || steps.carry.outputs.run }}
     steps:
       - id: normal
         if: github.event_name != 'pull_request_review'
@@ -33,14 +38,21 @@ jobs:
           BOT_PR: >-
             ${{ github.event_name == 'pull_request' && (github.event.pull_request.user.login == 'roboeve[bot]' ||
                 github.actor == 'roboeve[bot]' || github.triggering_actor == 'roboeve[bot]') }}
+          CARRY: >-
+            ${{ inputs.carry-approval && github.event_name == 'pull_request' &&
+                (github.event.action == 'synchronize' || github.event.action == 'reopened') &&
+                github.event.pull_request.user.login == 'roboeve[bot]' &&
+                github.event.pull_request.head.repo.full_name == github.repository }}
         run: |
-          if [ "$BOT_PR" = true ]; then
+          if [ "$BOT_PR" = true ] && [ "$CARRY" = true ]; then
+            echo 'carry=true' >> "$GITHUB_OUTPUT"
+          elif [ "$BOT_PR" = true ]; then
             echo 'Waiting for a maintainer to approve this revision.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        if: github.event_name == 'pull_request_review'
+      - uses: actions/checkout@v7
+        if: github.event_name == 'pull_request_review' || steps.normal.outputs.carry == 'true'
         with:
           ref: refs/heads/${{ github.event.repository.default_branch }}
           persist-credentials: false
@@ -48,13 +60,28 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: review
         if: github.event_name == 'pull_request_review'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: actions/github-script@v9
         env:
           WORKFLOW_FILE: ${{ inputs.workflow-file }}
+          CARRY_APPROVAL: ${{ inputs.carry-approval }}
         with:
           script: |
             const { approvedReview } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
             // Until the default branch has this helper, no review can start a suite.
-            if (await approvedReview?.({ github, context, workflow: process.env.WORKFLOW_FILE })) {
+            const carryApproval = process.env.CARRY_APPROVAL === 'true';
+            if (await approvedReview?.({ github, context, workflow: process.env.WORKFLOW_FILE, carryApproval })) {
               core.setOutput('run', 'true');
+            }
+      - id: carry
+        if: steps.normal.outputs.carry == 'true'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { carriedApproval } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
+            // Until the default branch has this helper, each revision needs its own approval.
+            if ((await carriedApproval?.({ github, context })) === true) {
+              core.setOutput('run', 'true');
+              await core.summary.addRaw('Running under a standing maintainer approval.').write();
+            } else {
+              await core.summary.addRaw('Waiting for a maintainer to approve this revision.').write();
             }

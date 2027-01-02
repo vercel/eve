@@ -92,14 +92,79 @@ describe("buildHomePageResponse", () => {
     expect(body).not.toContain("internal-edge");
   });
 
-  it("escapes HTML metacharacters from the host", async () => {
-    const body = await buildResponseForRequest("http://localhost/", {
-      "x-forwarded-host": '"><script>alert(1)</script>',
+  it("accepts explicit default ports in x-forwarded-host for https (:443) and http (:80)", async () => {
+    const httpsBody = await buildResponseForRequest("http://0.0.0.0:3000/", {
+      "x-forwarded-host": "agent.example:443",
       "x-forwarded-proto": "https",
     }).text();
+    expect(httpsBody).toContain("eve remote connect --url https://agent.example");
+    expect(httpsBody).not.toContain("0.0.0.0");
 
-    expect(body).not.toContain("<script>alert(1)</script>");
-    expect(body).toContain("&lt;script&gt;");
+    const httpBody = await buildResponseForRequest("http://0.0.0.0:3000/", {
+      "x-forwarded-host": "agent.example:80",
+      "x-forwarded-proto": "http",
+    }).text();
+    expect(httpBody).toContain("eve remote connect --url http://agent.example");
+    expect(httpBody).not.toContain("0.0.0.0");
+  });
+
+  it("rejects invalid forwarded headers and falls back to the request origin", async () => {
+    const cases: readonly {
+      readonly label: string;
+      readonly headers: Record<string, string>;
+    }[] = [
+      {
+        label: "non-http protocol",
+        headers: {
+          "x-forwarded-host": "agent.example",
+          "x-forwarded-proto": "javascript",
+        },
+      },
+      {
+        label: "path and shell metacharacters in host",
+        headers: {
+          "x-forwarded-host": "other.com/foo;id",
+          "x-forwarded-proto": "https",
+        },
+      },
+      {
+        label: "userinfo in host",
+        headers: {
+          "x-forwarded-host": "user@other.example",
+          "x-forwarded-proto": "https",
+        },
+      },
+      {
+        label: "query string in host",
+        headers: {
+          "x-forwarded-host": "other.example?a=1",
+          "x-forwarded-proto": "https",
+        },
+      },
+      {
+        label: "fragment in host",
+        headers: {
+          "x-forwarded-host": "other.example#frag",
+          "x-forwarded-proto": "https",
+        },
+      },
+      {
+        label: "HTML metacharacters in host",
+        headers: {
+          "x-forwarded-host": '"><script>alert(1)</script>',
+          "x-forwarded-proto": "https",
+        },
+      },
+    ];
+
+    for (const { headers } of cases) {
+      const body = await buildResponseForRequest("http://localhost:3000/", headers).text();
+      expect(body).toContain("eve remote connect --url http://localhost:3000");
+      expect(body).not.toContain("javascript:");
+      expect(body).not.toContain("other.com");
+      expect(body).not.toContain("other.example");
+      expect(body).not.toContain("<script>alert(1)</script>");
+    }
   });
 
   it("does not leak any agent configuration", async () => {

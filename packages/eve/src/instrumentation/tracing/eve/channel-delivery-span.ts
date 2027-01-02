@@ -1,3 +1,4 @@
+import { context as otelContext } from "@opentelemetry/api";
 import { otelTelemetry } from "@vercel/agent-runs";
 import { truncateTelemetryText } from "@vercel/agent-runs/otel";
 import { contextStorage, type AlsContext } from "#context/container.js";
@@ -12,7 +13,9 @@ interface DeliveryAttempt {
 }
 
 const log = createLogger("channel.delivery");
-const DeliveryAttemptKey = new ContextKey<DeliveryAttempt>("eve.channelDeliveryAttempt");
+const DeliveryAttemptKey = new ContextKey<DeliveryAttempt>("eve.channelDeliveryAttempt", {
+  persistence: "virtual",
+});
 
 export function recordChannelDeliveryFailure(code: string, errorId?: string): void {
   const attempt = contextStorage.getStore()?.get(DeliveryAttemptKey);
@@ -57,7 +60,7 @@ async function recordDelivery(
   const turnTrace =
     input.turnId === undefined
       ? undefined
-      : await getInstrumentationRuntime()?.readTurnTraceContext?.(sessionId, input.turnId);
+      : await getInstrumentationRuntime()?.readTurnTraceContext?.(sessionId, input.turnId, ctx);
   const { connectionEventTraceContext, sideSpanHost } =
     await import("#instrumentation/tracing/eve/connection-events.js");
   const host = sideSpanHost(ctx, connectionEventTraceContext(turnTrace));
@@ -73,9 +76,11 @@ async function recordDelivery(
   };
   if (input.turnId !== undefined) attributes["agent.turn.id"] = input.turnId;
   if (attempt.failure?.errorId !== undefined) attributes["eve.error.id"] = attempt.failure.errorId;
-  const span = otelTelemetry({ tracerName: "eve.channel", mapping: eveOutputMapping() }).startSpan(
-    { type: "step", operationId: name, name, kind: "PRODUCER", attributes, startTimeMs },
-    { context: host },
+  const span = otelContext.with(host, () =>
+    otelTelemetry({ tracerName: "eve.channel", mapping: eveOutputMapping() }).startSpan(
+      { type: "step", operationId: name, name, kind: "PRODUCER", attributes, startTimeMs },
+      { context: host },
+    ),
   );
   if (attempt.failure === undefined) span.setStatus("OK");
   else span.fail(undefined, attempt.failure.code);

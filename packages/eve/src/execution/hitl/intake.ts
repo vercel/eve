@@ -8,7 +8,7 @@ import { AuthKey, SessionKey } from "#context/keys.js";
 import { hasNativeAsyncContext } from "#context/container.js";
 import { clearTurnSteeredBy, runWithDetachedAuthSnapshot } from "#context/turn-authority.js";
 import { stepCatalog } from "#definitions/harness/stack.js";
-import { recordAnswerResponders } from "#execution/core/core-step.js";
+import { recordAnswerResponders } from "#execution/core/answer-responders.js";
 import {
   attemptTelemetryOf,
   commitParkedStep,
@@ -21,6 +21,7 @@ import {
   type SignInInterruptInput,
 } from "#execution/core/hitl-handlers.js";
 import {
+  failTurn,
   parkSession,
   stepSourceOf,
   type SessionStore,
@@ -89,6 +90,7 @@ import {
   preserveClientContext,
   readClientContext,
 } from "#shared/client-context.js";
+import { DefinitionFailedError } from "#shared/definition-error.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject } from "#shared/json.js";
 import { definedFields } from "#shared/objects.js";
@@ -155,6 +157,7 @@ export async function admitHumanInput(
       completeSignIn(view(), {
         completions: completions.challenges,
         declined: completions.declined,
+        ...(completions.deferred !== undefined && { deferred: completions.deferred }),
       }),
     );
   }
@@ -353,7 +356,18 @@ async function runApproved(
     ),
   );
   const signIns = signInReports({ publish: store.publish, view });
-  runtime.ctx.setVirtualContext(SignInCompletedKey, signIns.completed(calls));
+  const previousSignInCompleted = runtime.ctx.get(SignInCompletedKey);
+  const callSignInCompleted = signIns.completed(calls);
+  runtime.ctx.setVirtualContext(SignInCompletedKey, async (result, failure) => {
+    const owned =
+      result.attemptId !== undefined &&
+      calls.some((call) => call.signIns?.some(({ attemptId }) => attemptId === result.attemptId));
+    if (owned) {
+      await callSignInCompleted(result, failure);
+      return;
+    }
+    await previousSignInCompleted?.(result, failure);
+  });
   let ran: PromiseSettledResult<
     {
       readonly parked: (typeof groups)[number]["parked"];
@@ -361,17 +375,21 @@ async function runApproved(
     } & Awaited<ReturnType<typeof runApprovedCalls>>
   >[];
   try {
-    const allApprovals = groups.flatMap((g) => g.approvals);
-    const modelId = effectiveModelId(runtime.ctx);
-    const sharedSchedule =
-      allApprovals.length > 1
-        ? await scheduleBatchIfConfigured(
-            runtime.config.harness,
-            store,
-            allApprovals.map((a) => a.call),
-            modelId === undefined ? undefined : { id: modelId },
-          )
-        : undefined;
+    let sharedSchedule: Awaited<ReturnType<typeof scheduleBatchIfConfigured>>;
+    if (calls.length > 1) {
+      const modelId = effectiveModelId(runtime.ctx);
+      try {
+        sharedSchedule = await scheduleBatchIfConfigured(
+          runtime.config.harness,
+          store,
+          calls.map((a) => a.call),
+          modelId === undefined ? undefined : { id: modelId },
+        );
+      } catch (error) {
+        if (!(error instanceof DefinitionFailedError)) throw error;
+        return await failTurn(runtime, store, error, "REACTION_FAILED");
+      }
+    }
     const sharedLockQueue =
       sharedSchedule !== undefined && sharedSchedule.size > 0 ? createLockQueue() : undefined;
     const runGroup = async ({ approvals, parked, tools }: (typeof groups)[number]) => {
@@ -427,7 +445,8 @@ async function runApproved(
       }
     }
   } finally {
-    runtime.ctx.delete(SignInCompletedKey);
+    if (previousSignInCompleted === undefined) runtime.ctx.delete(SignInCompletedKey);
+    else runtime.ctx.setVirtualContext(SignInCompletedKey, previousSignInCompleted);
   }
   const fulfilled = ran.flatMap((g) => (g.status === "fulfilled" ? [g.value] : []));
   const rejected = ran.find((g) => g.status === "rejected");

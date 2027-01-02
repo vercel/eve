@@ -25,7 +25,7 @@ import { encryptedBlobStore, encryptedStorage } from "#hosts/storage/encryption.
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import { createKvRuntimeBlobBackend } from "./attachments.js";
-import { toCoreAgentInput } from "./blueprint.js";
+import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { createIndexedDbStorage } from "./indexeddb-storage.js";
 import { registerSessionStrategy, type RuntimeBackend, type StrategyInit } from "./internal.js";
 
@@ -280,13 +280,14 @@ export function createStorageStrategy(
               wakeDueSessions,
             }),
         }),
-        hasPendingSignIn: (sessionId, connectionName, attemptId) =>
+        hasPendingSignIn: (sessionId, connectionName, attemptId, token) =>
           hasRuntimePendingSignIn({
             attemptId,
             connectionName,
             readRecord,
             runtimeFor: cache.runtimeFor,
             sessionId,
+            ...(token !== undefined && { token }),
           }),
         async info() {
           return agentIdentity(init.agent);

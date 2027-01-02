@@ -1,16 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const writeRunNamespaceValue = vi.hoisted(() => vi.fn());
-vi.mock("#hosts/runtime/workflow-host.js", () => ({
-  workflowStorage: {
-    readFirstRunNamespaceValue: vi.fn(),
-    readLatestRunNamespaceValue: vi.fn(),
-    writeRunNamespaceValue,
-  },
+vi.mock("#hosts/workflow/run-storage.js", () => ({
+  readFirstRunNamespaceValue: vi.fn(),
+  readLatestRunNamespaceValue: vi.fn(),
+  writeRunNamespaceValue,
 }));
 
 import { ContextContainer } from "#context/container.js";
 import { createWorkflowChildSessionsHostPort } from "#execution/agent-sessions/child-sessions-port.js";
+import { recordRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
 import {
   WORKFLOW_CHILD_SESSIONS_SLOT,
   type WorkflowChildSessionRecord,
@@ -102,6 +101,7 @@ describe("createWorkflowChildSessionsHostPort remote reply bindings", () => {
     const hostPort = createWorkflowChildSessionsHostPort({
       agentSessions,
       ctx: new ContextContainer(),
+      recordRemoteReplySecret,
     });
 
     const idle = idleRemoteRecord();
@@ -136,6 +136,7 @@ describe("createWorkflowChildSessionsHostPort remote reply bindings", () => {
         stopLate: vi.fn(),
       },
       ctx: new ContextContainer(),
+      recordRemoteReplySecret,
     });
 
     await expect(

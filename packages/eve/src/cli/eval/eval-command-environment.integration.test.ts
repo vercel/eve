@@ -42,12 +42,12 @@ vi.mock("#cli/dev/in-process-dev.js", () => ({
 const createScratchDirectory = useTemporaryDirectories();
 
 const DEVELOPMENT_ENV_KEYS = [
-  "EVE_DEV_DEFAULT_ONLY",
-  "EVE_DEV_DEVELOPMENT_LOCAL_ONLY",
-  "EVE_DEV_DEVELOPMENT_ONLY",
-  "EVE_DEV_LOCAL_ONLY",
-  "EVE_DEV_SHARED",
-  "EVE_DEV_SHELL_ONLY",
+  "APP_ENV_DEFAULT_ONLY",
+  "APP_ENV_DEVELOPMENT_LOCAL_ONLY",
+  "APP_ENV_DEVELOPMENT_ONLY",
+  "APP_ENV_LOCAL_ONLY",
+  "APP_ENV_SHARED",
+  "APP_ENV_SHELL_ONLY",
   "EVE_EVALUATION",
   "EVE_EVALUATION_RUN_ID",
 ] as const;
@@ -69,22 +69,22 @@ async function createEnvironmentFixture(): Promise<string> {
   await writeFile(
     join(fixtureRoot, ".env"),
     [
-      "EVE_DEV_DEFAULT_ONLY=from-env",
-      "EVE_DEV_SHARED=from-env",
-      "EVE_DEV_SHELL_ONLY=from-env",
+      "APP_ENV_DEFAULT_ONLY=from-env",
+      "APP_ENV_SHARED=from-env",
+      "APP_ENV_SHELL_ONLY=from-env",
     ].join("\n"),
   );
   await writeFile(
     join(fixtureRoot, ".env.development"),
-    ["EVE_DEV_DEVELOPMENT_ONLY=from-development"].join("\n"),
+    ["APP_ENV_DEVELOPMENT_ONLY=from-development"].join("\n"),
   );
   await writeFile(
     join(fixtureRoot, ".env.local"),
-    ["EVE_DEV_LOCAL_ONLY=from-local", "EVE_DEV_SHARED=from-local"].join("\n"),
+    ["APP_ENV_LOCAL_ONLY=from-local", "APP_ENV_SHARED=from-local"].join("\n"),
   );
   await writeFile(
     join(fixtureRoot, ".env.development.local"),
-    ["EVE_DEV_DEVELOPMENT_LOCAL_ONLY=from-development-local"].join("\n"),
+    ["APP_ENV_DEVELOPMENT_LOCAL_ONLY=from-development-local"].join("\n"),
   );
 
   return fixtureRoot;
@@ -327,12 +327,12 @@ describe("eve eval environment loading", () => {
       test: async () => {},
     };
 
-    process.env.EVE_DEV_SHELL_ONLY = "from-shell";
+    process.env.APP_ENV_SHELL_ONLY = "from-shell";
     process.chdir(resolvedFixtureRoot);
     mockedEvalDependencies.discoverAndImportEvals.mockResolvedValue([evaluation]);
     mockedEvalDependencies.discoverEvalConfig.mockResolvedValue(TEST_CONFIG);
     mockedEvalDependencies.resolveEvalTargetHandle.mockImplementation(async () => {
-      expect(process.env.EVE_DEV_LOCAL_ONLY).toBe("from-local");
+      expect(process.env.APP_ENV_LOCAL_ONLY).toBe("from-local");
       return {
         attachSession: vi.fn(),
         capabilities: { devRoutes: false },
@@ -350,12 +350,12 @@ describe("eve eval environment loading", () => {
       process.chdir(previousCwd);
     }
 
-    expect(process.env.EVE_DEV_DEVELOPMENT_LOCAL_ONLY).toBe("from-development-local");
-    expect(process.env.EVE_DEV_LOCAL_ONLY).toBe("from-local");
-    expect(process.env.EVE_DEV_DEVELOPMENT_ONLY).toBe("from-development");
-    expect(process.env.EVE_DEV_DEFAULT_ONLY).toBe("from-env");
-    expect(process.env.EVE_DEV_SHARED).toBe("from-local");
-    expect(process.env.EVE_DEV_SHELL_ONLY).toBe("from-shell");
+    expect(process.env.APP_ENV_DEVELOPMENT_LOCAL_ONLY).toBe("from-development-local");
+    expect(process.env.APP_ENV_LOCAL_ONLY).toBe("from-local");
+    expect(process.env.APP_ENV_DEVELOPMENT_ONLY).toBe("from-development");
+    expect(process.env.APP_ENV_DEFAULT_ONLY).toBe("from-env");
+    expect(process.env.APP_ENV_SHARED).toBe("from-local");
+    expect(process.env.APP_ENV_SHELL_ONLY).toBe("from-shell");
     expect(mockedEvalDependencies.discoverAndImportEvals).toHaveBeenCalledWith(
       resolvedFixtureRoot,
       undefined,
@@ -476,7 +476,7 @@ async function createEvalSetupFixture() {
   const setup = vi.fn(async () => {});
   const start = vi.fn(async () => ({ url: "http://127.0.0.1:43123" }));
   const close = vi.fn(async () => {});
-  process.env.EVE_DEV_SHELL_ONLY = "from-shell";
+  process.env.APP_ENV_SHELL_ONLY = "from-shell";
   mockedEvalDependencies.discoverAndImportEvals.mockResolvedValue(
     [makeEvaluation("first"), makeEvaluation("second")].map((evaluation) => ({
       ...evaluation,

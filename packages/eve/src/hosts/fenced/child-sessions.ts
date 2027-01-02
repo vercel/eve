@@ -3,11 +3,15 @@ import {
   AnswerRespondersKey,
   AuthKey,
   InitiatorAuthKey,
+  ParentSessionKey,
+  SessionCallbackKey,
   SessionIdKey,
   SteeredByKey,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { RelayedAuthorizationCallbacksKey } from "#execution/core/core-step.js";
+import { delegatedUrlGrants } from "#execution/core/seen-urls.js";
+import type { UrlGrant } from "#shared/url-grant.js";
 import * as SP from "#execution/core/sessions-port.js";
 import { parkSession, type SessionStore, type StepRuntime } from "#execution/core/step-session.js";
 import { resolveAssistantStepText, type HarnessModelMessage } from "#harness/messages.js";
@@ -84,6 +88,7 @@ export interface ChildSessionRecord {
   readonly closed?: true;
   readonly epoch?: number;
   readonly collected?: true;
+  readonly urlGrants?: readonly UrlGrant[];
   readonly deliveryId?: string;
   readonly error?: string;
   readonly initiator?: SessionAuthContext | null;
@@ -1259,10 +1264,25 @@ export function createChildSessionsHost<
           initiator: _prevInitiator,
           metadata: _prevMetadata,
           steeredBy: _prevSteeredBy,
+          urlGrants: _prevUrlGrants,
           ...baseRec
         } = rec;
         const auth =
           env.ctx !== undefined ? authOf({}, env.ctx, env.store) : authOf(rec, env.ctx, env.store);
+        const parentSession = env.store?.session();
+        const urlGrants =
+          parentSession !== undefined
+            ? delegatedUrlGrants({
+                ctx: env.ctx,
+                isSubagent:
+                  env.ctx?.get(ParentSessionKey) !== undefined ||
+                  env.ctx?.get(SessionCallbackKey) !== undefined ||
+                  (parentSession.rootSessionId !== undefined &&
+                    parentSession.rootSessionId !== parentSession.sessionId),
+                message,
+                messages: parentSession.history,
+              })
+            : [];
         const updated: ChildSessionRecord = {
           ...baseRec,
           ...auth,
@@ -1272,6 +1292,7 @@ export function createChildSessionsHost<
           error: undefined,
           prompt: message,
           seq,
+          ...(urlGrants.length > 0 && { urlGrants }),
         };
         liveErrors.delete(rec.childSessionId);
         await writeEntry(p, name, updated, env.store);
@@ -1294,6 +1315,7 @@ export function createChildSessionsHost<
                   deliveries: [{ deliveryId, parts: [{ kind: "text", text: message }] }],
                   message,
                   ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
+                  ...(urlGrants.length > 0 && { urlGrants }),
                 }),
               );
             } catch (error) {
@@ -1579,6 +1601,8 @@ export function createChildSessionsHost<
               }),
               ...(rec.outputSchema !== undefined && { outputSchema: rec.outputSchema }),
               ...(rec.prompt !== undefined && { message: rec.prompt }),
+              ...(rec.urlGrants !== undefined &&
+                rec.urlGrants.length > 0 && { urlGrants: rec.urlGrants }),
             }
           : {
               ...(answered.length && {

@@ -16,14 +16,18 @@ import {
   isConnectionAuthorizationRequiredError,
 } from "#connections/errors.js";
 import { connectionToolName } from "#shared/connection-ownership.js";
-import { loadContext } from "#context/container.js";
-import { ContextKey } from "#context/key.js";
+import { parseConnectionApprovalPins } from "#context/codecs.js";
+import { ContextKey, type ContextAccessor, type ContextReader } from "#context/key.js";
 import { isApprovalRecheck, inheritApprovalContext } from "#approval/evaluation.js";
 import { approvalDecision } from "#approval/status.js";
 import { isAuthorizationSignal, type AuthorizationSignal } from "#harness/authorization.js";
 import { hasPendingAuthorizationResult } from "#execution/hitl/authorization-attempts.js";
 import type { HarnessToolDefinition } from "#harness/execute-tool.js";
-import { withConnectionApproval } from "#connections/runtime/approval-scope.js";
+import { approvalContextOf } from "#harness/tools.js";
+import {
+  createConnectionApproval,
+  withConnectionApprovalScope,
+} from "#connections/runtime/approval-scope.js";
 import { withModelCall } from "#connections/runtime/identity-hold.js";
 import { isTurnSteered } from "#context/turn-authority.js";
 import type { AlsContext } from "#context/container.js";
@@ -60,6 +64,13 @@ const CONNECTION_CHANGED_MESSAGE =
 
 const ConnectionApprovalPinsKey = new ContextKey<Readonly<Record<string, string>>>(
   "eve.connectionApprovalPins",
+  {
+    codec: {
+      deserialize: (data) => parseConnectionApprovalPins(data, MAX_APPROVAL_PINS),
+      serialize: (value) => value,
+    },
+    persistence: "durable",
+  },
 );
 
 function instanceKey(connection: ResolvedConnectionDefinition): string {
@@ -94,6 +105,18 @@ export async function connectionToolOutputSchema(
   return undefined;
 }
 
+export function composeConnectionApproval(input: {
+  readonly agentApproval?: Approval;
+  readonly annotations: () => Promise<ConnectionToolAnnotations | undefined>;
+  readonly connection: ResolvedConnectionDefinition;
+}): Approval | undefined {
+  return connectionApproval(
+    input.connection,
+    withAgentApproval(input.agentApproval, input.connection.approval),
+    input.annotations,
+  );
+}
+
 export function connectionEntry(
   registry: ConnectionRegistry,
   connection: ResolvedConnectionDefinition,
@@ -102,11 +125,31 @@ export function connectionEntry(
   excluded?: ReadonlySet<string>,
 ): HarnessToolDefinition {
   const label = `${displayProperName(connection.connectionName)}: ${displayTitle(toolName)}`;
-  const approval = withAgentApproval(agentApproval, connection.approval);
+  const annotations = () => toolAnnotations(registry, connection, toolName);
+  const approval = composeConnectionApproval({ agentApproval, annotations, connection });
   return {
-    approval: connectionApproval(connection, approval, () =>
-      toolAnnotations(registry, connection, toolName),
-    ),
+    approval,
+    ...(agentApproval === undefined && {
+      composeAgentApproval: (agent: Approval) => {
+        const composed = composeConnectionApproval({
+          agentApproval: agent,
+          annotations,
+          connection,
+        });
+        return {
+          approval: composed,
+          execute: (input: unknown, options: ToolExecuteOptions) =>
+            callConnectionTool(
+              registry,
+              connection,
+              toolName,
+              input,
+              options,
+              composed !== undefined,
+            ),
+        };
+      },
+    }),
     deferred: true,
     description: "",
     execute: (input: unknown, options: ToolExecuteOptions) =>
@@ -146,11 +189,11 @@ export function connectionEventActionApproval(
   connection: ResolvedConnectionDefinition,
   agentApproval?: Approval,
 ): Approval | undefined {
-  return connectionApproval(
+  return composeConnectionApproval({
+    agentApproval,
+    annotations: async () => undefined,
     connection,
-    withAgentApproval(agentApproval, connection.approval),
-    async () => undefined,
-  );
+  });
 }
 
 export async function runConnectionEventAction(
@@ -165,15 +208,14 @@ export async function runConnectionEventAction(
   const session = await completeConnectionSignIn(registry, connection, options.ctx);
   const actions = session.client.eventActions;
   if (actions === undefined) throw new Error("Unknown subscription for this caller.");
+  const approval = createConnectionApproval(connection.connectionName, options.approval?.responder);
   try {
-    return await withConnectionApproval(
-      connection.connectionName,
-      options.approval?.responder,
-      () =>
-        actions.execute(action, input, {
-          abortSignal: options.abortSignal,
-          callId: options.toolCallId,
-        }),
+    return await withConnectionApprovalScope(approval, () =>
+      actions.execute(action, input, {
+        abortSignal: options.abortSignal,
+        ...(approval !== undefined && { approval }),
+        callId: options.toolCallId,
+      }),
     );
   } catch (error) {
     if (!isConnectionAuthorizationRequiredError(error)) throw error;
@@ -198,6 +240,7 @@ export function connectionSignInEntry(
     ? `Sign in to ${displayName}`
     : `Sign in to use the ${displayName} tools`;
   return {
+    composeAgentApproval: () => ({}),
     deferred: true,
     description:
       connection.description === "" ? `${signIn}.` : `${signIn}: ${connection.description}`,
@@ -296,11 +339,15 @@ async function runConnectionTool(
   const { input, tool } = checked;
 
   let raw: unknown;
+  const approval = createConnectionApproval(connection.connectionName, options.approval?.responder);
   try {
-    const approved = <T>(fn: () => T) =>
-      withConnectionApproval(connection.connectionName, options.approval?.responder, fn);
-    raw = await approved(() =>
-      executeWithDeadline(connection.connectionName, client, tool.name, input, options),
+    raw = await executeWithDeadline(
+      connection.connectionName,
+      client,
+      tool.name,
+      input,
+      options,
+      approval,
     );
   } catch (error) {
     if (isConnectionAuthorizationRequiredError(error)) return await auth.handleError(error, scoped);
@@ -320,6 +367,7 @@ async function executeWithDeadline(
   toolName: string,
   input: unknown,
   options: ToolExecuteOptions,
+  approval?: ReturnType<typeof createConnectionApproval>,
 ): Promise<unknown> {
   const turn = options.abortSignal;
   const deadline = new AbortController();
@@ -327,6 +375,7 @@ async function executeWithDeadline(
   try {
     return await client.executeTool(toolName, input, {
       abortSignal: turn === undefined ? deadline.signal : AbortSignal.any([turn, deadline.signal]),
+      ...(approval !== undefined && { approval }),
       callId: options.toolCallId,
       ...(options.onProgress !== undefined && { onProgress: options.onProgress }),
     });
@@ -466,12 +515,13 @@ async function requestApproval(
   policy: ApprovalPolicy,
   context: ApprovalContext,
 ): Promise<ApprovalStatus> {
-  if (isApprovalRecheck(context) && !matchesApprovalPin(context.callId, connection)) {
-    markApprovalPinChanged(context.callId);
+  const ctx = approvalContextOf(context);
+  if (isApprovalRecheck(context) && !matchesApprovalPin(context.callId, connection, ctx)) {
+    markApprovalPinChanged(context.callId, asContextAccessor(ctx));
   }
   const status = await policy(context);
   if (!isApprovalRecheck(context) && approvalDecision(status).awaitsPerson === true) {
-    pinApprovedInstance(context.callId, connection);
+    pinApprovedInstance(context.callId, connection, asContextAccessor(ctx));
   }
   return status;
 }
@@ -502,17 +552,24 @@ async function authorizeApprovalResponse(
   response: ApprovalResponsePolicy,
   context: ApprovalResponseContext,
 ): Promise<ApprovalResponseDecision> {
-  if (!matchesApprovalPin(context.request.callId, connection)) {
+  if (!matchesApprovalPin(context.request.callId, connection, approvalContextOf(context))) {
     return { reason: CONNECTION_CHANGED_MESSAGE, status: "rejected" };
   }
   return await response(context);
 }
 
+function asContextAccessor(ctx: ContextReader | undefined): ContextAccessor | undefined {
+  return ctx !== undefined && "set" in ctx && typeof ctx.set === "function"
+    ? (ctx as ContextAccessor)
+    : undefined;
+}
+
 function pinApprovedInstance(
   callId: string,
   connection: ResolvedConnectionDefinition,
-  ctx: AlsContext | undefined = loadContext(),
+  ctx: ContextAccessor | undefined,
 ): void {
+  if (ctx === undefined) return;
   if (ctx.get(ConnectionApprovalPinsKey)?.[callId] !== undefined) return;
   ctx.set(ConnectionApprovalPinsKey, (pins = {}) =>
     Object.fromEntries([
@@ -522,16 +579,25 @@ function pinApprovedInstance(
   );
 }
 
-function matchesApprovalPin(callId: string, connection: ResolvedConnectionDefinition): boolean {
-  const pinned = loadContext().get(ConnectionApprovalPinsKey)?.[callId];
+function matchesApprovalPin(
+  callId: string,
+  connection: ResolvedConnectionDefinition,
+  ctx: ContextReader | undefined,
+): boolean {
+  const pinned = ctx?.get(ConnectionApprovalPinsKey)?.[callId];
   return pinned !== undefined && pinned === instanceKey(connection);
 }
 
-function markApprovalPinChanged(callId: string): void {
-  loadContext().set(ConnectionApprovalPinsKey, (pins = {}) => ({
-    ...pins,
-    [callId]: CHANGED_INSTANCE,
-  }));
+function markApprovalPinChanged(callId: string, ctx: ContextAccessor | undefined): void {
+  if (ctx === undefined) return;
+  ctx.set(ConnectionApprovalPinsKey, (pins = {}) =>
+    Object.fromEntries([
+      ...Object.entries(pins)
+        .filter(([key]) => key !== callId)
+        .slice(-(MAX_APPROVAL_PINS - 1)),
+      [callId, CHANGED_INSTANCE],
+    ]),
+  );
 }
 
 function releaseApprovalPin(

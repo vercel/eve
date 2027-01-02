@@ -16,7 +16,10 @@ export async function verifySlackRequest(
   request: Request,
   options: SlackVerifyOptions,
 ): Promise<string> {
-  if (options.webhookVerifier === undefined && !options.signingSecret) {
+  if (
+    options.webhookVerifier === undefined &&
+    (!options.signingSecret || options.signingSecret.trim().length === 0)
+  ) {
     throw new Error(
       "slackChannel: missing signing secret. Pass credentials.signingSecret, " +
         "set SLACK_SIGNING_SECRET, or supply credentials.webhookVerifier.",

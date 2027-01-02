@@ -1,3 +1,5 @@
+import { isConnectionAuthorizationFailedError } from "#shared/authorization-errors.js";
+import { toErrorMessage } from "#shared/errors.js";
 import type { AuthorizationChallenge } from "#harness/authorization.js";
 import type {
   InteractionOpenedData,
@@ -59,6 +61,17 @@ export function samePrincipal(
 
 export function signInAttemptKey(challenge: AuthorizationChallenge): string {
   return challenge.attemptId ?? challenge.candidateId ?? challenge.name;
+}
+
+export function signInFailureDetails(failure: Error | string): {
+  readonly reason: string;
+  readonly retryable?: boolean;
+} {
+  const refused = isConnectionAuthorizationFailedError(failure) ? failure : undefined;
+  return {
+    reason: refused === undefined ? toErrorMessage(failure) : (refused.reason ?? refused.message),
+    ...(refused !== undefined && { retryable: refused.retryable }),
+  };
 }
 
 export type SignInWaiter = (

@@ -13,9 +13,10 @@ import type { ResponseValue } from "#protocol/session-events/families/response.j
 import type { CallOutcome } from "#protocol/session-events/families/call.js";
 import type { SessionOutcome } from "#protocol/session-events/families/session.js";
 import type { TurnOutcome } from "#protocol/session-events/families/turn.js";
-import { createInstrumentationDispatcher } from "#instrumentation/dispatch.js";
+import type { ContextAccessor, ContextReader } from "#context/key.js";
 import type * as memory from "#instrumentation/memory.js";
 import type { InstrumentationStateSlot } from "#instrumentation/state.js";
+import type { InstrumentationPrincipalSummary } from "#instrumentation/principal-types.js";
 import type { TraceContext } from "#protocol/session-events/families/session.js";
 import type { ChannelAudience } from "#shared/channel-audience.js";
 import type { TraceContentCeiling } from "#shared/trace-policy.js";
@@ -98,45 +99,22 @@ export type InstrumentationContentPart =
       readonly toolName: string;
     };
 
-export function sessionIdempotencyKey(sessionId: string): string {
-  return `session:${sessionId}`;
-}
-
-export function turnIdempotencyKey(sessionId: string, turnId: string): string {
-  return `turn:${sessionId}:${turnId}`;
-}
-
-export function attemptIdempotencyKey(scope: InstrumentationScope): string {
-  return `model-run:${scope.sessionId}:${scope.runId}:${scope.attempt}`;
-}
-
-export function modelCallIdempotencyKey(
-  scope: InstrumentationScope,
-  stepNumber: number,
-  callIndex: number,
-): string {
-  return `model:${scope.sessionId}:${scope.runId}:${scope.attempt}:${String(stepNumber)}:${String(callIndex)}`;
-}
-
-export function toolCallIdempotencyKey(
-  scope: InstrumentationScope,
-  callId: string,
-  stepNumber: number,
-): string {
-  return `tool:${scope.sessionId}:${scope.runId}:${scope.attempt}:${callId}:${String(stepNumber)}`;
-}
-
-export function inputIdempotencyKey(
-  sessionId: string,
-  turnId: string | undefined,
-  interactionId: string,
-): string {
-  return `input:${sessionId}:${turnId}:${interactionId}`;
-}
-
-export function channelDeliveryIdempotencyKey(sessionId: string, deliveryId: string): string {
-  return `channel-delivery:${sessionId}:${deliveryId}`;
-}
+export {
+  actionIdempotencyKey,
+  attemptIdempotencyKey,
+  channelDeliveryIdempotencyKey,
+  inputIdempotencyKey,
+  modelCallIdempotencyKey,
+  sessionIdempotencyKey,
+  toolCallIdempotencyKey,
+  turnIdempotencyKey,
+} from "#instrumentation/idempotency.js";
+export {
+  INSTRUMENTATION_PRINCIPAL_TYPES,
+  isInstrumentationPrincipalType,
+  type InstrumentationPrincipalSummary,
+  type InstrumentationPrincipalType,
+} from "#instrumentation/principal-types.js";
 
 export interface InstrumentationChannelDeliveryRef {
   readonly channelAudience?: ChannelAudience;
@@ -240,14 +218,6 @@ export interface InstrumentationInteractionSettledEvent {
   readonly scope: InstrumentationScope;
 }
 
-export function actionIdempotencyKey(
-  sessionId: string,
-  turnId: string | undefined,
-  callId: string,
-): string {
-  return `action:${sessionId}:${turnId}:${callId}`;
-}
-
 export interface InstrumentationModelStartedEvent {
   readonly type: "model.started";
   readonly idempotencyKey: string;
@@ -276,31 +246,6 @@ export interface InstrumentationSessionStartedEvent {
 export type InstrumentationTraceContext = TraceContext;
 export interface InstrumentationTraceSeed extends InstrumentationTraceContext {
   readonly decision?: InstrumentationDecision;
-}
-
-export const INSTRUMENTATION_PRINCIPAL_TYPES = [
-  "anonymous",
-  "app",
-  "local-dev",
-  "none",
-  "other",
-  "runtime",
-  "service",
-  "unknown",
-  "user",
-] as const;
-
-export type InstrumentationPrincipalType = (typeof INSTRUMENTATION_PRINCIPAL_TYPES)[number];
-
-export function isInstrumentationPrincipalType(
-  value: unknown,
-): value is InstrumentationPrincipalType {
-  return INSTRUMENTATION_PRINCIPAL_TYPES.some((type) => type === value);
-}
-
-export interface InstrumentationPrincipalSummary {
-  readonly id?: string;
-  readonly type: InstrumentationPrincipalType;
 }
 
 /**
@@ -545,6 +490,7 @@ export interface InstrumentationCallSettledEvent {
 
 export interface InstrumentationHandlerContext {
   readonly state: InstrumentationStateSlot;
+  readonly ctx?: ContextReader;
 }
 
 export type InstrumentationEventHandler<TEvent> = (
@@ -557,6 +503,7 @@ export interface InstrumentationProviderDefinition {
   readonly stateNamespace?: string;
   readonly projectEvent?: (
     event: InstrumentationEvent,
+    ctx?: ContextReader,
   ) => InstrumentationEvent | PromiseLike<InstrumentationEvent>;
   readonly tracePolicy?: TraceCapturePolicy;
   readonly receivesTurnScopes?: boolean;
@@ -616,6 +563,7 @@ export type InstrumentationEvent<K extends LifecycleEvent["type"] = LifecycleEve
 export type InstrumentationContextRunner = <T>(
   operation: InstrumentationExecutionOperation,
   execute: () => PromiseLike<T>,
+  context?: ContextReader,
 ) => PromiseLike<T>;
 
 export type InstrumentationExecutionOperation =
@@ -652,15 +600,14 @@ export interface InstrumentationHooks {
 
 export interface InstrumentationTraceBindingOptions {
   readonly ceiling?: TraceContentCeiling;
+  readonly ctx?: ContextAccessor;
 }
 
 export interface CreateInstrumentationHooksOptions {
   readonly handlerTimeoutMs?: number;
 }
 
-export function createInstrumentationHooks(
+export type InstrumentationDispatcherFactory = (
   input: InstrumentationHooksInput,
-  options: CreateInstrumentationHooksOptions = {},
-): InstrumentationHooks {
-  return createInstrumentationDispatcher(input, options);
-}
+  options: CreateInstrumentationHooksOptions,
+) => InstrumentationHooks;

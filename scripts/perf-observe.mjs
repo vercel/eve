@@ -640,13 +640,17 @@ function parseNonnegativeInt(flag, value) {
   return parsed;
 }
 
-async function loadEveModules(eveDistSrc) {
+export async function loadEveModules(eveDistSrc) {
   if (!existsSync(join(eveDistSrc, "embed", "core-session.js"))) {
     throw new Error(
       `Built eve runtime not found at ${eveDistSrc}. Run \`pnpm --filter eve build:runtime\` (or \`pnpm build\`) first.`,
     );
   }
   const load = (relPath) => import(pathToFileURL(join(eveDistSrc, relPath)).href);
+  const loadFirst = (...relPaths) => {
+    const found = relPaths.find((relPath) => existsSync(join(eveDistSrc, relPath)));
+    return load(found ?? relPaths[0]);
+  };
   const [
     coreSession,
     coreAgent,
@@ -660,13 +664,14 @@ async function loadEveModules(eveDistSrc) {
     harnessDef,
     textCompactionMod,
     cachedSlot,
+    runtimeEffects,
     mockModelMod,
     zodMod,
   ] = await Promise.all([
     load("embed/core-session.js"),
     load("embed/core-agent.js"),
-    load("compiler/stack/agent-plan.js"),
-    load("compiler/stack/tools.js"),
+    loadFirst("runtime-stack/agent-plan.js", "compiler/stack/agent-plan.js"),
+    loadFirst("runtime-stack/tools.js", "compiler/stack/tools.js"),
     load("execution/instructions/layer.js"),
     load("definitions/authoring/instructions.js"),
     load("definitions/authoring/state.js"),
@@ -675,6 +680,9 @@ async function loadEveModules(eveDistSrc) {
     load("shared/harness-definition.js"),
     load("execution/compaction/strategies/text.js"),
     load("definitions/cached-slot.js"),
+    existsSync(join(eveDistSrc, "runtime-stack/runtime-effects.js"))
+      ? load("runtime-stack/runtime-effects.js")
+      : Promise.resolve(undefined),
     load("evals/mock-model.js"),
     import(pathToFileURL(join(eveDistSrc, "..", "..", "node_modules", "zod", "index.js")).href),
   ]);
@@ -694,7 +702,7 @@ async function loadEveModules(eveDistSrc) {
     memory: coreSession.memory,
     memoryLayer: memoryDef.memoryLayer,
     mockModel: mockModelMod.mockModel,
-    runEffects: cachedSlot.runEffects,
+    runEffects: runtimeEffects?.runEffects ?? cachedSlot.runEffects,
     textCompaction: textCompactionMod.textCompaction,
     toolLayerFor: stackTools.toolLayerFor,
     z: zodMod.z,

@@ -36,6 +36,7 @@ import { defineJsonSchema, serializeInputSchema, type ToolSchema } from "#tools/
 
 const PreparedWritesKey = new ContextKey<Readonly<Record<string, PreparedScheduleWrite>>>(
   "eve.schedulePreparedWrites",
+  { persistence: "durable" },
 );
 const nameProperty: JsonObject = {
   type: "string",

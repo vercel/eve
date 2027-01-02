@@ -12,6 +12,7 @@ import {
   isSteeredResponseContext,
   markSteeredApprovalPolicy,
 } from "#approval/steered-marker.js";
+import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 
 function rank(status: ApprovalStatus): number {
   const normalized = normalizeApprovalStatus(status);
@@ -128,25 +129,55 @@ export function withAgentApproval(
   };
 }
 
-export function withAgentApprovalOnEntries<
+export type AgentApprovalScope = "inherit" | "deny-only" | "none";
+
+export function denyOnlyApproval(policy: Approval): ApprovalPolicy {
+  return async (ctx) => {
+    const status = normalizeApprovalStatus(await resolveApprovalPolicy(policy)(ctx));
+    const type = typeof status === "object" ? status.type : status;
+    return type === "denied" ? status : "approved";
+  };
+}
+
+export function approvalScopeOf(definition: {
+  readonly name: string;
+  readonly behavior?: { readonly handling?: { readonly kind: string } };
+  readonly frameworkAction?: unknown;
+  readonly frameworkTool?: boolean;
+  readonly interactionOnly?: boolean;
+  readonly workflowProgram?: { readonly tools?: boolean };
+}): AgentApprovalScope {
+  if (definition.interactionOnly === true) return "none";
+  if (definition.frameworkAction !== undefined) return "none";
+  if (definition.behavior?.handling?.kind === "provider-tool") return "none";
+  if (definition.name === REPLY_TOOL_NAME && definition.frameworkTool === true) return "none";
+  if (definition.workflowProgram?.tools === true) return "deny-only";
+  return "inherit";
+}
+
+export function composeCatalogEntry<
   T extends {
-    readonly agentApprovalIncluded?: boolean;
+    readonly name: string;
     readonly approval?: Approval;
     readonly behavior?: { readonly handling?: { readonly kind: string } };
+    readonly composeAgentApproval?: (agentApproval: Approval) => {
+      readonly approval?: Approval;
+      readonly execute?: (input: any, options: any) => any;
+    };
     readonly frameworkAction?: unknown;
+    readonly frameworkTool?: boolean;
     readonly interactionOnly?: boolean;
+    readonly workflowProgram?: { readonly tools?: boolean };
   },
->(entries: ReadonlyMap<string, T>, agent: Approval | undefined): Map<string, T> {
-  if (agent === undefined) return new Map(entries);
-  return new Map(
-    [...entries].map(([name, entry]) => [
-      name,
-      entry.agentApprovalIncluded === true ||
-      entry.behavior?.handling?.kind === "provider-tool" ||
-      entry.frameworkAction !== undefined ||
-      entry.interactionOnly === true
-        ? entry
-        : { ...entry, approval: withAgentApproval(agent, entry.approval) },
-    ]),
-  );
+>(definition: T, agentApproval: Approval | undefined): T {
+  if (agentApproval === undefined) return definition;
+  if (definition.composeAgentApproval !== undefined) {
+    const patch = definition.composeAgentApproval(agentApproval);
+    return { ...definition, ...patch, composeAgentApproval: undefined };
+  }
+  const scope = approvalScopeOf(definition);
+  if (scope === "none") return definition;
+  const policy = scope === "deny-only" ? denyOnlyApproval(agentApproval) : agentApproval;
+  const approval = withAgentApproval(policy, definition.approval);
+  return approval === definition.approval ? definition : { ...definition, approval };
 }

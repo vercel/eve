@@ -56,4 +56,48 @@ describe("findOnPath", () => {
 
     expect(resolved).toBe("/usr/local/bin/vercel");
   });
+
+  it("skips empty and relative PATH entries", async () => {
+    const present = new Set([
+      "vercel",
+      "./vercel",
+      "node_modules/.bin/vercel",
+      "/usr/local/bin/vercel",
+    ]);
+    const checked: string[] = [];
+    const resolved = await findOnPath("vercel", {
+      platform: "linux",
+      env: { PATH: ":.:./node_modules/.bin:node_modules/.bin:/usr/local/bin" },
+      isExecutableFile: async (candidate) => {
+        checked.push(candidate);
+        return present.has(candidate);
+      },
+    });
+
+    expect(resolved).toBe("/usr/local/bin/vercel");
+    expect(checked).toEqual(["/usr/local/bin/vercel"]);
+  });
+
+  it("handles lowercase path/pathext on Windows and rejects drive-relative and UNC paths", async () => {
+    const present = new Set([
+      "\\relative\\vercel.cmd",
+      "\\\\remote-host\\share\\vercel.cmd",
+      "C:\\bin\\vercel.cmd",
+    ]);
+    const checked: string[] = [];
+    const resolved = await findOnPath("vercel", {
+      platform: "win32",
+      env: {
+        path: "\\relative;/slash;\\\\remote-host\\share;//remote-host/share;C:\\bin",
+        pathext: ".cmd",
+      },
+      isExecutableFile: async (candidate) => {
+        checked.push(candidate);
+        return present.has(candidate);
+      },
+    });
+
+    expect(resolved).toBe("C:\\bin\\vercel.cmd");
+    expect(checked).toEqual(["C:\\bin\\vercel.cmd"]);
+  });
 });

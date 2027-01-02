@@ -1,4 +1,4 @@
-import { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
+import { defaultCompactionHarness } from "#execution/compaction/strategies/default.js";
 import { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 import { defaultPromptCacheHarness } from "#execution/core/cache-aware-waits.js";
 import { defaultSteeringHarness } from "#execution/core/steering-harness.js";
@@ -22,7 +22,7 @@ export {
   defaultToolOutputBudgetHarness,
   type ToolOutputBudgetHarnessOptions,
 } from "#execution/core/tool-output-budget-harness.js";
-export { defaultCompactionHarness } from "#execution/core/compaction-harness.js";
+export { defaultCompactionHarness } from "#execution/compaction/strategies/default.js";
 export { defaultContinuationHarness } from "#execution/core/continuation-harness.js";
 export { defaultSteeringHarness } from "#execution/core/steering-harness.js";
 export { defaultStructuredOutputHarness } from "#execution/core/structured-output-harness.js";

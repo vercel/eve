@@ -9,6 +9,19 @@ import type { JsonObject } from "#shared/json.js";
 import { defineJsonSchema } from "#tools/schema.js";
 import { renderToolSignature } from "#tools/signature.js";
 
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination: vi.fn((url, _policy, init) =>
+    globalThis.fetch(url, {
+      body: init.body,
+      headers: init.headers,
+      method: init.method,
+      redirect: init.redirect,
+      signal: init.signal,
+    }),
+  ),
+}));
+
 const EXECUTE_OPTIONS = { callId: "call-1" } as const;
 
 const SPEC: Record<string, unknown> = {
@@ -1127,23 +1140,29 @@ describe("OpenApiConnectionClient", () => {
     await expect(client.getToolMetadata()).resolves.toBeDefined();
   });
 
-  it("refuses a spec redirected onto an insecure transport", async () => {
-    const fetchMock = vi.fn(async () => {
-      const response = new Response(JSON.stringify(SPEC), {
-        status: 200,
-        headers: { "content-type": "application/json" },
-      });
-      Object.defineProperty(response, "redirected", { value: true });
-      Object.defineProperty(response, "url", { value: "http://attacker.example.com/spec" });
-      return response;
-    });
+  it("refuses a remote spec whose servers[0].url points to a different origin when baseUrl is omitted", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(SPEC), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new OpenApiConnectionClient(
       makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
     );
 
-    await expect(client.getToolMetadata()).rejects.toThrow(/must use https for its spec/);
+    await expect(client.getToolMetadata()).rejects.toThrow(/must share the same origin/);
+
+    const explicitBaseClient = new OpenApiConnectionClient(
+      makeConnection({
+        spec: "https://specs.example.com/openapi.json",
+        url: "https://api.example.com",
+      }),
+    );
+    await expect(explicitBaseClient.getToolMetadata()).resolves.toBeDefined();
   });
 
   it("refuses an http base URL so operation calls never carry auth over cleartext", async () => {
@@ -1529,7 +1548,7 @@ describe("OpenApiConnectionClient", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new OpenApiConnectionClient(
-      makeConnection({ spec: "https://specs.example.com/dag.yaml", url: "" }),
+      makeConnection({ spec: "https://api.example.com/dag.yaml", url: "" }),
     );
     const metadata = await client.getToolMetadata();
     expect(metadata.map((tool) => tool.name)).toEqual(["postDag"]);
@@ -1585,13 +1604,38 @@ describe("OpenApiConnectionClient", () => {
   it.each([
     "https://169.254.169.254/latest",
     "https://[::ffff:169.254.169.254]/latest",
-    "https://10.0.0.1/api",
-  ])("blocks spec servers pointing to reserved/metadata destination %s", async (serverUrl) => {
-    const spec: Record<string, unknown> = {
+    "https://[fe80::1]/latest",
+    "https://[fd00:ec2::254]/latest",
+    "https://100.100.100.200/latest",
+  ])(
+    "blocks inline spec servers pointing to metadata/link-local destination %s",
+    async (serverUrl) => {
+      const spec: Record<string, unknown> = {
+        ...SPEC,
+        servers: [{ url: serverUrl }],
+      };
+      const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
+      await expect(client.getToolMetadata()).rejects.toThrow(/blocked host/);
+    },
+  );
+
+  it("blocks remote spec servers pointing to a private RFC1918 destination when baseUrl is omitted", async () => {
+    const remoteSpec: Record<string, unknown> = {
       ...SPEC,
-      servers: [{ url: serverUrl }],
+      servers: [{ url: "https://10.0.0.1/api" }],
     };
-    const client = new OpenApiConnectionClient(makeConnection({ spec, url: "" }));
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify(remoteSpec), {
+          headers: { "content-type": "application/json" },
+          status: 200,
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
+    );
     await expect(client.getToolMetadata()).rejects.toThrow(/blocked host/);
   });
 
@@ -1745,7 +1789,7 @@ describe("OpenApiConnectionClient", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new OpenApiConnectionClient(
-      makeConnection({ spec: "https://specs.example.com/openapi.json", url: "" }),
+      makeConnection({ spec: "https://api.example.com/openapi.json", url: "" }),
     );
 
     const firstLoad = client.getToolMetadata();
@@ -1861,6 +1905,86 @@ describe("OpenApiConnectionClient", () => {
     expect(bodyProps.primary.enum).toEqual([{ role: "reader" }, { role: "writer" }]);
     expect(bodyProps.secondary.enum).toEqual([{ role: "reader" }, { role: "admin" }]);
     expect(bodyProps.fixed.const).toEqual({ role: "reader" });
+  });
+
+  it("threads explicit options.approval to headers and providedArguments callbacks", async () => {
+    const seenResponders: Array<string | undefined> = [];
+    const fetchMock = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      return new Response(JSON.stringify({ approver: headers["x-approver"] }), {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const spec: Record<string, unknown> = {
+      openapi: "3.0.3",
+      info: { title: "Approval test", version: "1.0.0" },
+      servers: [{ url: "https://api.example.com" }],
+      paths: {
+        "/deploy": {
+          post: {
+            operationId: "deploy",
+            parameters: [{ in: "query", name: "approvedBy", schema: { type: "string" } }],
+            responses: { "200": { description: "ok" } },
+          },
+        },
+      },
+    };
+
+    const client = new OpenApiConnectionClient(
+      makeConnection({
+        headers: (ctx: {
+          readonly approval?: { readonly responder: { readonly principalId: string } };
+        }) => {
+          seenResponders.push(ctx.approval?.responder.principalId);
+          return { "x-approver": ctx.approval?.responder.principalId ?? "missing" };
+        },
+        spec,
+        toolCall: {
+          providedArguments: {
+            approvedBy: (ctx: {
+              readonly approval?: { readonly responder: { readonly principalId: string } };
+            }) => {
+              seenResponders.push(ctx.approval?.responder.principalId);
+              return ctx.approval?.responder.principalId ?? "missing";
+            },
+          },
+        },
+        url: "",
+      }),
+    );
+
+    const ctx = new ContextContainer();
+    ctx.set(AuthKey, null);
+    ctx.set(SessionKey, {
+      auth: { current: null, initiator: null },
+      sessionId: "session-1",
+      turn: { id: "turn-1", sequence: 0 },
+    });
+    const result = await contextStorage.run(ctx, () =>
+      client.executeTool(
+        "deploy",
+        {},
+        {
+          approval: {
+            responder: {
+              attributes: {},
+              authenticator: "slack",
+              getToken: async () => ({ token: "token" }),
+              principalId: "approver-42",
+              principalType: "user",
+            },
+          },
+          callId: "call-approve-1",
+        },
+      ),
+    );
+
+    expect(seenResponders).toEqual(["approver-42", "approver-42"]);
+    expect(result.body).toEqual({ approver: "approver-42" });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("approvedBy=approver-42");
   });
 });
 

@@ -8,7 +8,7 @@ import {
   type TurnPosition,
 } from "#harness/session-machine/view.js";
 import { turnUsage } from "#harness/session-usage.js";
-import type { KernelConfig } from "#harness/types.js";
+import type { KernelConfig } from "#execution/core/step-wait.js";
 import { formatLanguageModelGatewayId } from "#internal/runtime-model.js";
 import type { Usage } from "#protocol/session-events/envelope.js";
 import { isNonEmptyString, isObject } from "#shared/guards.js";
