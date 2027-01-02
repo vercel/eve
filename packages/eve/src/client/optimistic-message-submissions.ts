@@ -82,7 +82,12 @@ export class OptimisticMessageSubmissions {
     }
   }
 
+  get optimistic(): boolean {
+    return this.#optimistic;
+  }
+
   get awaitingReceipt(): boolean {
+    if (!this.#optimistic) return false;
     return [...this.#submissions.values()].some(
       (submission) => submission.deliveryId === undefined && submission.error === undefined,
     );
