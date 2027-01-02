@@ -384,6 +384,41 @@ function backendSuite(name: string, open: () => Promise<TestWorldBackend>) {
       ).rejects.toThrow(/Failed to decrypt/);
     });
 
+    it("reads and writes an encrypted session from a newer deployment using the creating deployment's run key", async () => {
+      // Like @workflow/world-vercel: without { deploymentId } the key is derived
+      // against the current deployment.
+      const onDeployment = (current: string): World => ({
+        ...backend.world,
+        getEncryptionKeyForRun: (async (
+          runId: string,
+          context?: { readonly deploymentId?: string },
+        ) => keyFor(`${context?.deploymentId ?? current}|${runId}`)) as never,
+      });
+      let n = 0;
+      const agent = () => ({
+        instructions: "Echo.",
+        model: createScriptedModel(() => `Reply ${++n}`).model,
+        modelContextWindowTokens: 128_000,
+        name: "cross-deployment",
+      });
+      const sessionId = sid("cross-deployment");
+      const old = createWorldAgentRuntime(agent(), {
+        deploymentId: "dpl_old",
+        world: onDeployment("dpl_old"),
+      });
+      expect((await old.deliver(sessionId, { message: "first" })).settledTurn?.output).toBe(
+        "Reply 1",
+      );
+      const next = createWorldAgentRuntime(agent(), {
+        deploymentId: "dpl_new",
+        world: onDeployment("dpl_new"),
+      });
+      expect((await next.deliver(sessionId, { message: "second" })).settledTurn?.output).toBe(
+        "Reply 2",
+      );
+      expect((await checkedReplay(old, sessionId)).violations).toEqual([]);
+    });
+
     it("stores zero plaintext in the raw database when encrypted, and the same scan finds it when not", async () => {
       const run = async (encrypted: boolean) => {
         const secret = `SECRET-${encrypted ? "ENC" : "PLAIN"}-${crypto.randomUUID().slice(0, 8)}`;
