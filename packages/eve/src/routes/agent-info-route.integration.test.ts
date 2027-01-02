@@ -1,4 +1,4 @@
-import type { H3Event } from "nitro";
+import type { H3Event } from "h3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { compileFromMemory, type CompileFromMemoryInput } from "#testing/compile-from-memory.js";

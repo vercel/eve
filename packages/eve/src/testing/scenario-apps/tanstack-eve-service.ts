@@ -1,11 +1,25 @@
-import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
 
 import type { ScenarioAppDescriptor } from "#testing/scenario-app.js";
 
-const require = createRequire(import.meta.url);
+const DEFAULT_NITRO_VERSION = "3.0.26123000";
 const TANSTACK_ROUTER_VERSION = "^1.170.0";
 const TANSTACK_START_VERSION = "^1.168.0";
-const NITRO_VERSION = (require("nitro/package.json") as { version: string }).version;
+const NITRO_VERSION = (() => {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(
+        new URL("../../../../../apps/frameworks/tanstack/package.json", import.meta.url),
+        "utf8",
+      ),
+    ) as { readonly dependencies?: { readonly nitro?: unknown } };
+    return typeof manifest.dependencies?.nitro === "string"
+      ? manifest.dependencies.nitro
+      : DEFAULT_NITRO_VERSION;
+  } catch {
+    return DEFAULT_NITRO_VERSION;
+  }
+})();
 const VITE_REACT_VERSION = "^6.1.0";
 const VITE_VERSION = "^8.1.5";
 const REACT_VERSION = "^19.0.0";

@@ -955,10 +955,7 @@ export function checkRule53(file, violations) {
 
 // ---------- Rules 57, 58, 59, 64: Nitro host invariants ----------
 
-const RULE58_NITRO_OPTIONS_WRITERS = new Set([
-  "packages/eve/src/internal/nitro/host/instrumentation-entry.ts",
-  "packages/eve/src/framework/vite-eve-plugin.ts",
-]);
+const RULE58_NITRO_OPTIONS_WRITERS = new Set(["packages/eve/src/framework/vite-eve-plugin.ts"]);
 
 function isNitroOptionsMember(expr) {
   let current = unwrapParens(expr);
@@ -982,7 +979,7 @@ function checkRule57(file, violations) {
     file,
     "rollup:before",
     57,
-    "`rollup:before` hook detected. Add eve build plugins to the ordered list in internal/nitro/host/host-plugins.ts, which the host passes as `buildPlugins`, instead of splicing them into Nitro's bundler config.",
+    "`rollup:before` hook detected. Add eve build plugins to the ordered list in internal/build/host/host-plugins.ts instead of splicing them into bundler config.",
     violations,
   );
 }
@@ -996,7 +993,7 @@ export function checkRule58(file, violations) {
     return;
   const ast = file.getAst();
   const msg =
-    "`nitro.options` write detected. eve's host is configured entirely by the config passed to `createNitro`: derive the value in internal/nitro/host/host-spec.ts and render it in create-host-nitro.ts's `toNitroConfig`.";
+    "`nitro.options` write detected. eve's production host is built directly from internal/build/host/host-spec.ts.";
   walkAst(ast, (node) => {
     const isWrite =
       (ts.isBinaryExpression(node) &&
@@ -1315,7 +1312,7 @@ const EXTENDED_LEAF_EXEMPTIONS = [
       from === "agent-config/types.ts") &&
     target === "#memory/index.js",
   (from, target) =>
-    (from === "internal/nitro/host/build-application.ts" ||
+    (from === "internal/build/host/build-application.ts" ||
       from === "internal/vercel/build-agent-workspace.ts") &&
     target.startsWith("#framework/adapters/vercel/"),
 ];
@@ -1465,9 +1462,9 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/runtime/workflow-tool-stubs.ts": ["tool-stub-submission.js", "world.js"],
     "hosts/runtime/world-strategy.ts": ["default-world.js"],
     "services/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
-    "internal/nitro/host/build-deployment-id.ts": ["deployment-id.js"],
-    "internal/nitro/host/compiled-artifacts.ts": ["world-target.js"],
-    "internal/nitro/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
+    "internal/build/host/build-deployment-id.ts": ["deployment-id.js"],
+    "internal/build/host/compiled-artifacts.ts": ["world-target.js"],
+    "internal/build/host/vercel-build-output-config.ts": ["flow-route.js", "queue.js"],
     "routes/host-route-table.ts": ["flow-route.js", "queue.js"],
     "routes/runtime-stack.ts": ["runtime.js"],
     "internal/workflow-build/builder-support.ts": [
@@ -1805,7 +1802,7 @@ export const WORKFLOW_QUARANTINE_PREFIXES = [
   "hosts/world/",
   "hosts/local/",
   "internal/workflow-build/",
-  "internal/nitro/host/",
+  "internal/build/host/",
   "backcompat/",
   "public/workflow/",
   "public/experimental/workflow/",
@@ -2138,8 +2135,8 @@ export function checkRule99NitroProductionOnly(file, violations) {
   const from = file.posix.slice(EVE_SRC.length);
   if (!NITRO_PRODUCTION_ONLY_FORBIDDEN_CALLERS.some((prefix) => from.startsWith(prefix))) return;
   checkImports(file, violations, 99, (_imp, resolved) =>
-    resolved.startsWith("#internal/nitro/")
-      ? `imports ${resolved} from ${from}. The Nitro host is production-only (internal/nitro/AGENTS.md rule 2); shared HTTP routes belong in #routes/* and local dev host code belongs in #hosts/dev-server/*.`
+    resolved.startsWith("#internal/build/")
+      ? `imports ${resolved} from ${from}. The build host is production-only (internal/build/AGENTS.md rule 1); shared HTTP routes belong in #routes/* and local dev host code belongs in #hosts/dev-server/*.`
       : undefined,
   );
 }

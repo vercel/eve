@@ -51,7 +51,7 @@ function createSizeBudgetCheck(metric, options) {
   };
 }
 
-const ALLOWED_RUNTIME_DEPENDENCIES = new Set(["nitro", "rolldown", "zod", "@opentelemetry/api"]);
+const ALLOWED_RUNTIME_DEPENDENCIES = new Set(["rolldown", "zod", "@opentelemetry/api"]);
 
 function dependencyNameFromFormattedEntry(entry) {
   const withoutSuffix = entry.replace(/\s+\(optional\)$/u, "");

@@ -21,7 +21,7 @@ import { bundleAuthoredAgentEntryForGeneration } from "#internal/authored-module
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
-} from "#internal/nitro/host/build-extension.js";
+} from "#internal/build/host/build-extension.js";
 import { resolveSchedulesFromConfig } from "#schedules/runtime/resolve-schedule.js";
 import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import {

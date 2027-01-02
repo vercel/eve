@@ -5,8 +5,8 @@ import { createLogger } from "#context/logging.js";
 import {
   buildExtensionPackage,
   tryReadExtensionBuildConfig,
-} from "#internal/nitro/host/build-extension.js";
-import { withExtensionBuildLock } from "#internal/nitro/host/extension-build-lock.js";
+} from "#internal/build/host/build-extension.js";
+import { withExtensionBuildLock } from "#internal/build/host/extension-build-lock.js";
 
 export interface ExtensionBuildCliLogger {
   error(message: string): void;

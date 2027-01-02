@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import { Client } from "../../src/client/client.js";
-import { buildApplication } from "../../src/internal/nitro/host.js";
+import { buildApplication } from "../../src/internal/build/host.js";
 import { countLocalWorldActiveSteps, readLocalWorldWaits } from "#testing/local-world-database.js";
 import { materializeScenarioApp } from "#testing/scenario-app.js";
 import { resolveLocalWorkflowWorldDataDirectory } from "../../src/hosts/workflow/runtime/local-world-data-directory.js";

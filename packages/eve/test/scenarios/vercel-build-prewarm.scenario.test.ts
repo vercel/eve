@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildStaticManifest } from "../../src/compiler/build-manifest.js";
 import { prewarmAppSandboxes } from "../../src/sandbox/prewarm.js";
-import { runVercelBuildPrewarm } from "../../src/internal/nitro/host/vercel-build-prewarm.js";
+import { runVercelBuildPrewarm } from "../../src/internal/build/host/vercel-build-prewarm.js";
 import { ROOT_COMPILED_AGENT_NODE_ID as ROOT_RUNTIME_AGENT_NODE_ID } from "../../src/shared/agent-node-id.js";
 import { populatedPaths } from "#testing/sandbox/sandbox-provider-harness.js";
 import type { SandboxPrepareContext } from "../../src/sandbox/provider.js";

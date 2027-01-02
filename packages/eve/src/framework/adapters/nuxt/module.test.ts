@@ -2,7 +2,7 @@ import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage } from "node:http";
 
-import { H3Core } from "nitro/h3";
+import { H3Core } from "h3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEVELOPMENT_PROXY_PEER_HEADER } from "#services/dev-client/address.js";

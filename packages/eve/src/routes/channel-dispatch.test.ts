@@ -1,5 +1,5 @@
 import { AgentSpanIdGenerator } from "@vercel/agent-runs";
-import type { H3Event } from "nitro";
+import type { H3Event } from "h3";
 import {
   context as apiContext,
   propagation as apiPropagation,

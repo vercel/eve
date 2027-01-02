@@ -453,7 +453,7 @@ export async function bundleAuthoredRuntimeEntriesForGeneration(input: {
     "src/public/internal/programmatic-source-loader.ts",
   );
   const channelsLoaderImportSpecifier = resolvePackageSourceFilePath(
-    "src/internal/nitro/host/bundled-channels-loader.ts",
+    "src/internal/build/host/bundled-channels-loader.ts",
   );
   const programmaticSourceRegistryImportSpecifier = resolvePackageSourceFilePath(
     "src/framework/sources/registry.ts",

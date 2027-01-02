@@ -314,7 +314,7 @@ test("rule 58 detects nitro.options assignments and array mutations", () => {
   const violations = [];
   checkRule58(
     makeFile(
-      "packages/eve/src/internal/nitro/bad.ts",
+      "packages/eve/src/internal/build/bad.ts",
       `nitro.options.externals = {};
        nitro.options.plugins.push("x");`,
     ),
@@ -540,7 +540,7 @@ test("rule 80 contains Workflow SDK imports and directives, leaving only exact e
       'import("#hosts/workflow/tool-stub-submission.js"); import("#hosts/workflow/world.js"); import("#hosts/workflow/runtime/workflow-runtime.js");',
       true,
     ],
-    ["internal/nitro/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
+    ["internal/build/host/other.ts", 'import("#hosts/workflow/flow-route.js");', true],
     ["internal/workflow-build/workflow-core-shim.ts", 'import("@workflow/errors");', false],
     [
       "internal/workflow-build/workflow-core-shim.ts",
@@ -724,7 +724,7 @@ test("rules 86–89 and 92 enforce context, extended leaves, compiler DAG, execu
     ["execution/example.ts", 'import "#framework/host-inventory.js";', 87],
     ["compiler/channel-route-plan.ts", 'import "#framework/host-inventory.js";', undefined],
     [
-      "internal/nitro/host/build-application.ts",
+      "internal/build/host/build-application.ts",
       'import "#framework/adapters/vercel/vercel-services-config.js";',
       undefined,
     ],
@@ -1355,7 +1355,7 @@ test("rule 102 enforces compilation and lowering phase DAG boundaries", () => {
 
 test("rule 103 enforces Nitro host route auth classification and private Vercel function guards", async () => {
   const dir = mkdtempSync(join(tmpdir(), "eve-rule103-"));
-  const hostDir = join(dir, "packages/eve/src/internal/nitro/host");
+  const hostDir = join(dir, "packages/eve/src/internal/build/host");
   const routesDir = join(dir, "packages/eve/src/routes");
   mkdirSync(hostDir, { recursive: true });
   mkdirSync(routesDir, { recursive: true });
@@ -1571,13 +1571,13 @@ test("rule 103 enforces Nitro host route auth classification and private Vercel 
   }
 });
 
-test("rule 99 keeps Nitro host production-only", () => {
+test("rule 99 keeps production build host production-only", () => {
   const cases = [
-    ["hosts/dev-server/in-process-http.ts", 'import "#internal/nitro/host/types.js";', [99]],
-    ["cli/dev/command.ts", 'import "#internal/nitro/host.js";', [99]],
-    ["routes/channel-dispatch.ts", 'import "#internal/nitro/host/render-host-routes.js";', [99]],
+    ["hosts/dev-server/in-process-http.ts", 'import "#internal/build/host/types.js";', [99]],
+    ["cli/dev/command.ts", 'import "#internal/build/host.js";', [99]],
+    ["routes/channel-dispatch.ts", 'import "#internal/build/host/render-host-routes.js";', [99]],
     ["hosts/dev-server/in-process-http.ts", 'import "#routes/host-route-table.js";', []],
-    ["cli/commands/build.ts", 'import "#internal/nitro/host.js";', []],
+    ["cli/commands/build.ts", 'import "#internal/build/host.js";', []],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];

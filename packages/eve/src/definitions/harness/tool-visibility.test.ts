@@ -13,7 +13,7 @@ import { codeModeHarness } from "#execution/code-mode/harness.js";
 import { repairDeferredToolCall } from "#execution/model-port/call/tools.js";
 import { createBareStepRunner } from "#testing/bare-core-session.js";
 import type { HarnessSession } from "#harness/types.js";
-import { workflowSandboxModule } from "#internal/nitro/host/workflow-sandbox-runtime.js";
+import { workflowSandboxModule } from "#internal/build/host/workflow-sandbox-runtime.js";
 import { installWorkflowSandboxModule } from "#shared/workflow-sandbox.js";
 import { CALL_TOOL_NAME, SEARCH_TOOL_NAME } from "#protocol/catalog-tools.js";
 import { defineBatchResumableTool } from "#public/internal/index.js";

@@ -365,7 +365,7 @@ async function buildAgentWorkspaceExtensions(
   agents: readonly ResolvedEveNextAgent[],
 ): Promise<void> {
   const [{ buildWorkspaceExtensions }, { DiscoveryProjectResolutionError }] = await Promise.all([
-    import("#internal/nitro/host/workspace-extensions.js"),
+    import("#internal/build/host/workspace-extensions.js"),
     import("#discover/project.js"),
   ]);
   for (const agent of agents) {

@@ -1950,9 +1950,6 @@ importers:
       braintrust:
         specifier: ^3.0.0
         version: 3.44.0(@types/react@19.3.0)(supports-color@10.2.2)(zod@4.6.7)
-      nitro:
-        specifier: 3.0.26123000
-        version: 3.0.26123000(rolldown@1.6.0)
       rolldown:
         specifier: 1.6.0
         version: 1.6.0
@@ -2065,6 +2062,9 @@ importers:
       '@vercel/detect-agent':
         specifier: 1.2.7
         version: 1.2.7
+      '@vercel/nft':
+        specifier: 1.11.0
+        version: 1.11.0(rollup@4.68.2)(supports-color@10.2.2)
       '@vercel/oidc':
         specifier: 6.0.8
         version: 6.0.8
@@ -2116,12 +2116,18 @@ importers:
       croner:
         specifier: 11.2.0
         version: 11.2.0
+      crossws:
+        specifier: 0.4.17
+        version: 0.4.17(srvx@1.0.11)
       dd-trace:
         specifier: 6.24.0
         version: 6.24.0
       emulate:
         specifier: 0.13.1
         version: 0.13.1
+      h3:
+        specifier: 2.1.2
+        version: 2.1.2(crossws@0.4.17(srvx@1.0.11))(ocache@0.3.3)
       jose:
         specifier: 6.2.17
         version: 6.2.17
@@ -2143,6 +2149,9 @@ importers:
       next:
         specifier: 'catalog:'
         version: 16.5.1(@babel/core@7.29.7(supports-color@10.2.2))(@opentelemetry/api@1.9.1)(@types/node@26.6.6)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(@types/react@19.3.0)(react@19.3.1))(react@19.3.1)
+      nf3:
+        specifier: 0.3.24
+        version: 0.3.24
       pg:
         specifier: 8.23.1
         version: 8.23.1(@types/pg@8.23.1)
@@ -2167,6 +2176,9 @@ importers:
       solid-js:
         specifier: 2.0.1
         version: 2.0.1
+      srvx:
+        specifier: 1.0.11
+        version: 1.0.11
       svelte:
         specifier: ^5.57.3
         version: 5.57.3(@typescript-eslint/types@8.70.0)
