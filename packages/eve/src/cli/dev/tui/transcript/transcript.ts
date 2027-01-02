@@ -21,6 +21,7 @@ import {
   isPanelRoutedTool,
   readWriteFileInput,
   toolBaseName,
+  toolDisplayTitle,
   type ToolPresentationContext,
 } from "./tool-presentation.js";
 import {
@@ -122,6 +123,8 @@ export class ConversationTranscript {
   project(view: AgentTUIConversationView, options: TranscriptOptions): Block[] {
     const { conversation, working } = view;
     const now = Date.now();
+    const knownTaskCalls = new Set<string>();
+    for (const record of this.#tasks.values()) knownTaskCalls.add(record.callId);
     const blocks: Block[] = [];
     const taskCalls = taskCallsById(conversation);
     const { toolLabels: labels, withdrawn } = view.data;
@@ -224,6 +227,35 @@ export class ConversationTranscript {
     const placed = this.#placeBlocks(blocks);
     const arrivals = this.#taskActivity(view, taskCalls, options, now);
     for (const block of arrivals) {
+      const taskCallId = block.subagentCallId ?? block.id?.match(/^task:([^:]+):/u)?.[1];
+      const record = taskCallId === undefined ? undefined : this.#tasks.get(taskCallId);
+      const taskCallIds = record === undefined ? undefined : new Set(record.callIds);
+      const startId = taskCallId === undefined ? undefined : `task:${taskCallId}:start`;
+      const startIndex =
+        startId !== undefined && taskCallId !== undefined && !knownTaskCalls.has(taskCallId)
+          ? placed.findIndex((candidate) => candidate.id === startId)
+          : -1;
+      if (startIndex !== -1) {
+        let insertAt = startIndex + 1;
+        for (let i = startIndex + 1; i < placed.length; i += 1) {
+          const candidate = placed[i];
+          const candidateCallId =
+            candidate?.subagentCallId ?? candidate?.id?.match(/^task:([^:]+):/u)?.[1];
+          if (
+            candidateCallId !== undefined &&
+            (candidateCallId === taskCallId || taskCallIds?.has(candidateCallId) === true)
+          ) {
+            insertAt = i + 1;
+          }
+        }
+        const after = placed
+          .slice(Math.max(0, insertAt - PLACEMENT_ANCHORS), insertAt)
+          .map((candidate) => candidate.id!);
+        this.#placed.push({ block, after });
+        this.#placedIds.add(block.id!);
+        placed.splice(insertAt, 0, block);
+        continue;
+      }
       const after = placed.slice(-PLACEMENT_ANCHORS).map((candidate) => candidate.id!);
       this.#placed.push({ block, after });
       this.#placedIds.add(block.id!);
@@ -637,6 +669,7 @@ function pathField(value: unknown): string | undefined {
 }
 
 export function turnActivity(view: AgentTUIConversationView, tasks: readonly TaskEntry[]): string {
+  if (view.resuming === true) return "Loading session";
   const current = activity(view.data.view);
   switch (current.kind) {
     case "calling":
@@ -644,7 +677,19 @@ export function turnActivity(view: AgentTUIConversationView, tasks: readonly Tas
     case "compacting":
       return "Compacting";
     case "waiting-on-tasks":
-      return waitingLabel(tasks);
+      return waitingLabel(
+        tasks.length > 0
+          ? tasks
+          : current.tasks.map((task) => {
+              const sanitized = stripTerminalControls(task.name);
+              const kind = task.kind === "agent" ? ("agent" as const) : ("tool" as const);
+              return {
+                kind,
+                name: kind === "agent" ? agentDisplayName(sanitized) : toolDisplayTitle(sanitized),
+                toolName: task.name,
+              };
+            }),
+      );
     case "waiting-on-interaction": {
       const signIns = current.interactions.flatMap((row) =>
         row.request.signIn === undefined ? [] : [row.request.signIn],

@@ -23,7 +23,6 @@ export class BlockStream {
 
   readonly #transcript = new ConversationTranscript();
   #conversationBlockIds = new Set<string>();
-  readonly #steeredMessages: string[] = [];
   #agentHeaderRendered = false;
   #agentHeaderBody?: string;
 
@@ -78,10 +77,6 @@ export class BlockStream {
     this.#agentHeaderRendered = true;
     this.#agentHeaderBody = body;
     this.#pendingCommittedRows.push(...rows);
-  }
-
-  recordSteeredMessage(text: string): void {
-    this.#steeredMessages.push(text);
   }
 
   pushCommandEcho(body: string, beforePush?: (block: Block) => void): void {
@@ -147,13 +142,6 @@ export class BlockStream {
         this.#blockById.set(id, block);
         continue;
       }
-      if (block.kind === "user") {
-        const steered = this.#steeredMessages.indexOf(block.body ?? "");
-        if (steered !== -1) {
-          this.#steeredMessages.splice(steered, 1);
-          block.promptOrigin = "steer";
-        }
-      }
       this.#insertConversationBlock(block, projected.slice(index + 1), beforePush);
     }
     for (const id of this.#conversationBlockIds) {
@@ -187,7 +175,6 @@ export class BlockStream {
   clearConversation(): void {
     this.#transcript.reset();
     this.#conversationBlockIds = new Set();
-    this.#steeredMessages.length = 0;
   }
 
   appendSessionBoundary(

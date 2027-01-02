@@ -63,7 +63,6 @@ import { inputContextLabel } from "./modals/question-panel.js";
 import type { RemoteConnectionSnapshot } from "./session/remote-connection-types.js";
 import type { SetupFlowRenderer } from "./setup/setup-flow.js";
 import { SetupFlowHost } from "./setup/setup-flow-host.js";
-import { renderTaskPanelRows } from "./transcript/task-activity.js";
 import { TerminalHost, type KeyConsumerHandle } from "./terminal/terminal-host.js";
 import {
   ProgramStatusReporter,
@@ -77,6 +76,7 @@ import {
   type TraceViewerRenderer,
 } from "./traces/trace-viewer-session.js";
 import { turnActivity, type TranscriptOptions } from "./transcript/transcript.js";
+import { renderTaskPanelRows } from "./transcript/task-activity.js";
 import { TurnClock } from "./session/turn-clock.js";
 import {
   TypeaheadController,
@@ -173,7 +173,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
   #paintDeferred = false;
   #exitRequested = false;
   #exitArmed = false;
-  #armExitOnNextPrompt = false;
   #activityPulseStartedAtMs = Date.now();
   #painting = false;
   #paintAgain = false;
@@ -400,8 +399,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (this.#view?.working !== true) this.#commitTurnStats();
     this.#inputActive = true;
     this.#promptPlaceholderActive = true;
-    this.#exitArmed = this.#armExitOnNextPrompt;
-    this.#armExitOnNextPrompt = false;
+    this.#exitArmed = false;
     let editor: LineState =
       options?.initialDraft === undefined
         ? this.#draft
@@ -454,6 +452,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
         if (entry !== undefined) apply(lineOf(entry));
       };
       const interrupt = () => {
+        this.#applyDraft = undefined;
         keyHandle?.release();
         keyHandle = undefined;
         this.#typeahead.clear();
@@ -476,7 +475,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
           apply(edited);
           return;
         }
-        const working = this.#view?.working === true;
+        const working = this.#view?.working === true && this.#view.resuming !== true;
+        const cancelling = this.#cancelRequested;
         switch (key.type) {
           case "up":
           case "ctrl-p":
@@ -498,8 +498,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             {
               const moved = movePromptLine(editor, "down", promptInputBudget(this.#host.width()));
-              if (moved !== undefined) apply(moved);
-              else recall(this.#promptHistory.next());
+              if (moved !== undefined) {
+                apply(moved);
+              } else {
+                const next = this.#promptHistory.next();
+                if (next !== undefined) apply(lineOf(next));
+              }
             }
             break;
           case "tab": {
@@ -512,7 +516,14 @@ export class TerminalRenderer implements AgentTUIRenderer {
               this.#paint();
               break;
             }
-            if (working && !this.#cancelRequested) cancel();
+            if (working) {
+              if (!cancelling) {
+                cancel();
+                break;
+              }
+              this.#cancelRequested = false;
+              finish({ type: "interrupt" });
+            }
             break;
           case "enter": {
             const action = this.#typeahead.resolveEnter(editor.text);
@@ -535,7 +546,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             } else {
               this.#hasUserMessage = true;
               this.#diagnostics?.recordPrompt();
-              if (working) this.#blocks.recordSteeredMessage(prompt);
             }
             finish({ type: "submit", text: prompt });
             break;
@@ -555,16 +565,6 @@ export class TerminalRenderer implements AgentTUIRenderer {
             this.#paint();
             break;
           case "ctrl-c":
-            if (working) {
-              if (!this.#cancelRequested) {
-                cancel();
-                break;
-              }
-              this.#cancelRequested = false;
-              this.#armExitOnNextPrompt = true;
-              finish({ type: "interrupt" });
-              break;
-            }
             if (this.#exitArmed) {
               this.#requestExit();
               interrupt();
@@ -580,8 +580,15 @@ export class TerminalRenderer implements AgentTUIRenderer {
     });
   }
 
+  clearCancelRequested(): void {
+    if (!this.#cancelRequested) return;
+    this.#cancelRequested = false;
+    this.#paint();
+  }
+
   renderConversation(view: AgentTUIConversationView): void {
     const wasWorking = this.#view?.working === true;
+    const wasResuming = this.#view?.resuming === true;
     this.#view = view;
     if (view.conversation.messages.some((message) => message.role === "user")) {
       this.#hasUserMessage = true;
@@ -589,30 +596,32 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#blocks.applyConversation(view, this.#transcriptOptions(), (block) =>
       this.#beforePushBlock(block),
     );
-    if (view.working && !wasWorking) {
+    if (view.working && view.resuming !== true && (!wasWorking || wasResuming)) {
       this.#settledStatus = undefined;
       if (!this.#turnClock.armed) this.#turnClock.arm(view.data.usage);
-    } else if (!view.working && wasWorking) {
+    } else if (!view.working) {
       const cancelled = this.#cancelRequested;
       this.#cancelRequested = false;
-      if (cancelled) {
-        this.#settledStatus = undefined;
-      } else {
-        const latestTurnId = view.data.view.session.latestTurnId;
-        const latestFailure =
-          latestTurnId === undefined
-            ? undefined
-            : view.data.failures.findLast((failure) => failure.turnId === latestTurnId);
-        if (view.data.sessionFailed || latestFailure !== undefined) {
-          const failureMsg =
-            latestFailure?.error.message ?? view.data.failures.at(-1)?.error.message;
-          this.#settledStatus =
-            failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+      if (wasWorking) {
+        if (wasResuming || cancelled) {
+          this.#settledStatus = undefined;
         } else {
-          this.#settledStatus = { state: "done" };
+          const latestTurnId = view.data.view.session.latestTurnId;
+          const latestFailure =
+            latestTurnId === undefined
+              ? undefined
+              : view.data.failures.findLast((failure) => failure.turnId === latestTurnId);
+          if (view.data.sessionFailed || latestFailure !== undefined) {
+            const failureMsg =
+              latestFailure?.error.message ?? view.data.failures.at(-1)?.error.message;
+            this.#settledStatus =
+              failureMsg === undefined ? { state: "error" } : { state: "error", msg: failureMsg };
+          } else {
+            this.#settledStatus = { state: "done" };
+          }
         }
+        if (!wasResuming && this.#inputActive) this.#commitTurnStats();
       }
-      if (this.#inputActive) this.#commitTurnStats();
     }
     this.#syncActivityTicker();
     this.#syncProgramStatus();
@@ -684,7 +693,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
     this.#syncProgramStatus();
     if (this.#host.isInteractive) {
-      this.#host.live.clearAll();
+      if (!this.#host.altScreen.active) this.#host.live.clearAll();
       this.#paint();
     }
   }
@@ -702,7 +711,9 @@ export class TerminalRenderer implements AgentTUIRenderer {
     const content = stripTerminalControls(text);
     if (content.trim().length === 0) return;
     this.#start();
-    this.#pushBlock({ kind: "notice", body: content, live: false });
+    this.#blocks.push({ kind: "notice", body: content, live: false }, (block) =>
+      this.#beforePushBlock(block),
+    );
     this.#paint();
   }
 
@@ -835,6 +846,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #stop(): void {
+    if (this.#host.altScreen.active) this.#host.altScreen.exit();
     this.#hitlDrawer = undefined;
     const closeTransientPanel = this.#transientPanelClose;
     if (closeTransientPanel !== undefined) {
@@ -1114,6 +1126,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
     }
 
     const width = this.#host.width();
+    const height = this.#host.height();
+    if (this.#host.altScreen.active) {
+      this.#host.altScreen.exit();
+      this.#host.live.hideCursor();
+    }
+
     const footer = this.#footerRows(width);
     const startupHeader =
       this.#startupHeader === undefined
@@ -1125,7 +1143,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const { committed, liveRows } = this.#blocks.commitAndRender({
       width,
-      height: this.#host.height(),
+      height,
       startupHeader,
       footer,
       theme: this.#theme,
@@ -1139,6 +1157,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
   #replayTranscript(): void {
     if (!this.#host.isInteractive) return;
+    if (this.#host.altScreen.active) {
+      this.#paint();
+      return;
+    }
     const width = this.#host.width();
     const { committed, liveRows } = this.#blocks.replayFrames({
       width,
@@ -1184,7 +1206,10 @@ export class TerminalRenderer implements AgentTUIRenderer {
   ): string[] {
     const tasks = this.#blocks.transcript.tasks;
     if (tasks.length === 0) return [];
-    const working = this.#view?.working === true && this.#flowlessStatus === undefined;
+    const working =
+      this.#view?.working === true &&
+      this.#view.resuming !== true &&
+      this.#flowlessStatus === undefined;
     const now = Date.now();
     const activity =
       working && this.#view !== undefined ? turnActivity(this.#view, tasks) : "Working";
@@ -1214,7 +1239,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       hasStartupEditor: this.#startupEditor !== undefined,
       view: this.#view,
       tasks: this.#blocks.transcript.tasks,
-      taskPanelRows: (w, max) => this.#taskPanelRows(w, max),
+      taskPanelRows: (w, maxRows) => this.#taskPanelRows(w, maxRows),
       startupQueue: this.#startupQueue,
       flowlessStatus: this.#flowlessStatus,
       cancelRequested: this.#cancelRequested,

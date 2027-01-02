@@ -111,15 +111,15 @@ The prompt stays open while the agent works, including turns started elsewhere, 
 - Before the agent starts writing its reply or an eve tool call's input, steering stops the model and continues the turn with your message. Running tools finish first.
 - After the reply starts, the streamed text stays, and your message joins the turn at its next step. See [Message delivery and steering](../concepts/execution-model-and-durability#message-delivery-and-steering).
 
-Slash commands run immediately, even during a turn. Press `Esc` or `Ctrl+C`, or run `/cancel`, to cancel a running turn. A cancel sent before the turn starts applies only to that turn, never to a later one. If the cancel doesn't finish, press `Ctrl+C` again to stop waiting and start a new session; the next `Ctrl+C` exits. At an idle prompt, press `Ctrl+C` twice to exit.
+Slash commands run immediately, even during a turn. Press `Esc` or run `/cancel` to cancel a running turn. A cancel sent before the turn starts applies only to that turn, never to a later one. If the cancel doesn't finish, press `Esc` again to stop waiting and start a new session. Press `Ctrl+C` to clear the prompt, and press `Ctrl+C` again to exit.
 
 | Key                              | Action                                                                                                          |
 | -------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `Enter`                          | Send the current message or answer.                                                                             |
 | `Shift+Enter` / `Ctrl+J`         | Insert a newline. `Shift+Enter` requires a terminal that reports modified keys; `Ctrl+J` works in any terminal. |
 | `Tab`                            | Accept the highlighted command or argument completion.                                                          |
-| `Esc`                            | Dismiss completions, or cancel a running turn.                                                                  |
-| `Ctrl+C`                         | Cancel a running turn; press again to stop waiting and start a new session; press twice to exit when idle.      |
+| `Esc`                            | Dismiss completions, cancel a running turn, or press again while cancelling to start a new session.             |
+| `Ctrl+C`                         | Clear the prompt and arm exit; press again to exit.                                                             |
 | `Ctrl+D`                         | Delete forward, or exit when the prompt is empty.                                                               |
 | `↑` / `↓` or `Ctrl+P` / `Ctrl+N` | Move through completions, input lines, or sent-message history.                                                 |
 | `Ctrl+L`                         | Cycle log display modes.                                                                                        |

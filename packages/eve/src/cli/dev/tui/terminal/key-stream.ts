@@ -14,6 +14,8 @@ export type TerminalKey =
   | { type: "right" }
   | { type: "home" }
   | { type: "end" }
+  | { type: "page-up" }
+  | { type: "page-down" }
   | { type: "tab" }
   | { type: "escape" }
   | {
@@ -264,6 +266,10 @@ export function parseKey(chunk: Buffer): TerminalKey {
       return { type: "end" };
     case "\x1B[3~":
       return { type: "delete" };
+    case "\x1B[5~":
+      return { type: "page-up" };
+    case "\x1B[6~":
+      return { type: "page-down" };
     case "\x1B[127;3u":
     case "\x1B[8;3u":
     case "\x1B[27;3;127~":

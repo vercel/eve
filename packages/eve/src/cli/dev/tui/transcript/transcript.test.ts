@@ -6,7 +6,7 @@ import { stampTestEvent, testTurnFacts } from "#testing/events.js";
 import type { SessionEvent } from "#protocol/session-event.js";
 
 import { conversationView, tuiSessionData } from "./conversation-view.js";
-import { ConversationTranscript } from "./transcript.js";
+import { ConversationTranscript, turnActivity } from "./transcript.js";
 
 const OPTIONS = {
   connectionAuth: "full",
@@ -411,5 +411,222 @@ describe("ConversationTranscript", () => {
       ["deploy", 1, "approval"],
       ["status", 0, "running"],
     ]);
+  });
+
+  it("keeps replayed child activity between task start and completion ahead of later turns", () => {
+    const parent = new Conversation();
+    const child = new Conversation();
+    const parentEvents: SessionEvent[] = [
+      ...testTurnFacts(0, "Review it.", ["d_0"]).slice(0, 4),
+      {
+        type: "call.requested",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: {
+          callId: "review",
+          capability: { kind: "agent", name: "researcher__agent" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+      },
+      {
+        type: "task.started",
+        data: {
+          kind: "agent",
+          name: "researcher__agent",
+          startedBy: { callId: "review" },
+          taskId: "task_review",
+        },
+      },
+      { type: "call.started", data: { callId: "review", taskId: "task_review" } },
+      {
+        type: "child.opened",
+        scope: { turnId: "turn_0", taskId: "task_review" },
+        data: {
+          name: "researcher__agent",
+          owner: { taskId: "task_review" },
+          sessionId: "child_session",
+          stream: "",
+        },
+      },
+      {
+        type: "call.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { callId: "review", outcome: "completed", output: "done" },
+      },
+      {
+        type: "task.ended",
+        data: { outcome: "completed", taskId: "task_review" },
+      },
+      {
+        type: "model.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { outcome: "completed", runId: "run_0" },
+      },
+      {
+        type: "turn.settled",
+        scope: { turnId: "turn_0" },
+        data: { outcome: "completed", reply: [], turnId: "turn_0" },
+      },
+      ...testTurnFacts(1, "Later question.", ["d_1"]),
+    ];
+    parentEvents.forEach((event, index) => parent.observe(stampTestEvent(event, index)));
+    const childEvents: SessionEvent[] = [
+      ...testTurnFacts(0, "Check files", ["c_0"]).slice(0, 4),
+      {
+        type: "call.requested",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: {
+          callId: "child_read",
+          capability: { kind: "tool", name: "read_file" },
+          input: { filePath: "README.md" },
+          owner: { runId: "run_0" },
+        },
+      },
+      {
+        type: "call.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { callId: "child_read", outcome: "completed", output: "ok" },
+      },
+    ];
+    childEvents.forEach((event, index) => child.observe(stampTestEvent(event, index)));
+
+    parent.observeAgent("child_session", {
+      status: "caught-up",
+      conversation: child.state,
+      caughtUp: true,
+      position: child.view.position,
+    });
+    const snapshot: SessionStoreSnapshot = {
+      ...parent.state,
+      error: undefined,
+      events: [],
+      session: undefined,
+      status: "idle",
+    };
+    const view = conversationView(snapshot, tuiSessionData(parent.state));
+    const ids = new ConversationTranscript().project(view, OPTIONS).map((block) => block.id);
+
+    const startIdx = ids.indexOf("task:review:start");
+    const toolIdx = ids.indexOf("subagent:review:tool:child_read");
+    const endIdx = ids.indexOf("task:review:end");
+    const laterIdx = ids.findIndex((id) => id?.startsWith("user:") && id !== ids[0]);
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(toolIdx).toBeGreaterThan(startIdx);
+    expect(endIdx).toBeGreaterThan(toolIdx);
+    expect(laterIdx).toBeGreaterThan(endIdx);
+  });
+
+  it("normalizes agent names in waiting fallback when subagents are hidden", () => {
+    const conversation = new Conversation();
+    const events: SessionEvent[] = [
+      ...testTurnFacts(0, "Wait on it.", ["d_0"]).slice(0, 4),
+      {
+        type: "call.requested",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: {
+          callId: "review",
+          capability: { kind: "agent", name: "researcher__agent" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+      },
+      {
+        type: "task.started",
+        data: {
+          kind: "agent",
+          name: "researcher__agent",
+          startedBy: { callId: "review" },
+          taskId: "task_review",
+        },
+      },
+      { type: "call.started", data: { callId: "review", taskId: "task_review" } },
+      {
+        type: "model.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { outcome: "completed", runId: "run_0" },
+      },
+    ];
+    events.forEach((event, index) => conversation.observe(stampTestEvent(event, index)));
+    const snapshot: SessionStoreSnapshot = {
+      ...conversation.state,
+      error: undefined,
+      events: [],
+      session: undefined,
+      status: "busy",
+    };
+    const view = conversationView(snapshot, tuiSessionData(conversation.state));
+    expect(turnActivity(view, [])).toBe("Waiting for subagent(researcher)");
+  });
+
+  it("places replayed task completion after joined follow-up message blocks", () => {
+    const events: SessionEvent[] = [
+      ...testTurnFacts(0, "Review it.", ["d_0"]).slice(0, 4),
+      {
+        type: "call.requested",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: {
+          callId: "review_1",
+          capability: { kind: "agent", name: "reviewer" },
+          input: {},
+          owner: { runId: "run_0" },
+        },
+      },
+      {
+        type: "task.started",
+        data: {
+          kind: "agent",
+          name: "reviewer",
+          startedBy: { callId: "review_1" },
+          taskId: "task_review",
+        },
+      },
+      { type: "call.started", data: { callId: "review_1", taskId: "task_review" } },
+      {
+        type: "call.requested",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: {
+          callId: "review_2",
+          capability: { kind: "agent", name: "reviewer" },
+          input: { message: "Check edge cases" },
+          owner: { runId: "run_0" },
+        },
+      },
+      { type: "call.started", data: { callId: "review_2", taskId: "task_review" } },
+      {
+        type: "call.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { callId: "review_1", outcome: "completed", output: "ok" },
+      },
+      {
+        type: "call.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { callId: "review_2", outcome: "completed", output: "done" },
+      },
+      {
+        type: "task.ended",
+        data: { outcome: "completed", taskId: "task_review" },
+      },
+      {
+        type: "model.settled",
+        scope: { turnId: "turn_0", runId: "run_0" },
+        data: { outcome: "completed", runId: "run_0" },
+      },
+      {
+        type: "turn.settled",
+        scope: { turnId: "turn_0" },
+        data: { outcome: "completed", reply: [], turnId: "turn_0" },
+      },
+      ...testTurnFacts(1, "Next turn.", ["d_1"]),
+    ];
+
+    const ids = projectBlocks(events).map((block) => block.id);
+    const startIdx = ids.indexOf("task:review_1:start");
+    const followUpIdx = ids.indexOf("task:review_2:message");
+    const endIdx = ids.indexOf("task:review_1:end");
+    const laterIdx = ids.findIndex((id) => id?.startsWith("user:") && id !== ids[0]);
+    expect(startIdx).toBeGreaterThanOrEqual(0);
+    expect(followUpIdx).toBeGreaterThan(startIdx);
+    expect(endIdx).toBeGreaterThan(followUpIdx);
+    expect(laterIdx).toBeGreaterThan(endIdx);
   });
 });

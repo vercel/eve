@@ -120,7 +120,9 @@ export interface PromptCommandHandler {
 
 export type AgentTUIRenderer = {
   renderAgentHeader?(header: AgentTUIAgentHeader): void;
-  setStartupPhase?(phase: "starting" | "compiling" | "connecting" | "updating" | undefined): void;
+  setStartupPhase?(
+    phase: "starting" | "compiling" | "connecting" | "loading" | "updating" | undefined,
+  ): void;
   setQueuedMessages?(messages: readonly string[]): void;
   renderNotice?(text: string): void;
   restoreDraft?(
@@ -138,6 +140,7 @@ export type AgentTUIRenderer = {
   readonly traceViewer?: TraceViewerRenderer;
   readInput?(options?: AgentTUISessionOptions): Promise<AgentTUIInput | undefined>;
   renderConversation?(view: AgentTUIConversationView): void;
+  clearCancelRequested?(): void;
   renderError?(title: string, message: string): void;
   setSessionId?(sessionId: string): void;
   readToolApproval?(

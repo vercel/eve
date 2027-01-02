@@ -27,7 +27,10 @@ export interface TaskEntry {
 
 const maxPanelRows = 15;
 
-export function waitingLabel(entries: readonly TaskEntry[]): string {
+export function waitingLabel(
+  entries: readonly Pick<TaskEntry, "kind" | "name" | "toolName">[],
+): string {
+  if (entries.length === 0) return "Waiting";
   if (entries.length === 1 && isSelfModificationAgent(entries[0]!.toolName)) {
     return "Modifying your agent";
   }
@@ -59,7 +62,7 @@ function currentActivity(entry: TaskEntry): { text: string; attention: boolean }
   return { text: "", attention: false };
 }
 
-function taskLabel(entry: TaskEntry): string {
+function taskLabel(entry: Pick<TaskEntry, "kind" | "name">): string {
   if (entry.kind !== "agent") return entry.name;
   return agentTaskLabel(entry.name);
 }

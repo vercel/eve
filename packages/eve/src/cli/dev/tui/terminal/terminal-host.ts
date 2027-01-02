@@ -16,7 +16,7 @@ import {
 } from "./key-stream.js";
 
 const CARET_BLINK_MS = 500;
-const TICK_MS = 90;
+const TICK_MS = 250;
 const ESC_FLUSH_MS = 30;
 const INCOMPLETE_PASTE_FLUSH_MS = 1_000;
 
@@ -134,6 +134,9 @@ export class TerminalHost {
     if (!this.#interactive) return;
 
     options.beforeRelease?.();
+    if (this.altScreen.active) {
+      this.altScreen.exit();
+    }
     if (options.frameKept) {
       this.live.release();
     } else {
@@ -203,6 +206,7 @@ export class TerminalHost {
   }
 
   dispatchSyntheticKey(key: TerminalKey): void {
+    if (key.type === "ctrl-r") this.live.invalidate();
     this.activeKeyConsumer?.(key);
   }
 
@@ -296,6 +300,7 @@ export class TerminalHost {
   }
 
   #dispatchKey(key: TerminalKey): void {
+    if (key.type === "ctrl-r") this.live.invalidate();
     this.#callbacks.onKey(key);
     this.activeKeyConsumer?.(key);
   }

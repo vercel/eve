@@ -1,11 +1,12 @@
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
-import type { ConversationState } from "#client/conversation-state.js";
+import type { ConversationState, FollowAgents } from "#client/conversation-state.js";
 import type { AgentInfoResult, Client } from "#client/index.js";
 import {
   attachSessionStore,
   createSessionHandleStore,
   detachSessionStore,
   SessionStore,
+  type SessionStoreSnapshot,
 } from "#client/session-store.js";
 import { isAbortError } from "#client/session-store-helpers.js";
 import type { SendTurnPayload } from "#client/types.js";
@@ -174,6 +175,9 @@ export class EveTUIRunner {
   #disposed = false;
   #sentMessage?: { readonly text: string; deliveryId?: string };
   #cancelRequested = false;
+  #renderedResuming = false;
+  #resumeTask?: Promise<void>;
+  readonly #endedTasks = new Set<string>();
   #inputController?: AbortController;
 
   constructor(options: EveTUIRunnerOptions) {
@@ -232,22 +236,29 @@ export class EveTUIRunner {
       isStartupActive: () => this.#startupActive,
     });
 
+    const followAgents: FollowAgents = (child) =>
+      child.depth > 1 || !("taskId" in child.owner) || !this.#endedTasks.has(child.owner.taskId);
+
     this.#store =
       options.session !== undefined || options.createSession !== undefined
         ? createSessionHandleStore({
             createSession: options.createSession,
-            followAgents: true,
+            followAgents,
             session: options.session,
           })
         : new SessionStore({
             client: options.client,
-            followAgents: true,
+            followAgents,
             ...(options.initialSessionId !== undefined && {
               initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
             }),
           });
     this.#store.setCallbacks({
-      onEvent: (event) => this.#observers.recordEvent(event, () => this.#store.snapshot.view),
+      onEvent: (event) => {
+        if (event.type === "task.ended") this.#endedTasks.add(event.data.taskId);
+        else if (event.type === "task.started") this.#endedTasks.delete(event.data.taskId);
+        this.#observers.recordEvent(event, () => this.#store.snapshot.view);
+      },
       onSessionChange: (session) => {
         if (session !== undefined) this.#renderer.setSessionId?.(session.sessionId);
       },
@@ -374,6 +385,7 @@ export class EveTUIRunner {
           continue;
         }
         if (input.type === "interrupt") {
+          if (this.#store.snapshot.status === "resuming") continue;
           this.#replaceSession(
             "Stopped following the turn and started a new session. Earlier context was cleared; the interrupted turn may still be running on the server.",
           );
@@ -396,6 +408,10 @@ export class EveTUIRunner {
           );
           initialDraft = text;
           continue;
+        }
+        if (this.#resumeTask !== undefined) {
+          await this.#resumeTask;
+          if (this.#isStopped()) return;
         }
         this.#submitMessage(text);
         continue;
@@ -443,8 +459,14 @@ export class EveTUIRunner {
       showSuccessMessage: !initialAgentOnboarding,
     });
     if (this.#initialSessionId !== undefined && !this.#isStopped()) {
-      const resumed = await this.#resumeInitialSession(startupOutcome);
-      if (!resumed) return undefined;
+      this.#renderer.setStartupPhase?.("loading");
+      const task: Promise<void> = this.#resumeInitialSession(startupOutcome)
+        .then(() => undefined)
+        .finally(() => {
+          if (this.#resumeTask === task) this.#resumeTask = undefined;
+          if (!this.#isStopped()) this.#renderer.setStartupPhase?.(undefined);
+        });
+      this.#resumeTask = task;
     }
     return completed;
   }
@@ -485,26 +507,30 @@ export class EveTUIRunner {
       this.#resetConversation();
       return true;
     }
+    const superseded = () => this.#store.snapshot.session?.sessionId !== this.#initialSessionId;
     try {
       if (this.#client !== undefined && this.#initialSessionId !== undefined) {
         for await (const _ of this.#client.sessions.attach(this.#initialSessionId).stream({
           follow: false,
           reconnect: false,
           signal: this.#lifecycle?.signal,
-          startIndex: 0,
+          startIndex: -1,
         })) {
           break;
         }
       }
-      if (this.#isStopped()) return false;
+      if (this.#isStopped() || superseded()) {
+        return !this.#isStopped();
+      }
       await this.#store.resume();
-      if (this.#isStopped()) return false;
+      if (this.#isStopped() || superseded()) return !this.#isStopped();
       if (this.#initialSessionId !== undefined) {
         this.#renderer.setSessionId?.(this.#initialSessionId);
       }
       return true;
     } catch (error) {
       if (this.#isStopped() || isAbortError(error)) return false;
+      if (superseded()) return true;
       if (!this.#observers.isReportedError(error)) {
         this.#renderer.renderError?.("Session unavailable", this.#formatTransportError(error));
       }
@@ -728,6 +754,18 @@ export class EveTUIRunner {
 
   #renderSnapshot(): void {
     const snapshot = this.#store.snapshot;
+    if (snapshot.status === "resuming") {
+      if (!this.#renderedResuming) {
+        this.#renderedResuming = true;
+        this.#flushSnapshot(snapshot);
+      }
+      return;
+    }
+    this.#renderedResuming = false;
+    this.#flushSnapshot(snapshot);
+  }
+
+  #flushSnapshot(snapshot: SessionStoreSnapshot): void {
     const data = tuiSessionData(snapshot);
     this.#renderer.renderConversation?.(
       conversationView(snapshot, data, this.#appRoot === undefined ? undefined : localFailureHint),
@@ -814,13 +852,17 @@ export class EveTUIRunner {
   }
 
   #clearRunnerState(): void {
+    this.#endedTasks.clear();
     this.#hitl.reset();
     this.#observers.reset();
   }
 
   #cancelTurn(): void {
+    if (this.#store.snapshot.status === "resuming") return;
     this.#cancelRequested = true;
     void this.#store.cancel().catch((error: unknown) => {
+      this.#cancelRequested = false;
+      this.#renderer.clearCancelRequested?.();
       this.#renderer.renderNotice?.(`Couldn't cancel the turn: ${toErrorMessage(error)}`);
     });
   }

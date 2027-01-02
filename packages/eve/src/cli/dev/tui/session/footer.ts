@@ -34,7 +34,13 @@ import type { VercelStatusSnapshot } from "./vercel-status.js";
 
 const STATUS_LINE_LEFT_PADDING = "  ";
 
-export type StartupPhase = "installing" | "starting" | "compiling" | "connecting" | "updating";
+export type StartupPhase =
+  | "installing"
+  | "starting"
+  | "compiling"
+  | "connecting"
+  | "loading"
+  | "updating";
 
 export interface PromptInputRowsInput {
   readonly text: string;
@@ -216,7 +222,10 @@ export function renderFooter(state: FooterState): string[] {
     rows.push(...renderAttentionRows(state.setupAttention, width, theme), "");
   }
 
-  const working = state.view?.working === true && state.flowlessStatus === undefined;
+  const working =
+    state.view?.working === true &&
+    state.view.resuming !== true &&
+    state.flowlessStatus === undefined;
   const taskRows = state.taskPanelRows(width);
   if (taskRows.length > 0) rows.push(...taskRows);
 
@@ -232,7 +241,7 @@ export function renderFooter(state: FooterState): string[] {
     if (state.cancelRequested) {
       rows.push(
         clipVisible(
-          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Ctrl+C to stop waiting, then again to exit")}`,
+          `${c.yellow(theme.glyph.dotActive)} ${c.dim("Cancelling turn… · Esc again to start a new session")}`,
           width,
         ),
       );
@@ -341,6 +350,7 @@ function pushStatusLine(rows: string[], state: FooterState): void {
       starting: "Starting agent…",
       compiling: "Compiling agent…",
       connecting: "Reading saved connection…",
+      loading: "Loading session…",
       updating: "Loading selected model…",
     };
     const label = state.setupFlowStatusText ?? labels[state.startupPhase];

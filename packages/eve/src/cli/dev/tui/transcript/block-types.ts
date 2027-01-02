@@ -37,7 +37,6 @@ export interface Block {
   doneTitle?: string;
   subtitle?: string;
   body?: string;
-  promptOrigin?: "steer" | "queue";
   reasoning?: string;
   result?: string;
   detail?: string;
