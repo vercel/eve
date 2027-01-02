@@ -12,6 +12,7 @@ export const childSchemas = {
         owner: z.union([z.object({ callId: id }), z.object({ taskId: id })]),
         sessionId: id,
         stream: z.string(),
+        target: z.string().optional(),
       }),
     ),
   ),

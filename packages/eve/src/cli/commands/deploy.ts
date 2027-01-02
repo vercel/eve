@@ -1,6 +1,7 @@
 import { isEveProject } from "#setup/scaffold/create/project-meta.js";
 import { runDeployFlow, type DeployFlowDeps } from "#setup/flows/deploy.js";
 import { createPrompter, type Prompter } from "#setup/prompter.js";
+import { resolveEveHostMode } from "#shared/host-mode.js";
 
 import { hasInteractiveTerminal, validateWorkspaceProjectCommand } from "./preconditions.js";
 import {
@@ -32,7 +33,11 @@ export async function runDeployCommand(
   logger: DeployCliLogger,
   appRoot: string,
   dependencies: DeployCommandDependencies = defaultDependencies,
-  options: VercelProjectCliOptions & { yes?: boolean; traceSampling?: boolean } = {},
+  options: VercelProjectCliOptions & {
+    host?: string;
+    yes?: boolean;
+    traceSampling?: boolean;
+  } = {},
 ): Promise<void> {
   if (
     !(await validateWorkspaceProjectCommand({
@@ -66,9 +71,11 @@ export async function runDeployCommand(
     )
       return;
   }
+  const host = resolveEveHostMode(options.host);
   prompter.intro("Deploy your eve agent to Vercel");
   const result = await runDeployFlow({
     appRoot,
+    ...(host !== "workflow" && { host }),
     prompter,
     traceSampling: options.traceSampling !== false,
     interactive: nonInteractive ? false : dependencies.hasInteractiveTerminal(),

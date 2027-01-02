@@ -8,6 +8,7 @@ import type { HarnessSessionBase } from "#harness/types.js";
 import type { SandboxAccess, SandboxState } from "#sandbox/state.js";
 import type { ContextContainer } from "#context/container.js";
 import {
+  AgentSessionRuntimeOverridesKey,
   SandboxKey,
   SandboxTerminalCleanupKey,
   SessionIdKey,
@@ -15,6 +16,8 @@ import {
   type SessionAuth,
   type SessionAuthContext,
 } from "#context/keys.js";
+import type { AgentSessionRuntimeOverrides } from "#shared/agent-definition.js";
+import type { JsonObject } from "#shared/json.js";
 import { ChannelKey, SessionAgentKey } from "#execution/session/runtime-context-keys.js";
 import {
   runtimeNodeId,
@@ -45,17 +48,32 @@ export type StepSandboxSource = {
 async function selectSessionSandbox(input: {
   readonly agent: StepSandboxSource | undefined;
   readonly channelState: unknown;
+  readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly sessionId: string;
 }) {
   const sandbox = await input.agent?.sandbox();
   if (input.agent === undefined || sandbox === undefined) return undefined;
   const adapterState = input.channelState as Record<string, unknown> | undefined;
-  const parentSandboxState = adapterState?.parentSandboxState as SandboxState | undefined;
+  const sharedSandbox = input.runtimeOverrides?.sharedSandbox;
+  const parentSandboxState =
+    (adapterState?.parentSandboxState as SandboxState | undefined) ?? sharedSandbox?.sandboxState;
   const inheritsParent = sandbox.registry.sandbox?.definition.kind === "parent";
-  const ownerSandboxSessionId = adapterState?.sandboxSessionId as string | undefined;
-  const reusesOwnerSandbox = inheritsParent || ownerSandboxSessionId !== undefined;
+  const ownerSandboxSessionId =
+    (adapterState?.sandboxSessionId as string | undefined) ?? sharedSandbox?.ownerSessionId;
+  const sandboxMode = input.runtimeOverrides?.sandbox;
+  const hasOwnerBinding = ownerSandboxSessionId !== undefined || parentSandboxState !== undefined;
+  const reusesOwnerSandbox =
+    sandboxMode === "isolated"
+      ? false
+      : sandboxMode === "shared"
+        ? hasOwnerBinding
+        : inheritsParent || ownerSandboxSessionId !== undefined;
+  const childMetadata =
+    (adapterState?.childSandboxMetadata as JsonObject | undefined) ??
+    input.runtimeOverrides?.childMetadata;
   return {
     agent: input.agent,
+    ...(childMetadata !== undefined && { childMetadata }),
     ownsSandbox: !reusesOwnerSandbox,
     parentSandboxState: reusesOwnerSandbox ? parentSandboxState : undefined,
     sandbox,
@@ -68,6 +86,7 @@ async function selectSessionSandbox(input: {
 export async function sessionSandboxIdleTimeoutMs(input: {
   readonly agent: SessionAgent | undefined;
   readonly channelState: unknown;
+  readonly runtimeOverrides?: AgentSessionRuntimeOverrides;
   readonly sandboxState: SandboxState | undefined;
   readonly sessionId: string;
 }): Promise<number | undefined> {
@@ -87,6 +106,7 @@ export async function createStepSandboxAccess(
 ): Promise<
   | {
       readonly nodeId: string;
+      readonly ownsSandbox: boolean;
       readonly sandbox: AgentSandbox;
       readonly value: EnsuredSandboxAccess;
     }
@@ -95,6 +115,7 @@ export async function createStepSandboxAccess(
   const selected = await selectSessionSandbox({
     agent: source,
     channelState: ctx.get(ChannelKey)?.state,
+    runtimeOverrides: ctx.get(AgentSessionRuntimeOverridesKey),
     sessionId: ctx.require(SessionIdKey),
   });
   if (selected === undefined) return undefined;
@@ -112,6 +133,7 @@ export async function createStepSandboxAccess(
 
   const access = await ensureSandboxAccess({
     ...sandbox.template,
+    ...(selected.childMetadata !== undefined && { childMetadata: selected.childMetadata }),
     nodeId,
     ownsSandbox: selected.ownsSandbox,
     ...(pool !== undefined && { pool }),
@@ -120,7 +142,7 @@ export async function createStepSandboxAccess(
     state: session.sandboxState ?? selected.parentSandboxState ?? null,
   });
   ctx.setVirtualContext(SandboxTerminalCleanupKey, (reason) => access.end(reason));
-  return { nodeId, sandbox, value: access };
+  return { nodeId, ownsSandbox: selected.ownsSandbox, sandbox, value: access };
 }
 
 export const sandboxProvider: FrameworkContextProvider<SandboxAccess> = {

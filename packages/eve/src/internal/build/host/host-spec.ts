@@ -19,11 +19,13 @@ import { flattenAgentConfigExtensions } from "#hosts/runtime/lower-agent-config.
 import type { AgentWorkflowVmDefinition } from "#shared/agent-definition.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";
 import { collectLegacyAgentNames, deriveHostedAgentId } from "#execution/request-agent.js";
+import type { EveHostMode } from "#shared/host-mode.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isRemoteAgentDefinition } from "#shared/remote-agent.js";
 import { readWorkflowProgramOptions } from "#tools/workflow-program-input.js";
 
 export interface HostMode {
+  readonly host?: EveHostMode;
   readonly preset: "vercel" | undefined;
   readonly publicRoutePrefix?: string;
   readonly vercelService?: boolean;
@@ -49,6 +51,7 @@ export interface HostSpec {
   readonly extensionMounts: readonly ExtensionMountMetadata[];
   readonly extensionOverridePaths: ReadonlyMap<string, string>;
   readonly externals: ExternalsPolicy;
+  readonly host: EveHostMode;
   readonly legacyAgentNames?: readonly string[];
   readonly preset: "vercel" | undefined;
   readonly routes: HostRouteTable<"production">;
@@ -84,12 +87,14 @@ export function createHostSpec(
   const { agentConfig, hostMetadata, paths } = preparedHost.compileResult;
   const packageRoot = findAuthoredPackageRoot(appRoot) ?? appRoot;
   const { preset } = mode;
+  const host: EveHostMode = mode.host ?? "workflow";
   const instrumented = compiledArtifacts.instrumentationPluginPath !== undefined;
   const rootNodeMeta = hostMetadata.nodes[ROOT_COMPILED_AGENT_NODE_ID]!;
   const flatRoot = flattenAgentConfigExtensions(agentConfig);
   const routes = createHostRouteTable({
     agentConfig,
     channelRoutes: rootNodeMeta.channelRoutes,
+    host,
     mode: "production",
     scheduleRegistrations: preparedHost.scheduleRegistrations,
     vercel: preset === "vercel",
@@ -129,6 +134,7 @@ export function createHostSpec(
     extensionMounts: hostMetadata.extensionMounts,
     extensionOverridePaths: extensionOverridePaths(hostMetadata),
     externals: createExternalsPolicy({ hostMetadata, preset }),
+    host,
     ...(legacyAgentNames !== undefined && legacyAgentNames.length > 0 && { legacyAgentNames }),
     locations: {
       appRoot,
@@ -145,15 +151,17 @@ export function createHostSpec(
     preset,
     routes,
     runtime: {
-      lazyWorkflowWorld: preset === "vercel",
-      workflowSandbox: hasWorkflowProgram(agentConfig),
+      host,
+      lazyWorkflowWorld: host !== "world" && preset === "vercel",
+      workflowSandbox: host !== "world" && hasWorkflowProgram(agentConfig),
     },
     runtimePlugins,
     skills: skillNames,
     vercel: createEveVercelOptions({
       agentName: hostMetadata.agentName,
       enabled: preset === "vercel",
-      excludeQuickJSAssets: hasQuickJSFlowAssets(hostMetadata.workflowVm),
+      excludeQuickJSAssets: host !== "world" && hasQuickJSFlowAssets(hostMetadata.workflowVm),
+      host,
       publicRoutePrefix: mode.publicRoutePrefix,
       routeTable: routes,
       workspaceMember: mode.workspaceMember,

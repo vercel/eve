@@ -21,9 +21,10 @@ import {
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
+import { EVE_WORLD_QUEUE_ROUTE_PATH, type EveHostMode } from "#shared/host-mode.js";
 import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 
-export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue";
+export type HostRouteVercelFunction = "schedule-queue" | "workflow-queue" | "world-queue";
 
 export type HostRouteMode = "development" | "production";
 
@@ -69,13 +70,21 @@ export interface WorkflowHostRoute {
   readonly vercelFunction: "workflow-queue";
 }
 
+export interface WorldQueueHostRoute {
+  readonly kind: "world-queue";
+  readonly method: "POST";
+  readonly path: string;
+  readonly vercelFunction: "world-queue";
+}
+
 export type ProductionHostRoute =
   | ChannelHostRoute
   | ChannelPreflightHostRoute
   | ConnectionEventHostRoute
   | ScheduleConsumerHostRoute
   | WorkflowBacklogHostRoute
-  | WorkflowHostRoute;
+  | WorkflowHostRoute
+  | WorldQueueHostRoute;
 
 export type DevelopmentOnlyHostRoute =
   | { readonly kind: "development-schedule"; readonly method: "POST"; readonly path: string }
@@ -97,6 +106,7 @@ export interface HostRouteTable<M extends HostRouteMode = HostRouteMode> {
 interface HostRouteTableInputBase {
   readonly agentConfig: RuntimeAgentDefinition;
   readonly channelRoutes: ChannelRoutePlan;
+  readonly host?: EveHostMode;
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;
   readonly vercelService?: boolean;
@@ -200,18 +210,27 @@ export function createHostRouteTable(
       vercelFunction: "schedule-queue",
     });
   }
-  if (servesWorkflowBacklog(input)) {
-    routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+  if (!development && input.host === "world") {
+    routes.push({
+      kind: "world-queue",
+      method: "POST",
+      path: staticVercelFunctionPath(EVE_WORLD_QUEUE_ROUTE_PATH),
+      vercelFunction: "world-queue",
+    });
+  } else {
+    if (servesWorkflowBacklog(input)) {
+      routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+    }
+    routes.push({
+      kind: "workflow",
+      method: "ALL",
+      path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
+      vercelFunction: "workflow-queue",
+      ...(hasDirectWorkflowQueue(input) && {
+        directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
+      }),
+    });
   }
-  routes.push({
-    kind: "workflow",
-    method: "ALL",
-    path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
-    vercelFunction: "workflow-queue",
-    ...(hasDirectWorkflowQueue(input) && {
-      directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
-    }),
-  });
 
   const scheduleTasks = (development ? [] : input.scheduleRegistrations).map((task) => ({
     ...task,

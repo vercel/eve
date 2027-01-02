@@ -29,10 +29,17 @@ export interface SessionHandoverObservation {
   readonly appliedAtMs: number;
 }
 
+export interface SessionWorldHandoffPayload {
+  readonly kind: "handoff-to-world";
+  readonly queueNamespace?: string;
+  readonly targetSessionId?: string;
+}
+
 export type SessionInboxPayload =
   | SessionPrewarmPayload
   | SessionFailurePayload
   | SessionHandoverPayload
+  | SessionWorldHandoffPayload
   | HookPayload
   | SessionCommand
   | WorkflowToolRunMessage

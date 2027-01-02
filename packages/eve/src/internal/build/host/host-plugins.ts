@@ -41,24 +41,25 @@ export interface HostPluginsInput {
   readonly instrumentationSourcePaths?: readonly string[];
   readonly hostBundledPackageRoots?: readonly string[];
   readonly runtimeModules: readonly string[];
-  readonly workflowArtifacts: WorkflowArtifacts;
+  readonly workflowArtifacts?: WorkflowArtifacts;
 }
 
 export function createHostPlugins(input: HostPluginsInput): Plugin[] {
-  const { quickjsAssetsDir, stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
+  const wf = input.workflowArtifacts;
   const plugins: (Plugin | null)[] = [
-    stepTargets.length === 0
+    wf === undefined || wf.stepTargets.length === 0
       ? null
-      : createStepTransformPlugin(input.appRoot, stepTargets, input.extensionMounts),
-    quickjsAssetsDir === undefined
-      ? createWorkflowQuickJSStubPlugin()
-      : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
-    createWorkflowWorldFactoryStubPlugin(),
+      : createStepTransformPlugin(input.appRoot, wf.stepTargets, input.extensionMounts),
+    wf === undefined
+      ? null
+      : wf.quickjsAssetsDir === undefined
+        ? createWorkflowQuickJSStubPlugin()
+        : createWorkflowFlowAssetsPlugin(wf.quickjsAssetsDir),
+    wf === undefined ? null : createWorkflowWorldFactoryStubPlugin(),
     createSideEffectModulesPlugin(input.appRoot, [
-      ...stepTargets,
-      stepsPath,
-      workflowsPath,
-      workflowHandlerPath(input.workflowArtifacts),
+      ...(wf === undefined
+        ? []
+        : [...wf.stepTargets, wf.stepsPath, wf.workflowsPath, workflowHandlerPath(wf)]),
       ...(input.instrumentationSourcePaths ?? []),
       ...input.runtimeModules,
     ]),

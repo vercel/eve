@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { bindCoreAgentStepLifecycle, createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { conversationOf } from "#client/conversation.js";
+import { ContextKey } from "#context/key.js";
+import { AgentSessionRuntimeOverridesKey } from "#context/keys.js";
+import { contextStorage } from "#context/container.js";
+import { children as projectedChildren } from "#protocol/session-projection/public-view.js";
+import { defineHarness } from "#shared/harness-definition.js";
+import { buildSubagentRunInput } from "#subagents/tool.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   createCoreActorRuntime,
@@ -2655,6 +2662,543 @@ describe("durable core subagents", () => {
       });
     } finally {
       releaseChildStep2.resolve();
+      await session.close();
+    }
+  });
+
+  it("inherits parent stepLifecycle for harness delegation.targets and merges them with agent.subagents", async () => {
+    const LifecycleTagKey = new ContextKey<string>("test.lifecycle-tag");
+    const observed: string[] = [];
+
+    const makeLifecycle = (tag: string) => ({
+      openStep: async ({ ctx, session }: { readonly ctx: any; readonly session: any }) => {
+        ctx.set(LifecycleTagKey, tag);
+        return {
+          commit: async (next: any) => next,
+          dispose: async () => undefined,
+          session,
+        };
+      },
+    });
+
+    const harnessWorker = createScriptedModel([
+      { toolCall: { id: "hw-1", input: {}, name: "read_tag" } },
+      "Harness worker done.",
+    ]);
+    const staticWorker = createScriptedModel([
+      { toolCall: { id: "sw-1", input: {}, name: "read_tag" } },
+      "Static worker done.",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-hw",
+          input: { target: "harnessWorker" },
+          name: "spawn",
+        },
+      },
+      {
+        toolCall: {
+          id: "call-sw",
+          input: { target: "staticWorker" },
+          name: "spawn",
+        },
+      },
+      "All workers done.",
+    ]);
+
+    const readTagTool = defineTool({
+      description: "Read lifecycle tag.",
+      execute: async () => {
+        const tag = contextStorage.getStore()?.get(LifecycleTagKey) ?? "missing";
+        observed.push(tag);
+        return tag;
+      },
+      inputSchema: z.object({}),
+    });
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<{ readonly target: string }, { readonly name: string }>({
+          delegation: {
+            targets: {
+              harnessWorker: {
+                description: "Harness-defined worker.",
+                model: harnessWorker.model,
+                modelContextWindowTokens: 128_000,
+                tools: { read_tag: readTagTool },
+              },
+            },
+          },
+          description: "Spawn a worker.",
+          inputSchema: z.object({ target: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ target }, ctx) => {
+            await ctx.sessions!.open(target, {
+              agent: target,
+              onSettle: "manual",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send(target, "Check lifecycle.");
+            return { state: { name: target }, wait: { child: [target] } };
+          },
+        }),
+      },
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        harness: spawnHarness,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "lifecycle-parent",
+        subagents: {
+          staticWorker: bindCoreAgentStepLifecycle(
+            {
+              description: "Static worker with its own lifecycle.",
+              model: staticWorker.model,
+              modelContextWindowTokens: 128_000,
+              tools: { read_tag: readTagTool },
+            },
+            makeLifecycle("static-lifecycle"),
+          ),
+        },
+      },
+      makeLifecycle("parent-lifecycle"),
+    );
+
+    const runtime = createCoreActorRuntime(agent, { storage: memory() });
+    const result = await runtime.deliver("lifecycle-session", { message: "Run both workers." });
+    expect(result.settledTurn?.output).toBe("All workers done.");
+    expect(observed).toEqual(["parent-lifecycle", "static-lifecycle"]);
+  });
+
+  it("emits semantic displayName and backing target on child.opened and projects them to Conversation and children()", async () => {
+    const helper = createScriptedModel(["Reviewed.", "Checked."]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-named",
+          input: { displayName: "reviewer", name: "reviewer" },
+          name: "spawn",
+        },
+      },
+      {
+        toolCall: {
+          id: "call-unnamed",
+          input: { name: "unnamed" },
+          name: "spawn",
+        },
+      },
+      "Done.",
+    ]);
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<
+          { readonly displayName?: string; readonly name: string },
+          { readonly name: string }
+        >({
+          delegation: {
+            targets: {
+              helper: {
+                description: "Generic helper.",
+                model: helper.model,
+                modelContextWindowTokens: 128_000,
+              },
+            },
+          },
+          description: "Spawn helper.",
+          inputSchema: z.object({ displayName: z.string().optional(), name: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ displayName, name }, ctx) => {
+            await ctx.sessions!.open(name, {
+              agent: "helper",
+              ...(displayName !== undefined && { displayName }),
+              onSettle: "manual",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send(name, "Work.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        harness: spawnHarness,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "display-name-parent",
+      },
+      sessionId: "display-name-parent",
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("Spawn both.");
+      expect(result.settledTurn?.output).toBe("Done.");
+
+      const events = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      const opened = events.filter((event) => event.type === "child.opened");
+      expect(opened).toHaveLength(2);
+      expect(opened[0]!.data).toMatchObject({
+        name: "reviewer",
+        sessionId: "display-name-parent::sub::reviewer",
+        target: "helper",
+      });
+      expect(opened[1]!.data).toMatchObject({
+        name: "helper",
+        sessionId: "display-name-parent::sub::unnamed",
+      });
+      expect(opened[1]!.data.target).toBeUndefined();
+
+      const conv = conversationOf(events);
+      expect(conv.agents["display-name-parent::sub::reviewer"]).toMatchObject({
+        name: "reviewer",
+        target: "helper",
+      });
+      expect(conv.agents["display-name-parent::sub::unnamed"]).toMatchObject({
+        name: "helper",
+      });
+      expect(conv.agents["display-name-parent::sub::unnamed"]?.target).toBeUndefined();
+
+      const observed = projectedChildren(conv.view);
+      expect(observed).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "reviewer", target: "helper" }),
+          expect.objectContaining({ name: "helper" }),
+        ]),
+      );
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("supports { inherit: 'parent' } with childMetadata in defineHarness stages and sandbox mode propagation", async () => {
+    const seenChildInstructions: string[] = [];
+    const seenChildTools: string[][] = [];
+    const seenStepOverrides: unknown[] = [];
+
+    const childModel = createScriptedModel(async (call) => {
+      seenChildInstructions.push(
+        call.prompt
+          .filter((message) => message.role === "system")
+          .map((message) => (typeof message.content === "string" ? message.content : ""))
+          .join("\n"),
+      );
+      seenChildTools.push((call.tools ?? []).map((tool) => tool.name));
+      return "Review complete.";
+    });
+
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-review",
+          input: {
+            instructions: "Only inspect files; do not edit.",
+            name: "reviewer",
+          },
+          name: "subagent",
+        },
+      },
+      "Parent got review.",
+    ]);
+
+    const dynamicHarness = defineHarness({
+      instructions: async (ctx, below) => {
+        const base = await below();
+        const extra = ctx.session.childMetadata?.instructions;
+        return typeof extra === "string" ? [...base, { role: "system", text: extra }] : base;
+      },
+      selectTools: async (ctx, below) => {
+        const tools = await below();
+        const allow = ctx.session.childMetadata?.allowTools;
+        if (!Array.isArray(allow)) return tools;
+        const allowedSet = new Set(allow);
+        return Object.fromEntries(
+          Object.entries(tools).filter(([toolName]) => allowedSet.has(toolName)),
+        );
+      },
+      tools: {
+        subagent: defineResumableTool<
+          { readonly instructions: string; readonly name: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          description: "Spawn a dynamic inherited subagent.",
+          inputSchema: z.object({ instructions: z.string(), name: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ instructions, name }, ctx) => {
+            await ctx.sessions!.open(name, {
+              displayName: name,
+              inherit: "parent",
+              metadata: { allowTools: ["read_only"], instructions, driveMode: "snapshot" },
+              model: "child-model",
+              onSettle: "manual",
+              relayApprovals: "human",
+              sandbox: "isolated",
+            });
+            await ctx.sessions!.send(name, "Review the diff.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        defaultTools: false,
+        harness: dynamicHarness,
+        instructions: "Base system rules.",
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "dynamic-harness-parent",
+        resolveModel: async (ref) =>
+          ref.id === "child-model" ? childModel.model : parentModel.model,
+        tools: {
+          read_only: defineTool({
+            description: "Read-only tool.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+          write_tool: defineTool({
+            description: "Write tool.",
+            execute: async () => "ok",
+            inputSchema: z.object({}),
+          }),
+        },
+      },
+      {
+        openStep: async ({ ctx, session }) => {
+          const overrides = ctx.get(AgentSessionRuntimeOverridesKey);
+          if (overrides !== undefined) seenStepOverrides.push(overrides);
+          return {
+            commit: async (next) => next,
+            dispose: async () => undefined,
+            session,
+          };
+        },
+      },
+    );
+
+    const session = createCoreSession({
+      agent,
+      sessionId: "dynamic-harness-parent",
+      storage: memory(),
+    });
+
+    try {
+      const result = await session.send("Run a reviewer.");
+      expect(result.settledTurn?.output).toBe("Parent got review.");
+      expect(seenChildInstructions[0]).toContain("Base system rules.");
+      expect(seenChildInstructions[0]).toContain("Only inspect files; do not edit.");
+      expect(seenChildTools[0]).toEqual(["read_only"]);
+      expect(seenStepOverrides[0]).toMatchObject({
+        childMetadata: {
+          allowTools: ["read_only"],
+          driveMode: "snapshot",
+          instructions: "Only inspect files; do not edit.",
+        },
+        sandbox: "isolated",
+      });
+
+      const events = [];
+      for await (const event of session.stream({ follow: false })) events.push(event);
+      const opened = events.find((event) => event.type === "child.opened");
+      expect(opened?.data).toMatchObject({
+        name: "reviewer",
+        sessionId: "dynamic-harness-parent::sub::reviewer",
+        target: "agent",
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it("honors sandboxMode='isolated' and childMetadata in buildSubagentRunInput even when selfAgent is true", () => {
+    const baseInput = {
+      action: {
+        callId: "call-1",
+        description: "",
+        input: { message: "Run isolated." },
+        kind: "subagent-call" as const,
+        name: "agent",
+        nodeId: "root",
+        subagentName: "agent",
+      },
+      auth: null,
+      continuationKey: "k1",
+      initiatorAuth: null,
+      parent: {
+        continuationToken: "tok-parent",
+        conversationId: "conv-1",
+        lineage: {
+          callId: "call-1",
+          rootSessionId: "s-root",
+          sessionId: "s-root",
+          turn: { id: "turn_0", sequence: 0 },
+        },
+      },
+      selfAgent: true,
+      session: {
+        continuationToken: "tok-parent",
+        sandboxState: { session: null },
+        sessionId: "s-root",
+      },
+      source: { type: "runtime" as const },
+    };
+
+    const isolated = buildSubagentRunInput({
+      ...baseInput,
+      childMetadata: { driveMode: "snapshot" },
+      sandboxMode: "isolated",
+    });
+    const isolatedState = isolated.runInput.adapter.state as Record<string, unknown>;
+    expect(isolatedState.parentSandboxState).toBeUndefined();
+    expect(isolatedState.sandboxSessionId).toBeUndefined();
+    expect(isolatedState.childSandboxMetadata).toEqual({ driveMode: "snapshot" });
+
+    const shared = buildSubagentRunInput({
+      ...baseInput,
+      childMetadata: { driveMode: "snapshot" },
+      sandboxMode: "shared",
+    });
+    const sharedState = shared.runInput.adapter.state as Record<string, unknown>;
+    expect(sharedState.parentSandboxState).toEqual({ session: null });
+    expect(sharedState.sandboxSessionId).toBe("s-root");
+    expect(sharedState.childSandboxMetadata).toBeUndefined();
+  });
+
+  it("treats externally ended child sessions as closed, preserves uncharged usage, and reopens with a fresh epoch", async () => {
+    const childModel = createScriptedModel([
+      { text: "First review.", usage: { inputTokens: 100, outputTokens: 20 } },
+      { text: "Out-of-band work.", usage: { inputTokens: 500, outputTokens: 100 } },
+      { text: "Second review after reopen.", usage: { inputTokens: 40, outputTokens: 10 } },
+    ]);
+    let observedStatusBeforeReopen: string | undefined;
+    let sendAfterExternalEndError: string | undefined;
+    let reopenedSessionId: string | undefined;
+
+    const parentModel = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-open-1",
+          input: { action: "open", name: "reviewer" },
+          name: "manage",
+        },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      { text: "Opened reviewer.", usage: { inputTokens: 10, outputTokens: 5 } },
+      {
+        toolCall: {
+          id: "call-check-and-reopen",
+          input: { action: "check_and_reopen", name: "reviewer" },
+          name: "manage",
+        },
+        usage: { inputTokens: 10, outputTokens: 5 },
+      },
+      { text: "Reopened reviewer.", usage: { inputTokens: 10, outputTokens: 5 } },
+    ]);
+
+    const manageHarness = defineHarness({
+      tools: {
+        manage: defineResumableTool<
+          { readonly action: "check_and_reopen" | "open"; readonly name: string },
+          { readonly name: string }
+        >({
+          availableInSubagents: false,
+          description: "Manage named child session.",
+          inputSchema: z.object({
+            action: z.enum(["open", "check_and_reopen"]),
+            name: z.string(),
+          }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ action, name }, ctx) => {
+            if (action === "open") {
+              await ctx.sessions!.open(name, {
+                displayName: name,
+                inherit: "parent",
+                model: "child-model",
+                onSettle: "manual",
+                relayApprovals: "human",
+                resumable: true,
+              });
+              await ctx.sessions!.send(name, "Review 1.");
+              return { state: { name }, wait: { child: [name] } };
+            }
+            const [st] = await ctx.sessions!.status(name);
+            observedStatusBeforeReopen = st?.state;
+            try {
+              await ctx.sessions!.send(name, "Should fail.");
+            } catch (error) {
+              sendAfterExternalEndError = error instanceof Error ? error.message : String(error);
+            }
+            const reopened = await ctx.sessions!.open(name, {
+              displayName: name,
+              inherit: "parent",
+              model: "child-model",
+              onSettle: "manual",
+              relayApprovals: "human",
+              resumable: true,
+            });
+            reopenedSessionId = reopened.childSessionId;
+            await ctx.sessions!.send(name, "Review 2.");
+            return { state: { name }, wait: { child: [name] } };
+          },
+        }),
+      },
+    });
+
+    const session = createCoreSession({
+      agent: {
+        defaultTools: false,
+        harness: manageHarness,
+        model: parentModel.model,
+        modelContextWindowTokens: 128_000,
+        name: "ext-end-parent",
+        resolveModel: async (ref) =>
+          ref.id === "child-model" ? childModel.model : parentModel.model,
+      },
+      sessionId: "ext-end-parent",
+      storage: memory(),
+    });
+
+    try {
+      const turn1 = await session.send("Start reviewer.");
+      expect(turn1.settledTurn?.output).toBe("Opened reviewer.");
+
+      const childRuntime = session.runtime.subagent?.(
+        "agent",
+        { model: "child-model" },
+        "ext-end-parent::sub::reviewer",
+      );
+      expect(childRuntime).toBeDefined();
+      await childRuntime!.deliver("ext-end-parent::sub::reviewer", { message: "Extra work." });
+      await childRuntime!.end("ext-end-parent::sub::reviewer", "user-closed");
+
+      const turn2 = await session.send("Check status and reopen.");
+      expect(turn2.settledTurn?.output).toBe("Reopened reviewer.");
+      expect(observedStatusBeforeReopen).toBe("closed");
+      expect(sendAfterExternalEndError).toContain('Unknown or closed child session "reviewer"');
+      expect(reopenedSessionId).toMatch(/^ext-end-parent::sub::.*reviewer:r1$/);
+      expect(await session.usage()).toEqual({
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        inputTokens: 680,
+        outputTokens: 150,
+      });
+    } finally {
       await session.close();
     }
   });

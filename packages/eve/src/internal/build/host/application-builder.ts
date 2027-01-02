@@ -263,13 +263,14 @@ export async function renderDirectRouteTable(
     readonly appRoot: string;
     readonly artifactsConfig: ProductionRouteData;
     readonly artifactsConfigPath: string;
-    readonly workflowArtifacts: WorkflowArtifacts;
+    readonly workflowArtifacts?: WorkflowArtifacts;
     readonly workflowWorldPluginPath?: string;
   },
 ): Promise<RenderedDirectGraph> {
   await mkdir(dirname(input.artifactsConfigPath), { recursive: true });
   await writeFile(input.artifactsConfigPath, JSON.stringify(input.artifactsConfig));
 
+  const ensureWorkflowWorld = input.artifactsConfig.host !== "world";
   const virtual = new Map<string, string>([
     [ROUTE_CONFIG_ID, renderPlainRouteConfigModule(input.artifactsConfigPath)],
   ]);
@@ -288,7 +289,10 @@ export async function renderDirectRouteTable(
         const name = `channel/${routeKey}`;
         if (route.method === "WEBSOCKET") {
           routes.push({
-            handlerId: addVirtual(name, renderChannelWebSocketHandler(routeKey)),
+            handlerId: addVirtual(
+              name,
+              renderChannelWebSocketHandler(routeKey, { ensureWorkflowWorld }),
+            ),
             kind: "ws",
             method: "WEBSOCKET",
             path: route.path,
@@ -303,6 +307,7 @@ export async function renderDirectRouteTable(
                 builtInHealth: true,
                 ...(route.channelName !== undefined && { channelName: route.channelName }),
               }),
+              ensureWorkflowWorld,
               routeKey,
             }),
           ),
@@ -330,6 +335,7 @@ export async function renderDirectRouteTable(
             `route${route.path}`,
             renderHostHandler({
               context: { connectionName: route.connectionName },
+              ensureWorkflowWorld,
               handlerExport: "handleConnectionEventRequest",
               modulePath: "src/routes/connection-events.ts",
             }),
@@ -344,8 +350,24 @@ export async function renderDirectRouteTable(
           handlerId: addVirtual(
             `route${route.path}`,
             renderHostHandler({
+              ensureWorkflowWorld,
               handlerExport: "handleScheduleCollectionConsumer",
               modulePath: "src/routes/schedule-collection-consumer.ts",
+            }),
+          ),
+          kind: "http",
+          method: route.method,
+          path: route.path,
+        });
+        break;
+      case "world-queue":
+        routes.push({
+          handlerId: addVirtual(
+            `route${route.path}`,
+            renderHostHandler({
+              ensureWorkflowWorld: false,
+              handlerExport: "handleWorldQueueRequest",
+              modulePath: "src/routes/world-runtime.ts",
             }),
           ),
           kind: "http",
@@ -368,6 +390,9 @@ export async function renderDirectRouteTable(
         break;
       }
       case "workflow": {
+        if (input.workflowArtifacts === undefined) {
+          throw new Error("Workflow route requires built workflow artifacts.");
+        }
         const handlerPath = await writeWorkflowFileHandler(
           route,
           input.workflowArtifacts,
@@ -393,7 +418,10 @@ export async function renderDirectRouteTable(
   const tasks: RenderedDirectTask[] = [];
   for (const task of table.scheduleTasks) {
     const digest = createHash("sha256").update(task.taskName).digest("hex").slice(0, 16);
-    const handlerId = addVirtual(`schedule-task/${digest}`, renderScheduleTaskModule(task));
+    const handlerId = addVirtual(
+      `schedule-task/${digest}`,
+      renderScheduleTaskModule({ ...task, ensureWorkflowWorld }),
+    );
     tasks.push({ handlerId, nitroTaskName: task.nitroTaskName });
   }
 
@@ -402,13 +430,14 @@ export async function renderDirectRouteTable(
 
 async function renderDirectGraph(
   spec: HostSpec,
-  workflowArtifacts: WorkflowArtifacts,
+  workflowArtifacts: WorkflowArtifacts | undefined,
 ): Promise<RenderedDirectGraph> {
   const { locations } = spec;
   const rendered = await renderDirectRouteTable(spec.routes, {
     appRoot: locations.appRoot,
     artifactsConfig: createProductionNitroArtifactsConfig(locations.appRoot, {
       agentId: spec.agentId,
+      host: spec.host,
       legacyAgentNames: spec.legacyAgentNames,
     }),
     artifactsConfigPath: join(locations.buildDir, "eve-route-config.json"),
@@ -1009,20 +1038,23 @@ export async function buildDirectHost(
     }
   }
 
-  const workflowArtifacts = await measurePhase(profiler, "workflow.build", () =>
-    new WorkflowBundleBuilder({
-      agentName: spec.agentName,
-      appRoot: locations.appRoot,
-      authoredWorkflowModules: locations.compiledArtifacts.authoredWorkflowModules,
-      compiledArtifactsBootstrapPath: locations.compiledArtifacts.bootstrapPath,
-      extensionMounts: spec.extensionMounts,
-      extensionOverridePaths: spec.extensionOverridePaths,
-      outDir: locations.workflowBuildDir,
-      inlineSourcemap: false,
-      rootDir: resolvePackageRoot(),
-      workflowVm: spec.workflowVm,
-    }).build(),
-  );
+  const isWorldHost = spec.host === "world";
+  const workflowArtifacts = isWorldHost
+    ? undefined
+    : await measurePhase(profiler, "workflow.build", () =>
+        new WorkflowBundleBuilder({
+          agentName: spec.agentName,
+          appRoot: locations.appRoot,
+          authoredWorkflowModules: locations.compiledArtifacts.authoredWorkflowModules,
+          compiledArtifactsBootstrapPath: locations.compiledArtifacts.bootstrapPath,
+          extensionMounts: spec.extensionMounts,
+          extensionOverridePaths: spec.extensionOverridePaths,
+          outDir: locations.workflowBuildDir,
+          inlineSourcemap: false,
+          rootDir: resolvePackageRoot(),
+          workflowVm: spec.workflowVm,
+        }).build(),
+      );
 
   const { graph, hostPlugins } = await measurePhase(profiler, "direct.prepare", async () => {
     const builtGraph = await renderDirectGraph(spec, workflowArtifacts);
@@ -1034,11 +1066,13 @@ export async function buildDirectHost(
       extensionOverridePaths: spec.extensionOverridePaths,
       instrumentationSourcePaths: locations.compiledArtifacts.instrumentationSourcePaths,
       hostBundledPackageRoots: locations.compiledArtifacts.hostBundledPackageRoots,
-      runtimeModules: [
-        locations.compiledArtifacts.bootstrapPath,
-        locations.compiledArtifacts.workflowWorldPluginPath,
-      ],
-      workflowArtifacts,
+      runtimeModules: isWorldHost
+        ? [locations.compiledArtifacts.bootstrapPath]
+        : [
+            locations.compiledArtifacts.bootstrapPath,
+            locations.compiledArtifacts.workflowWorldPluginPath,
+          ],
+      ...(workflowArtifacts !== undefined && { workflowArtifacts }),
     });
     return { graph: builtGraph, hostPlugins: builtHostPlugins };
   });
@@ -1091,7 +1125,9 @@ export async function buildDirectHost(
       platform: "node",
       plugins: [
         createVirtualModulesPlugin(graph.virtual),
-        createWorkflowCodeTextPlugin(workflowArtifacts),
+        ...(workflowArtifacts !== undefined
+          ? [createWorkflowCodeTextPlugin(workflowArtifacts)]
+          : []),
         createExternalsPolicyPlugin({
           appRoot: locations.appRoot,
           authoredPackageRoot: spec.authored.packageRoot,

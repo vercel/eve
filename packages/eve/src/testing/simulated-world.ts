@@ -228,6 +228,17 @@ export function createSimulatedWorld(options: SimulatedWorldOptions): SimulatedW
           if (data.eventType === "run_started") {
             (run as { status: string }).status = "running";
           }
+          if (data.eventType === "hook_created" && typeof data.eventData?.token === "string") {
+            const token = data.eventData.token;
+            const force = data.eventData.force === true;
+            const holder = tokens.get(token);
+            if (holder !== undefined && holder !== runId && !force) {
+              const error = named("HookConflictError", `Hook token "${token}" already claimed.`);
+              (error as { conflictingRunId?: string }).conflictingRunId = holder;
+              throw error;
+            }
+            tokens.set(token, runId);
+          }
           if (params?.inBand === true) run.seqInBand += 1;
           const since = params?.eventCount ?? run.events.length;
           const event = append(run, data);

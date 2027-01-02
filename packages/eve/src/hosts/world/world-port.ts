@@ -33,15 +33,27 @@ export type WorldEventCreate =
       readonly specVersion: number;
     }
   | {
+      readonly eventType: "run_cancelled";
+      readonly specVersion: number;
+    }
+  | {
       readonly correlationId: string;
       readonly eventData: { readonly payload: Uint8Array; readonly token: string };
       readonly eventType: "hook_received";
+      readonly specVersion: number;
+    }
+  | {
+      readonly correlationId: string;
+      readonly eventData: { readonly force?: boolean; readonly token: string };
+      readonly eventType: "hook_created";
       readonly specVersion: number;
     };
 
 export interface WorldRun {
   readonly runId: string;
+  readonly deploymentId?: string;
   readonly status?: string;
+  readonly attributes?: Readonly<Record<string, unknown>>;
   readonly encryptionPublicKey?: unknown;
   readonly executionContext?: Record<string, unknown>;
   readonly startHook?: { readonly token?: string };
@@ -76,6 +88,13 @@ export interface WorldQueueResult {
     | { readonly status: "not_held" };
 }
 
+export interface WorldStreamWriteSession {
+  write(chunkSeq: number, chunks: (string | Uint8Array)[]): Promise<void>;
+  close(): Promise<void>;
+  release?(): Promise<void> | void;
+  dispose?(): Promise<void> | void;
+}
+
 export interface WorldPort {
   readonly specVersion?: number;
   readonly capabilities?: {
@@ -91,6 +110,7 @@ export interface WorldPort {
         readonly expectedSeqInBand?: number;
         readonly inBand?: boolean;
         readonly resumeId?: string;
+        readonly resumePayloadDigest?: string;
       },
     ): Promise<{
       readonly event?: WorldEvent;
@@ -113,7 +133,7 @@ export interface WorldPort {
     >;
   };
   readonly hooks: {
-    getByToken(token: string): Promise<{ readonly runId: string }>;
+    getByToken(token: string): Promise<{ readonly hookId?: string; readonly runId: string }>;
   };
   readonly runs: {
     get(runId: string, params: { readonly resolveData: "none" }): Promise<WorldRun>;
@@ -128,6 +148,11 @@ export interface WorldPort {
   };
   readonly streams: {
     close(runId: string, name: string): Promise<void>;
+    createWriteSession?(
+      runId: string,
+      name: string,
+      options: { readonly writerId: `wrtr_${string}` },
+    ): WorldStreamWriteSession;
     get(runId: string, name: string, startIndex?: number): Promise<ReadableStream<Uint8Array>>;
     getChunks(
       runId: string,
@@ -145,7 +170,10 @@ export interface WorldPort {
   ): (request: Request) => Promise<Response>;
   registerHandler?(prefix: string, handler: (request: Request) => Promise<Response>): void;
   registerRoute?(prefix: string, path: string): void;
-  getEncryptionKeyForRun?(runId: string): Promise<Uint8Array | undefined>;
+  getEncryptionKeyForRun?(
+    run: string | WorldRun,
+    context?: { readonly deploymentId?: string },
+  ): Promise<Uint8Array | undefined>;
   getRuntimeDeadline?(): Promise<Date | undefined>;
   createRunId?(options?: { readonly region?: string }): string;
   close?(): Promise<void> | void;

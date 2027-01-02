@@ -1,11 +1,15 @@
 import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
-import { mergeCoreHost } from "#context/core-host.js";
+import { mergeCoreHost, type StepLifecyclePort } from "#context/core-host.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import {
-  bindCoreAgentStepLifecycle,
+  buildChildSubagentDefinition,
+  buildInheritedSelfCopy,
+  extractHarnessDelegation,
+} from "#embed/core-actor.js";
+import {
   composeModelResolver,
   coreAgentStepLifecycleOf,
   createCoreAgent,
@@ -17,6 +21,7 @@ import { LiveStepScopeKey } from "#context/live-step-scope.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   addUsage,
+  childOverridesOf,
   createChildSessionsHost,
   positiveUsageOf,
   readChildSessionsState,
@@ -24,11 +29,13 @@ import {
   SUBAGENT_SESSION_MARKER,
   subtractUsage,
   withSubagentTasks,
+  type ChildSessionRuntimeOverrides,
   type CoreActorRuntime,
   type SubagentTaskRef,
 } from "#hosts/fenced/child-sessions.js";
 import type { SessionRecord } from "#hosts/fenced/session-record.js";
 import type { TokenUsage } from "#shared/token-usage.js";
+import { resolveBareWakeFromRun } from "./world-actor-io.js";
 import {
   CHILD_CUTOFF_MARGIN_MS,
   createWorldActorRuntime,
@@ -64,21 +71,18 @@ export function createWorldChildSessionsHost(
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
   parentApproval?: Approval,
+  selfCopy?: () => CoreSubagentDefinition,
+  parentStepLifecycle?: StepLifecyclePort,
 ) {
   const { continuations: _parentOnly, ...childOptions } = options;
   return createChildSessionsHost(subagents, {
     baseRoute: options.route ?? [],
-    child(target, definition, route) {
-      const approval = combineApproval(parentApproval, definition.approval);
-      const childDef = bindCoreAgentStepLifecycle(
-        {
-          ...definition,
-          ...(approval && { approval }),
-          id: definition.id ?? target,
-          name: definition.name ?? target,
-        },
-        coreAgentStepLifecycleOf(definition),
-      );
+    child(target, definition, route, overrides?: ChildSessionRuntimeOverrides) {
+      const childDef = buildChildSubagentDefinition(target, definition, {
+        overrides,
+        parentApproval,
+        parentStepLifecycle,
+      });
       return createWorldAgentRuntime(childDef, { ...childOptions, route });
     },
     childDriveOptions(parentSessionId, abortSignal): WorldDriveOptions {
@@ -89,6 +93,7 @@ export function createWorldChildSessionsHost(
     history: (child, childSessionId) => (child as WorldAgentRuntime).history(childSessionId),
     now: options.now,
     parentRecord: records,
+    ...(selfCopy !== undefined && { selfCopy }),
   });
 }
 
@@ -100,12 +105,21 @@ export function createWorldAgentRuntime(
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;
+  const { parentApproval: extractedApproval, targets: extractedTargets } = extractHarnessDelegation(
+    core.harness,
+  );
+  const defs =
+    agent.subagents || extractedTargets ? { ...extractedTargets, ...agent.subagents } : {};
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
+  const selfCopy = route.length === 0 ? () => buildInheritedSelfCopy(agent) : undefined;
   const sessionsHost = createWorldChildSessionsHost(
-    agent.subagents ?? {},
+    defs,
     subagentOptions,
     (sessionId) => base.getRecord(sessionId),
     (sessionId) => base.driveLimits(sessionId),
-    agent.approval,
+    combineApproval(agent.approval, extractedApproval),
+    selfCopy,
+    boundStepLifecycle,
   );
   const callerExternalUsage = options.externalUsage;
   const collectUnchargedWorldUsage = async (
@@ -122,7 +136,9 @@ export function createWorldAgentRuntime(
     const children = readChildSessionsState(liveState ?? (await base.getRecord(ownerId))?.state);
     let total: TokenUsage | undefined;
     for (const rec of Object.values(children)) {
-      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      const child =
+        sessionsHost.subagent(rec.target, childOverridesOf(rec), rec.childSessionId) ??
+        sessionsHost.dynamicTarget(rec.target);
       if (!child) continue;
       const childRecord = await child.getRecord(rec.childSessionId);
       total = addUsage(total, subtractUsage(positiveUsageOf(childRecord), rec.chargedUsage));
@@ -137,7 +153,6 @@ export function createWorldAgentRuntime(
     addUsage(await callerExternalUsage?.(sid), await collectUnchargedWorldUsage(sid, new Set()));
 
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
-  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
     host: {
       sessions: sessionsHost,
@@ -169,7 +184,9 @@ export function createWorldAgentRuntime(
     const refs: SubagentTaskRef[] = [];
     for (const [taskId, rec] of Object.entries(readChildSessionsState(record.state))) {
       if (rec.closed) continue;
-      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      const child =
+        sessionsHost.subagent(rec.target, childOverridesOf(rec), rec.childSessionId) ??
+        sessionsHost.dynamicTarget(rec.target);
       if (child) {
         refs.push({
           child,
@@ -185,8 +202,11 @@ export function createWorldAgentRuntime(
 
   const wrapped = withSubagentTasks(base, {
     now: options.now,
+    onTasksStopped: sessionsHost.releaseChildren,
     rootOf: async (id) => id.split(SUBAGENT_SESSION_MARKER)[0],
-    subagent: (target) => sessionsHost.subagent(target) ?? sessionsHost.dynamicTarget(target),
+    subagent: (target, overrides, childSessionId) =>
+      sessionsHost.subagent(target, overrides, childSessionId) ??
+      sessionsHost.dynamicTarget(target),
     subagentRuntime: route.length > 0,
     tasksOf,
   });
@@ -215,11 +235,23 @@ export function createWorldAgentRuntime(
       return base.end(sessionId, reason);
     },
     async handleQueueMessage(message, meta, driveOptions) {
-      const input = (message as { readonly input?: unknown } | null)?.input;
-      const next = isWakeInput(input) ? input.route?.[route.length] : undefined;
+      const rawInput = (message as { readonly input?: unknown } | null)?.input;
+      const input = isWakeInput(rawInput)
+        ? rawInput
+        : await resolveBareWakeFromRun(options.world, message);
+      if (input === undefined) return undefined;
+      const normalizedMessage = isWakeInput(rawInput)
+        ? message
+        : {
+            ...(typeof message === "object" && message !== null
+              ? (message as Record<string, unknown>)
+              : {}),
+            input,
+          };
+      const next = input.route?.[route.length];
       if (next === undefined) {
-        const result = await base.handleQueueMessage(message, meta, driveOptions);
-        if (isWakeInput(input) && input.agentKey === options.agentKey) {
+        const result = await base.handleQueueMessage(normalizedMessage, meta, driveOptions);
+        if (input.agentKey === options.agentKey) {
           await stopIfEnded(input.sessionId);
         }
         return result;
@@ -229,11 +261,11 @@ export function createWorldAgentRuntime(
         | undefined;
       if (!child) {
         log.warn("dropped a WorldActor queue message for an unknown subagent", {
-          route: isWakeInput(input) ? input.route : undefined,
+          route: input.route,
         });
         return undefined;
       }
-      return child.handleQueueMessage(message, meta, driveOptions);
+      return child.handleQueueMessage(normalizedMessage, meta, driveOptions);
     },
     registerQueueHandler: (handler = (message, meta) => self.handleQueueMessage(message, meta)) =>
       base.registerQueueHandler(handler),

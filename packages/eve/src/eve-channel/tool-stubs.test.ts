@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkflowRunNotFoundError } from "@workflow/errors";
+import { registerToolStubVerificationReader } from "#execution/hosts.js";
 import { SESSION_MEMBERS_ATTRIBUTE, sessionMembersAttribute } from "#execution/session-members.js";
 import { eveChannel } from "#eve-channel/index.js";
 import type { EveChannelConfig } from "#eve-channel/types.js";
@@ -220,6 +221,36 @@ describe("tool stub verification", () => {
       });
     },
   );
+
+  it("uses a registered tool-stub verification reader before querying workflow runs", async () => {
+    const unregister = registerToolStubVerificationReader(async (sessionId) =>
+      sessionId === "session" ? { error: null, matchedRuleIds: ["world-stub"] } : undefined,
+    );
+    try {
+      const found = await request(
+        { auth: () => ({ ...alice, allowToolStubs: true }) },
+        "GET",
+        "/eve/v1/session/:sessionId/stubs",
+        { sessionId: "session" },
+      );
+      expect(found.status).toBe(200);
+      expect(await found.json()).toEqual({ error: null, matchedRuleIds: ["world-stub"] });
+      expect(storage.exists).not.toHaveBeenCalled();
+      expect(storage.failure).not.toHaveBeenCalled();
+      expect(storage.matched).not.toHaveBeenCalled();
+
+      const missing = await request(
+        { auth: () => ({ ...alice, allowToolStubs: true }) },
+        "GET",
+        "/eve/v1/session/:sessionId/stubs",
+        { sessionId: "missing" },
+      );
+      expect(missing.status).toBe(404);
+      expect(storage.exists).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
 });
 
 async function request(

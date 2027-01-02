@@ -5,6 +5,7 @@ import type { HarnessMount } from "#shared/harness-definition.js";
 import type { ModuleSourceRef } from "#shared/source-ref.js";
 import type { TokenUsage } from "#shared/token-usage.js";
 import type { DefinedModel } from "#models/definition.js";
+import type { SandboxState } from "#shared/sandbox-session.js";
 import {
   hasDynamicSentinel,
   type DynamicModelContext,
@@ -562,7 +563,18 @@ export type PublicAgentDefinition = PublicAgentDefinitionBase &
       }
   );
 
+/** Controls whether a child session shares the parent's live sandbox or opens an isolated sandbox from the parent's prepared template. */
+export type ChildSandboxMode = "shared" | "isolated";
+
+export interface ChildSharedSandboxBinding {
+  readonly ownerSessionId: string;
+  readonly sandboxState: SandboxState;
+}
+
 export interface AgentSessionRuntimeOverrides {
+  readonly childMetadata?: JsonObject;
   readonly model?: RuntimeModelReference;
   readonly reasoning?: AgentReasoningDefinition;
+  readonly sandbox?: ChildSandboxMode;
+  readonly sharedSandbox?: ChildSharedSandboxBinding;
 }

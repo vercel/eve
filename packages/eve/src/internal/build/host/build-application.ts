@@ -49,6 +49,7 @@ import { parseVercelServicesConfig } from "#framework/adapters/vercel/vercel-ser
 import { createDiskRuntimeCompiledArtifactsSource } from "#execution/session/runtime-artifacts-source.js";
 import { isObject } from "#shared/guards.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
+import { resolveEveHostMode } from "#shared/host-mode.js";
 import { normalizePublicRoutePrefix } from "#shared/public-route-prefix.js";
 import { isPathInsideOrEqual } from "#shared/path-inside.js";
 
@@ -285,10 +286,12 @@ async function buildApplicationInWorkspace(
   if (vercelService) {
     warnUnreachableVercelServiceChannelRoutes(preparedHost.compileResult.hostMetadata);
   }
+  const host = options.host ?? resolveEveHostMode();
   const sandboxScope = createProductionNitroArtifactsConfig(workspace.appRoot).sandboxScope;
   const spec = createHostSpec(
     preparedHost,
     {
+      host,
       preset: isVercelBuild ? "vercel" : undefined,
       publicRoutePrefix,
       vercelService,
@@ -376,11 +379,12 @@ async function buildApplicationInWorkspace(
     );
   }
 
-  const deploymentId = !isVercelBuild
-    ? await measureBuildPhase(profiler, "id.compute", () =>
-        stageBuildDeploymentId(workspace.publication.output.stagedDir),
-      )
-    : undefined;
+  const deploymentId =
+    !isVercelBuild && host !== "world"
+      ? await measureBuildPhase(profiler, "id.compute", () =>
+          stageBuildDeploymentId(workspace.publication.output.stagedDir),
+        )
+      : undefined;
 
   await measureBuildPhase(profiler, "output.publish", () =>
     publishCompletedApplicationBuild(workspace),
