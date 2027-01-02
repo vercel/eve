@@ -14,7 +14,12 @@ import { createLogger } from "#context/logging.js";
 import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { AttributedUsage, TokenUsage } from "#shared/token-usage.js";
+import {
+  flatTokenUsage,
+  validateUsageByModel,
+  withUsageByModel,
+} from "#shared/token-usage-math.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
@@ -29,7 +34,7 @@ const SUBAGENT_EXECUTION_FAILED = "SUBAGENT_EXECUTION_FAILED";
 export interface SettledTurnNotification {
   readonly output: unknown;
   readonly isError?: boolean;
-  readonly usage?: TokenUsage;
+  readonly usage?: AttributedUsage;
 }
 
 const ZERO_TOKEN_USAGE: TokenUsage = {
@@ -74,7 +79,7 @@ export async function notifyCancelledTaskCallerStep(input: {
   readonly caller: TurnCaller;
   readonly lifecycle?: AgentTurnOutcome["kind"];
   readonly sessionId: string;
-  readonly usage?: TokenUsage;
+  readonly usage?: AttributedUsage;
 }): Promise<void> {
   "use step";
 
@@ -97,7 +102,10 @@ export async function notifyCancelledTaskCallerStep(input: {
     ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
-  const result = input.usage === undefined ? base : { ...base, usage: input.usage };
+  const result: RuntimeSubagentChildResult = {
+    ...base,
+    ...(input.usage !== undefined && { usage: input.usage }),
+  };
   if (input.caller.replyTo.kind === "callback") {
     await postSettledTurnCallback({
       result,
@@ -152,7 +160,10 @@ function createSettledTurnResult(input: {
     ...(input.caller.replyId !== undefined && { replyId: input.caller.replyId }),
     subagentName: input.caller.subagentName,
   };
-  return input.settled.usage === undefined ? result : { ...result, usage: input.settled.usage };
+  return {
+    ...result,
+    ...(input.settled.usage !== undefined && { usage: input.settled.usage }),
+  };
 }
 
 export async function resolveInitialTurnCallerStep(input: {
@@ -226,19 +237,31 @@ export function bindTurnCallerContext(
   };
 }
 
+function sanitizeCallbackUsageDelta(usage: AttributedUsage): AttributedUsage {
+  if (usage.byModel === undefined) return usage;
+  const validated = validateUsageByModel(usage, usage.byModel);
+  return validated.ok && validated.byModel !== undefined
+    ? withUsageByModel(usage, validated.byModel)
+    : flatTokenUsage(usage);
+}
+
 async function postSettledTurnCallback(input: {
   readonly result: RuntimeSubagentChildResult;
   readonly sessionId: string;
   readonly url: string;
 }): Promise<void> {
   const { sessionId } = input;
+  const outcome: AgentTurnOutcome = {
+    ...input.result.outcome,
+    usageDelta: sanitizeCallbackUsageDelta(input.result.outcome.usageDelta),
+  };
   if (input.result.isError === true) {
     await postCallbackPayload({
       payload: {
         callId: input.result.callId,
         error: input.result.output,
         kind: "turn.failed",
-        outcome: input.result.outcome,
+        outcome,
         sessionId,
         subagentName: input.result.subagentName,
       },
@@ -251,7 +274,7 @@ async function postSettledTurnCallback(input: {
     payload: {
       callId: input.result.callId,
       kind: "turn.completed",
-      outcome: input.result.outcome,
+      outcome,
       output: input.result.output,
       sessionId,
       subagentName: input.result.subagentName,

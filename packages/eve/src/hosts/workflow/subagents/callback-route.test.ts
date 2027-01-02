@@ -1,11 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const resumeRunnableHook = vi.hoisted(() => vi.fn());
+const requestPublicDestination = vi.hoisted(() => vi.fn());
 vi.mock("#hosts/workflow/session-inbox/owner.js", () => ({ resumeRunnableHook }));
+vi.mock("#execution/public-destination.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("#execution/public-destination.js")>()),
+  requestPublicDestination,
+}));
 
 import { recordRemoteReplySecret } from "#hosts/workflow/runtime/child-binding.js";
 import { registerInProcessRun } from "#execution/hosts.js";
 import { handleSessionCallbackRequest } from "#hosts/workflow/subagents/callback-route.js";
+import {
+  notifyCancelledTaskCallerStep,
+  notifyTurnCallerStep,
+} from "#hosts/workflow/subagents/parent-notification.js";
 import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 
 const position = { sequence: 1, stepIndex: 0, turnId: "child-turn" };
@@ -274,6 +283,221 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       );
     } finally {
       unregister();
+    }
+  });
+
+  it("reads outcome.usageDelta.byModel, keeps outer outcome strict, preserves wire skew backcompat, and validates totals", async () => {
+    const flash = {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0005,
+      inputTokens: 500,
+      outputTokens: 100,
+    };
+    const pro = {
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0009,
+      inputTokens: 700,
+      outputTokens: 150,
+    };
+    const usageByModel = { "deepseek/deepseek-v4.1-flash": flash };
+    const turnBody = (
+      callId: string,
+      usageDelta: Record<string, unknown>,
+      opts?: { readonly extraOutcome?: Record<string, unknown>; readonly output?: string },
+    ) => ({
+      callId,
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: opts?.output ?? "ok" },
+        ...opts?.extraOutcome,
+        usageDelta,
+      },
+      output: opts?.output ?? "ok",
+      subagentName: "reader",
+    });
+
+    const withBreakdown = await post(
+      turnBody("call-with-models", { ...flash, byModel: usageByModel }),
+    );
+    expect(withBreakdown.status).toBe(202);
+    expect(resumeRunnableHook).toHaveBeenLastCalledWith(
+      REPLY,
+      expect.objectContaining({
+        kind: "runtime-action-result",
+        results: [
+          expect.objectContaining({
+            callId: "call-with-models",
+            outcome: expect.objectContaining({
+              usageDelta: { ...flash, byModel: usageByModel },
+            }),
+            usage: { ...flash, byModel: usageByModel },
+          }),
+        ],
+      }),
+    );
+
+    const extraOutcomeKey = await post(
+      turnBody("call-nested", flash, { extraOutcome: { usageByModel } }),
+    );
+    expect(extraOutcomeKey.status).toBe(400);
+
+    const legacyFlat = await post(
+      turnBody(
+        "call-legacy",
+        {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: 0.0014,
+          inputTokens: 1200,
+          outputTokens: 250,
+        },
+        { output: "legacy-ok" },
+      ),
+    );
+    expect(legacyFlat.status).toBe(202);
+    const legacyCall = resumeRunnableHook.mock.calls.at(-1)?.[1] as {
+      readonly results: readonly { readonly usage?: Record<string, unknown> }[];
+    };
+    expect("byModel" in (legacyCall.results[0]?.usage ?? {})).toBe(false);
+    expect(legacyCall.results[0]?.usage).toEqual({
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      costUsd: 0.0014,
+      inputTokens: 1200,
+      outputTokens: 250,
+    });
+
+    const excessive = await post(
+      turnBody("call-excessive", {
+        ...flash,
+        byModel: {
+          "deepseek/deepseek-v4-pro": pro,
+          "deepseek/deepseek-v4.1-flash": flash,
+        },
+      }),
+    );
+    expect(excessive.status).toBe(400);
+
+    const floatValid = await post(
+      turnBody("call-float", {
+        byModel: {
+          "model/a": {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.0001 + 0.0003,
+            inputTokens: 200,
+            outputTokens: 20,
+          },
+          "model/b": {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.0002,
+            inputTokens: 100,
+            outputTokens: 10,
+          },
+        },
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.0006,
+        inputTokens: 300,
+        outputTokens: 30,
+      }),
+    );
+    expect(floatValid.status).toBe(202);
+
+    const pollutedBody = JSON.parse(JSON.stringify(turnBody("call-polluted", flash)));
+    pollutedBody.outcome.usageDelta.byModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
+    const polluted = await post(pollutedBody);
+    expect(polluted.status).toBe(400);
+
+    let aggCost = 0;
+    let modelACost = 0;
+    let modelBCost = 0;
+    let checkpointAgg = 0;
+    let checkpointA = 0;
+    let checkpointB = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      aggCost += 0.1;
+      if (i % 2 === 1) modelACost += 0.1;
+      else modelBCost += 0.1;
+      if (i === 99) {
+        checkpointAgg = aggCost;
+        checkpointA = modelACost;
+        checkpointB = modelBCost;
+      }
+    }
+    const longLivedValid = await post(
+      turnBody("call-long-lived-float", {
+        byModel: {
+          A: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: modelACost - checkpointA,
+            inputTokens: 450_000,
+            outputTokens: 45_000,
+          },
+          B: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: modelBCost - checkpointB,
+            inputTokens: 450_000,
+            outputTokens: 45_000,
+          },
+        },
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: aggCost - checkpointAgg,
+        inputTokens: 900_000,
+        outputTokens: 90_000,
+      }),
+    );
+    expect(longLivedValid.status).toBe(202);
+
+    requestPublicDestination.mockImplementation(
+      async (url: string, _opts: unknown, init?: RequestInit) =>
+        handleSessionCallbackRequest(
+          new Request(url, { body: String(init?.body), method: "POST" }),
+          { params: { token: REPLY }, requestIp: null, waitUntil: () => {} },
+        ),
+    );
+    const attributedFlash = { ...flash, byModel: usageByModel };
+    const caller = {
+      callId: "call-roundtrip",
+      replyTo: { kind: "callback" as const, token: REPLY, url: AGREED },
+      subagentName: "reader",
+    };
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "terminal",
+      sessionId: "child-rt",
+      settled: { output: "ok", usage: attributedFlash },
+    });
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-rt",
+      settled: { isError: true, output: "boom", usage: attributedFlash },
+    });
+    await notifyCancelledTaskCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-rt",
+      usage: attributedFlash,
+    });
+    const rtCalls = resumeRunnableHook.mock.calls.slice(-3);
+    expect(rtCalls).toHaveLength(3);
+    for (const [, payload] of rtCalls) {
+      const results = (
+        payload as {
+          readonly results: readonly {
+            readonly outcome?: { readonly usageDelta?: { readonly byModel?: unknown } };
+          }[];
+        }
+      ).results;
+      expect(results[0]?.outcome?.usageDelta?.byModel).toEqual(usageByModel);
     }
   });
 });

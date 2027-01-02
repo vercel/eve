@@ -7,3 +7,9 @@ export interface TokenUsage {
   costUsd?: number | undefined;
   marketCostUsd?: number | undefined;
 }
+
+export type UsageByModel = Readonly<Record<string, TokenUsage>>;
+
+export interface AttributedUsage extends TokenUsage {
+  readonly byModel?: UsageByModel | undefined;
+}

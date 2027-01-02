@@ -2,8 +2,13 @@ import { SESSION_STATE_KEYS } from "#kernel/session-state.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import type { SessionStateMap } from "#harness/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
-import { addTokenUsage, usageSince } from "#shared/token-usage-math.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import {
+  addTokenUsage,
+  isSafeModelId,
+  usageSince,
+  withUsageByModel,
+} from "#shared/token-usage-math.js";
+import type { AttributedUsage, TokenUsage } from "#shared/token-usage.js";
 
 const REPORTED_SESSION_USAGE_STATE_KEY = SESSION_STATE_KEYS.reportedSessionUsage;
 
@@ -31,32 +36,49 @@ export function turnUsage(view: SessionView, turnId: string): TokenUsage {
 
 export function takeSessionUsageDelta<T extends { readonly state?: SessionStateMap }>(
   session: T,
-): { readonly delta: TokenUsage; readonly session: T } {
-  const total = sessionUsage(session);
+): { readonly delta: AttributedUsage; readonly session: T } {
+  const { byModel, total } = storedProjection(session.state).view.usage;
+  const attributed = withUsageByModel(total, byModel);
+  const previous = reportedUsage(session.state);
+  const delta = usageSince(attributed, previous);
   return {
-    delta: usageSince(total, reportedUsage(session.state)),
-    session: withReported(session, total),
+    delta,
+    session: withReported(session, attributed),
   };
 }
 
 export function markUsageReported<T extends { readonly state?: SessionStateMap }>(
   session: T,
   usage: TokenUsage,
+  modelId?: string,
 ): T {
-  return withReported(session, addTokenUsage(reportedUsage(session.state), usage));
+  const attributed: AttributedUsage =
+    modelId !== undefined && isSafeModelId(modelId)
+      ? withUsageByModel(
+          usage,
+          Object.assign(Object.create(null) as Record<string, TokenUsage>, { [modelId]: usage }),
+        )
+      : usage;
+  return withReported(session, addTokenUsage(reportedUsage(session.state), attributed));
 }
 
 export function withModelUsage(view: SessionView, usage: TokenUsage): SessionView {
   return { ...view, usage: { byKind: { model: usage }, total: usage } };
 }
 
-function reportedUsage(state: SessionStateMap | undefined): TokenUsage {
-  return (state?.[REPORTED_SESSION_USAGE_STATE_KEY] as TokenUsage | undefined) ?? NO_USAGE;
+function reportedUsage(state: SessionStateMap | undefined): AttributedUsage {
+  return (state?.[REPORTED_SESSION_USAGE_STATE_KEY] as AttributedUsage | undefined) ?? NO_USAGE;
 }
 
 function withReported<T extends { readonly state?: SessionStateMap }>(
   session: T,
-  usage: TokenUsage,
+  usage: AttributedUsage,
 ): T {
-  return { ...session, state: { ...session.state, [REPORTED_SESSION_USAGE_STATE_KEY]: usage } };
+  return {
+    ...session,
+    state: {
+      ...session.state,
+      [REPORTED_SESSION_USAGE_STATE_KEY]: usage,
+    },
+  };
 }

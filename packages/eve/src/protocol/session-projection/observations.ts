@@ -156,10 +156,11 @@ export interface SessionObservation extends ObservationTiming {
   readonly parent?: { readonly sessionId: string; readonly callId: string };
 }
 
-/** Token usage accumulated across the session, in total and broken down by kind. */
+/** Token usage accumulated across the session, in total, by kind, and optionally by model. */
 export interface SessionUsage {
   readonly total: Usage;
   readonly byKind: { readonly [kind: string]: Usage };
+  readonly byModel?: { readonly [modelId: string]: Usage };
 }
 
 /** Uncommitted input text and progress, explicitly separate from a call's committed values. */

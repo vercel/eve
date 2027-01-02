@@ -465,8 +465,8 @@ export function children(view: SessionView): readonly ChildObservation[] {
 
 /** Token usage accumulated across the session. */
 export function usage(view: SessionView): SessionUsage {
-  const { total, byKind } = sessionTables(view).usage;
-  return frozen({ total, byKind });
+  const { total, byKind, byModel } = sessionTables(view).usage;
+  return frozen({ total, byKind, ...(byModel !== undefined && { byModel }) });
 }
 
 /**

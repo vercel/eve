@@ -12,6 +12,8 @@ export interface UsageRecordedData {
   /** Open: `model` today. */
   readonly kind: "model" | (string & {});
   readonly usage: Usage;
+  /** Optional per-model breakdown of `usage`, present when delegated spend spans known models. */
+  readonly byModel?: { readonly [modelId: string]: Usage };
 }
 
 /** The fact recording usage, such as a model run's tokens. */

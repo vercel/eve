@@ -58,8 +58,14 @@ import type { AgentReasoningDefinition, RuntimeModelReference } from "#shared/ag
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
-import type { TokenUsage } from "#shared/token-usage.js";
-import { addTokenUsage, isPositiveTokenUsage } from "#shared/token-usage-math.js";
+import type { AttributedUsage, TokenUsage } from "#shared/token-usage.js";
+import {
+  addTokenUsage,
+  flatTokenUsage,
+  isPositiveTokenUsage,
+  usageByModelSince,
+  withUsageByModel,
+} from "#shared/token-usage-math.js";
 
 export {
   childIdOf,
@@ -82,7 +88,7 @@ export interface ChildSessionRuntimeOverrides {
 export interface ChildSessionRecord {
   readonly auth?: SessionAuthContext | null;
   readonly cancelled?: true;
-  readonly chargedUsage?: TokenUsage;
+  readonly chargedUsage?: AttributedUsage;
   readonly childMetadata?: JsonObject;
   readonly childSessionId: string;
   readonly closed?: true;
@@ -193,9 +199,16 @@ export const positiveUsageOf = (r?: SessionRecord) => {
   const u = viewOf(r)?.usage.total;
   return isPos(u) ? u : undefined;
 };
+const billableUsageOf = (r?: SessionRecord): AttributedUsage | undefined => {
+  const u = viewOf(r)?.usage;
+  return isPos(u?.total) ? withUsageByModel(u.total, u.byModel) : undefined;
+};
 export const addUsage = (a?: TokenUsage, b?: TokenUsage) => (!a ? b : !b ? a : addTokenUsage(a, b));
 
-export function subtractUsage(t?: TokenUsage, c?: TokenUsage): TokenUsage | undefined {
+export function subtractUsage(
+  t?: AttributedUsage,
+  c?: AttributedUsage,
+): AttributedUsage | undefined {
   if (!t) return undefined;
   const o = {} as { -readonly [K in keyof TokenUsage]: TokenUsage[K] };
   let any = false;
@@ -207,7 +220,9 @@ export function subtractUsage(t?: TokenUsage, c?: TokenUsage): TokenUsage | unde
     (o.marketCostUsd = Math.max(0, t.marketCostUsd - (c?.marketCostUsd ?? 0))) > 0
   )
     any = true;
-  return any ? o : undefined;
+  if (!any) return undefined;
+  const byModel = usageByModelSince(t.byModel, c?.byModel);
+  return byModel !== undefined ? { ...o, byModel } : o;
 }
 
 function maxUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {
@@ -855,7 +870,7 @@ export function createChildSessionsHost<
     parentId: string,
     chargeCallId: string,
     childId: string,
-    delta: TokenUsage | undefined,
+    delta: AttributedUsage | undefined,
     store: SessionStore | undefined,
   ): Promise<boolean> => {
     if (!delta) return false;
@@ -866,7 +881,7 @@ export function createChildSessionsHost<
     } else {
       return false;
     }
-    adapter.onUsageCharged?.(parentId, chargeCallId, childId, delta);
+    adapter.onUsageCharged?.(parentId, chargeCallId, childId, flatTokenUsage(delta));
     return true;
   };
   const taskIdOf = (name: string, rec?: { readonly epoch?: number }) =>
@@ -1010,7 +1025,7 @@ export function createChildSessionsHost<
           if (child) {
             await stopChild(child, rec.childSessionId, env.ctx);
             await outside(() => running.get(rec.childSessionId));
-            const total = positiveUsageOf(await child.getRecord(rec.childSessionId));
+            const total = billableUsageOf(await child.getRecord(rec.childSessionId));
             const delta = subtractUsage(total, rec.chargedUsage);
             const canBill = env.store !== undefined || hasActiveUsageSink();
             await writeEntry(
@@ -1051,13 +1066,13 @@ export function createChildSessionsHost<
         const rec = (await readMap(p, env.store))[name];
         if (!rec) return;
         const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
-        let total: TokenUsage | undefined;
-        let delta: TokenUsage | undefined;
+        let total: AttributedUsage | undefined;
+        let delta: AttributedUsage | undefined;
         if (child) {
           await stopChild(child, rec.childSessionId, env.ctx);
           await outside(() => running.get(rec.childSessionId));
           await outside(() => child.end(rec.childSessionId, "closed").catch(() => {}));
-          total = positiveUsageOf(await child.getRecord(rec.childSessionId));
+          total = billableUsageOf(await child.getRecord(rec.childSessionId));
           delta = subtractUsage(total, rec.chargedUsage);
         }
         await withdrawCallMirrors(env.store, env.callId);
@@ -1527,17 +1542,21 @@ export function createChildSessionsHost<
       const child = runtimeFor(rec.target, undefined, childOverridesOf(rec), rec.childSessionId);
       if (!child) throw new Error(`Unknown subagent "${rec.target}".`);
       const collectUsage = async (cr?: SessionRecord) => {
-        const total = positiveUsageOf(cr ?? (await child.getRecord(rec.childSessionId)));
+        const total = billableUsageOf(cr ?? (await child.getRecord(rec.childSessionId)));
         const delta = subtractUsage(total, rec.chargedUsage);
         if (total || !rec.collected)
           await writeEntry(
             pid,
             targetName!,
-            { ...rec, ...(total && { chargedUsage: total }), collected: true },
+            {
+              ...rec,
+              ...(total && { chargedUsage: total }),
+              collected: true,
+            },
             store,
           );
         await chargeChildUsage(pid, callId, rec.childSessionId, delta, store);
-        return delta;
+        return delta ? flatTokenUsage(delta) : undefined;
       };
       const failEvent = async (error: string) => {
         const usage = await collectUsage();

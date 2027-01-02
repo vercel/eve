@@ -14,7 +14,8 @@ import type { ResponseOutcome } from "#protocol/session-events/families/response
 import { interactionSchemas } from "#protocol/session-events/families/interaction-schemas.js";
 import type { AgentTurnOutcome, AgentTurnResult } from "#shared/agent-turn-outcome.js";
 import { jsonValueSchema } from "#shared/json-schemas.js";
-import type { TokenUsage } from "#shared/token-usage.js";
+import type { AttributedUsage, TokenUsage } from "#shared/token-usage.js";
+import { isSafeModelId, validateUsageByModel, withUsageByModel } from "#shared/token-usage-math.js";
 import {
   parseProtocolTwoInputCallback,
   PROTOCOL_TWO_INPUT_CALLBACK_KINDS,
@@ -89,16 +90,31 @@ const agentTurnResultSchema: z.ZodType<AgentTurnResult> = z.discriminatedUnion("
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
 
+const usageByModelWithCostSchema = z.record(
+  z.string().refine(isSafeModelId),
+  tokenUsageWithCostSchema,
+);
+
+const attributedUsageWithCostSchema: z.ZodType<AttributedUsage> = z.object({
+  byModel: usageByModelWithCostSchema.optional(),
+  cacheReadTokens: z.number().int().nonnegative(),
+  cacheWriteTokens: z.number().int().nonnegative(),
+  costUsd: z.number().finite().nonnegative().optional(),
+  inputTokens: z.number().int().nonnegative(),
+  marketCostUsd: z.number().finite().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative(),
+});
+
 const agentTurnOutcomeWithCostSchema: z.ZodType<AgentTurnOutcome> = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("parked"),
     result: agentTurnResultSchema,
-    usageDelta: tokenUsageWithCostSchema,
+    usageDelta: attributedUsageWithCostSchema,
   }),
   z.strictObject({
     kind: z.literal("terminal"),
     result: agentTurnResultSchema,
-    usageDelta: tokenUsageWithCostSchema,
+    usageDelta: attributedUsageWithCostSchema,
   }),
 ]);
 
@@ -226,21 +242,47 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     return Response.json({ error: "Unsupported callback kind.", ok: false }, { status: 400 });
   }
 
+  const rawOutcome = Reflect.get(value, "outcome");
+  const rawUsageDelta =
+    rawOutcome !== null && typeof rawOutcome === "object"
+      ? Reflect.get(rawOutcome, "usageDelta")
+      : undefined;
+  const rawByModel =
+    rawUsageDelta !== null && typeof rawUsageDelta === "object"
+      ? Reflect.get(rawUsageDelta, "byModel")
+      : undefined;
+  if (
+    rawByModel !== undefined &&
+    (rawByModel === null ||
+      typeof rawByModel !== "object" ||
+      Array.isArray(rawByModel) ||
+      Object.keys(rawByModel).some((key) => !isSafeModelId(key)))
+  ) {
+    return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
+  }
+
   const parsed = sessionResultCallbackSchema.safeParse(value);
   if (!parsed.success) {
     return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
   }
   const payload = parsed.data;
+  const rawDelta: AttributedUsage = payload.outcome.usageDelta;
+  const validatedByModel = validateUsageByModel(rawDelta, rawDelta.byModel);
+  if (!validatedByModel.ok) {
+    return Response.json({ error: "Invalid session result callback.", ok: false }, { status: 400 });
+  }
+  const usageDelta = withUsageByModel(rawDelta, validatedByModel.byModel);
+  const outcome: AgentTurnOutcome = { ...payload.outcome, usageDelta };
 
   if (payload.kind === "turn.completed") {
     return {
       callId: payload.callId,
       kind: "subagent-result",
       origin: "child",
-      outcome: payload.outcome,
+      outcome,
       output: payload.output ?? "",
       subagentName: payload.subagentName,
-      usage: payload.outcome.usageDelta,
+      usage: usageDelta,
     };
   }
 
@@ -249,7 +291,7 @@ function projectSessionCallbackResult(value: unknown): RuntimeSubagentChildResul
     isError: true,
     kind: "subagent-result",
     origin: "child",
-    outcome: payload.outcome,
+    outcome,
     output: payload.error,
     subagentName: payload.subagentName,
   };

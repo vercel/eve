@@ -566,4 +566,100 @@ describe("turn caller binding", () => {
       },
     });
   });
+
+  it("carries byModel inside outcome.usageDelta for remote success, failure, and cancellation callbacks", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true }), { status: 202 });
+    });
+
+    const caller = {
+      callId: "call-skew",
+      replyTo: {
+        kind: "callback" as const,
+        token: "remote-token",
+        url: "https://parent.example/eve/v1/callback/remote-token",
+      },
+      subagentName: "research",
+    };
+    const byModel = { "deepseek/deepseek-v4.1-flash": USAGE };
+    const attributed = { ...USAGE, byModel };
+
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "terminal",
+      sessionId: "child-session",
+      settled: { output: "ok", usage: attributed },
+    });
+    await notifyTurnCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      settled: { isError: true, output: "boom", usage: attributed },
+    });
+    await notifyCancelledTaskCallerStep({
+      caller,
+      lifecycle: "parked",
+      sessionId: "child-session",
+      usage: attributed,
+    });
+
+    expect(sentBodies).toHaveLength(3);
+    for (const body of sentBodies) {
+      expect("usageByModel" in body).toBe(false);
+      const outcome = body.outcome as {
+        readonly kind: string;
+        readonly result: { readonly kind: string };
+        readonly usageDelta: { readonly byModel?: unknown };
+      };
+      expect(Object.keys(outcome).sort()).toEqual(["kind", "result", "usageDelta"]);
+      expect(outcome.usageDelta.byModel).toEqual(byModel);
+    }
+    expect(
+      (sentBodies[0]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("succeeded");
+    expect(
+      (sentBodies[1]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("failed");
+    expect(
+      (sentBodies[2]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
+    ).toBe("cancelled");
+  });
+
+  it("omits an invalid optional byModel before posting a valid remote callback", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true }), { status: 202 });
+    });
+
+    await notifyTurnCallerStep({
+      caller: {
+        callId: "call-omit-invalid",
+        replyTo: {
+          kind: "callback",
+          token: "eve:reply:v1:parent-hook",
+          url: "https://parent.example.com/eve/v1/callback/eve%3Areply%3Av1%3Aparent-hook",
+        },
+        subagentName: "worker",
+      },
+      lifecycle: "terminal",
+      sessionId: "child-session",
+      settled: {
+        output: "ok",
+        usage: {
+          ...USAGE,
+          byModel: {
+            "deepseek/deepseek-v4.1-flash": { ...USAGE, inputTokens: USAGE.inputTokens + 50 },
+          },
+        },
+      },
+    });
+
+    expect(sentBodies).toHaveLength(1);
+    const outcome = sentBodies[0]!.outcome as { readonly usageDelta: Record<string, unknown> };
+    expect("byModel" in outcome.usageDelta).toBe(false);
+    expect(sentBodies[0]!.output).toBe("ok");
+  });
 });

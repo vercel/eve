@@ -7,7 +7,8 @@ import type { SessionProjection } from "#protocol/session-projection.js";
 import { activeTurn } from "#protocol/session-projection/selectors.js";
 import type { ControlDelivery } from "#harness/types.js";
 import type { JsonObject } from "#shared/json.js";
-import { isUsageReading } from "#shared/token-usage-math.js";
+import { isUsageReading, validateUsageByModel } from "#shared/token-usage-math.js";
+import type { AttributedUsage, UsageByModel } from "#shared/token-usage.js";
 
 export function defined<T extends object>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
@@ -124,11 +125,38 @@ export function runUsageRecorded(runId: string, usage: Usage): SessionEvent {
   return fact("usage.recorded", { kind: "model", owner: { runId }, usage });
 }
 
-export function delegatedUsageFact(callId: string | undefined, usage: Usage): SessionEvent {
+function normalizeByModel(
+  total: Usage,
+  byModel: UsageByModel | undefined,
+): { readonly [modelId: string]: Usage } | undefined {
+  if (byModel === undefined) return undefined;
+  const validated = validateUsageByModel(total, byModel);
+  if (!validated.ok || validated.byModel === undefined) return undefined;
+  const normalized = Object.create(null) as Record<string, Usage>;
+  for (const [modelId, spent] of Object.entries(validated.byModel)) {
+    normalized[modelId] = usageOf(spent);
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+export function delegatedUsageFact(
+  callId: string | undefined,
+  usage: AttributedUsage,
+): SessionEvent {
   const recorded = usageOf(usage);
+  const validatedByModel = normalizeByModel(recorded, usage.byModel);
   return callId === undefined
-    ? fact("usage.recorded", { kind: "delegated-late", usage: recorded })
-    : fact("usage.recorded", { kind: "model", owner: { callId }, usage: recorded });
+    ? fact("usage.recorded", {
+        ...(validatedByModel !== undefined && { byModel: validatedByModel }),
+        kind: "delegated-late",
+        usage: recorded,
+      })
+    : fact("usage.recorded", {
+        ...(validatedByModel !== undefined && { byModel: validatedByModel }),
+        kind: "model",
+        owner: { callId },
+        usage: recorded,
+      });
 }
 
 export function contextStarted(data: FactOf<"context.started">["data"]): SessionEvent {

@@ -251,9 +251,13 @@ function foldFact(
       return;
     }
     case "usage.recorded": {
-      const { kind, owner, usage } = fact.data;
+      const { byModel, kind, owner, usage } = fact.data;
       if (usage === null || typeof usage !== "object") return;
-      view.usage = addToTotals(view.usage, kind, usage);
+      const runModelId =
+        byModel === undefined && isObject(owner) && "runId" in owner
+          ? view.runs[owner.runId]?.modelId
+          : undefined;
+      view.usage = addToTotals(view.usage, kind, usage, byModel, runModelId);
       if (!isObject(owner)) return;
       if ("runId" in owner) {
         const run = view.runs[owner.runId];
@@ -686,9 +690,35 @@ function addUsage(a: Usage | undefined, b: Usage): Usage {
   return sum;
 }
 
-function addToTotals(totals: UsageTotals, kind: string, usage: Usage): UsageTotals {
+function isSafeModelKey(key: string): boolean {
+  return key.length > 0 && key !== "__proto__" && key !== "constructor" && key !== "prototype";
+}
+
+function addToTotals(
+  totals: UsageTotals,
+  kind: string,
+  usage: Usage,
+  factByModel?: Readonly<Record<string, Usage>>,
+  runModelId?: string,
+): UsageTotals {
+  let byModel = totals.byModel;
+  if (factByModel !== undefined && isObject(factByModel)) {
+    let next: Record<string, Usage> | undefined;
+    for (const [modelId, spent] of Object.entries(factByModel)) {
+      if (!isSafeModelKey(modelId) || !isObject(spent)) continue;
+      next ??= dictionary(totals.byModel);
+      next[modelId] = addUsage(next[modelId], spent);
+    }
+    if (next !== undefined) byModel = next;
+  } else if (runModelId !== undefined && isSafeModelKey(runModelId)) {
+    byModel = dictionary({
+      ...totals.byModel,
+      [runModelId]: addUsage(totals.byModel?.[runModelId], usage),
+    });
+  }
   return {
     byKind: dictionary({ ...totals.byKind, [kind]: addUsage(totals.byKind[kind], usage) }),
+    ...(byModel !== undefined && { byModel }),
     total: addUsage(totals.total, usage),
   };
 }
