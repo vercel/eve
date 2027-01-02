@@ -622,4 +622,37 @@ describe("turn caller binding", () => {
       (sentBodies[2]!.outcome as { readonly result: { readonly kind: string } }).result.kind,
     ).toBe("cancelled");
   });
+
+  it("omits an invalid optional usageByModel before posting a valid remote callback", async () => {
+    const sentBodies: Record<string, unknown>[] = [];
+    requestPublicDestinationMock.mockImplementation(async (_url, _opts, init) => {
+      sentBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(JSON.stringify({ ok: true }), { status: 202 });
+    });
+
+    await notifyTurnCallerStep({
+      caller: {
+        callId: "call-omit-invalid",
+        replyTo: {
+          kind: "callback",
+          token: "eve:reply:v1:parent-hook",
+          url: "https://parent.example.com/eve/v1/callback/eve%3Areply%3Av1%3Aparent-hook",
+        },
+        subagentName: "worker",
+      },
+      lifecycle: "terminal",
+      sessionId: "child-session",
+      settled: {
+        output: "ok",
+        usage: USAGE,
+        usageByModel: {
+          "deepseek/deepseek-v4.1-flash": { ...USAGE, inputTokens: USAGE.inputTokens + 50 },
+        },
+      },
+    });
+
+    expect(sentBodies).toHaveLength(1);
+    expect("usageByModel" in sentBodies[0]!).toBe(false);
+    expect(sentBodies[0]!.output).toBe("ok");
+  });
 });

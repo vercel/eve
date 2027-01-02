@@ -178,18 +178,21 @@ export function validateUsageByModel(
   ) {
     return { ok: false };
   }
-  const tolerance = COST_SUMMATION_EPSILON * Math.max(1, count);
+  const baseTolerance = COST_SUMMATION_EPSILON * Math.max(1, count);
   if (hasCost) {
     if (total.costUsd === undefined) {
       if (costUsd > 0) return { ok: false };
-    } else if (costUsd > total.costUsd + tolerance) {
+    } else if (costUsd > total.costUsd + Math.max(baseTolerance, Math.abs(total.costUsd) * 1e-12)) {
       return { ok: false };
     }
   }
   if (hasMarketCost) {
     if (total.marketCostUsd === undefined) {
       if (marketCostUsd > 0) return { ok: false };
-    } else if (marketCostUsd > total.marketCostUsd + tolerance) {
+    } else if (
+      marketCostUsd >
+      total.marketCostUsd + Math.max(baseTolerance, Math.abs(total.marketCostUsd) * 1e-12)
+    ) {
       return { ok: false };
     }
   }

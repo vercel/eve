@@ -433,5 +433,56 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
     pollutedBody.usageByModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
     const polluted = await post(pollutedBody);
     expect(polluted.status).toBe(400);
+
+    let aggCost = 0;
+    let modelACost = 0;
+    let modelBCost = 0;
+    let checkpointAgg = 0;
+    let checkpointA = 0;
+    let checkpointB = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      aggCost += 0.1;
+      if (i % 2 === 1) modelACost += 0.1;
+      else modelBCost += 0.1;
+      if (i === 99) {
+        checkpointAgg = aggCost;
+        checkpointA = modelACost;
+        checkpointB = modelBCost;
+      }
+    }
+    const longLivedValid = await post({
+      callId: "call-long-lived-float",
+      kind: "turn.completed",
+      outcome: {
+        kind: "terminal",
+        result: { kind: "succeeded", output: "ok" },
+        usageDelta: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: aggCost - checkpointAgg,
+          inputTokens: 900_000,
+          outputTokens: 90_000,
+        },
+      },
+      output: "ok",
+      subagentName: "reader",
+      usageByModel: {
+        A: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: modelACost - checkpointA,
+          inputTokens: 450_000,
+          outputTokens: 45_000,
+        },
+        B: {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: modelBCost - checkpointB,
+          inputTokens: 450_000,
+          outputTokens: 45_000,
+        },
+      },
+    });
+    expect(longLivedValid.status).toBe(202);
   });
 });

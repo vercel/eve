@@ -15,6 +15,7 @@ import type { AgentTurnOutcome } from "#shared/agent-turn-outcome.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { parseJsonValue } from "#shared/json.js";
 import type { TokenUsage, UsageByModel } from "#shared/token-usage.js";
+import { validateUsageByModel } from "#shared/token-usage-math.js";
 import { resumeRoutedHook } from "#execution/hosts.js";
 import { postSessionCallbackRequest } from "#execution/session-callback-request.js";
 import {
@@ -251,7 +252,13 @@ async function postSettledTurnCallback(input: {
 }): Promise<void> {
   const { sessionId } = input;
   const { usageByModel: outcomeUsageByModel, ...wireOutcome } = input.result.outcome;
-  const usageByModel = outcomeUsageByModel ?? input.result.usageByModel;
+  const rawUsageByModel = outcomeUsageByModel ?? input.result.usageByModel;
+  const totalUsage = wireOutcome.usageDelta ?? input.result.usage;
+  const validated =
+    rawUsageByModel !== undefined && totalUsage !== undefined
+      ? validateUsageByModel(totalUsage, rawUsageByModel)
+      : undefined;
+  const usageByModel = validated?.ok ? validated.byModel : undefined;
   if (input.result.isError === true) {
     await postCallbackPayload({
       payload: {
