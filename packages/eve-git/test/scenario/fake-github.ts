@@ -104,6 +104,20 @@ globalThis.fetch = async (url, init = {}) => {
   }
 
   if (pathname === "/graphql") {
+    if (body.query && body.query.includes("query ViewerIdentity")) {
+      if (process.env.FAKE_VIEWER_ERROR) {
+        return Response.json({ errors: [{ message: process.env.FAKE_VIEWER_ERROR }] });
+      }
+      const viewer = process.env.FAKE_VIEWER
+        ? JSON.parse(process.env.FAKE_VIEWER)
+        : {
+            login: "alice",
+            name: "Alice",
+            email: "alice@example.test",
+            databaseId: 42,
+          };
+      return Response.json({ data: { viewer } });
+    }
     if (body.query && body.query.includes("query ResolveBranch")) {
       const { branch, base } = body.variables;
       const branchOid = exists(branch);

@@ -345,6 +345,109 @@ test("publishes to the named branch even when its name contains #", async () => 
   assert.equal(await git(remote, "rev-parse", "main#hotfix^{tree}"), expectedTree);
 });
 
+test("skips DCO viewer check for two-parent server and clean local merges", async () => {
+  await commitOn("feature", { "feature.txt": "feature\n" });
+  await commitOn("main", { "main.txt": "main\n" });
+  await git(work, "checkout", "--quiet", "feature");
+  await writeFile(log, "");
+
+  const badSignOff = "Signed-off-by: Wrong <bad@example.test>";
+  const { stdout: serverOid } = await run([
+    "--repo",
+    "owner/repo",
+    "--branch",
+    "feature",
+    "--merge",
+    "main",
+    "-m",
+    "Merge main",
+    "-b",
+    badSignOff,
+  ]);
+  assert.equal(await git(remote, "rev-parse", "feature"), serverOid.trim());
+  assert.equal(
+    (await readRequests()).some((r) => r.pathname === "/graphql"),
+    false,
+  );
+
+  await commitOn("main", { "main-2.txt": "main 2\n" });
+  await git(work, "checkout", "--quiet", "feature");
+  await git(work, "merge", "--no-commit", "main");
+  await writeFile(log, "");
+
+  const { stdout: localOid } = await run([
+    "--repo",
+    "owner/repo",
+    "--branch",
+    "feature",
+    "-m",
+    "Merge main",
+    "-b",
+    badSignOff,
+  ]);
+  assert.equal(await git(remote, "rev-parse", "feature"), localOid.trim());
+  assert.equal(
+    (await readRequests()).some((r) => r.pathname === "/graphql"),
+    false,
+  );
+});
+
+test("rejects mismatched Signed-off-by on a resolved conflict with only -b and no -m before creating temp refs", async () => {
+  await conflictOnShared();
+  await resolve({ "shared.txt": "resolved\n" });
+  const before = await git(remote, "rev-parse", "feature");
+  await writeFile(log, "");
+
+  await assert.rejects(
+    run([
+      "--repo",
+      "owner/repo",
+      "--branch",
+      "feature",
+      "-b",
+      "Signed-off-by: Wrong <bad@example.test>",
+    ]),
+    stderrMatches(/Signed-off-by trailer does not match/u),
+  );
+  assert.equal(await git(remote, "rev-parse", "feature"), before);
+  assert.equal(await tempBranches(), "");
+  assert.deepEqual(
+    (await readRequests()).filter((r) => r.method !== "GET" && r.pathname !== "/graphql"),
+    [],
+  );
+});
+
+test("rejects mismatched Signed-off-by on a clean local merge with extra staged edits before creating temp refs", async () => {
+  await commitOn("feature", { "only-feature.txt": "f\n" });
+  await commitOn("main", { "only-main.txt": "m\n" });
+  await git(work, "checkout", "--quiet", "feature");
+  await git(work, "merge", "--no-commit", "main");
+  await writeFile(join(work, "extra.txt"), "extra\n");
+  await git(work, "add", "extra.txt");
+  const before = await git(remote, "rev-parse", "feature");
+  await writeFile(log, "");
+
+  await assert.rejects(
+    run([
+      "--repo",
+      "owner/repo",
+      "--branch",
+      "feature",
+      "-m",
+      "Merge main",
+      "-b",
+      "Signed-off-by: Wrong <bad@example.test>",
+    ]),
+    stderrMatches(/Signed-off-by trailer does not match/u),
+  );
+  assert.equal(await git(remote, "rev-parse", "feature"), before);
+  assert.equal(await tempBranches(), "");
+  assert.deepEqual(
+    (await readRequests()).filter((r) => r.method !== "GET" && r.pathname !== "/graphql"),
+    [],
+  );
+});
+
 async function commitOn(branch: string, files: Record<string, string | null>) {
   const exists = await git(work, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`).catch(
     () => "",

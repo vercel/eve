@@ -166,10 +166,14 @@ for (const kind of [
   });
 }
 
-async function publish(cwd = work) {
+async function publish(
+  cwd = work,
+  extraArgs: string[] = [],
+  extraEnv: Record<string, string> = {},
+) {
   return execFileAsync(
     process.execPath,
-    [script, "--repo", "owner/repo", "--branch", "feature", "-m", "publish files"],
+    [script, "--repo", "owner/repo", "--branch", "feature", "-m", "publish files", ...extraArgs],
     {
       cwd,
       env: {
@@ -178,6 +182,7 @@ async function publish(cwd = work) {
         NODE_OPTIONS: `--require=${preload}`,
         FAKE_REMOTE: remote,
         FAKE_LOG: log,
+        ...extraEnv,
       },
     },
   );
@@ -212,4 +217,226 @@ test("resolves branch and default base in one GraphQL call and keeps shallow clo
   assert.equal(await git(shallowWork, "rev-parse", "HEAD^{tree}"), expectedTree);
   assert.equal(await git(shallowWork, "rev-parse", "--is-shallow-repository"), "true");
   assert.equal(await git(shallowWork, "tag", "-l"), "");
+});
+
+test("rejects mismatched Signed-off-by trailer before creating branch or commit and preserves staged changes", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+  const before = {
+    tree: await git(work, "write-tree"),
+    head: await git(work, "rev-parse", "HEAD"),
+    status: await git(work, "status", "--porcelain"),
+  };
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: eve-builder <builder@vercel.com>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      assert.ok(stderr.includes("Signed-off-by: Alice <alice@example.test>"));
+      assert.match(stderr, /staged changes are preserved/u);
+      return true;
+    },
+  );
+
+  const requests = (await readFile(log, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { method: string; pathname: string });
+  assert.deepEqual(
+    requests.map((entry) => `${entry.method} ${entry.pathname}`),
+    ["POST /graphql"],
+  );
+  assert.equal(await git(work, "write-tree"), before.tree);
+  assert.equal(await git(work, "rev-parse", "HEAD"), before.head);
+  assert.equal(await git(work, "status", "--porcelain"), before.status);
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});
+
+for (const trailer of [
+  "Signed-off-by: Alice <alice@example.test>",
+  "Signed-off-by: Alice <42+alice@users.noreply.github.com>",
+  "Signed-off-by: Alice <alice@users.noreply.github.com>",
+]) {
+  test(`accepts matching DCO trailer (${trailer})`, async () => {
+    await writeFile(join(work, "file.txt"), "edited\n");
+    await git(work, "add", "file.txt");
+
+    const { stdout } = await publish(work, ["-b", trailer]);
+
+    assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+  });
+}
+
+test("handles private viewer email without false positives while rejecting sandbox mismatch", async () => {
+  const privateViewer = JSON.stringify({
+    login: "alice",
+    name: "Alice",
+    email: null,
+    databaseId: 42,
+  });
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: eve-builder <builder@vercel.com>"], {
+      FAKE_VIEWER: privateViewer,
+    }),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.ok(stderr.includes("Signed-off-by: Alice <42+alice@users.noreply.github.com>"));
+      return true;
+    },
+  );
+
+  const { stdout } = await publish(work, ["-b", "Signed-off-by: Alice <private@company.com>"], {
+    FAKE_VIEWER: privateViewer,
+  });
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
+test("rejects wrong name with public email and wrong noreply, accepts matching name with secondary email", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Wrong <alice@example.test>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Alice <999+other@users.noreply.github.com>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  const { stdout } = await publish(work, ["-b", "Signed-off-by: Alice <secondary@example.test>"]);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
+test("rejects mismatched Signed-off-by followed by prose to match DCO whole-message parsing", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  const body = "Example:\n\nSigned-off-by: eve-builder <builder@vercel.com>\n\nMore prose here.";
+  await assert.rejects(publish(work, ["-b", body]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
+
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});
+
+test("rejects mismatched Signed-off-by trailer after a --- separator", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  const body = "Details\n---\nMore\n\nSigned-off-by: Wrong <bad@example.test>";
+  await assert.rejects(publish(work, ["-b", body]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
+
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});
+
+test("preserves DCO whitespace matching rules across single and multiple sign-offs", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by:  Alice <alice@example.test>"]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  await assert.rejects(
+    publish(work, [
+      "-b",
+      "Signed-off-by: Wrong <bad@example.test>\nSigned-off-by: Alice<alice@example.test>",
+    ]),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /Signed-off-by trailer does not match/u);
+      return true;
+    },
+  );
+
+  const { stdout } = await publish(work, [
+    "-b",
+    "Signed-off-by: Wrong <bad@example.test>\nSigned-off-by: Alice <alice@example.test>",
+  ]);
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
+});
+
+test("fails closed before writes when viewer identity lookup errors", async () => {
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+  const before = {
+    tree: await git(work, "write-tree"),
+    head: await git(work, "rev-parse", "HEAD"),
+  };
+
+  await assert.rejects(
+    publish(work, ["-b", "Signed-off-by: Alice <alice@example.test>"], {
+      FAKE_VIEWER_ERROR: "transient failure",
+    }),
+    (error: unknown) => {
+      const { code, stderr } = error as { code: number; stderr: string };
+      assert.equal(code, 1);
+      assert.match(stderr, /GitHub viewer identity lookup failed/u);
+      assert.match(stderr, /retry gh-signed-commit/u);
+      assert.match(stderr, /staged changes are preserved/u);
+      return true;
+    },
+  );
+
+  assert.equal(await git(work, "write-tree"), before.tree);
+  assert.equal(await git(work, "rev-parse", "HEAD"), before.head);
+  await assert.rejects(git(remote, "rev-parse", "--verify", "refs/heads/feature"));
+});
+
+test("skips DCO sign-off mismatch rejection for GitHub App bot viewers while still rejecting humans", async () => {
+  const botViewer = JSON.stringify({
+    login: "roboeve[bot]",
+    name: null,
+    email: "",
+    databaseId: 311457182,
+  });
+  const mismatch = "Signed-off-by: eve-builder <builder@vercel.com>";
+  await writeFile(join(work, "file.txt"), "edited\n");
+  await git(work, "add", "file.txt");
+
+  await assert.rejects(publish(work, ["-b", mismatch]), (error: unknown) => {
+    const { code, stderr } = error as { code: number; stderr: string };
+    assert.equal(code, 1);
+    assert.match(stderr, /Signed-off-by trailer does not match/u);
+    return true;
+  });
+
+  const { stdout } = await publish(work, ["-b", mismatch], {
+    FAKE_VIEWER: botViewer,
+  });
+  assert.equal(await git(work, "rev-parse", "HEAD"), stdout.trim());
 });
