@@ -604,6 +604,77 @@ describe("runCoreStep", () => {
     expect(opened).toContain("worker");
     session.close();
   });
+
+  it("preserves sleeping wakeAt when cancel-ignored runs during a parked turn", async () => {
+    let clock = 1_000;
+    const scripted = createScriptedModel([
+      { toolCall: { id: "pause-1", input: { ms: 500 }, name: "pause" } },
+      "Woke up cleanly.",
+    ]);
+    const core = createCoreAgent({
+      instructions: "Pause then reply.",
+      model: "demo/test",
+      modelContextWindowTokens: 128_000,
+      name: "cancel-ignored-sleep",
+      resolveModel: async () => scripted.model,
+      tools: { pause: makePauseTool() },
+    });
+    const continuations = [createResumableToolDriver({ now: () => clock })];
+    const base = {
+      cacheScope: core.cacheScope,
+      continuations,
+      harness: core.harness,
+      now: () => clock,
+      resolveModel: core.resolveModel,
+    };
+
+    const started = await runCoreStep({
+      ...base,
+      input: {
+        deliveries: [{ deliveryId: "d-start", parts: [{ kind: "text", text: "Sleep" }] }],
+        message: "Sleep",
+      },
+      session: {
+        compaction: {},
+        continuationToken: "core:cancel-ignored",
+        history: [],
+        sessionId: "s-cancel-ignored-sleep",
+        state: {},
+      },
+    });
+    expect(started.outcome).toEqual({ kind: "continue" });
+
+    const ignoredRunnable = await runCoreStep({
+      ...base,
+      control: { deliveryId: "d-stale-cancel-1", kind: "cancel-ignored" },
+      session: started.session,
+    });
+    expect(ignoredRunnable.outcome).toEqual({ kind: "continue" });
+
+    const parked = await runCoreStep({
+      ...base,
+      session: ignoredRunnable.session,
+    });
+    expect(parked.outcome).toEqual({ kind: "waiting", wakeAt: 1_500 });
+
+    const ignored = await runCoreStep({
+      ...base,
+      control: { deliveryId: "d-stale-cancel-2", kind: "cancel-ignored" },
+      session: parked.session,
+    });
+    expect(ignored.outcome).toEqual({ kind: "waiting", wakeAt: 1_500 });
+
+    clock = 1_500;
+    const resumed = await runCoreStep({
+      ...base,
+      session: ignored.session,
+    });
+    expect(resumed.outcome).toEqual({
+      kind: "settled",
+      turn: { output: "Woke up cleanly." },
+    });
+    expect(JSON.stringify(resumed.session.history)).toContain("Woke up cleanly.");
+  });
 });
 
 describe("stripResponderSteerInput", () => {

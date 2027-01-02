@@ -4,22 +4,13 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 
-import { createChannelOperations } from "#channel/channel-operations.js";
-import { isCompiledChannel } from "#channel/compiled-channel.js";
-import { isHttpRouteDefinition } from "#channel/routes.js";
-import { defineAgent } from "#definitions/authoring/agent.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineDynamic } from "#dynamic/definition.js";
+import { createChannelHandler } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
-import {
-  createBundledRuntimeCompiledArtifactsSource,
-  resolveSessionAgentFromSource,
-} from "#execution/session/runtime-artifacts-source.js";
-import { createTestRuntime } from "#testing/app-harness.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 import { decodeSlackApiBody } from "#testing/channel-fixtures/slack-api-body.js";
-import { mockAgentRouteArgs } from "#testing/mocks/mock-route-args.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
 import { slackChannel, type SlackChannelConfig } from "#channels/slack/slackChannel.js";
 
 const SECRET = "slack-stop-integration-secret";
@@ -83,9 +74,9 @@ async function runWithSlackRuntime(
     readonly onStop?: SlackChannelConfig["onStop"];
   },
   body: (harness: {
+    readonly idle: () => Promise<void>;
     readonly mention: (text: string, eventId: string, ts?: string) => Promise<void>;
     readonly postedReplies: () => unknown[];
-    readonly runtime: ReturnType<typeof createLocalRuntime>;
     readonly sessionStatuses: () => unknown[];
     readonly settledOutcomes: readonly string[];
     readonly stop: (user: string, eventId: string) => Promise<void>;
@@ -116,86 +107,91 @@ async function runWithSlackRuntime(
     credentials: { botToken: "xoxb-int", signingSecret: SECRET },
     ...(input.onStop !== undefined && { onStop: input.onStop }),
   });
-  const app = await createTestRuntime({
-    agent: {
-      definition: defineAgent({
-        model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
-      }),
+  const agent = createAgent(
+    {
+      defaultTools: false,
+      hooks: {
+        observe: defineHook({
+          events: { "turn.settled": ({ data }) => void settledOutcomes.push(data.outcome) },
+        }),
+      },
       limits: { sessionTimeoutMs: false },
+      model: defineDynamic(() => ({ model, modelContextWindowTokens: 200_000 })),
       name: input.name,
     },
-    channels: { slack: channel },
-    hooks: {
-      observe: defineHook({
-        events: { "turn.settled": ({ data }) => void settledOutcomes.push(data.outcome) },
-      }),
-    },
-  });
-
-  await app.run(async () => {
-    const compiledArtifactsSource = createBundledRuntimeCompiledArtifactsSource();
-    const runtime = createLocalRuntime({ compiledArtifactsSource });
-    try {
-      const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-      const adapter = (agent.channels?.() ?? []).find((entry) => entry.name === "slack")?.adapter;
-      if (adapter === undefined || !isCompiledChannel(channel)) {
-        throw new Error("Expected compiled Slack channel");
-      }
-      const route = channel.routes.find((candidate) => candidate.method === "POST");
-      if (!route || !isHttpRouteDefinition(route)) throw new Error("Expected POST route");
-      const operations = createChannelOperations({ adapter, channelName: "slack", runtime });
-      const post = async (event: Record<string, unknown>, eventId: string) => {
-        const pending: Promise<unknown>[] = [];
-        const response = await route.handler(signedEventRequest(event, eventId), {
-          ...mockAgentRouteArgs(),
-          ...operations,
-          attachSession: vi.fn() as never,
-          params: {},
-          requestIp: null,
-          to: vi.fn() as never,
-          waitUntil: (task) => void pending.push(task),
-        });
-        expect(response.status).toBe(200);
-        await Promise.all(pending);
-      };
-      const methods = (name: string) => calls.filter((call) => call.method === name);
-
-      await body({
-        mention: (text, eventId, ts = THREAD_TS) =>
-          post(
-            {
-              channel: CHANNEL_ID,
-              channel_type: "channel",
-              event_ts: ts,
-              text: `<@${BOT_ID}> ${text}`,
-              ...(ts !== THREAD_TS && { thread_ts: THREAD_TS }),
-              ts,
-              type: "app_mention",
-              user: "U_ALICE",
-            },
-            eventId,
-          ),
-        postedReplies: () => methods("chat.postMessage").map((call) => call.body.markdown_text),
-        runtime,
-        sessionStatuses: () => methods("agents.sessions.setStatus").map((call) => call.body.status),
-        settledOutcomes,
-        stop: (user, eventId) =>
-          post(
-            {
-              channel: CHANNEL_ID,
-              event_ts: "1700000000.500000",
-              streaming_message_ts: [],
-              thread_ts: THREAD_TS,
-              type: "agent_session_stopped",
-              user,
-            },
-            eventId,
-          ),
+    { channels: { slack: channel } },
+  );
+  const handle = createChannelHandler(agent, "slack");
+  const turnTasks = new Set<Promise<unknown>>();
+  const trackTask = (task: Promise<unknown>, isTurn: boolean) => {
+    const tracked = task
+      .catch(() => undefined)
+      .finally(() => {
+        if (isTurn) turnTasks.delete(tracked);
       });
-    } finally {
-      await runtime.dispose();
+    if (isTurn) turnTasks.add(tracked);
+    return tracked;
+  };
+  const post = async (event: Record<string, unknown>, eventId: string, waitForTasks: boolean) => {
+    const local: Promise<unknown>[] = [];
+    const response = await handle(signedEventRequest(event, eventId), {
+      waitUntil: (task) => {
+        const tracked = trackTask(task, !waitForTasks);
+        if (waitForTasks) local.push(tracked);
+      },
+    });
+    expect(response.status).toBe(200);
+    if (waitForTasks) {
+      while (local.length > 0) {
+        await Promise.all(local.splice(0));
+      }
     }
-  });
+  };
+  const methods = (name: string) => calls.filter((call) => call.method === name);
+  const idle = async () => {
+    while (turnTasks.size > 0) {
+      await Promise.all(turnTasks);
+    }
+  };
+
+  try {
+    await body({
+      idle,
+      mention: (text, eventId, ts = THREAD_TS) =>
+        post(
+          {
+            channel: CHANNEL_ID,
+            channel_type: "channel",
+            event_ts: ts,
+            text: `<@${BOT_ID}> ${text}`,
+            ...(ts !== THREAD_TS && { thread_ts: THREAD_TS }),
+            ts,
+            type: "app_mention",
+            user: "U_ALICE",
+          },
+          eventId,
+          false,
+        ),
+      postedReplies: () => methods("chat.postMessage").map((call) => call.body.markdown_text),
+      sessionStatuses: () => methods("agents.sessions.setStatus").map((call) => call.body.status),
+      settledOutcomes,
+      stop: (user, eventId) =>
+        post(
+          {
+            channel: CHANNEL_ID,
+            event_ts: "1700000000.500000",
+            streaming_message_ts: [],
+            thread_ts: THREAD_TS,
+            type: "agent_session_stopped",
+            user,
+          },
+          eventId,
+          true,
+        ),
+    });
+  } finally {
+    await agent.close();
+  }
 }
 
 describe("slackChannel native Stop end-to-end", () => {
@@ -218,23 +214,23 @@ describe("slackChannel native Stop end-to-end", () => {
             : textStreamResult("Ready for the next step."),
         name: "slack-stop-int",
       },
-      async ({ mention, postedReplies, runtime, sessionStatuses, settledOutcomes, stop }) => {
+      async ({ idle, mention, postedReplies, sessionStatuses, settledOutcomes, stop }) => {
         await mention("run a long check", "Ev_MENTION_1");
         await firstStarted.promise;
-        expect(sessionStatuses()).toEqual(["processing"]);
+        await vi.waitFor(() => expect(sessionStatuses()).toEqual(["processing"]));
 
         await stop("U_BOB", "Ev_STOP_BOB");
         expect(aborted).toBe(false);
 
         await stop("U_ALICE", "Ev_STOP_ALICE");
-        await runtime.idle();
+        await idle();
         expect(aborted).toBe(true);
         expect(settledOutcomes).toEqual(["cancelled"]);
         expect(postedReplies()).toEqual([]);
         expect(sessionStatuses()).toEqual(["processing", "active"]);
 
         await mention("try again", "Ev_MENTION_2", "1700000002.000001");
-        await runtime.idle();
+        await idle();
         expect(settledOutcomes).toEqual(["cancelled", "completed"]);
         expect(postedReplies()).toEqual(["Ready for the next step."]);
         expect(sessionStatuses()).toEqual(["processing", "active", "processing", "active"]);
@@ -272,29 +268,39 @@ describe("slackChannel native Stop end-to-end", () => {
           return { auth: ctx.defaultAuth };
         },
       },
-      async ({ mention, postedReplies, runtime, sessionStatuses, stop }) => {
-        await mention("first task", "Ev_DELAYED_A");
-        await turnAStarted.promise;
+      async ({ idle, mention, postedReplies, sessionStatuses, stop }) => {
+        try {
+          await mention("first task", "Ev_DELAYED_A");
+          await turnAStarted.promise;
+          await vi.waitFor(() => expect(sessionStatuses()).toEqual(["processing"]));
 
-        const delayedStop = stop("U_ALICE", "Ev_DELAYED_STOP");
-        await stopEntered.promise;
+          const delayedStop = stop("U_ALICE", "Ev_DELAYED_STOP");
+          await stopEntered.promise;
 
-        releaseTurnA.resolve();
-        await runtime.idle();
+          releaseTurnA.resolve();
+          await idle();
 
-        await mention("second task", "Ev_DELAYED_B", "1700000003.000001");
-        await turnBStarted.promise;
+          await mention("second task", "Ev_DELAYED_B", "1700000003.000001");
+          await turnBStarted.promise;
+          await vi.waitFor(() =>
+            expect(sessionStatuses()).toEqual(["processing", "active", "processing"]),
+          );
 
-        releaseStop.resolve();
-        await delayedStop;
+          releaseStop.resolve();
+          await delayedStop;
 
-        expect(turnBAborted).toBe(false);
-        expect(sessionStatuses()).toEqual(["processing", "active", "processing"]);
+          expect(turnBAborted).toBe(false);
+          expect(sessionStatuses()).toEqual(["processing", "active", "processing"]);
 
-        releaseTurnB.resolve();
-        await runtime.idle();
-        expect(postedReplies()).toEqual(["Turn A done.", "Turn B done."]);
-        expect(sessionStatuses()).toEqual(["processing", "active", "processing", "active"]);
+          releaseTurnB.resolve();
+          await idle();
+          expect(postedReplies()).toEqual(["Turn A done.", "Turn B done."]);
+          expect(sessionStatuses()).toEqual(["processing", "active", "processing", "active"]);
+        } finally {
+          releaseTurnA.resolve();
+          releaseTurnB.resolve();
+          releaseStop.resolve();
+        }
       },
     );
   }, 60_000);

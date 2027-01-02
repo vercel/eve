@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SessionNotActiveError } from "#shared/session-not-active-error.js";
 import type { Runtime, SessionCommand, SessionCommandResult } from "#channel/types.js";
-import { createAgent } from "#embed/create-agent.js";
 import { registerInProcessRuntime } from "#execution/hosts.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { resetTestRealm } from "#testing/reset-test-realm.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
@@ -62,11 +62,13 @@ afterEach(() => {
 
 describe("eve/server with registered InProcessRuntime (no Workflow World)", () => {
   it("supports sessions.attach (follow: true and false), sessions.prewarm, and sessions.end", async () => {
-    const agent = await createAgent({
+    const agent = createAgent({
+      defaultTools: false,
       model: markMockModel(new MockLanguageModelV4()),
+      modelContextWindowTokens: 200_000,
       name: "server-in-process",
     });
-    const runtime = createLocalRuntime({ agent });
+    const runtime = createEmbeddedRuntime(agent);
     const unregister = registerInProcessRuntime(runtime);
 
     try {
@@ -110,7 +112,7 @@ describe("eve/server with registered InProcessRuntime (no Workflow World)", () =
       expect(getWorldMock).not.toHaveBeenCalled();
     } finally {
       unregister();
-      await runtime.dispose();
+      await agent.close();
     }
   });
 });

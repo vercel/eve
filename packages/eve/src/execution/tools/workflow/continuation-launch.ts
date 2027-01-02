@@ -1,3 +1,4 @@
+import { CapabilitiesKey, ParentSessionKey, SessionCallbackKey } from "#context/keys.js";
 import type { WorkflowRunAddress, WorkflowRunsPort } from "#context/core-host.js";
 import { createLogger, logError } from "#context/logging.js";
 import {
@@ -418,10 +419,16 @@ export async function launchStartingBatch(
         return { kind: "ok" as const, op };
       }
       try {
+        const capabilities = runtime.ctx.get(CapabilitiesKey);
+        const delegated =
+          runtime.ctx.get(ParentSessionKey) !== undefined ||
+          runtime.ctx.get(SessionCallbackKey) !== undefined;
         const executeInput = op.kind === "execute" ? op.executeInput : op.entry.executeInput;
         const address = await port.start({
           auth: op.auth,
           callId: op.entry.callId,
+          ...(capabilities !== undefined && { capabilities }),
+          ...(delegated && { delegated: true }),
           entry:
             op.kind === "execute"
               ? { entryPoint: "execute" }
@@ -430,6 +437,7 @@ export async function launchStartingBatch(
           hookToken: op.hookToken,
           input: op.entry.input,
           sequence: op.entry.sequence,
+          sessionId: store.session().sessionId,
           stepIndex: op.entry.stepIndex,
           toolName: op.entry.toolName,
           turnId: op.entry.turnId,

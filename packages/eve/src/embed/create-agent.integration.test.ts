@@ -3,8 +3,8 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { createAgent } from "#embed/create-agent.js";
-import { createSession } from "#hosts/local/dev-session.js";
+import { createAgent as createSessionAgent } from "#embed/create-agent.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import { textStreamResult, toolCallStreamResult } from "#testing/scripted-model.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
@@ -53,7 +53,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       }),
     );
 
-    const agent = await createAgent({
+    const agent = createAgent({
       extensions: {
         ops: {
           instructions: "Tag releases cleanly.",
@@ -93,7 +93,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       },
     });
 
-    const session = await createSession(agent);
+    const session = agent.session("shipper-1");
     try {
       const result = await (await session.send("Double 21 and tag release.")).result();
       expect(result.reply).toBe("All done.");
@@ -101,6 +101,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       expect(outputs[1]).toContain("release");
     } finally {
       await (await session.end()).result().catch(() => {});
+      await agent.close();
     }
   });
 
@@ -116,17 +117,14 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
     const parentModel = markMockModel(
       new MockLanguageModelV4({
         doStream: async (options: LanguageModelV4CallOptions) => {
-          const userText = options.prompt
-            .filter((part) => part.role === "user")
-            .map((part) => JSON.stringify(part.content))
-            .join("\n");
-          parentMessages.push(userText);
-          if (userText.includes("CHILD_REVIEW_OK")) {
+          const allText = JSON.stringify(options.prompt);
+          parentMessages.push(allText);
+          if (allText.includes("CHILD_REVIEW_OK")) {
             return textStreamResult("Reviewed.");
           }
           if (toolOutputsFrom(options).length === 0) {
             return toolCallStreamResult({
-              input: JSON.stringify({ message: "Review this." }),
+              input: JSON.stringify({ prompt: "Review this." }),
               toolCallId: "call_reviewer",
               toolName: "reviewer",
             });
@@ -138,47 +136,51 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
       }),
     );
 
-    const [agentA, agentB] = await Promise.all([
-      createAgent({
-        instructions: "Delegate to reviewer.",
-        model: parentModel,
-        name: "shared",
-        sandbox: JustBashSandbox.environment(),
-        subagents: {
-          external: defineRemoteAgent({
-            description: "Remote specialist.",
-            url: "https://remote.example.test",
-          }),
-          reviewer: {
-            description: "Reviews code.",
-            instructions: "Return CHILD_REVIEW_OK.",
-            model: childModel,
-            sandbox: defineParentSandbox(),
-          },
+    const agentAConfig = {
+      instructions: "Delegate to reviewer.",
+      model: parentModel,
+      name: "shared",
+      sandbox: JustBashSandbox.environment(),
+      subagents: {
+        external: defineRemoteAgent({
+          description: "Remote specialist.",
+          url: "https://remote.example.test",
+        }),
+        reviewer: {
+          description: "Reviews code.",
+          instructions: "Return CHILD_REVIEW_OK.",
+          model: childModel,
+          sandbox: defineParentSandbox(),
         },
-      }),
-      createAgent({
-        model: markMockModel(
-          new MockLanguageModelV4({
-            doStream: async () => textStreamResult("REPLY_B"),
-            modelId: "create-agent-b",
-            provider: "eve-test",
-          }),
-        ),
-        name: "shared",
-        sandbox: JustBashSandbox.environment(),
-      }),
+      },
+    };
+    const agentBConfig = {
+      model: markMockModel(
+        new MockLanguageModelV4({
+          doStream: async () => textStreamResult("REPLY_B"),
+          modelId: "create-agent-b",
+          provider: "eve-test",
+        }),
+      ),
+      name: "shared",
+      sandbox: JustBashSandbox.environment(),
+    };
+    const [sessionAgentA, sessionAgentB] = await Promise.all([
+      createSessionAgent(agentAConfig),
+      createSessionAgent(agentBConfig),
     ]);
-
-    expect(agentA.reference).not.toEqual(agentB.reference);
-    const roster = agentA.roster({});
+    expect(sessionAgentA.reference).not.toEqual(sessionAgentB.reference);
+    const roster = sessionAgentA.roster({});
     const remoteAction = roster.resolveAction("call_ext", { message: "Ping", target: "external" });
     expect(roster.startTarget(remoteAction, true)).toMatchObject({
       action: { nodeId: "subagents/external" },
       kind: "remote",
     });
 
-    const [sessionA, sessionB] = await Promise.all([createSession(agentA), createSession(agentB)]);
+    const agentA = createAgent(agentAConfig);
+    const agentB = createAgent(agentBConfig);
+    const sessionA = agentA.session("shared-a");
+    const sessionB = agentB.session("shared-b");
     try {
       const [, replyB] = await Promise.all([
         sessionA.send("Review.").then((turn) => turn.result()),
@@ -199,6 +201,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
           .then((delivery) => delivery.result())
           .catch(() => {}),
       ]);
+      await Promise.all([agentA.close(), agentB.close()]);
     }
   });
 
@@ -210,7 +213,7 @@ describe("createAgent (thin ergonomic wrapper over AgentSpec + buildAgentGraph)"
         provider: "eve-test",
       }),
     );
-    const agent = await createAgent({
+    const agent = await createSessionAgent({
       extensions: {
         ops: {
           subagents: {

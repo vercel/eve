@@ -9,7 +9,8 @@ import { defineExtension } from "#definitions/authoring/extension.js";
 import { attachExtensionSourceRoot } from "#shared/extension-source.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent as createEmbeddedAgent } from "#hosts/runtime/server-runtime.js";
 import { mockModel } from "#evals/mock-model.js";
 import { createTestRuntime } from "#testing/app-harness.js";
 import { agent } from "#tools/framework/agent-entry.js";
@@ -150,7 +151,8 @@ it("stubs list_tasks only in the model-selecting copy", async () => {
       return { toolCalls: [{ name: "agent", input: { message: "List tasks." } }] };
     }),
   });
-  const runtime = createLocalRuntime({ agent: root });
+  const embedded = createEmbeddedAgent(root.config!);
+  const runtime = createEmbeddedRuntime(embedded);
   try {
     await runtime.createSession({
       adapter: { kind: "http" },
@@ -166,7 +168,7 @@ it("stubs list_tasks only in the model-selecting copy", async () => {
       .toEqual(["live-root", expect.stringContaining("stub-copy")]);
     expect(execute).toHaveBeenCalledOnce();
   } finally {
-    await runtime.dispose();
+    await embedded.close();
   }
 });
 
@@ -299,20 +301,18 @@ it("stubs a dynamic tool by its runtime name inside a file-backed extension suba
     appRoot,
     instructions: "Ask the writer to label the note.",
     model: mockModel((request) => {
-      const result = request.messages.find(({ text }) => text.includes("<task_result "));
-      if (result !== undefined) {
-        childReply(result.text);
+      const writerResult = request.toolResults.find(({ name }) => name === "core__writer");
+      if (writerResult !== undefined) {
+        childReply(JSON.stringify(writerResult.output));
         return "Done.";
       }
-      if (request.toolResults.some(({ name }) => name === "core__writer")) {
-        return { toolCalls: [{ input: { timeoutSeconds: 5 }, name: "eve__task_wait" }] };
-      }
-      return { toolCalls: [{ input: { message: "Label the note." }, name: "core__writer" }] };
+      return { toolCalls: [{ input: { prompt: "Label the note." }, name: "core__writer" }] };
     }),
     extensions: { core: extension() },
   });
 
-  const runtime = createLocalRuntime({ agent });
+  const embedded = createEmbeddedAgent(agent.config!);
+  const runtime = createEmbeddedRuntime(embedded);
   try {
     await runtime.createSession({
       adapter: { kind: "http" },
@@ -333,7 +333,7 @@ it("stubs a dynamic tool by its runtime name inside a file-backed extension suba
       .poll(() => childReply.mock.lastCall?.[0] ?? "", { timeout: 10_000 })
       .toContain("stubbed");
   } finally {
-    await runtime.dispose();
+    await embedded.close();
   }
 });
 
