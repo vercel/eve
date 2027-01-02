@@ -622,8 +622,8 @@ function checkRule46(file, violations) {
 
 const CALLER_REPLY_EXEMPT = new Set([
   "packages/eve/src/hosts/workflow/subagents/parent-notification.ts",
-  "packages/eve/src/execution/session/program.ts",
-  "packages/eve/src/execution/session/finalization.ts",
+  "packages/eve/src/hosts/workflow/session/program.ts",
+  "packages/eve/src/hosts/workflow/session/finalization.ts",
 ]);
 const CALLER_REPLY_FNS = new Set(["notifyTurnCallerStep", "notifyCancelledTaskCallerStep"]);
 
@@ -644,7 +644,7 @@ function checkRule47(file, violations) {
         file,
         ast,
         node,
-        "sends a caller's reply outside execution/session/program.ts and execution/session/finalization.ts. A turn replies to its caller only at its real end, which the session program owns; finalization replies when the session ends.",
+        "sends a caller's reply outside hosts/workflow/session/program.ts and hosts/workflow/session/finalization.ts. A turn replies to its caller only at its real end, which the session program owns; finalization replies when the session ends.",
       );
     }
   });
@@ -1162,14 +1162,8 @@ function checkRule63(file, violations) {
 const HOST_NEUTRAL_FILES = new Set([
   "packages/eve/src/execution/hosts.ts",
   "packages/eve/src/execution/tool-stub-host.ts",
-  "packages/eve/src/execution/session/program.ts",
-  "packages/eve/src/execution/session/turn.ts",
-  "packages/eve/src/execution/session/active-turn.ts",
   "packages/eve/src/execution/session/state-cursor.ts",
   "packages/eve/src/execution/session/input-queue.ts",
-  "packages/eve/src/execution/session/next-input.ts",
-  "packages/eve/src/execution/session/turn-step.ts",
-  "packages/eve/src/execution/session/owner-boot.ts",
   "packages/eve/src/execution/session/checkpoint.ts",
   "packages/eve/src/execution/session/step-state-delta.ts",
   "packages/eve/src/execution/session-inbox/inbox.ts",
@@ -1311,7 +1305,8 @@ const EXTENDED_LEAF_EXEMPTIONS = [
   (from, target) =>
     from === "services/dev-client/credential-gate.ts" && target === "#setup/vercel-deployment.js",
   (from, target) =>
-    (from === "runtime-stack/compiled-stack.ts" || from === "execution/session/turn-step.ts") &&
+    (from === "runtime-stack/compiled-stack.ts" ||
+      from === "hosts/workflow/session/turn-step.ts") &&
     target === "#memory/definition.js",
   (from, target) =>
     (from === "internal/authored-definition/memory.ts" ||
@@ -1449,51 +1444,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
   Object.entries({
     "cli/commands/logs-events.ts": ["sdk-runtime.js", "world-dir.js", "world-local.js"],
     "cli/dev/diagnostic-dump.ts": ["world-dir.js"],
-    "execution/session/active-turn.ts": [
-      "runtime/proxied-deliver-step.js",
-      "session/settle-control-delivery-step.js",
-      "tools/apply-run-messages.js",
-    ],
-    "execution/session/admission.ts": [
-      "runtime/report-dropped-wire-payload-step.js",
-      "session/settle-duplicate-delivery-step.js",
-    ],
-    "execution/session/finalization.ts": [
-      "runtime/close-session-stream-step.js",
-      "runtime/terminal-session-completion-step.js",
-      "runtime/terminal-session-failure-step.js",
-      "runtime/terminate-child-sessions-step.js",
-      "session/end-sandbox-step.js",
-      "subagents/parent-notification.js",
-      "subscriptions/steps.js",
-    ],
-    "execution/session/ingest-delivery.ts": ["session/ingest-delivery-step.js"],
-    "execution/session/owner-boot.ts": [
-      "runtime/close-session-stream-step.js",
-      "runtime/hook-ownership.js",
-      "subagents/parent-notification.js",
-    ],
-    "execution/session/program.ts": [
-      "runtime/settle-cancelled-turn-step.js",
-      "session/emit-data-step.js",
-      "session/handoff.js",
-      "session/idle-sandbox-step.js",
-      "session/prewarm-step.js",
-      "session/settle-control-delivery-step.js",
-      "subagents/parent-notification.js",
-    ],
-    "execution/session/turn-step.ts": [
-      "session/interrupted-step.js",
-      "subagents/parent-notification.js",
-    ],
-    "execution/session/turn.ts": ["tools/apply-run-messages.js"],
-    "execution/session/workflow-tool-run.ts": [
-      "subagents/event-proxy-step.js",
-      "tools/apply-run-messages.js",
-      "tools/owner-inbox.js",
-      "tools/owner.js",
-      "tools/withdraw-step.js",
-    ],
     "hosts/runtime/subagent-adapter.ts": ["subagents/adapter.js"],
     "hosts/runtime/workflow-callbacks.ts": [
       "session-inbox/owner.js",
@@ -1853,7 +1803,6 @@ export const WORKFLOW_QUARANTINE_PREFIXES = [
   "hosts/workflow/",
   "hosts/world/",
   "hosts/local/",
-  "execution/session/",
   "internal/workflow-build/",
   "internal/nitro/host/",
   "backcompat/",
