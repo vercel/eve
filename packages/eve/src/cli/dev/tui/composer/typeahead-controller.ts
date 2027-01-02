@@ -22,48 +22,62 @@ import {
   typeaheadFor,
   type CommandTypeaheadState,
 } from "./command-typeahead.js";
-import {
-  parsePromptCommand,
-  type ArgumentTypeaheadCommand,
-  type PromptCommandSpec,
-} from "./prompt-commands.js";
+import { parsePromptCommand, type PromptCommandSpec } from "./prompt-commands.js";
 import type { Theme } from "../terminal/theme.js";
 
 const ARGUMENT_CATALOG_LOADING_DELAY_MS = 500;
 
 export type ArgumentSuggestionProvider = (
-  command: ArgumentTypeaheadCommand,
+  command: string,
+  argument?: string,
 ) => Promise<readonly PromptArgumentSuggestion[]>;
 
 export class TypeaheadController {
   readonly #commands: readonly PromptCommandSpec[];
   readonly #provider?: ArgumentSuggestionProvider;
+  readonly #dynamicCommands: ReadonlySet<string>;
   readonly #onUpdate: () => void;
 
   #commandState?: CommandTypeaheadState;
   #argumentState?: ArgumentTypeaheadState;
+  #dynamicRequestSeq = 0;
   readonly #catalogs = new Map<
-    ArgumentTypeaheadCommand,
+    string,
     | { kind: "loading"; visible: boolean }
     | { kind: "ready"; suggestions: readonly PromptArgumentSuggestion[] }
   >();
-  readonly #loadingTimers = new Map<ArgumentTypeaheadCommand, ReturnType<typeof setTimeout>>();
+  readonly #loadingTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(options: {
     readonly commands: readonly PromptCommandSpec[];
     readonly provider?: ArgumentSuggestionProvider;
+    readonly dynamicCommands?: ReadonlySet<string>;
     readonly onUpdate: () => void;
   }) {
     this.#commands = options.commands;
     this.#provider = options.provider;
+    this.#dynamicCommands = options.dynamicCommands ?? new Set();
     this.#onUpdate = options.onUpdate;
   }
 
   sync(text: string, isInputActive: () => boolean, currentInputText: () => string): void {
     this.#commandState = typeaheadFor(this.#commands, text, this.#commandState);
-    const query = argumentTypeaheadQuery(text);
+    const query = argumentTypeaheadQuery(text, this.#commands);
     if (query === undefined || this.#provider === undefined) {
       this.#argumentState = undefined;
+      return;
+    }
+    if (this.#dynamicCommands.has(query.command)) {
+      const requestSeq = ++this.#dynamicRequestSeq;
+      void this.#provider(query.command, query.argument)
+        .catch(() => [] as readonly PromptArgumentSuggestion[])
+        .then((suggestions) => {
+          if (requestSeq !== this.#dynamicRequestSeq || !isInputActive()) return;
+          const latest = argumentTypeaheadQuery(currentInputText(), this.#commands);
+          if (latest === undefined || latest.command !== query.command) return;
+          this.#argumentState = argumentTypeaheadFor(latest, suggestions, this.#argumentState);
+          this.#onUpdate();
+        });
       return;
     }
     const catalog = this.#catalogs.get(query.command);
@@ -115,12 +129,14 @@ export class TypeaheadController {
   }
 
   drawerRows(text: string, theme: Theme, width: number): string[] {
-    const query = argumentTypeaheadQuery(text);
+    const query = argumentTypeaheadQuery(text, this.#commands);
     const catalog = query === undefined ? undefined : this.#catalogs.get(query.command);
     if (catalog?.kind === "loading" && catalog.visible && query !== undefined) {
       return [
         clipVisible(
-          theme.colors.dim(`Loading ${argumentTypeaheadLoadingLabel(query.command)}…`),
+          theme.colors.dim(
+            `Loading ${argumentTypeaheadLoadingLabel(query.command, this.#commands)}…`,
+          ),
           width,
         ),
       ];
@@ -208,9 +224,22 @@ export class TypeaheadController {
     const prompt =
       argumentOpen !== undefined && argumentSelected !== undefined
         ? argumentTypeaheadCompletion(argumentOpen, argumentSelected)
-        : selected !== undefined && parsePromptCommand(text) === null
+        : selected !== undefined && !matchesCommandSpec(text, this.#commands)
           ? typeaheadCompletion(selected).trimEnd()
           : text;
     return { kind: "submit", text: prompt };
   }
+}
+
+function matchesCommandSpec(raw: string, commands: readonly PromptCommandSpec[]): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return false;
+  for (const spec of commands) {
+    for (const alias of [spec.name, ...spec.aliases]) {
+      const token = `/${alias}`;
+      if (trimmed === token) return true;
+      if (spec.takesArgument && trimmed.startsWith(`${token} `)) return true;
+    }
+  }
+  return parsePromptCommand(raw) !== null;
 }

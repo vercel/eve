@@ -1,7 +1,7 @@
 import { sanitizeForTerminal } from "#cli/ui/output.js";
 import { sliceVisible, visibleLength } from "#shared/terminal-text.js";
 
-import { PROMPT_COMMANDS, type ArgumentTypeaheadCommand } from "./prompt-commands.js";
+import { PROMPT_COMMANDS, type PromptCommandSpec } from "./prompt-commands.js";
 import type { Theme } from "../terminal/theme.js";
 
 export interface PromptArgumentSuggestion {
@@ -12,7 +12,7 @@ export interface PromptArgumentSuggestion {
 }
 
 interface ArgumentTypeaheadQuery {
-  readonly command: ArgumentTypeaheadCommand;
+  readonly command: string;
   readonly argument: string;
   readonly completed: readonly string[];
   readonly argumentStart: number;
@@ -23,27 +23,36 @@ export interface ArgumentTypeaheadState extends ArgumentTypeaheadQuery {
   readonly selectedIndex: number;
 }
 
-function typeaheadCommand(command: string):
+function typeaheadCommand(
+  command: string,
+  commands: readonly PromptCommandSpec[] = PROMPT_COMMANDS,
+):
   | {
-      readonly name: ArgumentTypeaheadCommand;
+      readonly name: string;
       readonly maxArguments: number;
       readonly loadingLabel: string;
     }
   | undefined {
-  const spec = PROMPT_COMMANDS.find((candidate) => candidate.name === command);
+  const spec = commands.find((candidate) => candidate.name === command);
   if (spec?.typeahead === undefined) return undefined;
-  return { name: spec.name as ArgumentTypeaheadCommand, ...spec.typeahead };
+  return { name: spec.name, ...spec.typeahead };
 }
 
-export function argumentTypeaheadLoadingLabel(command: ArgumentTypeaheadCommand): string {
-  return typeaheadCommand(command)?.loadingLabel ?? "suggestions";
+export function argumentTypeaheadLoadingLabel(
+  command: string,
+  commands: readonly PromptCommandSpec[] = PROMPT_COMMANDS,
+): string {
+  return typeaheadCommand(command, commands)?.loadingLabel ?? "suggestions";
 }
 
-export function argumentTypeaheadQuery(text: string): ArgumentTypeaheadQuery | undefined {
+export function argumentTypeaheadQuery(
+  text: string,
+  commands: readonly PromptCommandSpec[] = PROMPT_COMMANDS,
+): ArgumentTypeaheadQuery | undefined {
   if (!text.startsWith("/")) return undefined;
   const commandEnd = text.indexOf(" ");
   if (commandEnd < 0) return undefined;
-  const typeahead = typeaheadCommand(text.slice(1, commandEnd));
+  const typeahead = typeaheadCommand(text.slice(1, commandEnd), commands);
   if (typeahead === undefined) return undefined;
 
   const tokens: { value: string; start: number }[] = [];

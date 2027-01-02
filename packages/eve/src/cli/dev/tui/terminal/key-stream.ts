@@ -27,22 +27,30 @@ export type TerminalKey =
     }
   | { type: "ctrl-a" }
   | { type: "ctrl-b" }
+  | { type: "ctrl-c" }
+  | { type: "ctrl-d" }
   | { type: "ctrl-e" }
   | { type: "ctrl-f" }
-  | { type: "ctrl-d" }
+  | { type: "ctrl-g" }
+  | { type: "ctrl-k" }
+  | { type: "ctrl-l" }
+  | { type: "ctrl-n" }
+  | { type: "ctrl-o" }
+  | { type: "ctrl-p" }
+  | { type: "ctrl-q" }
+  | { type: "ctrl-r" }
+  | { type: "ctrl-s" }
+  | { type: "ctrl-t" }
+  | { type: "ctrl-u" }
+  | { type: "ctrl-v" }
+  | { type: "ctrl-w" }
+  | { type: "ctrl-x" }
+  | { type: "ctrl-y" }
+  | { type: "ctrl-z" }
   | { type: "alt-b" }
   | { type: "alt-f" }
   | { type: "alt-backspace" }
   | { type: "alt-y" }
-  | { type: "ctrl-k" }
-  | { type: "ctrl-n" }
-  | { type: "ctrl-p" }
-  | { type: "ctrl-u" }
-  | { type: "ctrl-w" }
-  | { type: "ctrl-y" }
-  | { type: "ctrl-l" }
-  | { type: "ctrl-r" }
-  | { type: "ctrl-c" }
   | {
       type: "osc";
       value: string;
@@ -203,30 +211,46 @@ export function parseKey(chunk: Buffer): TerminalKey {
       return { type: "ctrl-a" };
     case "\u0002":
       return { type: "ctrl-b" };
+    case "\u0003":
+      return { type: "ctrl-c" };
+    case "\u0004":
+      return { type: "ctrl-d" };
     case "\u0005":
       return { type: "ctrl-e" };
     case "\u0006":
       return { type: "ctrl-f" };
-    case "\u0004":
-      return { type: "ctrl-d" };
+    case "\u0007":
+      return { type: "ctrl-g" };
     case "\u000b":
       return { type: "ctrl-k" };
-    case "\u000e":
-      return { type: "ctrl-n" };
-    case "\u0010":
-      return { type: "ctrl-p" };
     case "\u000c":
       return { type: "ctrl-l" };
+    case "\u000e":
+      return { type: "ctrl-n" };
+    case "\u000f":
+      return { type: "ctrl-o" };
+    case "\u0010":
+      return { type: "ctrl-p" };
+    case "\u0011":
+      return { type: "ctrl-q" };
     case "\u0012":
       return { type: "ctrl-r" };
+    case "\u0013":
+      return { type: "ctrl-s" };
+    case "\u0014":
+      return { type: "ctrl-t" };
     case "\u0015":
       return { type: "ctrl-u" };
+    case "\u0016":
+      return { type: "ctrl-v" };
     case "\u0017":
       return { type: "ctrl-w" };
+    case "\u0018":
+      return { type: "ctrl-x" };
     case "\u0019":
       return { type: "ctrl-y" };
-    case "\u0003":
-      return { type: "ctrl-c" };
+    case "\u001a":
+      return { type: "ctrl-z" };
     case "\r":
       return { type: "enter" };
     case "\n":

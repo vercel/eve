@@ -69,6 +69,14 @@ import type { StartupOnboardingResult } from "./startup-onboarding.js";
 import type { RemoteDevelopmentTarget } from "./target.js";
 import { TerminalRenderer } from "./terminal-renderer.js";
 import type { TuiDisplayOptions } from "./types.js";
+import {
+  composeTui,
+  type ComposedTui,
+  type TuiCommand,
+  type TuiContext,
+  type TuiDefinition,
+} from "./core/define-tui.js";
+import { createTheme } from "./terminal/theme.js";
 
 export type {
   AgentTUIAgentHeader,
@@ -94,6 +102,7 @@ type TuiStartup = {
 
 export type EveTUIRunnerOptions = TuiDisplayOptions & {
   client?: Client;
+  store?: SessionStore;
   initialSessionId?: string;
   session?: SessionHandle;
   createSession?: () => Promise<SessionHandle>;
@@ -102,6 +111,9 @@ export type EveTUIRunnerOptions = TuiDisplayOptions & {
   renderer?: AgentTUIRenderer;
   screen?: TerminalOutput;
   userInput?: TerminalInput;
+  color?: boolean;
+  unicode?: boolean;
+  renderMarkdown?: boolean;
   formatTransportError?: (error: unknown) => string;
   serverUrl?: string;
   appRoot?: string;
@@ -131,6 +143,7 @@ export type EveTUIRunnerOptions = TuiDisplayOptions & {
   diagnostics?: DevDiagnostics;
   lifecycle?: CommandLifecycle;
   startup?: TuiStartup;
+  tui?: TuiDefinition;
 };
 
 function hasOpenTurn(snapshot: SessionStore["snapshot"]): boolean {
@@ -148,9 +161,12 @@ export class EveTUIRunner {
   #pendingInitialOnboarding = false;
 
   readonly #store: SessionStore;
+  readonly #ownsStore: boolean;
   readonly #renderer: AgentTUIRenderer;
   readonly #hitl: HitlAdapter;
   readonly #observers: SessionObservers;
+  readonly #composedTui?: ComposedTui;
+  readonly #tuiContext?: TuiContext;
   readonly #environment: EnvironmentMonitor;
   readonly #commands: CommandRouter;
   readonly #remoteConnection?: RemoteConnectionController;
@@ -202,7 +218,8 @@ export class EveTUIRunner {
     this.#promptCommandHandler = options.promptCommandHandler;
     this.#onBootProgress = options.onBootProgress;
 
-    this.#renderer = createRenderer(options);
+    this.#composedTui = options.tui === undefined ? undefined : composeTui(options.tui);
+    this.#renderer = createRenderer(options, this.#composedTui);
     this.#hitl = new HitlAdapter(this.#renderer);
     this.#observers = new SessionObservers({
       diagnostics: options.diagnostics,
@@ -247,27 +264,92 @@ export class EveTUIRunner {
       return true;
     };
 
-    this.#store =
-      options.session !== undefined || options.createSession !== undefined
-        ? createSessionHandleStore({
-            createSession: options.createSession,
-            followAgents,
-            session: options.session,
-          })
-        : new SessionStore({
-            client: options.client,
-            followAgents,
-            ...(options.initialSessionId !== undefined && {
-              initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
-            }),
-          });
+    if (options.store !== undefined) {
+      this.#store = options.store;
+      this.#ownsStore = false;
+    } else if (options.session !== undefined || options.createSession !== undefined) {
+      this.#store = createSessionHandleStore({
+        createSession: options.createSession,
+        followAgents,
+        session: options.session,
+      });
+      this.#ownsStore = true;
+    } else {
+      this.#store = new SessionStore({
+        client: options.client,
+        followAgents,
+        ...(options.initialSessionId !== undefined && {
+          initialSession: { sessionId: options.initialSessionId, streamIndex: 0 },
+        }),
+      });
+      this.#ownsStore = true;
+    }
     this.#store.setCallbacks({
-      onEvent: (event) => this.#observers.recordEvent(event, () => this.#store.snapshot.view),
+      onEvent: (event) => {
+        this.#observers.recordEvent(event, () => this.#store.snapshot.view);
+        if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+          this.#composedTui.onEvent({ type: "stream-event", event }, this.#tuiContext);
+        }
+      },
       onSessionChange: (session) => {
         if (session !== undefined) this.#renderer.setSessionId?.(session.sessionId);
+        if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+          this.#composedTui.onEvent(
+            { type: "session-change", sessionId: session?.sessionId },
+            this.#tuiContext,
+          );
+        }
       },
       prepareSend: (input) => this.#prepareSend(input),
     });
+
+    if (this.#composedTui !== undefined) {
+      const terminalRenderer =
+        this.#renderer instanceof TerminalRenderer ? this.#renderer : undefined;
+      const fallbackTheme = createTheme({
+        color: options.color ?? true,
+        unicode: options.unicode ?? true,
+      });
+      const ctx: TuiContext = {
+        store: this.#store,
+        client: this.#client,
+        theme: terminalRenderer?.theme ?? fallbackTheme,
+        width: () =>
+          terminalRenderer?.width() ??
+          Math.max(20, options.screen?.columns || process.stdout.columns || 80),
+        height: () =>
+          terminalRenderer?.height() ??
+          Math.max(8, options.screen?.rows || process.stdout.rows || 24),
+        requestRender: () => terminalRenderer?.requestRender(),
+        notify: (text) => this.#renderer.renderNotice?.(text),
+        pushBlock: (block) => terminalRenderer?.pushCustomBlock(block),
+        upsertBlock: (block) => terminalRenderer?.upsertCustomBlock(block),
+        removeBlock: (id) => terminalRenderer?.removeCustomBlock(id),
+        getDraft: () => terminalRenderer?.getDraftText() ?? "",
+        setDraft: (text) => this.#renderer.restoreDraft?.(text, { notice: false }),
+        setAgentHeader: (header) => this.#renderer.renderAgentHeader?.(header),
+        setStartupPhase: (phase) => this.#renderer.setStartupPhase?.(phase as never),
+        pushOverlay: (overlay) => terminalRenderer?.pushOverlay(overlay) ?? { close: () => {} },
+        enterAltScreen: (view) => terminalRenderer?.enterAltScreen(view) ?? { close: () => {} },
+        askApproval: async (request) =>
+          this.#renderer.readToolApproval?.(request) ?? { approved: false },
+        askQuestion: async (question) => this.#renderer.readInputQuestion?.(question),
+        withExclusiveTerminal: async (task) =>
+          options.withExclusiveTerminal !== undefined
+            ? options.withExclusiveTerminal(task)
+            : task(),
+        submit: (text) => this.#submitMessage(text),
+        cancel: () => this.#cancelTurn(),
+        resetSession: () => this.#resetConversation(),
+        exit: () => {
+          this.#lifecycle?.requestStop();
+          this.#renderer.requestInterrupt?.();
+        },
+        commands: () => this.#composedTui!.commands,
+      };
+      this.#tuiContext = ctx;
+      terminalRenderer?.bindTuiContext(ctx);
+    }
 
     this.#commands = new CommandRouter({
       appRoot: options.appRoot,
@@ -275,7 +357,10 @@ export class EveTUIRunner {
       renderer: this.#renderer,
       lifecycle: options.lifecycle,
       promptCommandHandler: options.promptCommandHandler,
-      availablePromptCommands: options.availablePromptCommands ?? PROMPT_COMMANDS,
+      availablePromptCommands:
+        this.#renderer instanceof TerminalRenderer
+          ? this.#renderer.resolvedPromptCommands
+          : (options.availablePromptCommands ?? PROMPT_COMMANDS),
       withExclusiveTerminal: options.withExclusiveTerminal,
       inspectApplication: options.inspectApplication ?? inspectApplication,
       formatTransportError: this.#formatTransportError,
@@ -293,12 +378,25 @@ export class EveTUIRunner {
     });
   }
 
+  get store(): SessionStore {
+    return this.#store;
+  }
+
+  get context(): TuiContext | undefined {
+    return this.#tuiContext;
+  }
+
+  stop(): void {
+    this.#renderer.requestInterrupt?.();
+    this.#inputController?.abort();
+  }
+
   async run(): Promise<void> {
     const onStop = () => this.#renderer.requestInterrupt?.();
     if (this.#lifecycle?.signal.aborted === true) onStop();
     else this.#lifecycle?.signal.addEventListener("abort", onStop, { once: true });
     const unsubscribe = this.#store.subscribe(() => this.#renderSnapshot());
-    attachSessionStore(this.#store);
+    if (this.#ownsStore) attachSessionStore(this.#store);
     try {
       await this.#run();
     } catch (error) {
@@ -308,7 +406,7 @@ export class EveTUIRunner {
       this.#disposed = true;
       this.#inputController?.abort();
       unsubscribe();
-      detachSessionStore(this.#store);
+      if (this.#ownsStore) detachSessionStore(this.#store);
       this.#renderer.shutdown?.();
       this.#environment.dispose();
       this.#remoteConnection?.dispose();
@@ -398,7 +496,44 @@ export class EveTUIRunner {
       }
       const text = prompt;
       prompt = undefined;
-      const command = parsePromptCommand(text);
+      if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+        const customCmd = matchTuiCommand(text, this.#composedTui.commands);
+        if (customCmd !== undefined) {
+          try {
+            const outcome = await customCmd.command.run(customCmd.argument, this.#tuiContext);
+            if (outcome?.failed === true) {
+              this.#commands.finishCommand({ kind: "dismiss" });
+              this.#renderer.renderError?.(
+                `/${customCmd.name} failed`,
+                outcome.message ?? outcome.summary ?? "Command failed",
+              );
+            } else if (outcome?.summary !== undefined || outcome?.message !== undefined) {
+              this.#commands.finishCommand({
+                kind: "result",
+                ...(outcome.summary !== undefined && { summary: outcome.summary }),
+                ...(outcome.message !== undefined && { message: outcome.message }),
+              });
+            } else {
+              this.#commands.finishCommand({ kind: "dismiss" });
+            }
+            if (outcome?.exit === true) return;
+            if (outcome?.draft !== undefined) initialDraft = outcome.draft;
+          } catch (error) {
+            if (isInterruptedError(error)) throw error;
+            this.#commands.finishCommand({ kind: "dismiss" });
+            this.#renderer.renderError?.(`/${customCmd.name} failed`, toErrorMessage(error));
+          }
+          continue;
+        }
+      }
+      const parsedBuiltin = parsePromptCommand(text);
+      const command =
+        parsedBuiltin !== null &&
+        this.#composedTui?.disabledCommands.has(
+          parsedBuiltin.type === "extension" ? parsedBuiltin.name : parsedBuiltin.type,
+        ) === true
+          ? null
+          : parsedBuiltin;
       if (command === null) {
         if (this.#serverBootState === "pending") {
           if (!this.#enqueuePendingStartupMessage(text)) initialDraft = text;
@@ -748,9 +883,17 @@ export class EveTUIRunner {
   }
 
   async #prepareSend(input: SendTurnPayload): Promise<SendTurnPayload> {
-    if (input.turnPolicy === "steer") return input;
-    if (input.message !== undefined) this.#renderer.flushDelayedDevBuildErrors?.();
-    return input;
+    let next = input;
+    if (next.turnPolicy !== "steer" && next.message !== undefined) {
+      this.#renderer.flushDelayedDevBuildErrors?.();
+    }
+    if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+      next = await this.#composedTui.prepareSend(
+        { payload: next, ctx: this.#tuiContext },
+        async (payload) => payload,
+      );
+    }
+    return next;
   }
 
   #renderSnapshot(): void {
@@ -882,7 +1025,10 @@ export class EveTUIRunner {
   }
 }
 
-function createRenderer(options: EveTUIRunnerOptions): AgentTUIRenderer {
+function createRenderer(
+  options: EveTUIRunnerOptions,
+  composedTui: ComposedTui | undefined,
+): AgentTUIRenderer {
   if (options.renderer) return options.renderer;
   return new TerminalRenderer({
     tools: options.tools,
@@ -896,7 +1042,30 @@ function createRenderer(options: EveTUIRunnerOptions): AgentTUIRenderer {
     argumentSuggestions: options.argumentSuggestions,
     input: options.userInput,
     output: options.screen,
+    color: options.color,
+    unicode: options.unicode,
+    renderMarkdown: options.renderMarkdown,
     diagnostics: options.diagnostics,
+    composedTui,
     onExitRequest: options.lifecycle?.requestStop,
   });
+}
+
+function matchTuiCommand(
+  raw: string,
+  commands: ReadonlyMap<string, TuiCommand>,
+): { readonly name: string; readonly command: TuiCommand; readonly argument: string } | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return undefined;
+  const body = trimmed.slice(1);
+  if (body.length === 0) return undefined;
+  const space = body.search(/\s/u);
+  const token = (space < 0 ? body : body.slice(0, space)).toLowerCase();
+  const argument = space < 0 ? "" : body.slice(space + 1).trim();
+  const direct = commands.get(token);
+  if (direct !== undefined) return { name: token, command: direct, argument };
+  for (const [name, command] of commands.entries()) {
+    if (command.aliases?.includes(token)) return { name, command, argument };
+  }
+  return undefined;
 }
