@@ -1,6 +1,6 @@
 import type { RunInput, SessionAuthContext } from "#channel/types.js";
 import { EVE_TYPE_ATTRIBUTE, EVE_VERSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
-import { readInProcessRun } from "#execution/hosts.js";
+import { readInProcessRun, readRegisteredSessionMembers } from "#execution/hosts.js";
 import { SESSION_AGENT_ATTRIBUTE } from "#execution/request-agent.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { invocationOwnerKey } from "#execution/invocation/metadata.js";
@@ -62,6 +62,20 @@ export async function readSessionMembers(sessionId: string): Promise<SessionMemb
     return attribute === undefined
       ? { kind: "denied" }
       : sessionMembers(attribute, inProcess.attributes);
+  }
+  const registered = await readRegisteredSessionMembers(sessionId);
+  if (registered !== undefined) {
+    const creators = new Set(
+      registered.auths
+        .filter((auth): auth is SessionAuthContext => auth != null)
+        .map((auth) => invocationOwnerKey(auth)),
+    );
+    return {
+      kind: "members",
+      agent: registered.agent,
+      address: registered.address,
+      includes: (auth) => creators.has(invocationOwnerKey(auth)),
+    };
   }
   const run = await readWorkflowWorldRun(sessionId, { resolveData: "none" });
   if (run === undefined) return { kind: "denied" };

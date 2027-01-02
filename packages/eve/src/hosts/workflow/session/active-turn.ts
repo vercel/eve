@@ -389,6 +389,8 @@ export class ActiveTurn {
       case "workflow":
         this.runtimeResults.push({ kind: "workflow", message: admitted.message });
         return false;
+      case "handoff-to-world":
+        return false;
       case "cancel":
         if (
           (!settled || value.kind !== "cancel") &&

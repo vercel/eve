@@ -22,7 +22,7 @@ import type {
   SessionTurn,
 } from "#shared/session-types.js";
 import { ContextKey } from "#context/key.js";
-import type { StubScope } from "#shared/tool-stubs.js";
+import type { StubPlaybackSnapshot, StubScope } from "#shared/tool-stubs.js";
 import {
   SESSION_INBOX_CONTEXT_KEY,
   type SessionInboxAddress,
@@ -31,6 +31,7 @@ import {
   EARLIER_REMOTE_CALLER_CONTEXT_KEY_NAME,
   SESSION_CALLBACK_CONTEXT_KEY_NAME,
   STUB_CONTEXT_KEY,
+  STUB_STATE_CONTEXT_KEY,
 } from "#context/key-names.js";
 import type { HandleEventFn } from "#harness/types.js";
 import type { UploadPolicy } from "#shared/upload-policy.js";
@@ -92,6 +93,9 @@ export const AuthKey = new ContextKey<SessionAuthContext | null>("eve.auth", {
   persistence: "durable",
 });
 export const ToolStubsKey = new ContextKey<StubScope>(STUB_CONTEXT_KEY, {
+  persistence: "durable",
+});
+export const ToolStubStateKey = new ContextKey<StubPlaybackSnapshot>(STUB_STATE_CONTEXT_KEY, {
   persistence: "durable",
 });
 

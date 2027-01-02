@@ -1460,7 +1460,7 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     "hosts/runtime/workflow-run-reader.ts": ["invocation/owned-run.js"],
     "hosts/runtime/workflow-storage.ts": ["run-storage.js"],
     "hosts/runtime/workflow-tool-stubs.ts": ["tool-stub-submission.js", "world.js"],
-    "hosts/runtime/world-strategy.ts": ["default-world.js"],
+    "hosts/runtime/world-strategy.ts": ["default-world.js", "world-migration.js"],
     "services/provided-workflow-tools.ts": ["dynamic-workflow/tool.js"],
     "internal/build/host/build-deployment-id.ts": ["deployment-id.js"],
     "internal/build/host/compiled-artifacts.ts": ["world-target.js"],

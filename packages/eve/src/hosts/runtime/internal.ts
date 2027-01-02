@@ -69,6 +69,7 @@ export interface RuntimeStepDeliveryInput {
 export const SESSION_STRATEGY: unique symbol = Symbol.for("eve.runtime.session-strategy");
 
 export interface ReadRecordOptions {
+  readonly allowHandoff?: boolean;
   readonly fresh?: boolean;
   readonly maxAgeMs?: number;
 }

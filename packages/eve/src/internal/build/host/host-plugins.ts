@@ -40,7 +40,7 @@ export interface HostPluginsInput {
   readonly instrumentationSourcePaths?: readonly string[];
   readonly hostBundledPackageRoots?: readonly string[];
   readonly runtimeModules?: readonly string[];
-  readonly workflowArtifacts: WorkflowArtifacts;
+  readonly workflowArtifacts?: WorkflowArtifacts;
 }
 
 function isVirtualEveId(id: string): boolean {
@@ -48,12 +48,12 @@ function isVirtualEveId(id: string): boolean {
 }
 
 export function createHostPlugins(input: HostPluginsInput): Plugin[] {
-  const { quickjsAssetsDir, stepTargets, stepsPath, workflowsPath } = input.workflowArtifacts;
-  const diskStepTargets = stepTargets.filter((target) => !isVirtualEveId(target));
+  const wf = input.workflowArtifacts;
+  const diskStepTargets =
+    wf === undefined ? [] : wf.stepTargets.filter((target) => !isVirtualEveId(target));
   const diskSideEffectPaths = [
     ...diskStepTargets,
-    stepsPath,
-    workflowsPath,
+    ...(wf === undefined ? [] : [wf.stepsPath, wf.workflowsPath]),
     ...(input.instrumentationSourcePaths ?? []).filter((target) => !isVirtualEveId(target)),
     ...(input.runtimeModules ?? []).filter((target) => !isVirtualEveId(target)),
   ];
@@ -61,10 +61,12 @@ export function createHostPlugins(input: HostPluginsInput): Plugin[] {
     diskStepTargets.length === 0
       ? null
       : createStepTransformPlugin(input.appRoot, diskStepTargets, input.extensionMounts),
-    quickjsAssetsDir === undefined
-      ? createWorkflowQuickJSStubPlugin()
-      : createWorkflowFlowAssetsPlugin(quickjsAssetsDir),
-    createWorkflowWorldFactoryStubPlugin(),
+    wf === undefined
+      ? null
+      : wf.quickjsAssetsDir === undefined
+        ? createWorkflowQuickJSStubPlugin()
+        : createWorkflowFlowAssetsPlugin(wf.quickjsAssetsDir),
+    wf === undefined ? null : createWorkflowWorldFactoryStubPlugin(),
     createSideEffectModulesPlugin(input.appRoot, diskSideEffectPaths),
     createPseudoPackagePlugin(),
     createHostedGraphPlugin({

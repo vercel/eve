@@ -22,6 +22,7 @@ import {
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
 import { resolveInlineScheduleCollections } from "#schedules/tools/layers.js";
 import type { ChannelRoutePlan } from "#shared/host-metadata.js";
+import { EVE_WORLD_QUEUE_ROUTE_PATH, type EveHostMode } from "#shared/host-mode.js";
 import { WORKFLOW_BACKLOG_PATH, WORLD_POSTGRES_PACKAGE } from "#shared/postgres-chart.js";
 
 export type HostRouteVercelFunction = PrivateVercelFunctionKind;
@@ -84,6 +85,13 @@ export type HostRoute =
       readonly directQueuePrefix?: string;
       readonly privateVercelFunction?: "workflow-queue";
       readonly vercelFunction: "workflow-queue";
+    }
+  | {
+      readonly kind: "world-queue";
+      readonly method: "POST";
+      readonly path: string;
+      readonly privateVercelFunction?: "world-queue";
+      readonly vercelFunction: "world-queue";
     };
 
 export type ChannelHostRoute = Extract<HostRoute, { readonly kind: "channel" }>;
@@ -92,6 +100,7 @@ export type ConnectionEventHostRoute = Extract<HostRoute, { readonly kind: "conn
 export type ScheduleConsumerHostRoute = Extract<HostRoute, { readonly kind: "schedule-consumer" }>;
 export type WorkflowBacklogHostRoute = Extract<HostRoute, { readonly kind: "workflow-backlog" }>;
 export type WorkflowHostRoute = Extract<HostRoute, { readonly kind: "workflow" }>;
+export type WorldQueueHostRoute = Extract<HostRoute, { readonly kind: "world-queue" }>;
 
 export type DevelopmentOnlyHostRoute = Extract<
   HostRoute,
@@ -111,6 +120,7 @@ export const HOST_ROUTE_AUTH_CLASSIFICATION = {
   "schedule-consumer": "private-vercel-function",
   "workflow-backlog": "internal-cluster",
   workflow: "private-vercel-function",
+  "world-queue": "private-vercel-function",
 } as const satisfies Record<HostRoute["kind"], HostRouteAuthPolicy>;
 
 export interface HostScheduleTask extends ScheduleRegistration {
@@ -125,6 +135,7 @@ export interface HostRouteTable<M extends HostRouteMode = HostRouteMode> {
 interface HostRouteTableInputBase {
   readonly agentConfig: RuntimeAgentDefinition;
   readonly channelRoutes: ChannelRoutePlan;
+  readonly host?: EveHostMode;
   readonly scheduleRegistrations: readonly ScheduleRegistration[];
   readonly vercel: boolean;
   readonly vercelService?: boolean;
@@ -229,19 +240,29 @@ export function createHostRouteTable(
       vercelFunction: "schedule-queue",
     });
   }
-  if (servesWorkflowBacklog(input)) {
-    routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+  if (!development && input.host === "world") {
+    routes.push({
+      kind: "world-queue",
+      method: "POST",
+      path: staticVercelFunctionPath(EVE_WORLD_QUEUE_ROUTE_PATH),
+      vercelFunction: "world-queue",
+      ...(input.vercel && { privateVercelFunction: "world-queue" }),
+    });
+  } else {
+    if (servesWorkflowBacklog(input)) {
+      routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
+    }
+    routes.push({
+      kind: "workflow",
+      method: "ALL",
+      path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
+      vercelFunction: "workflow-queue",
+      ...(input.vercel && { privateVercelFunction: "workflow-queue" }),
+      ...(hasDirectWorkflowQueue(input) && {
+        directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
+      }),
+    });
   }
-  routes.push({
-    kind: "workflow",
-    method: "ALL",
-    path: staticVercelFunctionPath(EVE_WORKFLOW_FLOW_ROUTE_PATH),
-    vercelFunction: "workflow-queue",
-    ...(input.vercel && { privateVercelFunction: "workflow-queue" }),
-    ...(hasDirectWorkflowQueue(input) && {
-      directQueuePrefix: deriveEveWorkflowQueuePrefix(agentName),
-    }),
-  });
 
   const scheduleTasks = (development ? [] : input.scheduleRegistrations).map((task) => ({
     ...task,
