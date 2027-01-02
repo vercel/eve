@@ -1,6 +1,7 @@
 export { schedules } from "#schedules/client.js";
 export {
   defineDynamicSchedules,
+  ScheduleAlreadyExistsError,
   type DefinedDynamicSchedules,
   type DynamicSchedulesDefinition,
   type DynamicSchedulesRunArgs,

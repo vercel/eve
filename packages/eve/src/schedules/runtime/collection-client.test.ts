@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ContextContainer } from "#context/container.js";
-import { defineDynamicSchedules } from "#schedules/subscription.js";
+import { defineDynamicSchedules, ScheduleAlreadyExistsError } from "#schedules/subscription.js";
 import { inMemoryScheduleProvider } from "#schedules/providers/in-memory.js";
+import { vercelScheduleProvider } from "#schedules/providers/vercel.js";
+import { scheduleCollectionTools } from "#schedules/tools/collection.js";
+import { serializeInputSchema } from "#tools/schema.js";
 import {
   createScheduleCollectionClient,
   type ScheduleBoundCallContext,
@@ -305,5 +308,276 @@ describe("dynamic schedules client", () => {
     await client.update(created.name, { payload });
     await client.update(created.name, { payload, expression: input.expression });
     expect(timings).toEqual([cron, cron, input.expression]);
+  });
+
+  describe("idempotencyKey", () => {
+    it("enforces at-most-one creation across concurrent callers with the same key", async () => {
+      const { client } = setup();
+      const results = await Promise.allSettled([
+        client.create({ ...input, idempotencyKey: "req-concurrent-1" }),
+        client.create({ ...input, idempotencyKey: "req-concurrent-1" }),
+      ]);
+      const fulfilled = results.filter((result) => result.status === "fulfilled");
+      const rejected = results.filter((result) => result.status === "rejected");
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      const created = fulfilled[0]!.value;
+      const error = rejected[0]!.reason;
+      expect(error).toBeInstanceOf(ScheduleAlreadyExistsError);
+      expect(error).toMatchObject({
+        code: "schedule_already_exists",
+        scheduleName: created.name,
+      });
+      expect(created.displayName).toBe("report");
+      expect(created.name).toMatch(/^report--key-[0-9a-f]{32}$/u);
+      await expect(client.list()).resolves.toEqual({ cursor: null, data: [created] });
+    });
+
+    it("leaves exactly one schedule when a saved write loses its response and the caller retries", async () => {
+      const backing = inMemoryScheduleProvider();
+      let failOnce = true;
+      const provider = {
+        ...backing,
+        async create<TPayload>(
+          context: Parameters<typeof backing.create>[0],
+          schedule: Parameters<typeof backing.create<TPayload>>[1],
+        ) {
+          const saved = await backing.create(context, schedule);
+          if (failOnce) {
+            failOnce = false;
+            throw new Error("socket hang up");
+          }
+          return saved;
+        },
+      };
+      const definition = defineDynamicSchedules({
+        provider,
+        inputSchema: setup().definition.inputSchema,
+        auth: () => null,
+        run: async () => {},
+      });
+      const client = createScheduleCollectionClient(definition, callContext);
+
+      await expect(
+        client.create({ ...input, idempotencyKey: "req-lost-response" }),
+      ).rejects.toThrow("socket hang up");
+
+      let retryError: unknown;
+      try {
+        await client.create({ ...input, idempotencyKey: "req-lost-response" });
+      } catch (error) {
+        retryError = error;
+      }
+      expect(retryError).toBeInstanceOf(ScheduleAlreadyExistsError);
+      const conflict = retryError as ScheduleAlreadyExistsError;
+      const listed = await client.list();
+      expect(listed.data).toHaveLength(1);
+      expect(listed.data[0]!.name).toBe(conflict.scheduleName);
+      expect(listed.data[0]!.displayName).toBe("report");
+      await expect(client.get(conflict.scheduleName)).resolves.toMatchObject({
+        name: conflict.scheduleName,
+        displayName: "report",
+        payload,
+      });
+    });
+
+    it("creates distinct schedules for different or omitted keys and preserves the 256-char budget", async () => {
+      const { client } = setup();
+      const first = await client.create({ ...input, idempotencyKey: "key-a" });
+      const second = await client.create({ ...input, idempotencyKey: "key-b" });
+      const unkeyed = await client.create(input);
+      expect(new Set([first.name, second.name, unkeyed.name]).size).toBe(3);
+      expect(first.displayName).toBe("report");
+      expect(second.displayName).toBe("report");
+      expect(unkeyed.displayName).toBe("report");
+
+      const longest = await client.create({
+        ...input,
+        name: "r".repeat(256),
+        idempotencyKey: "key-long",
+      });
+      expect(longest.name).toHaveLength(256);
+      expect(longest.displayName).toBe("r".repeat(218));
+      await expect(client.get(longest.name)).resolves.toMatchObject({
+        displayName: "r".repeat(218),
+      });
+    });
+
+    it("isolates identical keys across principals and collections", async () => {
+      const { definition, provider } = setup();
+      const alice = createScheduleCollectionClient(definition, callContext);
+      const bob = createScheduleCollectionClient(definition, {
+        ...callContext,
+        session: {
+          ...callContext.session,
+          id: "session-bob",
+          auth: {
+            current: { ...callContext.session.auth.current!, principalId: "bob" },
+            initiator: null,
+          },
+        },
+      });
+      const otherCollection = createScheduleCollectionClient(definition, {
+        ...callContext,
+        collection: "reminders",
+      });
+
+      const aliceCreated = await alice.create({ ...input, idempotencyKey: "shared-key" });
+      const bobCreated = await bob.create({ ...input, idempotencyKey: "shared-key" });
+      const otherCreated = await otherCollection.create({
+        ...input,
+        idempotencyKey: "shared-key",
+      });
+
+      expect(new Set([aliceCreated.name, bobCreated.name, otherCreated.name]).size).toBe(3);
+      await expect(alice.list()).resolves.toEqual({ cursor: null, data: [aliceCreated] });
+      await expect(bob.list()).resolves.toEqual({ cursor: null, data: [bobCreated] });
+      await expect(otherCollection.list()).resolves.toEqual({ cursor: null, data: [otherCreated] });
+      expect(provider.kind).toBe("in-memory");
+    });
+
+    it.each(["", "   ", "k".repeat(257)])(
+      "rejects invalid idempotencyKey %j before resolving scope or preparing payload",
+      async (idempotencyKey) => {
+        const { definition, create } = setup();
+        const scope = vi.fn(() => "alice");
+        const preparePayload = vi.fn(
+          (value: { task: string; destination: "my-dm" | "team-channel" }) => value,
+        );
+        const client = createScheduleCollectionClient(
+          { ...definition, scope, preparePayload },
+          callContext,
+        );
+        await expect(client.create({ ...input, idempotencyKey })).rejects.toThrow(
+          "Schedule idempotencyKey must be a nonempty string",
+        );
+        expect(scope).not.toHaveBeenCalled();
+        expect(preparePayload).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      },
+    );
+
+    it("does not expose idempotencyKey on generated model-facing schedule tools", async () => {
+      const { definition } = setup();
+      for (const toolMode of [true, "deferred"] as const) {
+        const tools = scheduleCollectionTools({ ...definition, tool: toolMode }, "requests");
+        const createTool = tools?.schedule__requests__create;
+        expect(createTool).toBeDefined();
+        const serialized = serializeInputSchema(createTool!.inputSchema) as {
+          properties?: Record<string, unknown>;
+          additionalProperties?: boolean;
+        };
+        expect(serialized.properties).toBeDefined();
+        expect(serialized.properties).not.toHaveProperty("idempotencyKey");
+        expect(serialized.additionalProperties).toBe(false);
+        const standard = (
+          createTool!.inputSchema as {
+            "~standard": {
+              validate(value: unknown): Promise<{ issues?: unknown[] }> | { issues?: unknown[] };
+            };
+          }
+        )["~standard"];
+        const validation = await standard.validate({
+          ...input,
+          idempotencyKey: "req-1",
+        });
+        expect(validation.issues?.length).toBeGreaterThan(0);
+      }
+    });
+
+    it("enforces deterministic name and 409 conflict through vercelScheduleProvider on lost-response retry", async () => {
+      vi.stubEnv("VERCEL", "1");
+      vi.stubEnv("VERCEL_ENV", "production");
+      vi.stubEnv(
+        "VERCEL_OIDC_TOKEN",
+        `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(
+          JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 }),
+        ).toString("base64url")}.signature`,
+      );
+      try {
+        const stored = new Map<string, Record<string, unknown>>();
+        let dropFirstResponse = true;
+        const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+          const requestUrl = new URL(String(url));
+          if (init?.method === "POST" && requestUrl.pathname === "/v1/schedules") {
+            const body = JSON.parse(String(init.body)) as {
+              name: string;
+              namespace: string;
+              expression: Record<string, unknown>;
+              timezone?: string;
+            };
+            const key = `${body.namespace}\0${body.name}`;
+            if (stored.has(key)) {
+              return Response.json(
+                {
+                  error: {
+                    code: "schedule_already_exists",
+                    message: "Schedule already exists",
+                  },
+                },
+                { status: 409 },
+              );
+            }
+            const record = {
+              createdAt: 1,
+              expression: body.expression,
+              name: body.name,
+              namespace: body.namespace,
+              scheduleId: "sch_vercel_1",
+              state: "active",
+              timezone: body.timezone ?? "UTC",
+              updatedAt: 1,
+            };
+            stored.set(key, record);
+            if (dropFirstResponse) {
+              dropFirstResponse = false;
+              throw new Error("connection reset");
+            }
+            return Response.json(record);
+          }
+          if (init?.method === "GET" && requestUrl.pathname === "/v1/schedules") {
+            const namespace = requestUrl.searchParams.get("namespace");
+            const data = [...stored.values()].filter((record) => record.namespace === namespace);
+            return Response.json({ data, cursor: null });
+          }
+          return Response.json({ error: { code: "not_found" } }, { status: 404 });
+        });
+        const provider = vercelScheduleProvider({ fetch: fetchImpl });
+        const definition = defineDynamicSchedules({
+          provider,
+          inputSchema: setup().definition.inputSchema,
+          auth: () => null,
+          run: async () => {},
+        });
+        const client = createScheduleCollectionClient(definition, callContext);
+
+        await expect(client.create({ ...input, idempotencyKey: "vercel-req-1" })).rejects.toThrow(
+          "connection reset",
+        );
+
+        await expect(
+          client.create({ ...input, idempotencyKey: "vercel-req-1" }),
+        ).rejects.toBeInstanceOf(ScheduleAlreadyExistsError);
+
+        expect(stored.size).toBe(1);
+        const firstBody = JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body)) as {
+          name: string;
+          namespace: string;
+        };
+        const secondBody = JSON.parse(String(fetchImpl.mock.calls[1]![1]?.body)) as {
+          name: string;
+          namespace: string;
+        };
+        expect(firstBody.name).toBe(secondBody.name);
+        expect(firstBody.namespace).toBe(secondBody.namespace);
+        expect(firstBody.name).toMatch(/^report--key-[0-9a-f]{32}$/u);
+
+        const page = await client.list();
+        expect(page.data).toHaveLength(1);
+        expect(page.data[0]!.displayName).toBe("report");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

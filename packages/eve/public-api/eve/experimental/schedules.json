@@ -3,6 +3,7 @@
   "DynamicSchedulesDefinition",
   "DynamicSchedulesRunArgs",
   "DynamicSchedulesToFn",
+  "ScheduleAlreadyExistsError",
   "ScheduleApprovals",
   "ScheduleAuthResult",
   "ScheduleClient",

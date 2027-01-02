@@ -199,9 +199,33 @@ export interface ScheduleProvider {
   validateExpression?(expression: ScheduleExpression): void | Promise<void>;
 }
 
+/**
+ * Thrown when creating a schedule whose management name already exists in the authorized scope,
+ * such as a duplicate or retried `create()` call with the same `idempotencyKey`.
+ */
+export class ScheduleAlreadyExistsError extends Error {
+  /** Machine-readable conflict code matching the Schedules API. */
+  readonly code = "schedule_already_exists" as const;
+  /** Management name of the conflicting schedule. */
+  readonly scheduleName: string;
+
+  constructor(scheduleName: string, options?: ErrorOptions) {
+    super(`Schedule ${JSON.stringify(scheduleName)} already exists.`, options);
+    this.name = "ScheduleAlreadyExistsError";
+    this.scheduleName = scheduleName;
+  }
+}
+
 /** Input to create a schedule through the authenticated schedules client. */
 export interface ScheduleClientCreate<TPayload> {
   readonly expression: ScheduleTiming;
+  /**
+   * Request-scoped key that enforces at-most-one schedule creation for this `name` within the
+   * resolved collection and scope. When set, eve derives a deterministic management name suffix
+   * from the key instead of a random UUID so concurrent callers and lost-response retries cannot
+   * create duplicate schedules; a duplicate rejects with {@link ScheduleAlreadyExistsError}.
+   */
+  readonly idempotencyKey?: string;
   /** Display label. Creation allocates a unique management name returned in the receipt. */
   readonly name: string;
   readonly payload: TPayload;
