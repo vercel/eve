@@ -191,7 +191,9 @@ export interface TeamsReceiveTarget {
 export type TeamsInboundResult = ChannelInboundResult;
 
 /** Result of a Teams HITL submission authorization hook. Return `null` to reject. */
-export type TeamsAnswerResult = { readonly auth: SessionAuthContext | null } | null;
+export type TeamsAnswerResult = {
+  readonly auth: SessionAuthContext | null;
+} | null;
 
 /** Result of a non-HITL Teams invoke hook. A `Response` returns verbatim, a plain object is JSON-encoded as the body, and `null`/`undefined` yields a 200 OK. */
 export type TeamsInvokeResult = Record<string, unknown> | Response | null | undefined;
@@ -248,6 +250,8 @@ export interface TeamsChannelConfig {
   readonly events?: TeamsChannelEvents;
   /** Inbound attachment handling. File ingestion is off unless `enabled: true`. */
   readonly files?: TeamsFilesConfig;
+  /** Auth attribute keys that may differ between one person's messages without splitting queued or steering turns. Defaults to `["activity_id"]`; `[]` compares every key. */
+  readonly preserveAuthAttributes?: readonly string[];
   /** Override the default webhook route path (`/eve/v1/teams`). */
   readonly route?: string;
   /**
@@ -339,7 +343,10 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
   const onMessage = config.onMessage ?? defaultOnMessage;
   const onAnswers =
     config.onAnswers ?? (config.onMessage === undefined ? defaultOnAnswers : dropUnmappedAnswer);
-  const mergedEvents: TeamsChannelEvents = { ...defaultEvents, ...config.events };
+  const mergedEvents: TeamsChannelEvents = {
+    ...defaultEvents,
+    ...config.events,
+  };
 
   return defineChannel<
     TeamsChannelState,
@@ -348,6 +355,7 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
     TeamsInstrumentationMetadata
   >({
     turnPolicy: config.turnPolicy,
+    preserveAuthAttributes: config.preserveAuthAttributes ?? ["activity_id"],
     uploadPolicy: config.files?.uploadPolicy,
     state: initialTeamsState(),
     fetchFile: createTeamsFetchFile(filesPolicy, {
@@ -368,7 +376,9 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
 
     deliver(
       payload,
-      channel: TeamsChannelContext & { readonly session: ChannelContext["session"] },
+      channel: TeamsChannelContext & {
+        readonly session: ChannelContext["session"];
+      },
     ) {
       const state = payload.state;
       const cards = state?.pendingPromptCards;
@@ -382,7 +392,10 @@ export function teamsChannel(config: TeamsChannelConfig = {}): TeamsChannel {
       const sender = payload.message === undefined ? undefined : state?.triggeringUser;
       const responders =
         caller !== null && sender !== undefined && sender !== null
-          ? { ...state?.approvalResponderAccounts, [caller.principalId]: sender }
+          ? {
+              ...state?.approvalResponderAccounts,
+              [caller.principalId]: sender,
+            }
           : state?.approvalResponderAccounts;
       if (responders !== undefined) {
         channel.state.approvalResponderAccounts = {
@@ -554,7 +567,10 @@ function buildTeamsHandle(input: {
   const api = input.config.api;
   const credentials = input.config.credentials;
 
-  function requireAddress(): { readonly conversationId: string; readonly serviceUrl: string } {
+  function requireAddress(): {
+    readonly conversationId: string;
+    readonly serviceUrl: string;
+  } {
     const conversationId = state.conversationId ?? "";
     const serviceUrl = state.serviceUrl ?? "";
     if (!conversationId || !serviceUrl) {
@@ -801,7 +817,10 @@ async function handleInvoke(input: {
   }
 
   if (input.config.onInvoke === undefined) return teamsOk();
-  const ctx = buildTeamsBinding({ config: input.config, state: stateFromActivity(input.activity) });
+  const ctx = buildTeamsBinding({
+    config: input.config,
+    state: stateFromActivity(input.activity),
+  });
   const result = await input.config.onInvoke(ctx, input.activity);
   if (result instanceof Response) return result;
   if (result && typeof result === "object") return Response.json(result);
