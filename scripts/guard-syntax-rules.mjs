@@ -1496,7 +1496,6 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
     ],
     "hosts/local/runs.ts": ["runtime/framework-workflow-bodies.js", "tools/run.js"],
     "hosts/local/runtime.ts": ["runtime/child-binding.js", "tools/apply-run-messages.js"],
-    "hosts/local/workflow-shim.ts": ["tools/step-execution.js", "tools/step.js"],
     "hosts/runtime/subagent-adapter.ts": ["subagents/adapter.js"],
     "hosts/runtime/workflow-callbacks.ts": [
       "session-inbox/owner.js",
@@ -1507,7 +1506,10 @@ export const WORKFLOW_ENTRY_CALLERS = new Map(
       "invocation/owned-run.js",
       "invocation/workflow-execution.js",
       "runtime.js",
+      "runtime/child-binding.js",
       "subscriptions/owner.js",
+      "tools/in-process-runs.js",
+      "tools/in-process-shim.js",
     ],
     "hosts/runtime/workflow-run-reader.ts": ["invocation/owned-run.js"],
     "hosts/runtime/workflow-storage.ts": ["run-storage.js"],

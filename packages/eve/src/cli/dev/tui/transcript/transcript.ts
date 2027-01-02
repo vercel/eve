@@ -299,17 +299,22 @@ export class ConversationTranscript {
           if (!this.#placedIds.has(row.id!)) arrivals.push(row);
         }
       }
-      const settled = calls.every((candidate) => candidate.status === "settled");
+      const settled =
+        task.status === "ended" ||
+        (task.status !== "running" && calls.every((candidate) => candidate.status === "settled"));
       if (settled) record.settledAtMs ??= now;
       const finishing = settled && activity.pending && working;
       if ((settled && !finishing) || (!settled && stopping)) {
         record.ended = true;
+        const settledOutcome =
+          task.outcome === "cancelled" ? "interrupted" : (task.outcome ?? call.outcome);
         arrivals.push(
           endLine(
             record,
             settled
               ? {
                   ...call,
+                  outcome: settledOutcome,
                   output: callOutputSource(sessionTables(conversation.view), call.callId)?.output,
                 }
               : { outcome: "interrupted", status: "settled" },

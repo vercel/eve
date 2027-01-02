@@ -42,7 +42,8 @@ export {
   withoutTurnInput,
   type ResolvedStepInput,
 } from "./delivery.js";
-export { readHitlState } from "./requests.js";
+export { readHitlState, writeHitlState } from "./requests.js";
+export type { Relay } from "./relays.js";
 export { checkResponders, weighResponders, type PendingResponder } from "./responders.js";
 export { holdsHitlRequests } from "./view.js";
 

@@ -10,7 +10,12 @@ import {
 } from "#channel/adapter.js";
 import { buildAdapterContext } from "#channel/adapter-context.js";
 import { WAIT_UNTIL_TIMEOUT_MS } from "#channel/background-work.js";
-import { isCompiledChannel, type CompiledChannel } from "#channel/compiled-channel.js";
+import {
+  isCompiledChannel,
+  setChannelInstrumentationKind,
+  type CompiledChannel,
+} from "#channel/compiled-channel.js";
+import { buildChannelInstrumentationProjection } from "#channel/instrumentation.js";
 import { attachCommandDelivery } from "#channel/delivery.js";
 import type {
   DeliverPayload,
@@ -20,10 +25,28 @@ import type {
   SessionCommandResult,
   TurnMode,
 } from "#channel/types.js";
+import {
+  createCrossChannelToFn,
+  type CrossChannelTarget,
+  type CrossChannelToFn,
+} from "#channel/cross-channel-receive.js";
+import { buildConversationContext } from "#channel/conversation-context.js";
+import { withLiveChannelState } from "#channel/live-channel-state.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
-import { AuthKey, ContinuationTokenKey, SessionIdKey, SessionKey } from "#context/keys.js";
+import { ConversationContextKey } from "#context/conversation-context.js";
+import {
+  AuthKey,
+  ChannelInstrumentationKey,
+  ContinuationHookTokensKey,
+  ContinuationTokenKey,
+  SessionIdKey,
+  SessionKey,
+  ToolChannelKey,
+} from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
+import { channelOf } from "#definitions/frame.js";
+import { ChannelKey } from "#execution/session/runtime-context-keys.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
@@ -44,7 +67,11 @@ import type { RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
+  alias?(token: string, sessionId: string): void;
+  entries?(): ReadonlyArray<readonly [string, CompiledChannel<any, any, any>]>;
+  find?(key: string): CompiledChannel<any, any, any> | undefined;
   require(key: string, sessionId?: string): CompiledChannel<any, any, any>;
+  resolveAlias?(token: string): string | undefined;
 }
 
 export class ChannelNotRegisteredError extends Error {
@@ -63,7 +90,16 @@ export const MAX_CHANNEL_META_BYTES = 64 * 1024;
 const utf8 = new TextEncoder();
 const log = createLogger("hosts.channel-dispatch");
 
-export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
+function resolveInstrumentationEnvironment(): "development" | "preview" | "production" {
+  const env = typeof process !== "undefined" ? process.env : undefined;
+  if (env?.EVE_DEV === "1" || env?.VERCEL_ENV === "development") return "development";
+  return env?.VERCEL_ENV === "preview" ? "preview" : "production";
+}
+
+export function toReadable<T>(
+  iterable: AsyncIterable<T>,
+  onCancel?: () => void,
+): ReadableStream<T> {
   const iterator = iterable[Symbol.asyncIterator]();
   return new ReadableStream<T>({
     async pull(controller) {
@@ -72,6 +108,7 @@ export function toReadable<T>(iterable: AsyncIterable<T>): ReadableStream<T> {
       else controller.enqueue(next.value);
     },
     async cancel() {
+      onCancel?.();
       await iterator.return?.();
     },
   });
@@ -100,30 +137,43 @@ export function assertChannelMetaBounds(
 
 export function createRuntimeChannelRegistry(
   channels: Readonly<Record<string, RuntimeChannelInput>>,
+  sharedAliases?: Map<string, string>,
 ): RuntimeChannelRegistry {
   const compiled = new Map<string, CompiledChannel<any, any, any>>();
   for (const [key, input] of Object.entries(channels)) {
     if (key.length === 0) {
       throw new Error("createAgent(config, { channels }) keys must be non-empty strings.");
     }
-    compiled.set(
-      key,
-      isCompiledChannel(input)
-        ? input
-        : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
-            any,
-            any,
-            any
-          >),
-    );
+    const ch = isCompiledChannel(input)
+      ? input
+      : (defineChannel(input as ChannelDefinition<any, any, any, any>) as CompiledChannel<
+          any,
+          any,
+          any
+        >);
+    setChannelInstrumentationKind(ch, `channel:${key}`);
+    compiled.set(key, ch);
   }
+  const aliases = sharedAliases ?? new Map<string, string>();
   return {
+    alias(token, sessionId) {
+      aliases.set(token, sessionId);
+    },
+    entries() {
+      return [...compiled.entries()];
+    },
+    find(key) {
+      return compiled.get(key);
+    },
     require(key, sessionId) {
       const channel = compiled.get(key);
       if (channel === undefined) {
         throw new ChannelNotRegisteredError(key, sessionId);
       }
       return channel;
+    },
+    resolveAlias(token) {
+      return aliases.get(token);
     },
   };
 }
@@ -202,10 +252,14 @@ interface EmbeddedChannel extends Pick<
     adapter: ChannelAdapter | undefined,
     options: {
       readonly auth?: SessionAuthContext | null;
+      readonly callback?: import("#channel/types.js").SessionCallback;
       readonly continuationToken?: string;
       readonly deliveryId?: string;
+      readonly idempotencyKey?: string;
       readonly principalPolicy?: PrincipalPolicy;
+      readonly reply?: true;
       readonly turnPolicy?: TurnMode;
+      readonly typedAnswers?: false;
     },
   ) => Promise<Delivery>;
   readonly waitUntil: (promise: Promise<unknown>) => void;
@@ -225,11 +279,24 @@ export function createEmbeddedChannelRuntime(
   ): Promise<SessionCommandResult<TCommand>> => {
     const handle = runtime.session(sessionId);
     if (command.kind === "prewarm") {
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" } as SessionCommandResult<TCommand>;
+      }
       await backend.prewarm(sessionId);
       return { status: "ready" } as SessionCommandResult<TCommand>;
     }
     if (command.kind === "reset") {
-      const delivery = await handle.end({ waitUntil });
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" } as SessionCommandResult<TCommand>;
+      }
+      const delivery =
+        backend.endSession !== undefined
+          ? await backend.endSession(sessionId, {
+              ...(command.deliveryId !== undefined && { deliveryId: command.deliveryId }),
+              ...(command.reason !== undefined && { reason: command.reason }),
+              waitUntil,
+            })
+          : await handle.end({ waitUntil });
       await delivery.result().catch(() => undefined);
       return attachCommandDelivery(
         { previousSessionId: sessionId, status: "reset" } as SessionCommandResult<TCommand>,
@@ -238,29 +305,60 @@ export function createEmbeddedChannelRuntime(
     }
     if (command.kind === "cancel" || command.kind === "clear" || command.kind === "compact") {
       const delivery =
-        command.kind === "cancel"
-          ? await handle.cancel({
-              ...(command.turnId !== undefined && { turnId: command.turnId }),
+        backend.runControl !== undefined
+          ? await backend.runControl(sessionId, {
+              ...(command.deliveryId !== undefined && { deliveryId: command.deliveryId }),
+              kind: command.kind,
+              ...(command.kind === "cancel" &&
+                command.turnId !== undefined && { turnId: command.turnId }),
               waitUntil,
             })
-          : await handle[command.kind]({ waitUntil });
+          : command.kind === "cancel"
+            ? await handle.cancel({
+                ...(command.turnId !== undefined && { turnId: command.turnId }),
+                waitUntil,
+              })
+            : await handle[command.kind]({ waitUntil });
       return attachCommandDelivery(
-        { sessionId, status: "accepted" } as SessionCommandResult<TCommand>,
+        {
+          deliveryId: delivery.deliveryId,
+          sessionId,
+          status: "accepted",
+        } as SessionCommandResult<TCommand>,
         delivery,
       );
     }
+    if (command.kind === "emit-data") {
+      const emitted = (await backend.emitData?.(sessionId, command.data)) ?? false;
+      return (
+        emitted ? { sessionId, status: "accepted" } : { status: "session_not_active" }
+      ) as SessionCommandResult<TCommand>;
+    }
     if (command.kind === "send") {
-      if ("reply" in command && command.reply === true) {
-        throw new Error(
-          'Embedded channel runtime does not support reply-only sends ("session.reply()").',
-        );
+      const isReply = "reply" in command && command.reply === true;
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "session_not_active" } as SessionCommandResult<TCommand>;
       }
-      const deliveryId = command.idempotencyKey ?? command.delivery?.deliveryId;
+      const deliveryId = command.delivery?.deliveryId ?? command.idempotencyKey;
+      const callerCallback =
+        "caller" in command && command.caller?.replyTo.kind === "callback"
+          ? {
+              callId: command.caller.callId,
+              subagentName: command.caller.subagentName,
+              token: command.caller.replyTo.token,
+              url: command.caller.replyTo.url,
+            }
+          : undefined;
       const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
         auth: command.auth,
+        ...(callerCallback !== undefined && { callback: callerCallback }),
         continuationToken,
         deliveryId,
+        ...(command.idempotencyKey !== undefined && { idempotencyKey: command.idempotencyKey }),
         principalPolicy: command.principalPolicy,
+        ...(isReply && { reply: true as const }),
+        ...("caller" in command &&
+          command.caller !== undefined && { typedAnswers: false as const }),
         turnPolicy: command.turnPolicy,
       });
       return attachCommandDelivery(
@@ -272,7 +370,9 @@ export function createEmbeddedChannelRuntime(
         delivery,
       );
     }
-    throw new Error(`Embedded channel runtime does not support session command "${command.kind}".`);
+    throw new Error(
+      `Embedded channel runtime does not support session command "${String((command as { readonly kind?: unknown }).kind)}".`,
+    );
   };
 
   return {
@@ -289,19 +389,57 @@ export function createEmbeddedChannelRuntime(
       return await dispatch(existingId, command, successor?.adapter, continuationToken);
     },
     dispatchSession: ({ command, sessionId }) => dispatch(sessionId, command),
-    getEventStream: async (sessionId, streamOptions): Promise<ReadableStream<SessionStreamEvent>> =>
-      toReadable(runtime.session(sessionId).stream(streamOptions)),
-    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> =>
-      toReadable(
+    getEventStream: async (
+      sessionId,
+      streamOptions,
+    ): Promise<ReadableStream<SessionStreamEvent>> => {
+      await backend.assertStreamReadable?.(sessionId);
+      if ((await backend.readRecord(sessionId)) === undefined) {
+        throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
+          name: "WorkflowRunNotFoundError",
+        });
+      }
+      const cancelController = new AbortController();
+      const signal =
+        streamOptions?.signal === undefined
+          ? cancelController.signal
+          : AbortSignal.any([streamOptions.signal, cancelController.signal]);
+      return toReadable(runtime.session(sessionId).stream({ ...streamOptions, signal }), () =>
+        cancelController.abort(),
+      );
+    },
+    getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
+      await backend.assertStreamReadable?.(sessionId);
+      if ((await backend.readRecord(sessionId)) === undefined) {
+        throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
+          name: "WorkflowRunNotFoundError",
+        });
+      }
+      const cancelController = new AbortController();
+      const signal =
+        streamOptions?.signal === undefined
+          ? cancelController.signal
+          : AbortSignal.any([streamOptions.signal, cancelController.signal]);
+      return toReadable(
         (async function* () {
-          for await (const { line } of backend.streamLines(sessionId, streamOptions)) yield line;
+          for await (const { line } of backend.streamLines(sessionId, {
+            ...streamOptions,
+            signal,
+          })) {
+            yield line;
+          }
         })(),
-      ),
+        () => cancelController.abort(),
+      );
+    },
     getStreamTailIndex: channel.getStreamTailIndex,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),
     async prewarmSession(sessionId) {
+      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
+        return { status: "no_active_session" };
+      }
       await backend.prewarm(sessionId);
       return { status: "ready" };
     },
@@ -342,7 +480,12 @@ export async function capAdapterWait<T>(work: Promise<T>): Promise<T> {
   }
 }
 
-export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorChannelHost {
+export function createActorChannelHost(
+  registry: RuntimeChannelRegistry,
+  options: {
+    readonly getRuntime?: (channelName?: string) => Runtime | undefined;
+  } = {},
+): ActorChannelHost {
   const liveSlices = new WeakMap<object, LiveSliceState>();
 
   const requireAdapter = (
@@ -373,7 +516,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
     if (
       existing !== undefined &&
       existing.expectedDispatchedSeq === binding.dispatchedSeq &&
-      existing.binding.turnId === binding.turnId
+      (existing.binding.turnId === binding.turnId || existing.binding.turnId === undefined)
     ) {
       existing.binding = binding;
       return existing;
@@ -401,6 +544,17 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
           });
           await contextStorage.run(container, () => callAdapterEventHandler(adapter, event, ctx));
           live.state = ctx.state;
+          const aliased = container.get(ContinuationTokenKey);
+          const claimedTokens = container.get(ContinuationHookTokensKey);
+          if (claimedTokens !== undefined) {
+            for (const token of claimedTokens) {
+              registry.alias?.(token, sessionId);
+            }
+          }
+          if (aliased !== undefined && aliased !== live.binding.continuationToken) {
+            live.binding = { ...live.binding, continuationToken: aliased };
+            registry.alias?.(aliased, sessionId);
+          }
         },
         onSettle: () => adapter.settle?.(live.state),
         onClose: () => adapter.close?.(live.state),
@@ -413,6 +567,66 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
   };
 
   return {
+    seedStepContext(ctx, { binding, drive, sessionId }) {
+      const adapter = requireAdapter(binding, sessionId);
+      if (adapter === undefined) return;
+      const live = ensureLiveSlice(drive, adapter, binding, sessionId);
+      const refreshChannelContext = () => {
+        const liveAdapter = { ...adapter, state: live.state };
+        ctx.setVirtualContext(ChannelKey, liveAdapter);
+        ctx.setVirtualContext(
+          ChannelInstrumentationKey,
+          buildChannelInstrumentationProjection({
+            adapter: liveAdapter,
+            channelName: binding.channelKey,
+          }),
+        );
+        ctx.setVirtualContext(
+          ConversationContextKey,
+          buildConversationContext(
+            {
+              adapter: liveAdapter,
+              auth: binding.auth,
+              channelName: binding.channelKey,
+              continuationToken: binding.continuationToken,
+              input: {},
+            },
+            resolveInstrumentationEnvironment(),
+          ),
+        );
+      };
+      refreshChannelContext();
+      const crossChannelTargets: CrossChannelTarget[] = (registry.entries?.() ?? []).map(
+        ([name, compiled]) => ({
+          adapter: compiled.adapter,
+          definition: compiled,
+          name,
+          ...(compiled.receive !== undefined && { receive: compiled.receive }),
+          ...(compiled.turnPolicy !== undefined && { turnPolicy: compiled.turnPolicy }),
+        }),
+      );
+      const crossChannelTo: CrossChannelToFn = (targetChannel, target) => {
+        const matched = crossChannelTargets.find(
+          (entry) =>
+            (entry.definition as unknown) === targetChannel ||
+            (typeof targetChannel === "string" && entry.name === targetChannel),
+        );
+        const rt = options.getRuntime?.(matched?.name);
+        if (rt === undefined) {
+          throw new Error("Cross-channel delivery is unavailable in this runtime context.");
+        }
+        return createCrossChannelToFn(rt, crossChannelTargets)(targetChannel, target);
+      };
+      ctx.setVirtualContext(ToolChannelKey, {
+        get channel() {
+          return withLiveChannelState(channelOf(ctx), {
+            getState: () => live.state,
+            persist: refreshChannelContext,
+          });
+        },
+        to: crossChannelTo,
+      });
+    },
     async recover({ binding, drive, ended, nextLineSeq, readLines, sessionId, filteredSkips }) {
       const adapter = requireAdapter(binding, sessionId);
       if (adapter === undefined) {
@@ -512,7 +726,7 @@ export function createActorChannelHost(registry: RuntimeChannelRegistry): ActorC
       }
 
       const baseBinding: ChannelBindingRecord = {
-        ...binding,
+        ...live.binding,
         dispatchedSeq: nextDispatchedSeq,
         ...(sawEnded && { retired: true as const }),
       };

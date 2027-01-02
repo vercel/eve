@@ -1,7 +1,8 @@
 // @linux-only: provider tool stubs; compiled from memory
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
+import { createEmbeddedRuntime } from "#hosts/runtime/channel-route.js";
+import { createAgent as createEmbeddedAgent } from "#hosts/runtime/server-runtime.js";
 import { mockModel, type MockModelTool } from "#evals/mock-model.js";
 import { always } from "#public/tools/approval/index.js";
 import { agent } from "#tools/framework/agent-entry.js";
@@ -62,7 +63,8 @@ async function searchOnce(input: {
       },
     }),
   });
-  const runtime = createLocalRuntime({ agent: root });
+  const embedded = createEmbeddedAgent(root.config!);
+  const runtime = createEmbeddedRuntime(embedded);
   try {
     await runtime.createSession({
       adapter: { kind: "http" },
@@ -75,7 +77,7 @@ async function searchOnce(input: {
     await expect.poll(() => done, { timeout: 10_000 }).toBe(true);
     return { offered, searched };
   } finally {
-    await runtime.dispose();
+    await embedded.close();
   }
 }
 
@@ -146,7 +148,8 @@ describe("web_search stubs", () => {
         },
       }),
     });
-    const runtime = createLocalRuntime({ agent: root });
+    const embedded = createEmbeddedAgent(root.config!);
+    const runtime = createEmbeddedRuntime(embedded);
     try {
       await runtime.createSession({
         adapter: { kind: "http" },
@@ -158,7 +161,7 @@ describe("web_search stubs", () => {
       expect(copyTools[0]?.inputSchema).toEqual(copyOffered);
       expect(copyTools[0]?.name).toBe("web_search");
     } finally {
-      await runtime.dispose();
+      await embedded.close();
     }
   });
 });

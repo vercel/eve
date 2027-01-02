@@ -2,17 +2,12 @@ import type { LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import type { Runtime } from "#channel/types.js";
-import { ResponseSegment } from "#client/session-utils.js";
 import { defineHook, type HookContext, type HookDefinition } from "#definitions/authoring/hook.js";
 import { defineDynamic as defineDynamicModel } from "#definitions/authoring/model.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
+import type { RuntimeSessionHandle } from "#hosts/runtime/types.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
-import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
 import { textStreamResult } from "#testing/scripted-model.js";
 
 const ALICE = {
@@ -42,11 +37,11 @@ async function until(log: readonly string[], entry: string, count: number): Prom
   }
 }
 
-function createEventStream(events: ReadableStream<SessionStreamEvent>) {
-  const reader = events.getReader();
+function createEventStream(events: AsyncIterable<SessionStreamEvent>) {
+  const iterator = events[Symbol.asyncIterator]();
   const nextUntil = async (matches: (event: SessionStreamEvent) => boolean) => {
     const collected: SessionStreamEvent[] = [];
-    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
       collected.push(next.value);
       if (matches(next.value)) return collected;
     }
@@ -54,13 +49,7 @@ function createEventStream(events: ReadableStream<SessionStreamEvent>) {
   };
   return {
     dispose: () => {
-      try {
-        reader.releaseLock();
-      } catch {}
-    },
-    nextTurn: () => {
-      const segment = new ResponseSegment();
-      return nextUntil((event) => segment.observe(event));
+      void iterator.return?.();
     },
     nextUntil,
   };
@@ -71,9 +60,8 @@ async function runSession(input: {
   readonly hooks: Readonly<Record<string, HookDefinition>>;
   readonly firstCall?: Promise<void>;
   readonly drive: (session: {
-    readonly continuationToken: string;
     readonly log: string[];
-    readonly runtime: Runtime;
+    readonly session: RuntimeSessionHandle;
     readonly stream: ReturnType<typeof createEventStream>;
   }) => Promise<void>;
 }): Promise<{ readonly log: string[]; readonly inputs: string[]; readonly prompts: string[] }> {
@@ -103,36 +91,27 @@ async function runSession(input: {
       },
     },
   });
-  const agent = await createAgent({
-    appRoot: "/virtual/eve-memory-app",
+  const agent = createAgent({
     defaultTools: false,
     hooks: { observe, ...input.hooks },
     model: defineDynamicModel(() => ({ model, modelContextWindowTokens: 200_000 })),
     name: input.name,
-    sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
   });
-  const continuationToken = `http:${input.name}`;
-  const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
   try {
-    const handle = await runtime.createSession({
-      adapter: { kind: "http", state: {} },
-      auth: ALICE,
-      continuationToken,
-      input: { message: "Alice asks for the report." },
-    });
-    const stream = createEventStream(handle.events);
+    const session = agent.session(`http:${input.name}`);
+    const stream = createEventStream(session.stream());
     try {
+      await session.send("Alice asks for the report.", { auth: ALICE });
       await input.drive({
-        continuationToken,
         log,
-        runtime,
+        session,
         stream,
       });
     } finally {
       stream.dispose();
     }
   } finally {
-    await runtime.dispose();
+    await agent.close();
   }
   return { inputs, log, prompts };
 }
@@ -173,11 +152,11 @@ describe("hook ctx.continue()", () => {
       { queued: false, reason: "already-queued" },
     ]);
     expect(log.filter((entry) => /^(admitted|principal):/u.test(entry))).toEqual([
-      'admitted:{"channel":"http","channelName":"http"}',
+      'admitted:{"channel":"runtime","channelName":"runtime"}',
       "principal:alice",
-      'admitted:{"channel":"http","channelName":"http","hook":"until-done"}',
+      'admitted:{"channel":"runtime","channelName":"runtime","hook":"until-done"}',
       "principal:none",
-      'admitted:{"channel":"http","channelName":"http","hook":"until-done"}',
+      'admitted:{"channel":"runtime","channelName":"runtime","hook":"until-done"}',
       "principal:bob",
     ]);
     const note = "sent automatically after the last turn, not by a person";
@@ -220,30 +199,13 @@ describe("hook ctx.continue()", () => {
     });
     let settled = 0;
     const { inputs, log } = await runSession({
-      drive: async ({ continuationToken, log, runtime }) => {
-        await until(log, 'admitted:{"channel":"http","channelName":"http"}', 1);
-        await runtime.dispatchContinuation({
-          command: {
-            auth: ALICE,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message: "Bob asks for the appendix." },
-            turnPolicy: "queue",
-          },
-          continuationToken,
-        });
+      drive: async ({ log, session }) => {
+        await until(log, "principal:alice", 1);
+        await session.send("Bob asks for the appendix.", { auth: ALICE, turnPolicy: "queue" });
         await new Promise((resolve) => setTimeout(resolve, 50));
         release();
         await until(log, "turn:completed", 2);
-        await runtime.dispatchContinuation({
-          command: {
-            auth: ALICE,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message: "Alice checks in." },
-          },
-          continuationToken,
-        });
+        await (await session.send("Alice checks in.", { auth: ALICE })).result();
         await until(log, "turn:completed", 3);
       },
       firstCall,
@@ -277,14 +239,12 @@ describe("hook ctx.continue()", () => {
     });
     const results: unknown[] = [];
     const { inputs, log } = await runSession({
-      drive: async ({ continuationToken, log, runtime }) => {
-        await until(log, 'admitted:{"channel":"http","channelName":"http"}', 1);
-        await runtime.dispatchContinuation({
-          command: { deliveryId: "clear-1", kind: "clear" },
-          continuationToken,
-        });
+      drive: async ({ log, session }) => {
+        await until(log, "principal:alice", 1);
+        const cleared = await session.clear();
         await until(log, "turn:cancelled", 1);
         release();
+        await cleared.result();
         await until(log, 'admitted:{"control":"clear"}', 1);
       },
       firstCall,
@@ -364,10 +324,10 @@ describe("hook ctx.continue()", () => {
     expect(inputs[1]).toContain("Review the summary.");
     expect(inputs[1]).not.toContain("Audit it.");
     expect(log.filter((entry) => entry.startsWith("admitted:"))).toEqual([
-      'admitted:{"channel":"http","channelName":"http"}',
-      'admitted:{"channel":"http","channelName":"http","hook":"goal"}',
-      'admitted:{"channel":"http","channelName":"http","hook":"lint"}',
-      'admitted:{"channel":"http","channelName":"http","hook":"review"}',
+      'admitted:{"channel":"runtime","channelName":"runtime"}',
+      'admitted:{"channel":"runtime","channelName":"runtime","hook":"goal"}',
+      'admitted:{"channel":"runtime","channelName":"runtime","hook":"lint"}',
+      'admitted:{"channel":"runtime","channelName":"runtime","hook":"review"}',
     ]);
     expect(prompts[1]?.split("not by a person")).toHaveLength(2);
   });
@@ -424,10 +384,13 @@ describe("hook ctx.end()", () => {
     let endedEvent: unknown;
     let resolvedAfterEnd: unknown = "still-open";
     const { inputs, log } = await runSession({
-      drive: async ({ continuationToken, runtime, stream }) => {
+      drive: async ({ session, stream }) => {
         const events = await stream.nextUntil((event) => event.type === "session.ended");
         endedEvent = events.find((event) => event.type === "session.ended");
-        resolvedAfterEnd = await runtime.resolveContinuation(continuationToken);
+        const snap = await session.snapshot();
+        resolvedAfterEnd = snap.events.some((event) => event.type === "session.ended")
+          ? "ended"
+          : "active";
       },
       hooks: {
         "keep-going": defineHook({
@@ -454,7 +417,7 @@ describe("hook ctx.end()", () => {
       data: { cause: { hook: "finish-job" }, outcome: "completed" },
       type: "session.ended",
     });
-    expect(resolvedAfterEnd).toBeUndefined();
+    expect(resolvedAfterEnd).toBe("ended");
   });
 
   it.each(["turn.started", "session.started"] as const)(
@@ -490,12 +453,9 @@ describe("hook ctx.end()", () => {
   it("retires the session between turns on context.settled without cancelling a turn", async () => {
     let endedEvent: unknown;
     const { log } = await runSession({
-      drive: async ({ continuationToken, log, runtime, stream }) => {
+      drive: async ({ log, session, stream }) => {
         await until(log, "turn:completed", 1);
-        await runtime.dispatchContinuation({
-          command: { deliveryId: "clear-1", kind: "clear" },
-          continuationToken,
-        });
+        await session.clear();
         const events = await stream.nextUntil((event) => event.type === "session.ended");
         endedEvent = events.find((event) => event.type === "session.ended");
       },

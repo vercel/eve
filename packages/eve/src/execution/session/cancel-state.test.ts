@@ -2,14 +2,10 @@ import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 
-import { createChannelDeliveryMetadata } from "#channel/delivery-metadata.js";
-import { ResponseSegment } from "#client/session-utils.js";
 import { defineHook } from "#definitions/authoring/hook.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { defineDynamic } from "#dynamic/definition.js";
-import { createAgent } from "#embed/create-agent.js";
-import { createLocalRuntime } from "#hosts/local/runtime.js";
-import { workflowStepHost } from "#testing/session-host/in-process-host.js";
+import { createAgent } from "#hosts/runtime/server-runtime.js";
 import { markMockModel } from "#internal/mock-model-identity.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
 import { JustBashSandbox } from "#sandbox/providers/just-bash.js";
@@ -45,11 +41,11 @@ function hangingTextStream(options: LanguageModelV4CallOptions): StreamResult {
   };
 }
 
-function createEventStream(events: ReadableStream<SessionStreamEvent>) {
-  const reader = events.getReader();
+function createEventStream(events: AsyncIterable<SessionStreamEvent>) {
+  const iterator = events[Symbol.asyncIterator]();
   const nextUntil = async (matches: (event: SessionStreamEvent) => boolean) => {
     const collected: SessionStreamEvent[] = [];
-    for (let next = await reader.read(); !next.done; next = await reader.read()) {
+    for (let next = await iterator.next(); !next.done; next = await iterator.next()) {
       collected.push(next.value);
       if (matches(next.value)) return collected;
     }
@@ -57,13 +53,7 @@ function createEventStream(events: ReadableStream<SessionStreamEvent>) {
   };
   return {
     dispose: () => {
-      try {
-        reader.releaseLock();
-      } catch {}
-    },
-    nextTurn: () => {
-      const segment = new ResponseSegment();
-      return nextUntil((event) => segment.observe(event));
+      void iterator.return?.();
     },
     nextUntil,
   };
@@ -93,8 +83,7 @@ describe("defineState on cancelled turns", () => {
       }),
     );
 
-    const agent = await createAgent({
-      appRoot: "/virtual/eve-memory-app",
+    const agent = createAgent({
       defaultTools: false,
       hooks: {
         tracker: defineHook({
@@ -120,25 +109,14 @@ describe("defineState on cancelled turns", () => {
       sandbox: JustBashSandbox.environment({ idleTimeoutMs: 0 }),
     });
 
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
     try {
-      const handle = await runtime.createSession({
-        adapter: { kind: "http", state: {} },
-        auth: ALICE,
-        continuationToken: "http:cancel-state-hook",
-        input: { message: "Start the first turn." },
-      });
-      const stream = createEventStream(handle.events);
+      const session = agent.session("cancel-state-hook");
+      const stream = createEventStream(session.stream());
       try {
+        const first = await session.send("Start the first turn.", { auth: ALICE });
         const streamed = await stream.nextUntil((event) => event.type === "content.delta");
-        await runtime.dispatchSession({
-          command: {
-            auth: ALICE,
-            deliveryId: "cancel-1",
-            kind: "cancel",
-          },
-          sessionId: handle.sessionId,
-        });
+        await (await session.cancel()).result();
+        await first.result();
         const cancelled = [
           ...streamed,
           ...(await stream.nextUntil((event) => event.type === "turn.settled")),
@@ -152,21 +130,12 @@ describe("defineState on cancelled turns", () => {
           ),
         ).toBe(true);
 
-        await runtime.dispatchSession({
-          command: {
-            auth: ALICE,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message: "Follow up on the next turn." },
-          },
-          sessionId: handle.sessionId,
-        });
-        await stream.nextTurn();
+        await (await session.send("Follow up on the next turn.", { auth: ALICE })).result();
       } finally {
         stream.dispose();
       }
     } finally {
-      await runtime.dispose();
+      await agent.close();
     }
 
     expect(seenAtTurnSettled).toEqual([
@@ -213,8 +182,11 @@ describe("defineState on cancelled turns", () => {
       }),
     );
 
-    const agent = await createAgent({
-      appRoot: "/virtual/eve-memory-app",
+    let markSettled!: () => void;
+    const markSettledReady = new Promise<void>((resolve) => {
+      markSettled = resolve;
+    });
+    const agent = createAgent({
       defaultTools: false,
       hooks: {
         tracker: defineHook({
@@ -222,6 +194,7 @@ describe("defineState on cancelled turns", () => {
             "call.settled"(event) {
               if (event.data.callId === "call-mark") {
                 settledCalls.update((ids) => [...ids, event.data.callId]);
+                markSettled();
               }
             },
             "turn.started"() {
@@ -272,44 +245,15 @@ describe("defineState on cancelled turns", () => {
       },
     });
 
-    const runtime = createLocalRuntime({ agent }, { stepHost: workflowStepHost() });
     try {
-      const handle = await runtime.createSession({
-        adapter: { kind: "http", state: {} },
-        auth: ALICE,
-        continuationToken: "http:cancel-state-tool",
-        input: { message: "Run the tools." },
-      });
-      const stream = createEventStream(handle.events);
-      try {
-        await stream.nextUntil(
-          (event) => event.type === "call.settled" && event.data.callId === "call-mark",
-        );
-        await runtime.dispatchSession({
-          command: {
-            auth: ALICE,
-            deliveryId: "cancel-2",
-            kind: "cancel",
-          },
-          sessionId: handle.sessionId,
-        });
-        await stream.nextUntil((event) => event.type === "turn.settled");
-
-        await runtime.dispatchSession({
-          command: {
-            auth: ALICE,
-            delivery: createChannelDeliveryMetadata({ channelKind: "http", channelName: "test" }),
-            kind: "send",
-            payload: { message: "Check the persisted state." },
-          },
-          sessionId: handle.sessionId,
-        });
-        await stream.nextTurn();
-      } finally {
-        stream.dispose();
-      }
+      const session = agent.session("cancel-state-tool");
+      const first = await session.send("Run the tools.", { auth: ALICE });
+      await markSettledReady;
+      await (await session.cancel()).result();
+      await first.result();
+      await (await session.send("Check the persisted state.", { auth: ALICE })).result();
     } finally {
-      await runtime.dispose();
+      await agent.close();
     }
 
     expect(seenAtTurnSettled).toEqual([

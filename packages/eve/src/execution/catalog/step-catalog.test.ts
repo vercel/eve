@@ -30,7 +30,7 @@ import { enterSessionProjection } from "#harness/session-machine/current.js";
 import { ConnectionRegistryKey, SessionKey, ToolStubsKey } from "#context/keys.js";
 import { ToolStubPlaybackKey } from "#execution/session/step-scope/providers/tool-stubs-key.js";
 import { toolStubPlayback } from "#execution/tool-stub-host.js";
-import { createInProcessToolStubs } from "#hosts/local/tool-stubs.js";
+import { createInProcessToolStubs } from "#tool-stubs/in-process-host.js";
 import { isAsyncIterable } from "#shared/async-iterable.js";
 import type { ToolStub } from "#tool-stubs/types.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
