@@ -121,7 +121,14 @@ export interface PromptCommandHandler {
 export type AgentTUIRenderer = {
   renderAgentHeader?(header: AgentTUIAgentHeader): void;
   setStartupPhase?(
-    phase: "starting" | "compiling" | "connecting" | "loading" | "updating" | undefined,
+    phase:
+      | "installing"
+      | "starting"
+      | "compiling"
+      | "connecting"
+      | "loading"
+      | "updating"
+      | undefined,
   ): void;
   setQueuedMessages?(messages: readonly string[]): void;
   renderNotice?(text: string): void;

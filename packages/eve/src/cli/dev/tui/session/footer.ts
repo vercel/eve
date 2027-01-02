@@ -180,6 +180,10 @@ export interface FooterState {
   readonly agentHeader?: AgentTUIAgentHeader;
   readonly vercelStatus?: VercelStatusSnapshot;
   readonly remoteConnection?: RemoteConnectionSnapshot;
+  readonly customOverlayRows?: readonly string[];
+  readonly renderAbovePrompt?: (defaultRows: string[]) => string[];
+  readonly renderPrompt?: (defaultRows: string[]) => string[];
+  readonly renderStatusLine?: (defaultLines: string[]) => string[];
 }
 
 export function renderFooter(state: FooterState): string[] {
@@ -199,6 +203,10 @@ export function renderFooter(state: FooterState): string[] {
     return [...activity.slice(0, -1), ...drawer.rows, ...drawer.controls].map((row) =>
       clipVisible(row, width),
     );
+  }
+
+  if (state.customOverlayRows !== undefined && state.customOverlayRows.length > 0) {
+    return state.customOverlayRows.map((row) => clipVisible(row, width));
   }
 
   const setupDrawer = state.setupFlowDrawer?.();
@@ -249,6 +257,12 @@ export function renderFooter(state: FooterState): string[] {
     if (taskRows.length === 0 || state.cancelRequested) rows.push("");
   }
 
+  if (state.renderAbovePrompt !== undefined) {
+    const transformed = state.renderAbovePrompt(rows);
+    rows.length = 0;
+    rows.push(...transformed);
+  }
+
   if (state.inputActive) {
     if (state.exitArmed) {
       rows.push(clipVisible(c.dim("Press Ctrl+C again to exit"), width), "");
@@ -282,7 +296,9 @@ export function renderFooter(state: FooterState): string[] {
           ? ""
           : state.initialPromptPlaceholder;
     }
-    const renderedPromptRows = promptInputRows(promptRows);
+    const basePromptRows = promptInputRows(promptRows);
+    const renderedPromptRows =
+      state.renderPrompt !== undefined ? state.renderPrompt(basePromptRows) : basePromptRows;
     if (state.typeaheadRows.length > 0 && renderedPromptRows.at(-1) === "") {
       renderedPromptRows.pop();
     }
@@ -384,7 +400,10 @@ function pushStatusLine(rows: string[], state: FooterState): void {
   if (state.vercelStatus !== undefined) input.vercel = state.vercelStatus;
   if (state.remoteConnection !== undefined) input.remote = state.remoteConnection;
   const line = buildStatusLine(input);
-  if (line !== undefined) rows.push(clipVisible(`${padding}${line}`, width));
+  const defaultLines = line === undefined ? [] : [clipVisible(`${padding}${line}`, width)];
+  const finalLines =
+    state.renderStatusLine !== undefined ? state.renderStatusLine(defaultLines) : defaultLines;
+  for (const row of finalLines) rows.push(clipVisible(row, width));
 }
 
 function pushRemoteStatusLine(

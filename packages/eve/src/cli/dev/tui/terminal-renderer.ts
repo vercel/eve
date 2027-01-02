@@ -3,6 +3,17 @@ import { clipVisible, stripTerminalControls } from "#shared/terminal-text.js";
 
 import type { DevDiagnostics } from "../diagnostics.js";
 import { buildAgentHeader } from "./session/agent-header.js";
+import {
+  composeTui,
+  type ComposedTui,
+  type TuiAltScreenView,
+  type TuiCommand,
+  type TuiContext,
+  type TuiDefinition,
+  type TuiOverlay,
+  type TuiOverlayHandle,
+  type TuiRenderContext,
+} from "./core/define-tui.js";
 import { BlockStream } from "./transcript/block-stream.js";
 import type { Block, DisplayBlock } from "./transcript/block-types.js";
 import { leadsWithGap, renderBlockLines, type PreviousBlock } from "./transcript/blocks.js";
@@ -52,10 +63,8 @@ import { LogCapture } from "./session/log-capture.js";
 import { detectMarkdownRendering } from "./terminal/markdown.js";
 import { MessageQueue } from "./composer/message-queue.js";
 import {
-  isPromptControlCommand,
   parsePromptCommand,
   PROMPT_COMMANDS,
-  promptCommandSpec,
   type PromptCommandSpec,
 } from "./composer/prompt-commands.js";
 import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";
@@ -109,6 +118,8 @@ type TerminalRendererOptions = {
   diagnostics?: DevDiagnostics;
   availablePromptCommands?: readonly PromptCommandSpec[];
   argumentSuggestions?: ArgumentSuggestionProvider;
+  tui?: TuiDefinition;
+  composedTui?: ComposedTui;
   onExitRequest?: () => void;
 };
 
@@ -133,6 +144,17 @@ export class TerminalRenderer implements AgentTUIRenderer {
   readonly #diagnostics?: DevDiagnostics;
   readonly #contextSize?: number;
   readonly #onExitRequest?: () => void;
+  readonly #composedTui?: ComposedTui;
+  readonly #resolvedCommands: readonly PromptCommandSpec[];
+  readonly #customOverlays: Array<{
+    readonly overlay: TuiOverlay;
+    readonly keyHandle: KeyConsumerHandle;
+  }> = [];
+  readonly #customAltViews: Array<{
+    readonly view: TuiAltScreenView;
+    readonly keyHandle: KeyConsumerHandle;
+  }> = [];
+  #tuiContext?: TuiContext;
 
   readonly #promptHistory = new PromptHistory();
   readonly #killRing = new KillRing();
@@ -208,6 +230,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
     this.#contextSize = options?.contextSize;
     this.#diagnostics = options?.diagnostics;
     this.#onExitRequest = options?.onExitRequest;
+    this.#composedTui =
+      options?.composedTui ?? (options?.tui === undefined ? undefined : composeTui(options.tui));
 
     this.#programStatus = new ProgramStatusReporter(
       output.write.bind(output),
@@ -241,9 +265,35 @@ export class TerminalRenderer implements AgentTUIRenderer {
       },
     });
 
+    this.#resolvedCommands = mergePromptCommands(
+      options?.availablePromptCommands ?? PROMPT_COMMANDS,
+      this.#composedTui,
+    );
+    const dynamicCommands = new Set<string>();
+    if (this.#composedTui !== undefined) {
+      for (const [name, cmd] of this.#composedTui.commands.entries()) {
+        if (cmd.suggest !== undefined) dynamicCommands.add(name);
+      }
+    }
+    const baseProvider = options?.argumentSuggestions;
+    const provider: ArgumentSuggestionProvider | undefined =
+      this.#composedTui !== undefined
+        ? async (commandName, argument = "") => {
+            const custom = this.#composedTui!.commands.get(commandName);
+            if (custom?.suggest !== undefined && this.#tuiContext !== undefined) {
+              return await custom.suggest(argument, this.#tuiContext);
+            }
+            if (baseProvider !== undefined) {
+              return await baseProvider(commandName, argument);
+            }
+            return [];
+          }
+        : baseProvider;
+
     this.#typeahead = new TypeaheadController({
-      commands: options?.availablePromptCommands ?? PROMPT_COMMANDS,
-      provider: options?.argumentSuggestions,
+      commands: this.#resolvedCommands,
+      provider,
+      dynamicCommands,
       onUpdate: () => this.#paint(),
     });
 
@@ -470,6 +520,25 @@ export class TerminalRenderer implements AgentTUIRenderer {
           this.#exitArmed = false;
           this.#paint();
         }
+        if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+          const consumed = this.#composedTui.onKey(
+            {
+              key,
+              editor,
+              modalOpen:
+                this.#hitlDrawer !== undefined ||
+                this.#transientPanel !== undefined ||
+                this.#customOverlays.length > 0 ||
+                this.#customAltViews.length > 0,
+              ctx: this.#tuiContext,
+            },
+            () => false,
+          );
+          if (consumed) {
+            this.#paint();
+            return;
+          }
+        }
         const edited = this.#killRing.apply(editor, key, { multiline: true });
         if (edited !== undefined) {
           apply(edited);
@@ -533,14 +602,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
             }
             const prompt = action.text;
             if (prompt.trim().length === 0) break;
-            if (promptCommandSpec(prompt)?.spec.history !== "omit") this.#promptHistory.add(prompt);
+            const matchedSpec = findCommandSpec(
+              prompt,
+              this.#resolvedCommands,
+              this.#composedTui?.commands,
+            );
+            const parsedBuiltin = parsePromptCommand(prompt);
+            if (matchedSpec?.history !== "omit") this.#promptHistory.add(prompt);
             this.#draft = EMPTY_LINE;
             this.#syncInput(EMPTY_LINE);
-            if (isPromptControlCommand(prompt)) {
+            if (matchedSpec !== undefined || parsedBuiltin !== null) {
               this.#blocks.pushCommandEcho(stripTerminalControls(prompt.trim()), (block) =>
                 this.#beforePushBlock(block),
               );
-              if (working && parsePromptCommand(prompt)?.type === "cancel") {
+              if (working && parsedBuiltin?.type === "cancel") {
                 this.#cancelRequested = true;
               }
             } else {
@@ -578,6 +653,95 @@ export class TerminalRenderer implements AgentTUIRenderer {
         }
       });
     });
+  }
+
+  get theme(): Theme {
+    return this.#theme;
+  }
+
+  get resolvedPromptCommands(): readonly PromptCommandSpec[] {
+    return this.#resolvedCommands;
+  }
+
+  width(): number {
+    return this.#host.width();
+  }
+
+  height(): number {
+    return this.#host.height();
+  }
+
+  requestRender(): void {
+    this.#paint();
+  }
+
+  bindTuiContext(ctx: TuiContext): void {
+    this.#tuiContext = ctx;
+  }
+
+  pushOverlay(overlay: TuiOverlay): TuiOverlayHandle {
+    this.#start();
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      const idx = this.#customOverlays.findIndex((entry) => entry.overlay === overlay);
+      if (idx >= 0) {
+        const [removed] = this.#customOverlays.splice(idx, 1);
+        removed?.keyHandle.release();
+      }
+      this.#paint();
+    };
+    const keyHandle = this.#host.pushKeyConsumer((key) => {
+      if (overlay.onKey(key, close) !== false) this.#paint();
+    });
+    this.#customOverlays.push({ overlay, keyHandle });
+    this.#paint();
+    return { close };
+  }
+
+  enterAltScreen(view: TuiAltScreenView): TuiOverlayHandle {
+    this.#start();
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      const idx = this.#customAltViews.findIndex((entry) => entry.view === view);
+      if (idx >= 0) {
+        const [removed] = this.#customAltViews.splice(idx, 1);
+        removed?.keyHandle.release();
+      }
+      if (this.#customAltViews.length === 0 && this.#host.altScreen.active) {
+        this.#host.altScreen.exit();
+        this.#host.live.hideCursor();
+      }
+      this.#paint();
+    };
+    const keyHandle = this.#host.pushKeyConsumer((key) => {
+      if (view.onKey(key, close) !== false) this.#paint();
+    });
+    this.#customAltViews.push({ view, keyHandle });
+    this.#paint();
+    return { close };
+  }
+
+  pushCustomBlock(block: Block): void {
+    this.#blocks.push(block, (entry) => this.#beforePushBlock(entry));
+    this.#paint();
+  }
+
+  upsertCustomBlock(block: Block): void {
+    this.#blocks.upsert(block, (entry) => this.#beforePushBlock(entry));
+    this.#paint();
+  }
+
+  removeCustomBlock(id: string): void {
+    this.#blocks.remove(id);
+    this.#paint();
+  }
+
+  getDraftText(): string {
+    return this.#inputActive ? this.#inputText : this.#draft.text;
   }
 
   clearCancelRequested(): void {
@@ -633,13 +797,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
     options?: AgentTUISessionOptions,
   ): Promise<AgentTUIToolApprovalResponse> {
     this.#start(options);
+    const wasInputActive = this.#inputActive;
+    const previousReject = this.#rejectActiveReader;
     this.#blockedStatus = { state: "blocked", kind: "permission", msg: request.toolName };
     this.#syncProgramStatus();
     try {
       return await runToolApprovalModal(this.#modalContext(), request);
     } finally {
       this.#blockedStatus = undefined;
+      this.#rejectActiveReader = previousReject;
+      this.#inputActive = wasInputActive && this.#applyDraft !== undefined;
       this.#syncProgramStatus();
+      if (this.#inputActive || this.#customAltViews.length > 0 || this.#customOverlays.length > 0) {
+        this.#paint();
+      }
     }
   }
 
@@ -648,6 +819,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
     options?: AgentTUISessionOptions,
   ): Promise<AgentTUIInputQuestionResponse | undefined> {
     this.#start(options);
+    const wasInputActive = this.#inputActive;
+    const previousReject = this.#rejectActiveReader;
     this.#promptPlaceholderActive = false;
     this.#blockedStatus = { state: "blocked", kind: "question", msg: question.prompt };
     this.#syncProgramStatus();
@@ -655,7 +828,12 @@ export class TerminalRenderer implements AgentTUIRenderer {
       return await runInputQuestionModal(this.#modalContext(), question);
     } finally {
       this.#blockedStatus = undefined;
+      this.#rejectActiveReader = previousReject;
+      this.#inputActive = wasInputActive && this.#applyDraft !== undefined;
       this.#syncProgramStatus();
+      if (this.#inputActive || this.#customAltViews.length > 0 || this.#customOverlays.length > 0) {
+        this.#paint();
+      }
     }
   }
 
@@ -855,6 +1033,8 @@ export class TerminalRenderer implements AgentTUIRenderer {
       this.finishCommand({ kind: "dismiss" });
       closeTransientPanel();
     }
+    for (const entry of this.#customOverlays.splice(0)) entry.keyHandle.release();
+    for (const entry of this.#customAltViews.splice(0)) entry.keyHandle.release();
     this.#closeTraceViewer();
     const rejectReader = this.#rejectActiveReader;
     this.#rejectActiveReader = undefined;
@@ -943,6 +1123,19 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (settled === undefined) return;
     this.#lastTurnStats = settled;
     this.#diagnostics?.reportStats();
+    if (this.#composedTui !== undefined && this.#tuiContext !== undefined) {
+      this.#composedTui.onEvent(
+        {
+          type: "turn-settled",
+          elapsedMs: settled.elapsedMs,
+          usage: {
+            inputTokens: settled.inputTokens,
+            outputTokens: settled.outputTokens,
+          },
+        },
+        this.#tuiContext,
+      );
+    }
 
     if (
       settled.elapsedMs <= TURN_STATS_MIN_DURATION_MS &&
@@ -1127,6 +1320,20 @@ export class TerminalRenderer implements AgentTUIRenderer {
 
     const width = this.#host.width();
     const height = this.#host.height();
+
+    const activeAltEntry = this.#customAltViews.at(-1);
+    if (
+      activeAltEntry !== undefined &&
+      this.#hitlDrawer === undefined &&
+      this.#transientPanel === undefined
+    ) {
+      if (!this.#host.altScreen.active) {
+        this.#host.altScreen.enter({ cursor: "hidden", mouse: activeAltEntry.view.mouse ?? false });
+      }
+      this.#host.altScreen.paint(activeAltEntry.view.render(this.#tuiRenderContext(width)), height);
+      return;
+    }
+
     if (this.#host.altScreen.active) {
       this.#host.altScreen.exit();
       this.#host.live.hideCursor();
@@ -1147,7 +1354,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
       startupHeader,
       footer,
       theme: this.#theme,
-      isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
+      isHiddenLog: (block) => this.#isHiddenBlock(block),
       renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
     });
 
@@ -1168,24 +1375,59 @@ export class TerminalRenderer implements AgentTUIRenderer {
       headerRows: this.#renderAgentHeaderRows(),
       footer: this.#footerRows(width),
       theme: this.#theme,
-      isHiddenLog: (block) => this.#logCapture.isHiddenLog(block),
+      isHiddenLog: (block) => this.#isHiddenBlock(block),
       renderBlock: (block, w, previous) => this.#renderBlock(block, w, previous),
     });
     this.#host.live.clearAll();
     this.#host.live.flush(committed, liveRows);
   }
 
+  #isHiddenBlock(block: Block): boolean {
+    return this.#logCapture.isHiddenLog(block) || (this.#composedTui?.hideBlock(block) ?? false);
+  }
+
+  #tuiRenderContext(width: number): TuiRenderContext {
+    const view = this.#view;
+    return {
+      store: this.#tuiContext?.store as TuiRenderContext["store"],
+      snapshot: this.#tuiContext?.store.snapshot as TuiRenderContext["snapshot"],
+      view,
+      usage: view?.data.usage ?? { inputTokens: 0, outputTokens: 0 },
+      lastStepUsage: view?.data.lastStepUsage,
+      agentHeader: this.#agentHeader,
+      tasks: this.#blocks.transcript.tasks,
+      working: view?.working === true,
+      startupPhase: this.#startupPhase,
+      exitArmed: this.#exitArmed,
+      editor: this.#inputActive
+        ? { text: this.#inputText, cursor: this.#inputCursor }
+        : this.#draft,
+      caretVisible: this.#host.caretVisible,
+      theme: this.#theme,
+      width,
+      height: this.#host.height(),
+      turnClock: this.#turnClock,
+    };
+  }
+
   #renderAgentHeaderRows(): string[] {
     const header = this.#agentHeader;
     const startup = this.#startupHeader;
     if (header === undefined && startup === undefined) return [];
-    const input: Parameters<typeof buildAgentHeader>[0] = {
-      name: header?.name ?? startup?.name,
-      theme: this.#theme,
-      width: this.#host.width(),
+    const width = this.#host.width();
+    const buildDefault = () => {
+      const input: Parameters<typeof buildAgentHeader>[0] = {
+        name: header?.name ?? startup?.name,
+        theme: this.#theme,
+        width,
+      };
+      if (header?.info !== undefined) input.info = header.info;
+      return buildAgentHeader(input);
     };
-    if (header?.info !== undefined) input.info = header.info;
-    return buildAgentHeader(input);
+    if (this.#composedTui !== undefined) {
+      return this.#composedTui.header(this.#tuiRenderContext(width), buildDefault);
+    }
+    return buildDefault();
   }
 
   #renderBlock(block: DisplayBlock, width: number, previous: PreviousBlock | undefined): string[] {
@@ -1196,7 +1438,13 @@ export class TerminalRenderer implements AgentTUIRenderer {
     if (previous !== undefined) context.previous = previous;
     if (this.#setupFlowHost.active) context.setupFlowOpen = true;
     if (this.#transientPanel !== undefined) context.transientPanelOpen = true;
-    const rows = renderBlockLines(block, width, this.#theme, context);
+    const rows =
+      block.kind === "tool" && this.#composedTui !== undefined
+        ? this.#composedTui.toolBlock(
+            { block, width, theme: this.#theme, previous, renderContext: context },
+            () => renderBlockLines(block, width, this.#theme, context),
+          )
+        : renderBlockLines(block, width, this.#theme, context);
     return (block.depth ?? 0) === 0 && leadsWithGap(block, previous) ? ["", ...rows] : rows;
   }
 
@@ -1224,6 +1472,7 @@ export class TerminalRenderer implements AgentTUIRenderer {
   }
 
   #footerRows(width: number): string[] {
+    const renderCtx = this.#composedTui === undefined ? undefined : this.#tuiRenderContext(width);
     return renderFooter({
       width,
       height: this.#host.height(),
@@ -1264,6 +1513,67 @@ export class TerminalRenderer implements AgentTUIRenderer {
       agentHeader: this.#agentHeader,
       vercelStatus: this.#vercelStatus,
       remoteConnection: this.#remoteConnection,
+      ...(this.#composedTui !== undefined &&
+        renderCtx !== undefined && {
+          customOverlayRows: this.#composedTui.overlay(renderCtx, () => {
+            const active = this.#customOverlays.at(-1);
+            return active === undefined ? [] : active.overlay.render(renderCtx);
+          }),
+          renderAbovePrompt: (defaultRows: string[]) =>
+            this.#composedTui!.abovePrompt(renderCtx, () => defaultRows),
+          renderPrompt: (defaultRows: string[]) =>
+            this.#composedTui!.prompt(renderCtx, () => defaultRows),
+          renderStatusLine: (defaultLines: string[]) =>
+            this.#composedTui!.statusLine(renderCtx, () => defaultLines),
+        }),
     });
   }
+}
+
+function mergePromptCommands(
+  base: readonly PromptCommandSpec[],
+  composed: ComposedTui | undefined,
+): readonly PromptCommandSpec[] {
+  if (composed === undefined) return base;
+  const byName = new Map<string, PromptCommandSpec>();
+  for (const spec of base) {
+    if (!composed.disabledCommands.has(spec.name)) byName.set(spec.name, spec);
+  }
+  for (const [name, cmd] of composed.commands.entries()) {
+    const spec: PromptCommandSpec = {
+      name,
+      aliases: cmd.aliases ?? [],
+      description: cmd.description,
+      takesArgument: cmd.takesArgument ?? cmd.argumentHint !== undefined,
+      history: cmd.history ?? "keep",
+      build: () => ({ type: "help" }),
+      ...(cmd.argumentHint !== undefined && { argumentHint: cmd.argumentHint }),
+      ...(cmd.typeahead !== undefined
+        ? { typeahead: cmd.typeahead }
+        : cmd.suggest !== undefined
+          ? { typeahead: { maxArguments: 2, loadingLabel: `${name} options` } }
+          : {}),
+    };
+    byName.set(name, spec);
+  }
+  return [...byName.values()];
+}
+
+function findCommandSpec(
+  raw: string,
+  commands: readonly PromptCommandSpec[],
+  customCommands?: ReadonlyMap<string, TuiCommand>,
+): PromptCommandSpec | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("/")) return undefined;
+  const body = trimmed.slice(1);
+  if (body.length === 0) return undefined;
+  const space = body.search(/\s/u);
+  const token = space < 0 ? body : body.slice(0, space);
+  const hasArgument = space >= 0;
+  for (const spec of commands) {
+    if (![spec.name, ...spec.aliases].includes(token)) continue;
+    if (!hasArgument || spec.takesArgument || customCommands?.has(spec.name) === true) return spec;
+  }
+  return undefined;
 }

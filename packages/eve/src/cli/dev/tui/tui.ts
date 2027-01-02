@@ -26,7 +26,9 @@ import { EveTUIRunner, type EveTUIRunnerOptions } from "./runner.js";
 import { createDevDiagnostics } from "../diagnostics.js";
 import { inlineArgumentSuggestions, type DevelopmentTuiStartup } from "./startup.js";
 import type { StartupOnboardingResult } from "./startup-onboarding.js";
+import { devTuiForTarget } from "./dev-layers.js";
 import { remoteHost, type DevelopmentTuiTarget, type RemoteDevelopmentTarget } from "./target.js";
+import type { TuiDefinition } from "./core/define-tui.js";
 import type { TuiDisplayOptions } from "./types.js";
 
 export type { DevelopmentTuiTarget } from "./target.js";
@@ -47,6 +49,7 @@ export interface RunDevelopmentTuiInput extends TuiDisplayOptions {
   readonly lifecycle?: CommandLifecycle;
   startup?: DevelopmentTuiStartup;
   startupOnboarding?: StartupOnboardingResult;
+  readonly tui?: TuiDefinition;
 }
 
 function prepareRemoteTarget(target: RemoteDevelopmentTarget) {
@@ -106,6 +109,7 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
     startup,
     startupOnboarding,
     withExclusiveTerminal,
+    tui,
     ...display
   } = input;
   const prepared = prepareDevelopmentTarget(target);
@@ -169,6 +173,7 @@ export async function runDevelopmentTui(input: RunDevelopmentTuiInput): Promise<
   if (onBootProgress !== undefined) options.onBootProgress = onBootProgress;
   if (lifecycle !== undefined) options.lifecycle = lifecycle;
   if (withExclusiveTerminal !== undefined) options.withExclusiveTerminal = withExclusiveTerminal;
+  options.tui = devTuiForTarget(target.kind, tui);
 
   const diagnostics =
     startup?.diagnostics ??
