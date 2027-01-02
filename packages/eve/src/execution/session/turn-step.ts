@@ -796,7 +796,11 @@ async function runSessionStepBody(
       initialSession = recovered.session;
       resolved = recovered.stepInput;
     }
-    await prepareDefinitions(initialSession);
+    try {
+      await prepareDefinitions(initialSession);
+    } catch (error) {
+      if (!isTurnCancellation(error) || !abortSignal.aborted) throw error;
+    }
 
     try {
       await publishAdmission(runtimeIdentity);
