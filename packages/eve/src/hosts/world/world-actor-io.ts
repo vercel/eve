@@ -127,6 +127,7 @@ export interface Cursor {
   readonly knownSeq: number;
   readonly stored?: WorldSessionRecord;
   readonly chain: number;
+  readonly checkpointBytes?: number;
 }
 
 export interface View {
@@ -443,6 +444,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const confirmed = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
+  const chunkLoads = new Map<string, Promise<void>>();
   interface PooledWriteSession {
     chunkSeq: number;
     idleTimer?: ReturnType<typeof setTimeout>;
@@ -604,14 +606,40 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     return JSON.parse(text.decode(await handle.cipher.open(sealed, context))) as T;
   };
 
+  const chunkStreamOf = (handle: RunHandle) => `strm_${handle.runId.slice("wrun_".length)}_c`;
+
+  const loadAllChunks = (handle: RunHandle): Promise<void> => {
+    const existing = chunkLoads.get(handle.runId);
+    if (existing !== undefined) return existing;
+    const pending = (async () => {
+      const rawChunks = await readAll(world, handle.runId, chunkStreamOf(handle)).catch(() => []);
+      for (const raw of rawChunks) {
+        if (!(raw instanceof Uint8Array)) continue;
+        const entry = await open<{ readonly k: string; readonly v: string }>(
+          handle,
+          raw,
+          "chunk",
+        ).catch(() => undefined);
+        if (entry !== undefined && typeof entry.k === "string" && typeof entry.v === "string") {
+          remember(chunkValues, `${handle.runId}\n${entry.k}`, entry.v, WARM_CHUNKS);
+        }
+      }
+    })().finally(() => {
+      if (chunkLoads.get(handle.runId) === pending) chunkLoads.delete(handle.runId);
+    });
+    chunkLoads.set(handle.runId, pending);
+    return pending;
+  };
+
   const chunkStore = (handleRef: () => RunHandle): SessionStorage => {
-    const streamOf = async (key: string) =>
+    const legacyStreamOf = async (key: string) =>
       `strm_${handleRef().runId.slice("wrun_".length)}_c_${await handleRef().cipher.name(key)}`;
     return {
       async cas(key, _expected, value) {
         const handle = handleRef();
-        const name = await streamOf(key);
-        await writeChunks(world, handle.runId, name, [await seal(handle, value, key)]);
+        await writeChunks(world, handle.runId, chunkStreamOf(handle), [
+          await seal(handle, { k: key, v: value }, "chunk"),
+        ]);
         remember(chunkValues, `${handle.runId}\n${key}`, value, WARM_CHUNKS);
         return { ok: true, version: "1" };
       },
@@ -621,8 +649,11 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         const cacheKey = `${handle.runId}\n${key}`;
         const known = chunkValues.get(cacheKey);
         if (known !== undefined) return { value: known, version: "1" };
+        await loadAllChunks(handle);
+        const loaded = chunkValues.get(cacheKey);
+        if (loaded !== undefined) return { value: loaded, version: "1" };
         const page = await world.streams
-          .getChunks(handle.runId, await streamOf(key), { limit: 1 })
+          .getChunks(handle.runId, await legacyStreamOf(key), { limit: 1 })
           .catch(() => ({ cursor: null, data: [], hasMore: false }));
         const first = page.data[0]?.data;
         if (!(first instanceof Uint8Array)) return undefined;
@@ -933,12 +964,20 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       cursor.stored === undefined || cursor.chain >= MAX_DELTA_CHAIN
         ? undefined
         : diffRecord(cursor.stored, record);
-    const checkpointJson = JSON.stringify({ inputsThrough, record, v: 1 } satisfies Checkpoint);
     const deltaJson =
       delta === undefined
         ? undefined
         : JSON.stringify({ delta, inputsThrough, v: 1 } satisfies Delta);
-    const full = deltaJson === undefined || deltaJson.length >= checkpointJson.length;
+    const needCheckpointJson =
+      deltaJson === undefined ||
+      cursor.checkpointBytes === undefined ||
+      deltaJson.length >= cursor.checkpointBytes;
+    const checkpointJson = needCheckpointJson
+      ? JSON.stringify({ inputsThrough, record, v: 1 } satisfies Checkpoint)
+      : undefined;
+    const full =
+      deltaJson === undefined ||
+      (checkpointJson !== undefined && deltaJson.length >= checkpointJson.length);
     const correlationId = `step_${ulid()}`;
     const result = await world.events
       .create(
@@ -949,7 +988,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
             attempt: 1,
             inline: true,
             input: full
-              ? await sealJson(handle, checkpointJson, "checkpoint")
+              ? await sealJson(handle, checkpointJson!, "checkpoint")
               : await sealJson(handle, deltaJson!, "delta"),
             stepName: full ? CHECKPOINT_STEP : DELTA_STEP,
           },
@@ -990,6 +1029,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     }
     const next: Cursor = {
       chain: full ? 0 : cursor.chain + 1,
+      checkpointBytes: full ? checkpointJson!.length : cursor.checkpointBytes,
       knownSeq: slot,
       seqInBand: cursor.seqInBand + 1,
       stored: record,

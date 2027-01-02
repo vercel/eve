@@ -781,7 +781,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       streams: {
         ...baseWorld.streams,
         async getChunks(runId, name, opts) {
-          if (name.includes("_c_")) chunkProbeCalls += 1;
+          if (name.includes("_c")) chunkProbeCalls += 1;
           return await baseWorld.streams.getChunks(runId, name, opts);
         },
       },
@@ -2226,5 +2226,74 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     }
     expect(collected.length).toBeGreaterThan(0);
     expect(eventsListCalls).toBe(listsBefore);
+  });
+
+  it("stores all history chunks in a single append-only stream, hydrates cold history in 1 getChunks RPC, and falls back to legacy per-chunk streams", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const writtenChunkStreams = new Set<string>();
+    const getChunksNames: string[] = [];
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        getChunks: async (runId, name, opts) => {
+          getChunksNames.push(name);
+          return await baseWorld.streams.getChunks(runId, name, opts);
+        },
+        write: async (runId, name, chunk) => {
+          if (name.endsWith("_c") || name.includes("_c_")) writtenChunkStreams.add(name);
+          return await baseWorld.streams.write(runId, name, chunk);
+        },
+        writeMulti:
+          baseWorld.streams.writeMulti === undefined
+            ? undefined
+            : async (runId, name, chunks) => {
+                if (name.endsWith("_c") || name.includes("_c_")) writtenChunkStreams.add(name);
+                return await baseWorld.streams.writeMulti!(runId, name, chunks);
+              },
+      },
+    };
+
+    const rt1 = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(() => "ok").model,
+        modelContextWindowTokens: 128_000,
+        name: "single-chunk-stream",
+      },
+      { world: spiedWorld },
+    );
+    for (let turn = 1; turn <= 24; turn += 1) {
+      await rt1.deliver("sess-single-c", { message: `m${turn}` });
+    }
+    expect(writtenChunkStreams.size).toBe(1);
+    const [onlyStream] = [...writtenChunkStreams];
+    expect(onlyStream?.endsWith("_c")).toBe(true);
+
+    getChunksNames.length = 0;
+    const rt2 = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "single-chunk-stream",
+      },
+      { world: spiedWorld },
+    );
+    const coldHistory = await rt2.history("sess-single-c");
+    expect(coldHistory).toHaveLength(48);
+    expect(getChunksNames).toEqual([onlyStream]);
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const legacyIo = createRunIo({ world: spiedWorld }, 11);
+    const handle = (await legacyIo.open("sess-legacy-c", true))!;
+    const legacyKey = "eve:chunk:legacy123";
+    const legacyStream = `strm_${handle.runId.slice("wrun_".length)}_c_${await handle.cipher.name(legacyKey)}`;
+    const sealedLegacy = await handle.cipher.seal(
+      new TextEncoder().encode(JSON.stringify("legacy-chunk-value")),
+      legacyKey,
+    );
+    await spiedWorld.streams.write(handle.runId, legacyStream, sealedLegacy);
+    const readLegacy = await handle.chunks.get(legacyKey);
+    expect(readLegacy?.value).toBe("legacy-chunk-value");
+    legacyIo.close();
   });
 });
