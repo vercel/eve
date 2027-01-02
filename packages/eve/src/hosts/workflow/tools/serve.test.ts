@@ -649,7 +649,7 @@ it("releases in-process step capabilities when closed before the serve body exit
   const shimKey = Symbol.for("eve.in-process-workflow-shim");
   const globals = globalThis as Record<PropertyKey, unknown>;
   const previous = globals[shimKey];
-  let releases = 0;
+  const releaseCalls: Array<{ readonly force?: boolean } | undefined> = [];
   let unblockBody!: () => void;
   const blocked = new Promise<void>((resolve) => {
     unblockBody = resolve;
@@ -657,8 +657,8 @@ it("releases in-process step capabilities when closed before the serve body exit
   let receivedFirst = false;
   globals[shimKey] = {
     attachStepCapabilities: () => ({
-      release: async () => {
-        releases += 1;
+      release: async (options?: { readonly force?: boolean }) => {
+        releaseCalls.push(options);
       },
     }),
     hasHost: () => true,
@@ -672,9 +672,9 @@ it("releases in-process step capabilities when closed before the serve body exit
     });
     const started = startServeBody(input);
     await vi.waitFor(() => expect(receivedFirst).toBe(true));
-    expect(releases).toBe(1);
+    expect(releaseCalls).toEqual([undefined]);
     await started.close();
-    expect(releases).toBe(2);
+    expect(releaseCalls).toEqual([undefined, { force: true }]);
     unblockBody();
     await started.outcome;
   } finally {

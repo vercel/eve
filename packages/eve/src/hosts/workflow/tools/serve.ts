@@ -375,7 +375,7 @@ export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {
       try {
         await agentSessions.close();
       } finally {
-        await stepCapabilities?.release();
+        await stepCapabilities?.release({ force: true });
       }
     },
     control: calls,

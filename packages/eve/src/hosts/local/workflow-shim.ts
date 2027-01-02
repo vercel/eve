@@ -381,15 +381,32 @@ const runBodyStep = workflowToolStep(
   ),
 );
 
+const FORCED_SANDBOX_RELEASE_TIMEOUT_MS = 1_000;
+
+function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    void promise.then(finish, finish);
+  });
+}
+
 interface SandboxLease {
   readonly callId: string;
+  pendingOpens: number;
   readonly ready: Promise<<R>(fn: () => R) => R>;
+  readonly released: boolean;
   readonly target: { readonly ctx: ToolContext };
-  release(): Promise<void>;
+  release(options?: { readonly force?: boolean }): Promise<void> | undefined;
 }
 
 function openSandboxLease(ctx: ToolContext, host: RunHost): SandboxLease {
   const target = { ctx: {} as ToolContext };
+  let isReleased = false;
   let letGo!: () => void;
   const released = new Promise<void>((resolve) => (letGo = resolve));
   let markReady!: (runIn: <R>(fn: () => R) => R) => void;
@@ -402,26 +419,43 @@ function openSandboxLease(ctx: ToolContext, host: RunHost): SandboxLease {
     () => undefined,
     () => undefined,
   );
-  return {
+  const lease: SandboxLease = {
     callId: ctx.callId,
+    pendingOpens: 0,
     ready: Promise.race([ready, step.then(() => ready)]),
+    get released() {
+      return isReleased;
+    },
     target,
-    async release() {
+    release(options) {
+      isReleased = true;
       letGo();
-      await settled;
+      if (lease.pendingOpens > 0) return undefined;
+      if (options?.force === true) {
+        return waitWithTimeout(settled, FORCED_SANDBOX_RELEASE_TIMEOUT_MS);
+      }
+      return settled;
     },
   };
+  return lease;
 }
 
 function attachStepCapabilities(ctx: ToolContext): {
-  readonly release: () => Promise<void> | undefined;
+  readonly release: (options?: { readonly force?: boolean }) => Promise<void> | undefined;
 } {
   const host = requireHost("attachStepCapabilities");
   let lease: SandboxLease | undefined;
-  const release = (): Promise<void> | undefined => {
+  let closed = false;
+  const release = (options?: { readonly force?: boolean }): Promise<void> | undefined => {
+    if (options?.force === true) closed = true;
     const current = lease;
     lease = undefined;
-    return current?.release();
+    return current?.release(options);
+  };
+  const assertOpen = (): void => {
+    if (!closed) return;
+    ctx.abortSignal.throwIfAborted();
+    throw new Error(`ctx.getSandbox() was called after tool "${ctx.toolName}" closed.`);
   };
   const runStep = async <T>(use: (stepCtx: ToolContext) => Promise<T>): Promise<T> => {
     assertNoLostLockLease(host.runId());
@@ -430,14 +464,27 @@ function attachStepCapabilities(ctx: ToolContext): {
   };
   Object.assign(ctx, {
     getSandbox: (async (...args: Parameters<ToolContext["getSandbox"]>) => {
+      assertOpen();
       if (lease !== undefined && lease.callId !== ctx.callId) await release();
+      assertOpen();
       if (lease === undefined) {
         assertNoLostLockLease(host.runId());
         lease = openSandboxLease(ctx, host);
       }
-      const { ready, target } = lease;
-      const runIn = await ready;
-      return await runIn(() => target.ctx.getSandbox(...args));
+      const current = lease;
+      current.pendingOpens += 1;
+      try {
+        const runIn = await current.ready;
+        if (current.released) {
+          ctx.abortSignal.throwIfAborted();
+          throw new Error(
+            `ctx.getSandbox() was called after the sandbox lease for tool "${ctx.toolName}" was released.`,
+          );
+        }
+        return await runIn(() => current.target.ctx.getSandbox(...args));
+      } finally {
+        current.pendingOpens -= 1;
+      }
     }) as ToolContext["getSandbox"],
     getToken: (async (...args: Parameters<ToolContext["getToken"]>) =>
       await runStep((stepCtx) => stepCtx.getToken(...args))) as ToolContext["getToken"],
