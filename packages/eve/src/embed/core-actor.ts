@@ -148,7 +148,8 @@ export function buildChildSubagentDefinition(
     overrideReference === undefined &&
     overrides?.reasoning === undefined &&
     overrides?.childMetadata === undefined &&
-    overrides?.sandbox === undefined
+    overrides?.sandbox === undefined &&
+    overrides?.sharedSandbox === undefined
       ? undefined
       : {
           ...(overrides?.childMetadata !== undefined && {
@@ -157,6 +158,9 @@ export function buildChildSubagentDefinition(
           ...(overrideReference !== undefined && { model: overrideReference }),
           ...(overrides?.reasoning !== undefined && { reasoning: overrides.reasoning }),
           ...(overrides?.sandbox !== undefined && { sandbox: overrides.sandbox }),
+          ...(overrides?.sharedSandbox !== undefined && {
+            sharedSandbox: overrides.sharedSandbox,
+          }),
         };
   const overrideModelLayer: HarnessLayer | undefined =
     runtimeOverrides === undefined

@@ -1,8 +1,10 @@
 import { withoutActiveContextScope } from "#context/container.js";
 import {
+  AgentSessionRuntimeOverridesKey,
   AnswerRespondersKey,
   AuthKey,
   InitiatorAuthKey,
+  SandboxKey,
   SessionIdKey,
   SteeredByKey,
 } from "#context/keys.js";
@@ -53,8 +55,10 @@ import type { CallRow, InteractionRow, SessionView } from "#protocol/session-pro
 import type {
   AgentReasoningDefinition,
   ChildSandboxMode,
+  ChildSharedSandboxBinding,
   RuntimeModelReference,
 } from "#shared/agent-definition.js";
+import type { SandboxState } from "#shared/sandbox-session.js";
 import { isObject } from "#shared/guards.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
@@ -79,6 +83,7 @@ export interface ChildSessionRuntimeOverrides {
   readonly model?: string | RuntimeModelReference;
   readonly reasoning?: AgentReasoningDefinition;
   readonly sandbox?: ChildSandboxMode;
+  readonly sharedSandbox?: ChildSharedSandboxBinding;
 }
 
 export interface ChildSessionRecord {
@@ -105,6 +110,7 @@ export interface ChildSessionRecord {
   readonly route: readonly string[];
   readonly sandbox?: ChildSandboxMode;
   readonly seq?: number;
+  readonly sharedSandbox?: ChildSharedSandboxBinding;
   readonly steeredBy?: readonly SessionAuthContext[];
   readonly target: string;
   readonly toolName?: string;
@@ -681,18 +687,23 @@ export function withSubagentTasks<R extends FencedActorRuntime>(
 }
 
 export const childOverridesOf = (
-  rec: Pick<ChildSessionRecord, "childMetadata" | "model" | "reasoning" | "sandbox">,
+  rec: Pick<
+    ChildSessionRecord,
+    "childMetadata" | "model" | "reasoning" | "sandbox" | "sharedSandbox"
+  >,
 ): ChildSessionRuntimeOverrides | undefined =>
   rec.model === undefined &&
   rec.reasoning === undefined &&
   rec.childMetadata === undefined &&
-  rec.sandbox === undefined
+  rec.sandbox === undefined &&
+  rec.sharedSandbox === undefined
     ? undefined
     : {
         ...(rec.childMetadata !== undefined && { childMetadata: rec.childMetadata }),
         ...(rec.model !== undefined && { model: rec.model }),
         ...(rec.reasoning !== undefined && { reasoning: rec.reasoning }),
         ...(rec.sandbox !== undefined && { sandbox: rec.sandbox }),
+        ...(rec.sharedSandbox !== undefined && { sharedSandbox: rec.sharedSandbox }),
       };
 
 export function createChildSessionsHost<TDef extends object = InlineChildAgentDef>(
@@ -742,6 +753,7 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
       model: stableModel,
       reasoning: overrides.reasoning,
       sandbox: overrides.sandbox,
+      sharedSandbox: overrides.sharedSandbox,
     })}`;
   };
   const dynamicDefs = new Map<string, TDef>();
@@ -1118,11 +1130,33 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
             : typeof options.agent === "string"
               ? options.agent
               : (options.target ?? options.agent.id ?? options.agent.name ?? name);
+        let sharedSandbox: ChildSharedSandboxBinding | undefined;
+        if (options.sandbox === "shared") {
+          const parentOverrides = env.ctx?.get(AgentSessionRuntimeOverridesKey);
+          const ownerSessionId = parentOverrides?.sharedSandbox?.ownerSessionId ?? p;
+          const liveAccess = env.ctx?.get(SandboxKey);
+          let sandboxState: SandboxState | undefined =
+            env.store?.session().sandboxState ?? parentOverrides?.sharedSandbox?.sandboxState;
+          if (liveAccess !== undefined) {
+            const captured = await liveAccess.captureState();
+            if (captured.session !== null) {
+              sandboxState = captured;
+            } else {
+              await liveAccess.open();
+              const opened = await liveAccess.captureState();
+              if (opened.session !== null) sandboxState = opened;
+            }
+          }
+          if (sandboxState !== undefined && sandboxState.session !== null) {
+            sharedSandbox = { ownerSessionId, sandboxState };
+          }
+        }
         const openOverrides = childOverridesOf({
           childMetadata: options.metadata,
           model: options.model,
           reasoning: options.reasoning,
           sandbox: options.sandbox,
+          sharedSandbox,
         });
         const inlineDef =
           options.inherit === "parent" || typeof options.agent === "string"
@@ -1201,6 +1235,7 @@ export function createChildSessionsHost<TDef extends object = InlineChildAgentDe
               ...(resumable && { resumable }),
               route: [...baseRoute, target],
               ...(options.sandbox !== undefined && { sandbox: options.sandbox }),
+              ...(sharedSandbox !== undefined && { sharedSandbox }),
               target,
               ...(toolName !== undefined && { toolName }),
               turnId: env.store?.position().turnId,
