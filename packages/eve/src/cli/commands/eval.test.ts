@@ -6,7 +6,7 @@ import type { EveEval } from "#evals/types.js";
 vi.mock("#internal/application/paths.js", () => ({
   resolveApplicationRoot: vi.fn(() => "/app"),
 }));
-vi.mock("#internal/development-environment.js", () => ({
+vi.mock("#services/dev-client/environment.js", () => ({
   loadDevelopmentEnvironmentFiles: vi.fn(),
 }));
 vi.mock("#evals/runner/discover.js", () => ({
@@ -15,7 +15,7 @@ vi.mock("#evals/runner/discover.js", () => ({
   findMisplacedEvalDirs: vi.fn(async () => []),
 }));
 
-vi.mock("#cli/dev/in-process-dev.js", () => ({
+vi.mock("#hosts/dev-server/in-process-dev.js", () => ({
   createInProcessDevelopmentServer: vi.fn(() => ({
     close: vi.fn(async () => {}),
     start: vi.fn(async () => ({ url: "http://127.0.0.1:4000" })),

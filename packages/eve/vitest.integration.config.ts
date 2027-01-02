@@ -27,7 +27,7 @@ const HEAVY_INTEGRATION_WEIGHTS_MS: Readonly<Record<string, number>> = {
   "src/channels/discord/conformance.integration.test.ts": 10_000,
   "src/channels/linq/conformance.integration.test.ts": 13_000,
   "src/cli/dev/cancellation-evals.integration.test.ts": 4_000,
-  "src/cli/dev/in-process-dev.integration.test.ts": 24_000,
+  "src/hosts/dev-server/in-process-dev.integration.test.ts": 24_000,
   "src/cli/dev/subagents-evals.integration.test.ts": 5_000,
   "src/cli/dev/workflow-tools-evals.integration.test.ts": 4_000,
   "src/embed/load-agent-parity.integration.test.ts": 20_000,

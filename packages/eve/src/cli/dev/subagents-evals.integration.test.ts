@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { AuthFn } from "#channels/auth.js";
 import type { SessionAuthContext } from "#channel/types.js";
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import { defineDynamic as defineDynamicSubagent } from "#definitions/authoring/agent.js";
 import { defineRemoteAgent } from "#definitions/authoring/remote-agent.js";
 import { createAgent } from "#embed/create-agent.js";

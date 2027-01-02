@@ -1,12 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
-import type { EveProjectContext } from "#internal/project-context.js";
+import type { EveProjectContext } from "#discover/project-context.js";
 
 const { findEveProjectContext } = vi.hoisted(() => ({
   findEveProjectContext: vi.fn<() => Promise<EveProjectContext | undefined>>(),
 }));
 
-vi.mock("#internal/project-context.js", () => ({ findEveProjectContext }));
+vi.mock("#discover/project-context.js", () => ({ findEveProjectContext }));
 vi.mock("#services/dev-client/runtime-artifacts.js", () => ({
   resumeDevelopmentRuntimeArtifacts: vi.fn(),
   suspendDevelopmentRuntimeArtifacts: vi.fn(),

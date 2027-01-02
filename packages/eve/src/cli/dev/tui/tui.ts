@@ -1,7 +1,7 @@
 import type { AgentInfoResult } from "#client/agent-info-types.js";
 import type { EveCliSetupStepEvent, EveCliSetupTerminalEvent } from "#cli/telemetry/index.js";
 import { Client } from "#client/index.js";
-import type { DevBootProgressReporter } from "#internal/dev-boot-progress.js";
+import type { DevBootProgressReporter } from "#hosts/dev-server/boot-progress.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { appendUserAgentProduct } from "#internal/user-agent.js";
 import type { CommandLifecycle } from "#cli/shutdown.js";

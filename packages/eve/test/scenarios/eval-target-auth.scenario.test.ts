@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { extractBearerToken, verifyJwtHmac, withAuthChallenges } from "#channels/auth.js";
-import { startInProcessHttpServer } from "#cli/dev/in-process-http.js";
+import { startInProcessHttpServer } from "#hosts/dev-server/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { createEvalClient } from "#cli/eval/eval-client.js";
 import { defineEval } from "#evals/define-eval.js";

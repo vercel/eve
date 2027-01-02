@@ -29,7 +29,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
   spawn: mocks.spawn,
 }));
 
-vi.mock("#internal/development-environment.js", () => ({
+vi.mock("#services/dev-client/environment.js", () => ({
   loadDevelopmentEnvironmentFiles: mocks.loadDevelopmentEnvironmentFiles,
 }));
 

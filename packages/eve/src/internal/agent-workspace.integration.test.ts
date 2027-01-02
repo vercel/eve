@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { createMemoryProjectSource } from "#discover/project-source.js";
 import { resolveDiscoveryProject } from "#discover/project.js";
-import { findEveProjectContext, resolveEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext, resolveEveProjectContext } from "#discover/project-context.js";
 
 async function createWorkspace(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "eve-workspace-"));

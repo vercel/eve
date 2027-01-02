@@ -1,7 +1,7 @@
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 
-import { readVercelProjectLink, type VercelProjectLink } from "#internal/vercel/project-link.js";
+import { readVercelProjectLink, type VercelProjectLink } from "#services/vercel/project-link.js";
 import { readVercelResourceName } from "#internal/vercel/api-resource.js";
 import { captureVercel } from "./primitives/run-vercel.js";
 

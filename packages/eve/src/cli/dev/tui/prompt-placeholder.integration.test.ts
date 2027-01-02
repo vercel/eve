@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 
 import { buildStaticManifest } from "#compiler/build-manifest.js";
 import { defaultDevelopmentExtensions } from "#compiler/development-extensions.js";
-import { buildAgentInfoResponse } from "#internal/nitro/routes/agent-info/build-agent-info-response.js";
+import { buildAgentInfoResponse } from "#routes/agent-info/build-agent-info-response.js";
 import { AGENT_INSTRUCTIONS_TEMPLATE } from "#setup/scaffold/create/instructions-template.js";
 import { useTemporaryAppRoots } from "#testing/use-temporary-app-roots.js";
 import { initialPromptPlaceholder } from "./composer/prompt-placeholder.js";

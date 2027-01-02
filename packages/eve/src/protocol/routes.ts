@@ -1,4 +1,6 @@
-export const EVE_ROUTE_PREFIX = "/eve/v1";
+import { EVE_ROUTE_PREFIX, EVE_SESSION_ROUTE_PATH } from "#shared/eve-route-path.js";
+
+export { EVE_ROUTE_PREFIX, EVE_SESSION_ROUTE_PATH };
 
 export const EVE_HEALTH_ROUTE_PATH = `${EVE_ROUTE_PREFIX}/health`;
 
@@ -8,8 +10,6 @@ export const AGENT_INFO_FORBIDDEN_CODE = "info_forbidden";
 
 export const AGENT_INFO_FORBIDDEN_MESSAGE =
   'Agent info is served only to operator credentials (principalType "service", "runtime", or "local-dev"). Authenticate as a service principal, for example with Vercel OIDC, or return allowAgentInfo: true from the eve channel\'s auth for this caller.';
-
-export const EVE_SESSION_ROUTE_PATH = `${EVE_ROUTE_PREFIX}/session`;
 
 export const EVE_SESSION_ROUTE_PATTERN = `${EVE_SESSION_ROUTE_PATH}/:sessionId`;
 

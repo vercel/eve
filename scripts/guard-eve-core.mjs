@@ -219,6 +219,7 @@ const EXCLUDED_CORE_FILES = new Set([
   "protocol/session-projection/ui-selectors.ts",
   "shared/action-types.ts",
   "shared/attachments/sandbox-refs.ts",
+  "shared/dev-environment.ts",
   "shared/authorization-callback-url.ts",
   "shared/bundle-format.ts",
   "shared/github-tooling.ts",

@@ -1,7 +1,7 @@
 import {
   resolveInstrumentationEnvironment,
   resolveEveEvaluationRunId,
-} from "#internal/application/dev-environment.js";
+} from "#shared/dev-environment.js";
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import type { InstrumentationSetupContext } from "#instrumentation/provider.js";
 

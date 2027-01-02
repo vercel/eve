@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import type { ProductionRouteData } from "#routes/host-route-runtime.js";
 
 export function createProductionNitroArtifactsConfig(
   appRoot: string,
@@ -8,7 +8,7 @@ export function createProductionNitroArtifactsConfig(
     readonly agentId?: string;
     readonly legacyAgentNames?: readonly string[];
   } = {},
-): ProductionNitroArtifactsConfig {
+): ProductionRouteData {
   return {
     ...(options.agentId !== undefined && { agentId: options.agentId }),
     kind: "production",

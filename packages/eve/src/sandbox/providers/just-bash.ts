@@ -1,7 +1,10 @@
 import { createJustBashSandboxProvider } from "#sandbox/runtime/bindings/just-bash.js";
 import type { JustBashSandboxCreateOptions } from "#sandbox/contracts/just-bash-sandbox.js";
-import { defineSandboxProvider, type WithPrepareOption } from "#public/sandbox/provider.js";
-import type { SandboxSession } from "#public/sandbox/index.js";
+import {
+  defineSandboxProvider,
+  type SandboxSession,
+  type WithPrepareOption,
+} from "#sandbox/contracts/provider.js";
 
 /** just-bash create options plus `prepare`, which receives a {@link SandboxSession}. */
 export type JustBashEnvironmentOptions = WithPrepareOption<

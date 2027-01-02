@@ -4,7 +4,7 @@ import {
   hasEnvValue,
   resolveGatewayCredential,
   type GatewayCredentialResolution,
-} from "#internal/resolve-model-endpoint-status.js";
+} from "#models/resolve-model-endpoint-status.js";
 import {
   applyAiGatewayCredential,
   type ApplyAiGatewayCredentialDeps,

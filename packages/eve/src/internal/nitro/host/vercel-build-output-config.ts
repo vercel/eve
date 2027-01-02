@@ -2,8 +2,8 @@ import { EVE_INTERNAL_AGENT_WORKSPACE_MEMBER_ENV } from "#internal/application/b
 import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { EVE_PACKAGE_NAME } from "#shared/package-name.js";
 import { createEveWorkflowQueueTrigger } from "#hosts/workflow/queue.js";
-import type { HostRouteTable, HostRouteVercelFunction } from "#internal/nitro/host/host-routes.js";
-import { PRIVATE_VERCEL_FUNCTION_ENV } from "#internal/nitro/routes/private-function-guard.js";
+import type { HostRouteTable, HostRouteVercelFunction } from "#routes/host-route-table.js";
+import { PRIVATE_VERCEL_FUNCTION_ENV } from "#routes/private-function-guard.js";
 import { createEveScheduleQueueTrigger } from "#schedules/internal/consumer-route.js";
 import { EVE_WORKFLOW_FLOW_ROUTE_PATH } from "#hosts/workflow/flow-route.js";
 import { WORKFLOW_FLOW_ASSETS_DIR } from "#internal/workflow-build/builder-support.js";

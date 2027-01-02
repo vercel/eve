@@ -27,12 +27,7 @@ import { bufferToStream, streamToBuffer } from "./stream-utils.js";
 
 const MAX_INTERNAL_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024;
 
-/**
- * Tells agent-aware CLIs (such as `vercel`) that an automated agent runs
- * the command, so they skip interactive prompts. Providers apply it beneath
- * environment-level and per-call env so authors can override it.
- */
-export const SANDBOX_AGENT_ENV: Readonly<Record<string, string>> = { AI_AGENT: "eve" };
+export { SANDBOX_AGENT_ENV } from "#sandbox/contracts/provider.js";
 
 export function createConnectionSession<Extensions extends object>(
   connection: SandboxConnection<Extensions>,

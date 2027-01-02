@@ -26,7 +26,7 @@ vi.mock("node:child_process", () => ({
   spawn: spawnMock,
 }));
 
-import { DevelopmentServerState } from "#internal/nitro/host/dev-server-state.js";
+import { DevelopmentServerState } from "#hosts/dev-server/state.js";
 import {
   createEveVercelRoutePathBlockRoute,
   EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE,

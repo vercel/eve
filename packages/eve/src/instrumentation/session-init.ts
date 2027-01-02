@@ -8,7 +8,7 @@ import {
   type SessionTraceSeed,
 } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import {
   ConversationContextKey,
   resolveConversationContext,

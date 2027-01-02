@@ -7,7 +7,7 @@ import {
   expectString,
   getOptionalStringRecordProperty,
 } from "#internal/authored-module.js";
-import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
+import { isLocalDevelopmentServer } from "#shared/dev-environment.js";
 import type { HeadersValue } from "#client/types.js";
 import type { OutboundAuthFn } from "#shared/outbound-auth.js";
 import { EVE_SESSION_ROUTE_PATH } from "#protocol/routes.js";

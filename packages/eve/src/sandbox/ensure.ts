@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 
 import { ensureDevelopmentSandboxesPrepared } from "#sandbox/development-lazy-prewarm.js";
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { createLogger } from "#context/logging.js";
 import { contextStorage } from "#context/container.js";
 import { buildCallbackContext } from "#context/build-callback-context.js";
