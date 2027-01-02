@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readBoundedBytes } from "#attachments/limited-read.js";
 import {
   contextScopeValue,
+  snapshotAsyncContext,
   withContextScopeValue,
   withoutActiveContextScope,
 } from "#context/container.js";
@@ -380,7 +381,123 @@ const runBodyStep = workflowToolStep(
   ),
 );
 
+const FORCED_SANDBOX_RELEASE_TIMEOUT_MS = 1_000;
+
+function waitWithTimeout(promise: Promise<void>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    void promise.then(finish, finish);
+  });
+}
+
+interface SandboxLease {
+  readonly callId: string;
+  pendingOpens: number;
+  readonly ready: Promise<<R>(fn: () => R) => R>;
+  readonly released: boolean;
+  readonly target: { readonly ctx: ToolContext };
+  release(options?: { readonly force?: boolean }): Promise<void> | undefined;
+}
+
+function openSandboxLease(ctx: ToolContext, host: RunHost): SandboxLease {
+  const target = { ctx: {} as ToolContext };
+  let isReleased = false;
+  let letGo!: () => void;
+  const released = new Promise<void>((resolve) => (letGo = resolve));
+  let markReady!: (runIn: <R>(fn: () => R) => R) => void;
+  const ready = new Promise<<R>(fn: () => R) => R>((resolve) => (markReady = resolve));
+  const step = runBodyStep(ctx, target, host, async () => {
+    markReady(snapshotAsyncContext());
+    await released;
+  });
+  const settled = step.then(
+    () => undefined,
+    () => undefined,
+  );
+  const lease: SandboxLease = {
+    callId: ctx.callId,
+    pendingOpens: 0,
+    ready: Promise.race([ready, step.then(() => ready)]),
+    get released() {
+      return isReleased;
+    },
+    target,
+    release(options) {
+      isReleased = true;
+      letGo();
+      if (lease.pendingOpens > 0) return undefined;
+      if (options?.force === true) {
+        return waitWithTimeout(settled, FORCED_SANDBOX_RELEASE_TIMEOUT_MS);
+      }
+      return settled;
+    },
+  };
+  return lease;
+}
+
+function attachStepCapabilities(ctx: ToolContext): {
+  readonly release: (options?: { readonly force?: boolean }) => Promise<void> | undefined;
+} {
+  const host = requireHost("attachStepCapabilities");
+  let lease: SandboxLease | undefined;
+  let closed = false;
+  const release = (options?: { readonly force?: boolean }): Promise<void> | undefined => {
+    if (options?.force === true) closed = true;
+    const current = lease;
+    lease = undefined;
+    return current?.release(options);
+  };
+  const assertOpen = (): void => {
+    if (!closed) return;
+    ctx.abortSignal.throwIfAborted();
+    throw new Error(`ctx.getSandbox() was called after tool "${ctx.toolName}" closed.`);
+  };
+  const runStep = async <T>(use: (stepCtx: ToolContext) => Promise<T>): Promise<T> => {
+    assertNoLostLockLease(host.runId());
+    const target = { ctx: {} as ToolContext };
+    return (await runBodyStep(ctx, target, host, () => use(target.ctx))) as T;
+  };
+  Object.assign(ctx, {
+    getSandbox: (async (...args: Parameters<ToolContext["getSandbox"]>) => {
+      assertOpen();
+      if (lease !== undefined && lease.callId !== ctx.callId) await release();
+      assertOpen();
+      if (lease === undefined) {
+        assertNoLostLockLease(host.runId());
+        lease = openSandboxLease(ctx, host);
+      }
+      const current = lease;
+      current.pendingOpens += 1;
+      try {
+        const runIn = await current.ready;
+        if (current.released) {
+          ctx.abortSignal.throwIfAborted();
+          throw new Error(
+            `ctx.getSandbox() was called after the sandbox lease for tool "${ctx.toolName}" was released.`,
+          );
+        }
+        return await runIn(() => current.target.ctx.getSandbox(...args));
+      } finally {
+        current.pendingOpens -= 1;
+      }
+    }) as ToolContext["getSandbox"],
+    getToken: (async (...args: Parameters<ToolContext["getToken"]>) =>
+      await runStep((stepCtx) => stepCtx.getToken(...args))) as ToolContext["getToken"],
+    to: ((...args: Parameters<ToolContext["to"]>) => ({
+      send: async (...sendArgs: Parameters<ReturnType<ToolContext["to"]>["send"]>) =>
+        await runStep((stepCtx) => stepCtx.to(...args).send(...sendArgs)),
+    })) as ToolContext["to"],
+  });
+  return { release };
+}
+
 const workflowShim: InProcessWorkflowShim = {
+  attachStepCapabilities: attachStepCapabilities as InProcessWorkflowShim["attachStepCapabilities"],
   createHook<T = unknown>(options?: { readonly token?: string }) {
     const host = requireHost("createHook");
     const ownerRunId = host.runId();

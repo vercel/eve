@@ -1,3 +1,4 @@
+import { activeInProcessWorkflowShim } from "#hosts/in-process-workflow-shim.js";
 import { findStubTarget, stubCallId } from "#tool-stubs/target.js";
 import { toolStubOutput } from "#tool-stubs/output.js";
 import type { StubScope } from "#tool-stubs/types.js";
@@ -367,11 +368,18 @@ export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const agentSessions = createAgentSessions(run, calls.usage);
   const ctx = createServeContext(input, calls, agentSessions.open);
   attachWorkflowToolRunContext(ctx, run);
+  const stepCapabilities = activeInProcessWorkflowShim()?.attachStepCapabilities(ctx as never);
   return {
     asks: calls.asks,
-    close: agentSessions.close,
+    close: async () => {
+      try {
+        await agentSessions.close();
+      } finally {
+        await stepCapabilities?.release({ force: true });
+      }
+    },
     control: calls,
-    outcome: executeServeBody(input, calls, ctx),
+    outcome: executeServeBody(input, calls, ctx, stepCapabilities?.release),
     taintSteeredBy: (responder) => calls.taintSteeredBy(responder),
     usage: calls.usage,
   };
@@ -381,11 +389,15 @@ async function executeServeBody(
   input: WorkflowBodyInput,
   calls: WorkflowServeCalls,
   ctx: ServeContext,
+  releaseStepSandbox?: () => Promise<void> | undefined,
 ): Promise<WorkflowToolRunOutcome> {
   let outcome: WorkflowToolRunOutcome;
   try {
     const target = findStubTarget(input.agentContext.toolStubs, input.toolName);
-    const receive = () => calls.receive();
+    const receive = () => {
+      const releasing = releaseStepSandbox?.();
+      return releasing === undefined ? calls.receive() : releasing.then(() => calls.receive());
+    };
     const output =
       target === undefined
         ? await resolveWorkflowEntryPoint<ServeEntryPoint>(input)(receive, ctx)
@@ -394,6 +406,7 @@ async function executeServeBody(
   } catch (error) {
     outcome = toFailedOutcome(error, calls.runSignal);
   }
+  await releaseStepSandbox?.();
   await calls.flush();
   return outcome;
 }

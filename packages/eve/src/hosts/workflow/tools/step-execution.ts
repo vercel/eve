@@ -183,15 +183,18 @@ function openStepSandbox(input: WorkflowStepContext, loadAgent: () => Promise<Se
     });
     return opening;
   };
+  const assertNotReleased = (): void => {
+    if (!released) return;
+    throw fatal(
+      `ctx.getSandbox() was called after the "use step" function of tool "${input.toolName}" returned. ` +
+        "Call it inside the step, which lets go of the sandbox when it ends.",
+    );
+  };
   return {
     async open(): Promise<SandboxAccess> {
-      if (released) {
-        throw fatal(
-          `ctx.getSandbox() was called after the "use step" function of tool "${input.toolName}" returned. ` +
-            "Call it inside the step, which lets go of the sandbox when it ends.",
-        );
-      }
+      assertNotReleased();
       const access = await openOnce();
+      assertNotReleased();
       return {
         ...access,
         delete: () =>

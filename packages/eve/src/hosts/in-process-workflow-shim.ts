@@ -1,6 +1,9 @@
 export interface InProcessWorkflowShim {
   readonly hasHost: () => boolean;
   readonly runBody: <T>(ctx: never, fn: () => Promise<T>) => Promise<T>;
+  readonly attachStepCapabilities: (ctx: never) => {
+    readonly release: (options?: { readonly force?: boolean }) => Promise<void> | undefined;
+  };
   readonly createHook: (options?: { readonly token?: string }) => unknown;
   readonly createWebhook: (options?: {
     readonly respondWith?: Response | "manual";

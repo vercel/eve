@@ -606,3 +606,79 @@ it("taints steeredBy on waiting serve calls when another user answers ctx.ask()"
   expect(observedCurrent).toBe("U_ALICE");
   expect(observedSteeredBy).toEqual(["U_BOB"]);
 });
+
+it("attaches in-process step capabilities to a serve body and lets go of each call's sandbox on receive and at the end", async () => {
+  const shimKey = Symbol.for("eve.in-process-workflow-shim");
+  const globals = globalThis as Record<PropertyKey, unknown>;
+  const previous = globals[shimKey];
+  const events: string[] = [];
+  let attachedTo: unknown;
+  globals[shimKey] = {
+    attachStepCapabilities: (ctx: unknown) => {
+      attachedTo = ctx;
+      return {
+        release: async () => {
+          events.push("release");
+        },
+      };
+    },
+    hasHost: () => true,
+  };
+  try {
+    mocks.serve.mockImplementation(
+      async (receive: WorkflowServeReceive<JsonValue>, ctx: WorkflowServeContext<JsonValue>) => {
+        expect(ctx).toBe(attachedTo);
+        events.push(`received ${(await receive()).callId}`);
+        ctx.reply("first");
+        events.push(`received ${(await receive()).callId}`);
+        ctx.reply("second");
+        return null;
+      },
+    );
+    const started = startServeBody(input);
+    await vi.waitFor(() => expect(events).toContain("received call-1"));
+    started.control.apply(call("call-2", "Add a rollback step."));
+    await expect(started.outcome).resolves.toEqual({ output: null, status: "completed" });
+    expect(events).toEqual(["release", "received call-1", "release", "received call-2", "release"]);
+  } finally {
+    globals[shimKey] = previous;
+  }
+});
+
+it("releases in-process step capabilities when closed before the serve body exits", async () => {
+  const shimKey = Symbol.for("eve.in-process-workflow-shim");
+  const globals = globalThis as Record<PropertyKey, unknown>;
+  const previous = globals[shimKey];
+  const releaseCalls: Array<{ readonly force?: boolean } | undefined> = [];
+  let unblockBody!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblockBody = resolve;
+  });
+  let receivedFirst = false;
+  globals[shimKey] = {
+    attachStepCapabilities: () => ({
+      release: async (options?: { readonly force?: boolean }) => {
+        releaseCalls.push(options);
+      },
+    }),
+    hasHost: () => true,
+  };
+  try {
+    mocks.serve.mockImplementation(async (receive: WorkflowServeReceive<JsonValue>) => {
+      await receive();
+      receivedFirst = true;
+      await blocked;
+      return null;
+    });
+    const started = startServeBody(input);
+    await vi.waitFor(() => expect(receivedFirst).toBe(true));
+    expect(releaseCalls).toEqual([undefined]);
+    await started.close();
+    expect(releaseCalls).toEqual([undefined, { force: true }]);
+    unblockBody();
+    await started.outcome;
+  } finally {
+    unblockBody();
+    globals[shimKey] = previous;
+  }
+});
