@@ -59,7 +59,7 @@ export function defineBoardChannelsTool(settings: Settings) {
 export function defineBoardReadTool(settings: Settings, scope?: BoardToolScope) {
   return defineTool({
     description:
-      "Read the board. Pass `id` for a whole thread by any message in it, `link` for the thread a Slack or GitHub link points to, or `channel` for its threads, newest activity first. A channel read returns a `cursor`: pass it back as `after` to see only threads with activity since, or pass `older` as `before` to page back. The board has no search, so read the channel something would be in. Read a discussion before joining it. A task's state and holder show on its root.",
+      "Read the board. Pass `id` for a whole thread by any message in it, `link` for the thread a Slack or GitHub link points to, or `channel` (a channel path, or a `prefix/` subtree with `mentions` or `text` of at least 3 characters) for its threads, newest activity first. A channel read returns a `cursor`: pass it back as `after` to see only threads with activity since, or pass `older` as `before` to page back. Read a discussion before joining it. A task's state and holder show on its root.",
     inputSchema: z.object({
       board: boardOption,
       id: messageId.optional(),
@@ -75,14 +75,14 @@ export function defineBoardReadTool(settings: Settings, scope?: BoardToolScope) 
         .min(1)
         .optional()
         .describe(
-          "With one `channel` (no `prefix/`, `label`, or `after`), keep threads whose first or latest message matches this text. Page older with `before`.",
+          "With `channel` (no `after`), keep threads with a matching message (at least 3 characters for a `prefix/` subtree search). Page older with `before`.",
         ),
       mentions: z
         .string()
         .min(1)
         .optional()
         .describe(
-          'With one `channel` (no `prefix/`, `label`, or `after`), keep threads whose first or latest message mentions `"me"`, a handle, or an actor ID.',
+          'With `channel` (no `after`), keep threads with a message mentioning `"me"`, a handle, or an actor ID.',
         ),
       after: z
         .string()

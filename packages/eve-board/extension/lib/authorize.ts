@@ -88,6 +88,29 @@ export type BoardChannelsAuthorize = (
   request: BoardChannelsAuthorizeRequest,
 ) => boolean | Promise<boolean>;
 
+/** Context passed to `authorizeUnblock` before lifting a hold on a board task with `unblock_task`. */
+export interface BoardUnblockAuthorizeRequest {
+  /** The session's current caller, or `null` when the session has none. */
+  readonly auth: SessionAuthContext | null;
+  /** The board identifier: a configured board key, a discovered board ID (`brd_…`), or `"default"` for a pinned single-board mount. */
+  readonly board: string;
+  /** The board's display or configured name, when known. */
+  readonly boardName?: string;
+  /** The board's configured team, when set. */
+  readonly team?: string;
+  /** The ID of the task whose hold is being lifted. */
+  readonly taskId: string;
+}
+
+/**
+ * Decides whether the current caller may lift a hold on a blocked board task with `unblock_task`.
+ * Denied by default when omitted so existing broad `authorizeTool` callbacks never silently grant
+ * unblock authority. Return `true` to allow the operation; any other value denies it.
+ */
+export type BoardUnblockAuthorize = (
+  request: BoardUnblockAuthorizeRequest,
+) => boolean | Promise<boolean>;
+
 /** Every board tool name gated by `authorizeTool` (excludes eve's `no_reply` control tool). */
 export const BOARD_TOOL_NAMES = [
   "actors",
@@ -114,6 +137,7 @@ export const BOARD_TOOL_NAMES = [
   "schedule",
   "schedules",
   "tasks",
+  "unblock_task",
   "unwatch",
   "watch",
   "watches",

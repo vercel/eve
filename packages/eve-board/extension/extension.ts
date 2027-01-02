@@ -7,6 +7,7 @@ import type {
   BoardChannelsAuthorize,
   BoardClaimAuthorize,
   BoardToolAuthorize,
+  BoardUnblockAuthorize,
 } from "./lib/authorize.ts";
 import {
   BOARD_CHANNEL_SELECTOR,
@@ -54,6 +55,7 @@ const watchChannel = z
 const authorize = fn<BoardAuthorize>();
 const authorizeClaim = fn<BoardClaimAuthorize>();
 const authorizeChannels = fn<BoardChannelsAuthorize>();
+const authorizeUnblock = fn<BoardUnblockAuthorize>();
 const authorizeTool = fn<BoardToolAuthorize>();
 const authFn = fn<AuthFn<Request>>();
 const wakeAuth = z.union([authFn, z.array(authFn).readonly()]);
@@ -92,6 +94,8 @@ const boardEntry = z.object({
   authorizeClaim: authorizeClaim.optional(),
   /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`) on this board. Defaults to top-level `authorizeChannels`; with none set, both tools refuse every caller. */
   authorizeChannels: authorizeChannels.optional(),
+  /** Authorizes lifting holds on blocked board tasks (`unblock_task`) on this board. Defaults to top-level `authorizeUnblock`; with none set, `unblock_task` is hidden and refuses every caller. */
+  authorizeUnblock: authorizeUnblock.optional(),
   configurers: removedConfigurers,
 });
 
@@ -128,11 +132,15 @@ export default defineExtension({
       authorizeClaim: authorizeClaim.optional(),
       /** Authorizes creating board channels (`create_channel`) and granting access to them (`add_channel_users`). Both act with the deployment's own board authority, so with no callback set they refuse every caller. */
       authorizeChannels: authorizeChannels.optional(),
+      /** Authorizes lifting holds on blocked board tasks (`unblock_task`). With no callback set, `unblock_task` is hidden and refuses every caller even when a broad `authorizeTool` callback is configured. */
+      authorizeUnblock: authorizeUnblock.optional(),
       /** Decides which `@eve/board` tools are offered on each turn and optionally confines thread-targeted tools to one thread. When omitted, all board tools follow their default visibility; when set, every tool fails closed unless this returns `true` or a valid scope. */
       authorizeTool: authorizeTool.optional(),
       configurers: removedConfigurers,
       /** Stops the agent's final message from being posted as a reply in the waking thread, for agents that reply through the board tools. Typing status, approval cards and failure notices still post. Defaults to `false`. */
       omitReply: z.boolean().optional(),
+      /** Optional task label key whose trimmed value supplies the `title` preview in `tasks` default `view: "index"` instead of duplicating it in `labels`. Full labels remain in `view: "full"`. */
+      titleLabel: z.string().min(1).optional(),
       /** Base route path for the board wake endpoint (`<route>/wake` or `<route>/:board/wake`). Defaults to `"/eve/v1/board"`. */
       route: z
         .string()

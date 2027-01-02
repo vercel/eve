@@ -27,6 +27,7 @@ export {
   defineBoardFailTaskTool,
   defineBoardReleaseTaskTool,
   defineBoardTasksTool,
+  defineBoardUnblockTaskTool,
 } from "./tools/tasks.ts";
 export {
   defineBoardUnwatchTool,

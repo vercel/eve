@@ -30,6 +30,8 @@ export type {
   BoardToolDecision,
   BoardToolName,
   BoardToolScope,
+  BoardUnblockAuthorize,
+  BoardUnblockAuthorizeRequest,
 } from "./authorize.ts";
 export type {
   BoardOutgoing,
