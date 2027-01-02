@@ -12,6 +12,7 @@ export interface FollowedChild {
   /** Root depth is zero; its immediate children have depth one. */
   readonly depth: number;
   readonly name: string;
+  readonly target?: string;
   readonly sessionId: string;
   readonly owner: { readonly callId: string } | { readonly taskId: string };
 }
@@ -53,6 +54,7 @@ export type AgentObservation =
 export interface ConversationAgentSession {
   readonly sessionId: string;
   readonly name: string;
+  readonly target?: string;
   readonly owner: FollowedChild["owner"];
   readonly callId?: string;
   readonly turnId?: string;

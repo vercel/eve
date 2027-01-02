@@ -142,6 +142,7 @@ export interface ContentObservation extends ObservationTiming {
 export interface ChildObservation {
   readonly sessionId: string;
   readonly name: string;
+  readonly target?: string;
   readonly callId?: string;
 }
 

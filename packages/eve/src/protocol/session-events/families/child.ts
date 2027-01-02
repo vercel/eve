@@ -5,9 +5,12 @@ export interface ChildOpenedData {
   /** The child session; its own lifecycle lives in its own stream. */
   readonly sessionId: string;
   readonly owner: { readonly callId: string } | { readonly taskId: string };
+  /** Semantic display name for the child session, or the backing target name when unset. */
   readonly name: string;
   /** The route that serves the child's stream: its own, or the parent-origin proxy for a remote child. */
   readonly stream: string;
+  /** Backing subagent target name when `name` carries an explicit semantic display name. */
+  readonly target?: string;
 }
 
 /**

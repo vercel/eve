@@ -137,6 +137,7 @@ export class AgentStreamFollower {
               !this.#policy({
                 depth,
                 name: child.name,
+                ...(child.target !== undefined && { target: child.target }),
                 sessionId: child.sessionId,
                 owner: child.owner,
               })
