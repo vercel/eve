@@ -1372,7 +1372,11 @@ export function createChildSessionsHost<
     createPort,
     dynamicTarget: (t) => runtimes.get(t),
     hasTargets: () =>
-      Object.keys(predefined).length > 0 || dynamicDefs.size > 0 || runtimes.size > 0,
+      Object.keys(predefined).length > 0 ||
+      dynamicDefs.size > 0 ||
+      runtimes.size > 0 ||
+      overrideRuntimes.size > 0 ||
+      liveChildRuntimes.size > 0,
     releaseChildren(parentSessionId) {
       const prefix = `${parentSessionId}${SP.SUBAGENT_SESSION_MARKER}`;
       for (const childSessionId of liveChildRuntimes.keys()) {

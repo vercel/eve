@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { bindCoreAgentStepLifecycle, createBareCoreAgent } from "#embed/bare-core-agent.js";
+import { ContextKey } from "#context/key.js";
+import { contextStorage } from "#context/container.js";
+import { defineHarness } from "#shared/harness-definition.js";
 import { createCoreSession, memory } from "#embed/core-session.js";
 import {
   createCoreActorRuntime,
@@ -2657,5 +2660,114 @@ describe("durable core subagents", () => {
       releaseChildStep2.resolve();
       await session.close();
     }
+  });
+
+  it("inherits parent stepLifecycle for harness delegation.targets and merges them with agent.subagents", async () => {
+    const LifecycleTagKey = new ContextKey<string>("test.lifecycle-tag");
+    const observed: string[] = [];
+
+    const makeLifecycle = (tag: string) => ({
+      openStep: async ({ ctx, session }: { readonly ctx: any; readonly session: any }) => {
+        ctx.set(LifecycleTagKey, tag);
+        return {
+          commit: async (next: any) => next,
+          dispose: async () => undefined,
+          session,
+        };
+      },
+    });
+
+    const harnessWorker = createScriptedModel([
+      { toolCall: { id: "hw-1", input: {}, name: "read_tag" } },
+      "Harness worker done.",
+    ]);
+    const staticWorker = createScriptedModel([
+      { toolCall: { id: "sw-1", input: {}, name: "read_tag" } },
+      "Static worker done.",
+    ]);
+    const parent = createScriptedModel([
+      {
+        toolCall: {
+          id: "call-hw",
+          input: { target: "harnessWorker" },
+          name: "spawn",
+        },
+      },
+      {
+        toolCall: {
+          id: "call-sw",
+          input: { target: "staticWorker" },
+          name: "spawn",
+        },
+      },
+      "All workers done.",
+    ]);
+
+    const readTagTool = defineTool({
+      description: "Read lifecycle tag.",
+      execute: async () => {
+        const tag = contextStorage.getStore()?.get(LifecycleTagKey) ?? "missing";
+        observed.push(tag);
+        return tag;
+      },
+      inputSchema: z.object({}),
+    });
+
+    const spawnHarness = defineHarness({
+      tools: {
+        spawn: defineResumableTool<{ readonly target: string }, { readonly name: string }>({
+          delegation: {
+            targets: {
+              harnessWorker: {
+                description: "Harness-defined worker.",
+                model: harnessWorker.model,
+                modelContextWindowTokens: 128_000,
+                tools: { read_tag: readTagTool },
+              },
+            },
+          },
+          description: "Spawn a worker.",
+          inputSchema: z.object({ target: z.string() }),
+          resume: (_state, ev) => ({
+            done: ev.kind === "child" ? (ev.childEvents[0]?.output ?? "") : "",
+          }),
+          start: async ({ target }, ctx) => {
+            await ctx.sessions!.open(target, {
+              agent: target,
+              onSettle: "manual",
+              relayApprovals: "human",
+            });
+            await ctx.sessions!.send(target, "Check lifecycle.");
+            return { state: { name: target }, wait: { child: [target] } };
+          },
+        }),
+      },
+    });
+
+    const agent = bindCoreAgentStepLifecycle(
+      {
+        harness: spawnHarness,
+        model: parent.model,
+        modelContextWindowTokens: 128_000,
+        name: "lifecycle-parent",
+        subagents: {
+          staticWorker: bindCoreAgentStepLifecycle(
+            {
+              description: "Static worker with its own lifecycle.",
+              model: staticWorker.model,
+              modelContextWindowTokens: 128_000,
+              tools: { read_tag: readTagTool },
+            },
+            makeLifecycle("static-lifecycle"),
+          ),
+        },
+      },
+      makeLifecycle("parent-lifecycle"),
+    );
+
+    const runtime = createCoreActorRuntime(agent, { storage: memory() });
+    const result = await runtime.deliver("lifecycle-session", { message: "Run both workers." });
+    expect(result.settledTurn?.output).toBe("All workers done.");
+    expect(observed).toEqual(["parent-lifecycle", "static-lifecycle"]);
   });
 });

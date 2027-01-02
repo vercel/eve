@@ -1,11 +1,15 @@
 import { combineApproval } from "#approval/agent.js";
 import type { Approval } from "#approval/definition.js";
 import { contextStorage } from "#context/container.js";
-import { mergeCoreHost } from "#context/core-host.js";
+import { mergeCoreHost, type StepLifecyclePort } from "#context/core-host.js";
 import { SessionIdKey } from "#context/keys.js";
 import { createLogger } from "#context/logging.js";
 import {
-  bindCoreAgentStepLifecycle,
+  buildChildSubagentDefinition,
+  buildInheritedSelfCopy,
+  extractHarnessDelegation,
+} from "#embed/core-actor.js";
+import {
   composeModelResolver,
   coreAgentStepLifecycleOf,
   createCoreAgent,
@@ -17,6 +21,7 @@ import { LiveStepScopeKey } from "#context/live-step-scope.js";
 import { storedProjection } from "#harness/session-machine/view.js";
 import {
   addUsage,
+  childOverridesOf,
   createChildSessionsHost,
   positiveUsageOf,
   readChildSessionsState,
@@ -24,6 +29,7 @@ import {
   SUBAGENT_SESSION_MARKER,
   subtractUsage,
   withSubagentTasks,
+  type ChildSessionRuntimeOverrides,
   type CoreActorRuntime,
   type SubagentTaskRef,
 } from "#hosts/fenced/child-sessions.js";
@@ -64,21 +70,18 @@ export function createWorldChildSessionsHost(
   records: (sessionId: string) => Promise<SessionRecord | undefined>,
   limits: (sessionId: string) => WorldDriveLimits | undefined = () => undefined,
   parentApproval?: Approval,
+  selfCopy?: () => CoreSubagentDefinition,
+  parentStepLifecycle?: StepLifecyclePort,
 ) {
   const { continuations: _parentOnly, ...childOptions } = options;
   return createChildSessionsHost(subagents, {
     baseRoute: options.route ?? [],
-    child(target, definition, route) {
-      const approval = combineApproval(parentApproval, definition.approval);
-      const childDef = bindCoreAgentStepLifecycle(
-        {
-          ...definition,
-          ...(approval && { approval }),
-          id: definition.id ?? target,
-          name: definition.name ?? target,
-        },
-        coreAgentStepLifecycleOf(definition),
-      );
+    child(target, definition, route, overrides?: ChildSessionRuntimeOverrides) {
+      const childDef = buildChildSubagentDefinition(target, definition, {
+        overrides,
+        parentApproval,
+        parentStepLifecycle,
+      });
       return createWorldAgentRuntime(childDef, { ...childOptions, route });
     },
     childDriveOptions(parentSessionId, abortSignal): WorldDriveOptions {
@@ -89,6 +92,7 @@ export function createWorldChildSessionsHost(
     history: (child, childSessionId) => (child as WorldAgentRuntime).history(childSessionId),
     now: options.now,
     parentRecord: records,
+    ...(selfCopy !== undefined && { selfCopy }),
   });
 }
 
@@ -100,12 +104,21 @@ export function createWorldAgentRuntime(
   const route = options.route ?? [];
   let base!: WorldActorRuntime;
   const { channelHost: _childChannelHost, ...subagentOptions } = options;
+  const { parentApproval: extractedApproval, targets: extractedTargets } = extractHarnessDelegation(
+    core.harness,
+  );
+  const defs =
+    agent.subagents || extractedTargets ? { ...extractedTargets, ...agent.subagents } : {};
+  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
+  const selfCopy = route.length === 0 ? () => buildInheritedSelfCopy(agent) : undefined;
   const sessionsHost = createWorldChildSessionsHost(
-    agent.subagents ?? {},
+    defs,
     subagentOptions,
     (sessionId) => base.getRecord(sessionId),
     (sessionId) => base.driveLimits(sessionId),
-    agent.approval,
+    combineApproval(agent.approval, extractedApproval),
+    selfCopy,
+    boundStepLifecycle,
   );
   const callerExternalUsage = options.externalUsage;
   const collectUnchargedWorldUsage = async (
@@ -122,7 +135,9 @@ export function createWorldAgentRuntime(
     const children = readChildSessionsState(liveState ?? (await base.getRecord(ownerId))?.state);
     let total: TokenUsage | undefined;
     for (const rec of Object.values(children)) {
-      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      const child =
+        sessionsHost.subagent(rec.target, childOverridesOf(rec), rec.childSessionId) ??
+        sessionsHost.dynamicTarget(rec.target);
       if (!child) continue;
       const childRecord = await child.getRecord(rec.childSessionId);
       total = addUsage(total, subtractUsage(positiveUsageOf(childRecord), rec.chargedUsage));
@@ -137,7 +152,6 @@ export function createWorldAgentRuntime(
     addUsage(await callerExternalUsage?.(sid), await collectUnchargedWorldUsage(sid, new Set()));
 
   let stopIfEnded: (sessionId: string) => Promise<void> = async () => undefined;
-  const boundStepLifecycle = coreAgentStepLifecycleOf(agent);
   const hostPorts = mergeCoreHost(options.hostPorts ?? {}, {
     host: {
       sessions: sessionsHost,
@@ -169,7 +183,9 @@ export function createWorldAgentRuntime(
     const refs: SubagentTaskRef[] = [];
     for (const [taskId, rec] of Object.entries(readChildSessionsState(record.state))) {
       if (rec.closed) continue;
-      const child = sessionsHost.subagent(rec.target) ?? sessionsHost.dynamicTarget(rec.target);
+      const child =
+        sessionsHost.subagent(rec.target, childOverridesOf(rec), rec.childSessionId) ??
+        sessionsHost.dynamicTarget(rec.target);
       if (child) {
         refs.push({
           child,
@@ -185,8 +201,11 @@ export function createWorldAgentRuntime(
 
   const wrapped = withSubagentTasks(base, {
     now: options.now,
+    onTasksStopped: sessionsHost.releaseChildren,
     rootOf: async (id) => id.split(SUBAGENT_SESSION_MARKER)[0],
-    subagent: (target) => sessionsHost.subagent(target) ?? sessionsHost.dynamicTarget(target),
+    subagent: (target, overrides, childSessionId) =>
+      sessionsHost.subagent(target, overrides, childSessionId) ??
+      sessionsHost.dynamicTarget(target),
     subagentRuntime: route.length > 0,
     tasksOf,
   });
