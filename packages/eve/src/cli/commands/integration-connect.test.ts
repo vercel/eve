@@ -67,7 +67,12 @@ describe("runIntegrationConnect", () => {
       appRoot: "/project",
       slug: "agentcard",
       service: "mcp.agentcard.sh/mcp",
-      options: { creationType: "agentcard", connectionMethod: "mcp", principalType: "app" },
+      options: {
+        creationType: "agentcard",
+        connectionMethod: "mcp",
+        credentials: "oauth",
+        principalType: "app",
+      },
       dependencies: deps,
     });
 
@@ -75,6 +80,7 @@ describe("runIntegrationConnect", () => {
       expect.objectContaining({
         creationType: "agentcard",
         connectionMethod: "mcp",
+        credentials: "oauth",
         principalType: "app",
       }),
     );

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   cleanupCreatedConnectionConnector,
   setupConnectionConnector,
+  type ConnectCredentialsMode,
   type ConnectPrincipalType,
   type SetupConnectionConnectorOptions,
 } from "#setup/connection-connector.js";
@@ -25,6 +26,7 @@ import { serializeHeadlessSetupEvent, setupFailureEvent } from "./setup-headless
 export interface IntegrationConnectOptions {
   creationType?: string;
   connectionMethod?: "mcp" | "oauth";
+  credentials?: ConnectCredentialsMode;
   principalType?: ConnectPrincipalType;
   nonInteractive?: boolean;
   signal?: AbortSignal;
@@ -104,6 +106,7 @@ export async function runIntegrationConnect(input: {
     service: input.service,
     creationType: input.options?.creationType,
     connectionMethod: input.options?.connectionMethod,
+    credentials: input.options?.credentials,
     principalType: input.options?.principalType,
     canonicalConnectorName: input.canonicalConnectorName ?? input.slug,
     project,

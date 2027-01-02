@@ -332,4 +332,80 @@ describe("setupConnectionConnector", () => {
       expect.any(Object),
     );
   });
+
+  it("prompts for OAuth credentials and pipes them via --data @- when credentials is oauth", async () => {
+    run.mockResolvedValue(true);
+    capture.mockResolvedValue(jsonResult({ connectors: [] }));
+    create.mockResolvedValue(connectorResult("shop/shop", "scl_shop", "user"));
+    const answers = ["shop", "cid_123"];
+    const fake = createFakePrompter({
+      single: () => "create",
+      text: () => answers.shift()!,
+      password: () => "csec_456",
+    });
+
+    await expect(
+      setupConnectionConnector({
+        ...options(fake.prompter),
+        slug: "shop",
+        service: "shop",
+        canonicalConnectorName: "shop",
+        connectionMethod: "mcp",
+        credentials: "oauth",
+      }),
+    ).resolves.toEqual({
+      kind: "created",
+      connectorId: "scl_shop",
+      connectorUid: "shop/shop",
+    });
+    expect(create).toHaveBeenCalledWith(
+      [
+        "connect",
+        "create",
+        "shop",
+        "--name",
+        "shop",
+        "--connection-method",
+        "mcp",
+        "--data",
+        "@-",
+        "-F",
+        "json",
+        "--scope",
+        "org_1",
+      ],
+      expect.objectContaining({
+        nonInteractive: true,
+        stdin: JSON.stringify({ clientId: "cid_123", clientSecret: "csec_456" }),
+      }),
+    );
+  });
+
+  it("omits clientSecret from the OAuth payload when left blank", async () => {
+    run.mockResolvedValue(true);
+    capture.mockResolvedValue(jsonResult({ connectors: [] }));
+    create.mockResolvedValue(connectorResult("shop/shop", "scl_shop", "user"));
+    const answers = ["shop", "cid_public"];
+    const fake = createFakePrompter({
+      single: () => "create",
+      text: () => answers.shift()!,
+      password: () => "   ",
+    });
+
+    await setupConnectionConnector({
+      ...options(fake.prompter),
+      slug: "shop",
+      service: "shop",
+      canonicalConnectorName: "shop",
+      connectionMethod: "mcp",
+      credentials: "oauth",
+    });
+    expect(create).toHaveBeenCalledWith(
+      expect.arrayContaining(["--data", "@-"]),
+      expect.objectContaining({
+        nonInteractive: true,
+        stdin: JSON.stringify({ clientId: "cid_public" }),
+      }),
+    );
+  });
 });

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
+  applyStagedRegistryOutputRequirements,
   materializeRegistryReleaseRequirements,
   materializeRegistryRequirements,
 } from "./materialize-registry-release-requirements.mjs";
@@ -63,4 +64,88 @@ test("rejects an unknown staged registry item", () => {
     () => materializeRegistryRequirements(registry(), { items: ["channel/missing"] }, "0.32.0"),
     /unknown item/u,
   );
+});
+
+test("guards built public registry outputs with a strictly newer requirement until release", async () => {
+  const root = await mkdtemp(join(tmpdir(), "eve-registry-output-"));
+  const outputDir = join(root, "public", "r");
+  const requirementsPath = join(root, "registry.staged-requirements.json");
+  const packagePath = join(root, "package.json");
+  const shopItem = {
+    name: "connection/shop",
+    meta: { eve: { requires: ">=1.9.0" } },
+  };
+  const linearItem = {
+    name: "connection/linear",
+    meta: { eve: { requires: ">=0.29.0" } },
+  };
+  try {
+    await mkdir(join(outputDir, "connection"), { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(outputDir, "registry.json"),
+        JSON.stringify({ items: [shopItem, linearItem] }),
+      ),
+      writeFile(join(outputDir, "connection", "shop.json"), JSON.stringify(shopItem)),
+      writeFile(join(outputDir, "connection", "linear.json"), JSON.stringify(linearItem)),
+      writeFile(requirementsPath, JSON.stringify({ items: ["connection/shop"] })),
+      writeFile(packagePath, JSON.stringify({ version: "1.20.0" })),
+    ]);
+
+    await applyStagedRegistryOutputRequirements({
+      outputDir,
+      packagePath,
+      requirementsPath,
+    });
+
+    const builtIndex = JSON.parse(await readFile(join(outputDir, "registry.json"), "utf8"));
+    const builtShop = JSON.parse(
+      await readFile(join(outputDir, "connection", "shop.json"), "utf8"),
+    );
+    const builtLinear = JSON.parse(
+      await readFile(join(outputDir, "connection", "linear.json"), "utf8"),
+    );
+    assert.equal(builtIndex.items[0].meta.eve.requires, ">1.20.0");
+    assert.equal(builtIndex.items[1].meta.eve.requires, ">=0.29.0");
+    assert.equal(builtShop.meta.eve.requires, ">1.20.0");
+    assert.equal(builtLinear.meta.eve.requires, ">=0.29.0");
+    assert.deepEqual(JSON.parse(await readFile(requirementsPath, "utf8")), {
+      items: ["connection/shop"],
+    });
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
+});
+
+test("leaves built public registry outputs untouched when no staged requirements exist", async () => {
+  const root = await mkdtemp(join(tmpdir(), "eve-registry-output-"));
+  const outputDir = join(root, "public", "r");
+  const requirementsPath = join(root, "missing.json");
+  const packagePath = join(root, "package.json");
+  const shopItem = {
+    name: "connection/shop",
+    meta: { eve: { requires: ">=1.21.0" } },
+  };
+  try {
+    await mkdir(join(outputDir, "connection"), { recursive: true });
+    await Promise.all([
+      writeFile(join(outputDir, "registry.json"), JSON.stringify({ items: [shopItem] })),
+      writeFile(join(outputDir, "connection", "shop.json"), JSON.stringify(shopItem)),
+      writeFile(packagePath, JSON.stringify({ version: "1.21.0" })),
+    ]);
+
+    await applyStagedRegistryOutputRequirements({
+      outputDir,
+      packagePath,
+      requirementsPath,
+    });
+
+    assert.equal(
+      JSON.parse(await readFile(join(outputDir, "connection", "shop.json"), "utf8")).meta.eve
+        .requires,
+      ">=1.21.0",
+    );
+  } finally {
+    await rm(root, { force: true, recursive: true });
+  }
 });
