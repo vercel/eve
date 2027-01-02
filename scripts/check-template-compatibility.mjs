@@ -98,6 +98,10 @@ const BUILD_ENV_BY_TEMPLATE = {
     KERNEL_API_KEY: "compatibility-build-only",
     BETTER_AUTH_URL: "http://localhost:3000",
   },
+  "personal-agent-template": {
+    DATABASE_URL: "postgresql://compatibility:compatibility@127.0.0.1:1/compatibility",
+    NUXT_HUB_APPLY_MIGRATIONS: "false",
+  },
 };
 
 // Templates ordered by their measured wall time in CI, longest first, so the
@@ -254,12 +258,7 @@ const WEB_BUNDLE_SENSITIVE_PREFIXES = [
 // production build; `nonBundleScripts` run in the `agent` phase instead, whose
 // shard finishes far earlier than the repository's longest task (the web
 // production bundle) and would otherwise idle until it ends.
-const SMOKE_SPLIT_BY_TEMPLATE = {
-  "personal-agent-template": {
-    bundle: "node scripts/smoke.mjs",
-    nonBundleScripts: ["test:markdown", "test:regression"],
-  },
-};
+const SMOKE_SPLIT_BY_TEMPLATE = {};
 
 const isTestFile = (file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 
@@ -706,12 +705,12 @@ const checkTemplate = async (
   };
   const build = manifest.scripts?.build;
   const hasVercelTs = existsSync(join(destination, "vercel.ts"));
+  const buildRunsEve = scriptRunsEveBuild(manifest.scripts, "build");
+  const canRunBuildScript = Boolean(
+    build && build !== "eve build" && (!vercelSandbox || !buildRunsEve),
+  );
   const buildCoversEve =
-    !vercelSandbox &&
-    !hasVercelTs &&
-    build &&
-    build !== "eve build" &&
-    scriptRunsEveBuild(manifest.scripts, "build");
+    !vercelSandbox && !hasVercelTs && Boolean(build) && build !== "eve build" && buildRunsEve;
   const eveBuildArgs = [
     "exec",
     "eve",
@@ -760,7 +759,7 @@ const checkTemplate = async (
           for (const fn of services.web) await fn();
         })(),
       ]);
-    } else if (!vercelSandbox && build && build !== "eve build") {
+    } else if (canRunBuildScript) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
     await runBundleSmoke(template, manifest, { cwd: destination });
@@ -809,7 +808,7 @@ const checkTemplate = async (
         for (const fn of services.web) await fn();
       })(),
     ]);
-    if (!vercelSandbox && build && build !== "eve build" && builtServices === 0) {
+    if (canRunBuildScript && builtServices === 0) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
   } else {
@@ -817,7 +816,7 @@ const checkTemplate = async (
       run(template, "pnpm", ["typecheck"], { cwd: destination }),
       run(template, "pnpm", eveBuildArgs, buildOptions),
     ]);
-    if (!vercelSandbox && build && build !== "eve build") {
+    if (canRunBuildScript) {
       await run(template, "pnpm", ["build"], buildOptions);
     }
   }

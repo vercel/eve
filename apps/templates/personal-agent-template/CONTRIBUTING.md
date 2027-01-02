@@ -34,7 +34,7 @@ Set real values in `.env`. Never commit secrets or `.data/`.
 ```
 personal-agent-template/
 ├── agent/          # Eve agent: channels, tools, skills, connections
-├── apps/web/       # Nuxt 4 UI: chat, settings, profile
+├── app/            # Nuxt 4 UI: chat, settings, profile
 ├── server/         # Nitro API, Drizzle schema, auth, memory
 ├── shared/         # Types and helpers used by app + agent
 └── docs/           # Documentation (architecture, env, customization)
@@ -47,7 +47,6 @@ personal-agent-template/
 3. Make your changes
 4. Run checks:
    ```bash
-   pnpm test:regression
    pnpm typecheck
    ```
 5. Commit with a [Conventional Commits](https://www.conventionalcommits.org/) message
@@ -55,7 +54,7 @@ personal-agent-template/
 
 ## Pull Request Process
 
-1. Ensure `pnpm test:regression` and `pnpm typecheck` pass
+1. Ensure `pnpm typecheck` passes
 2. Update documentation if your change affects user-facing behavior
 3. Add a clear description of what changed and why
 4. Link related issues when applicable
