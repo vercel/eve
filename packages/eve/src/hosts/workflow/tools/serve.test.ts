@@ -644,3 +644,41 @@ it("attaches in-process step capabilities to a serve body and lets go of each ca
     globals[shimKey] = previous;
   }
 });
+
+it("releases in-process step capabilities when closed before the serve body exits", async () => {
+  const shimKey = Symbol.for("eve.in-process-workflow-shim");
+  const globals = globalThis as Record<PropertyKey, unknown>;
+  const previous = globals[shimKey];
+  let releases = 0;
+  let unblockBody!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    unblockBody = resolve;
+  });
+  let receivedFirst = false;
+  globals[shimKey] = {
+    attachStepCapabilities: () => ({
+      release: async () => {
+        releases += 1;
+      },
+    }),
+    hasHost: () => true,
+  };
+  try {
+    mocks.serve.mockImplementation(async (receive: WorkflowServeReceive<JsonValue>) => {
+      await receive();
+      receivedFirst = true;
+      await blocked;
+      return null;
+    });
+    const started = startServeBody(input);
+    await vi.waitFor(() => expect(receivedFirst).toBe(true));
+    expect(releases).toBe(1);
+    await started.close();
+    expect(releases).toBe(2);
+    unblockBody();
+    await started.outcome;
+  } finally {
+    unblockBody();
+    globals[shimKey] = previous;
+  }
+});

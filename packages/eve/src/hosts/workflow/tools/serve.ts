@@ -371,7 +371,13 @@ export function startServeBody(input: WorkflowBodyInput): StartedWorkflowBody {
   const stepCapabilities = activeInProcessWorkflowShim()?.attachStepCapabilities(ctx as never);
   return {
     asks: calls.asks,
-    close: agentSessions.close,
+    close: async () => {
+      try {
+        await agentSessions.close();
+      } finally {
+        await stepCapabilities?.release();
+      }
+    },
     control: calls,
     outcome: executeServeBody(input, calls, ctx, stepCapabilities?.release),
     taintSteeredBy: (responder) => calls.taintSteeredBy(responder),
