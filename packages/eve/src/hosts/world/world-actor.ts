@@ -408,6 +408,19 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     return { cutoffAt: end - Math.ceil(reserveMs / 3), deadlineAt: end - reserveMs };
   };
 
+  const withRuntimeDeadline = async <T extends WorldDriveOptions>(
+    options: T | undefined,
+  ): Promise<T | undefined> => {
+    if (options?.deadlineAt !== undefined) return options;
+    const deadline = await runtimeDeadline().catch(() => undefined);
+    if (deadline === undefined) return options;
+    return {
+      ...options,
+      cutoffAt: options?.cutoffAt ?? deadline.cutoffAt,
+      deadlineAt: deadline.deadlineAt,
+    } as T;
+  };
+
   const claimOf = (
     handle: RunHandle,
     outcome: {
@@ -1548,12 +1561,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
       });
       return undefined;
     }
-    const deadline = options?.deadlineAt === undefined ? await runtimeDeadline() : undefined;
-    const limits: WorldDriveOptions = {
-      ...options,
-      cutoffAt: options?.cutoffAt ?? deadline?.cutoffAt,
-      deadlineAt: options?.deadlineAt ?? deadline?.deadlineAt,
-    };
+    const limits = await withRuntimeDeadline(options);
     return claimed(sessionId, async (local) => {
       if (local.driving > 0) return { timeoutSeconds: delayUntil(now() + leaseMs, now()) };
       const claim = await acquireOrEnqueue(sessionId, undefined, undefined, false, true).catch(
@@ -1602,6 +1610,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
   ): Promise<WorldDeliverResult> {
     return claimed(sessionId, async (local) => {
       const startedAt = now();
+      const limitsReady = runInRequest ? withRuntimeDeadline(options) : Promise.resolve(options);
       const { addressed, deliveryId } = addressDeliveryInput(input, options?.channelMeta);
       const { leave, outcome, waiter } = registerDeliveryWaiter(
         local,
@@ -1677,6 +1686,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
         }
+        const limits = await limitsReady;
         const attemptKey = `${handle.runId}:${deliveryId}:${crypto.randomUUID()}`;
         const canSpeculateEnqueue = agentKey === undefined || verifiedRunIds.has(handle.runId);
         let claim: Claim;
@@ -1750,7 +1760,7 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         );
         if (claim.acquired) {
           waiter.fence = claim.record.fence;
-          driveInRequest(sessionId, claim, local, driveOptions(options, startedAt), sent).catch(
+          driveInRequest(sessionId, claim, local, driveOptions(limits, startedAt), sent).catch(
             (error: unknown) => {
               io.endLocalFeed(handle, claim.record.fence);
               leave();
@@ -1875,10 +1885,11 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
     wake: (sessionId, options) =>
       claimed(sessionId, async (local) => {
         const startedAt = now();
+        const limits = await withRuntimeDeadline(options);
         const claim = await acquireOrEnqueue(sessionId);
         if (claim?.acquired !== true) return undefined;
         return await driveInRequest(sessionId, claim, local, {
-          ...driveOptions(options, startedAt),
+          ...driveOptions(limits, startedAt),
           priority: "background",
         });
       }),
