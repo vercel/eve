@@ -8,6 +8,7 @@ import {
   renderInteractionPostParts,
 } from "#channels/slack/hitl.js";
 import { answeredBlocksFromActionBlock } from "#channels/slack/interaction-cards.js";
+import { formatPromptMrkdwn, truncatePromptMrkdwn } from "#channels/slack/mrkdwn.js";
 import {
   SLACK_MAX_BLOCKS_PER_MESSAGE,
   SLACK_SECTION_TEXT_MAX_LENGTH,
@@ -75,7 +76,7 @@ export function threadNoteEndingOf(interaction: Interaction): string {
 function answeredSection(prompt: string, label: string, userId?: string): BlockKitBlock {
   const by = userId === undefined ? "" : ` by <@${userId}>`;
   const line = `:white_check_mark: *${truncate(escapeSlackText(label), ANSWER_LABEL_MAX_LENGTH)}*${by}`;
-  const text = `${truncate(escapeSlackText(prompt), SLACK_SECTION_TEXT_MAX_LENGTH - line.length - 1)}\n${line}`;
+  const text = `${truncatePromptMrkdwn(formatPromptMrkdwn(prompt), SLACK_SECTION_TEXT_MAX_LENGTH - line.length - 1)}\n${line}`;
   return { text: { text, type: "mrkdwn" }, type: "section" };
 }
 

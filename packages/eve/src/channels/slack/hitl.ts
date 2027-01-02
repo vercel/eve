@@ -4,7 +4,6 @@ import {
   truncateContainerTitle,
   truncateModalTitle,
   truncatePlainText,
-  truncateSectionText,
 } from "#channels/slack/limits.js";
 import {
   escapeSlackText,
@@ -12,6 +11,7 @@ import {
   unescapeSlackText,
 } from "@chat-adapter/slack/format";
 import type { BlockKitBlock } from "#channels/slack/blocks.js";
+import { formatPromptMrkdwn, truncatePromptMrkdwn } from "#channels/slack/mrkdwn.js";
 import type { ButtonStyle } from "#channels/slack/cards.js";
 import type { SlackInteractionCard, SlackInteractionCardParts } from "#channels/slack/renderers.js";
 import { type Answer, parseAnswer, type ValidatedAnswer } from "#shared/input.js";
@@ -461,14 +461,16 @@ export function renderInteractionBlocks(
       : [renderApprovalContainerBlock(request, cardButtons, input)];
   }
   const prompt = {
-    text: { text: truncateSectionText(formatPromptMrkdwn(request.request.prompt)), type: "mrkdwn" },
+    text: {
+      text: truncatePromptMrkdwn(
+        formatPromptMrkdwn(request.request.prompt),
+        SLACK_SECTION_TEXT_MAX_LENGTH,
+      ),
+      type: "mrkdwn",
+    },
     type: "section",
   };
   return [prompt, ...renderInteractionDetailBlocks(request), block];
-}
-
-function formatPromptMrkdwn(prompt: string): string {
-  return markdownBoldToSlackMrkdwn(escapeSlackText(prompt));
 }
 
 function fitsCard(options: readonly SlackInteractionOption[]): boolean {
@@ -512,7 +514,10 @@ export function buildFreeformModalView(input: {
           type: "section",
           text: {
             type: "mrkdwn",
-            text: truncateSectionText(markdownBoldToSlackMrkdwn(input.prompt)),
+            text: truncatePromptMrkdwn(
+              markdownBoldToSlackMrkdwn(input.prompt),
+              SLACK_SECTION_TEXT_MAX_LENGTH,
+            ),
           },
         },
       ]
@@ -588,13 +593,14 @@ function renderInteractionCardBlock(
   buttons: readonly SlackControlButton[],
 ): Record<string, unknown> {
   const escaped = escapeSlackText(request.request.prompt);
-  const formatted = markdownBoldToSlackMrkdwn(escaped);
-  const bodyText = formatted === escaped ? `*${escaped}*` : formatted;
+  const formatted = formatPromptMrkdwn(request.request.prompt);
+  const defaultBold = markdownBoldToSlackMrkdwn(escaped) === escaped;
+  const bodyText = truncateCardBodyText(formatted, defaultBold ? 2 : 0);
   const card: Record<string, unknown> = {
     type: "card",
     body: {
       type: "mrkdwn",
-      text: truncateCardBodyText(bodyText),
+      text: defaultBold ? `*${bodyText}*` : bodyText,
       verbatim: false,
     },
     actions: buttons,

@@ -1,3 +1,4 @@
+import { truncatePromptMrkdwn } from "#channels/slack/mrkdwn.js";
 import { plainStatusText } from "#channel/reasoning-status.js";
 import { truncate as truncateWithEllipsis } from "#channel/text.js";
 
@@ -41,8 +42,8 @@ export function truncateSectionText(value: string): string {
   return truncateWithEllipsis(value, SLACK_SECTION_TEXT_MAX_LENGTH);
 }
 
-export function truncateCardBodyText(value: string): string {
-  return truncateWithEllipsis(value, SLACK_CARD_BODY_TEXT_MAX_LENGTH);
+export function truncateCardBodyText(value: string, reserved = 0): string {
+  return truncatePromptMrkdwn(value, SLACK_CARD_BODY_TEXT_MAX_LENGTH - reserved);
 }
 
 export function truncateCardSubtext(value: string): string {

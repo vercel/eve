@@ -166,6 +166,24 @@ describe("isHitlAction", () => {
 });
 
 describe("renderInteractionBlocks", () => {
+  it.each([
+    ["https://example.com/doc", "*Review <https://example.com/doc|the doc>?*"],
+    [`https://example.com/${"a".repeat(180)}`, "*Review the doc?*"],
+  ])("keeps a button-card prompt bold with destination %s", (url, text) => {
+    const [card] = renderInteractionBlocks(
+      makeRequest({
+        kind: "question",
+        prompt: `Review [the doc](${url})?`,
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+      }),
+    );
+
+    expect(card).toMatchObject({ type: "card", body: { type: "mrkdwn", text } });
+  });
+
   it("emits a card block for an option list with no display hint", () => {
     const blocks = renderInteractionBlocks(
       makeRequest({
