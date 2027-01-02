@@ -1,4 +1,7 @@
+import { isAbsolute, relative, resolve } from "node:path";
+
 import { loadAgent, type LoadAgentOptions } from "#embed/load-agent.js";
+import { collectBundledSourceModules } from "#internal/bundler/source-module-recorder.js";
 import { holdSessionAgent, type SessionAgent } from "#execution/session/session-agent.js";
 
 export interface WatchAgentReloadEvent {
@@ -32,11 +35,27 @@ export async function watchAgent(
   options: WatchAgentOptions = {},
 ): Promise<WatchedAgent> {
   const chokidarPromise = import("chokidar");
+  const resolvedAgentRoot = resolve(agentRoot);
+  // Local modules the agent bundles from outside agentRoot, such as code shared with a web app.
+  const outsideSourceModules = (sourceModules: ReadonlySet<string>): Set<string> => {
+    const outside = new Set<string>();
+    for (const path of sourceModules) {
+      const fromRoot = relative(resolvedAgentRoot, path);
+      const insideAgentRoot = !fromRoot.startsWith("..") && !isAbsolute(fromRoot);
+      if (!insideAgentRoot && !IGNORED_PATTERN.test(path)) outside.add(path);
+    }
+    return outside;
+  };
   let generation = 0;
-  let current = await loadAgent(agentRoot, {
-    appRoot: options.appRoot,
-    developmentExtensions: options.developmentExtensions,
-  });
+  const initial = await collectBundledSourceModules(() =>
+    loadAgent(agentRoot, {
+      appRoot: options.appRoot,
+      developmentExtensions: options.developmentExtensions,
+    }),
+  );
+  let current = initial.value;
+  let watchedSourceModules = outsideSourceModules(initial.sourceModules);
+  let updateWatchedSourceModules: ((next: Set<string>) => void) | undefined;
   let releaseCurrent = holdSessionAgent(current);
   let closed = false;
   let paused = false;
@@ -66,13 +85,18 @@ export async function watchAgent(
         if (closed) return current;
         const isMarkdownAsset =
           forceFull !== true && changedPath !== undefined && /\.(md|mdx)$/i.test(changedPath);
-        const next = await loadAgent(agentRoot, {
-          appRoot: options.appRoot,
-          cacheBust: token,
-          developmentExtensions: options.developmentExtensions,
-          ...(isMarkdownAsset && { previous: current }),
-        });
+        const loaded = await collectBundledSourceModules(() =>
+          loadAgent(agentRoot, {
+            appRoot: options.appRoot,
+            cacheBust: token,
+            developmentExtensions: options.developmentExtensions,
+            ...(isMarkdownAsset && { previous: current }),
+          }),
+        );
+        const next = loaded.value;
         if (closed) return current;
+        if (!isMarkdownAsset)
+          updateWatchedSourceModules?.(outsideSourceModules(loaded.sourceModules));
         const releaseNext = holdSessionAgent(next);
         const releasePrevious = releaseCurrent;
         current = next;
@@ -91,10 +115,12 @@ export async function watchAgent(
   };
 
   const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
-  const watchTargets =
-    options.extraWatchPaths !== undefined && options.extraWatchPaths.length > 0
-      ? [agentRoot, ...options.extraWatchPaths]
-      : agentRoot;
+  const extraWatchPaths = new Set((options.extraWatchPaths ?? []).map((path) => resolve(path)));
+  const watchTargets = [
+    agentRoot,
+    ...(options.extraWatchPaths ?? []),
+    ...[...watchedSourceModules].filter((path) => !extraWatchPaths.has(path)),
+  ];
   const scheduleReload = (changedPath: string) => {
     if (closed) return;
     if (!/\.(md|mdx)$/i.test(changedPath)) {
@@ -128,6 +154,17 @@ export async function watchAgent(
             ignoreInitial: true,
             ignored: IGNORED_PATTERN,
           });
+          updateWatchedSourceModules = (nextSourceModules) => {
+            const added = [...nextSourceModules].filter(
+              (path) => !watchedSourceModules.has(path) && !extraWatchPaths.has(path),
+            );
+            const removed = [...watchedSourceModules].filter(
+              (path) => !nextSourceModules.has(path) && !extraWatchPaths.has(path),
+            );
+            watchedSourceModules = nextSourceModules;
+            if (removed.length > 0) instance.unwatch(removed);
+            if (added.length > 0) instance.add(added);
+          };
           instance.on("add", scheduleReload);
           instance.on("change", scheduleReload);
           instance.on("unlink", scheduleReload);

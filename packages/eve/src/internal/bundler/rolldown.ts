@@ -14,6 +14,7 @@ import type {
 } from "rolldown";
 
 import { createPseudoPackagePlugin } from "#internal/bundler/pseudo-packages.js";
+import { recordBundledSourceModules } from "#internal/bundler/source-module-recorder.js";
 import { onVendoredDependencyLog } from "#internal/bundler/vendored-dependency-log.js";
 
 export type RolldownOutputChunk = OutputChunk;
@@ -87,13 +88,15 @@ export async function hasEsmModuleSyntaxWithRolldown(
 export async function buildWithRolldown(options: BuildOptions): Promise<RolldownOutput> {
   assertCustomRolldownConditionNames(options);
   const { build } = await loadRolldown();
-  return await build({
+  const output = await build({
     checks: { bundlerTimings: false },
     onLog: onRolldownBuildLog,
     ...options,
     plugins: [createPseudoPackagePlugin(), options.plugins],
     experimental: { ...options.experimental, attachDebugInfo: "none" },
   });
+  recordBundledSourceModules(output);
+  return output;
 }
 
 function onRolldownBuildLog(
