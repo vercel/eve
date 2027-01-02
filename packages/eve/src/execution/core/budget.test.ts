@@ -1,3 +1,4 @@
+import { APICallError } from "ai";
 import { describe, expect, it } from "vitest";
 
 import { createCoreSession, memory } from "#embed/core-session.js";
@@ -101,4 +102,82 @@ describe("limits.sessionUsage onExceed policy", () => {
       ]);
     },
   );
+
+  it("stops before re-issuing a billed model call once the step went over a fail limit", async () => {
+    const scripted = createScriptedModel((_opts, n) =>
+      n === 1
+        ? { finishReason: "other", text: "", usage: { inputTokens: 25, outputTokens: 5 } }
+        : { text: `Reply ${n}`, usage: { inputTokens: 25, outputTokens: 5 } },
+    );
+    const session = createCoreSession({
+      agent: {
+        instructions: "Headless budgeted helper.",
+        limits: {
+          sessionUsage: { limit: ({ total }) => total.inputTokens >= 10, onExceed: "fail" },
+        },
+        model: scripted.model,
+        name: "budgeted-retry",
+      },
+      sessionId: "budgeted-retry-session",
+      storage: memory(),
+    });
+
+    const first = await session.send("First turn");
+    expect(first.exit?.kind).toBe("ended");
+    expect(scripted.callCount()).toBe(1);
+
+    const events = [];
+    for await (const event of session.stream()) events.push(event);
+    expect(events.filter((e) => e.type === "session.ended")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          error: expect.objectContaining({ code: "SESSION_USAGE_LIMIT_REACHED" }),
+          outcome: "failed",
+        }),
+      }),
+    ]);
+  });
+
+  it("stops before a mid-turn compaction summary once the limit trips inside the step", async () => {
+    const overflow = new APICallError({
+      data: {},
+      isRetryable: false,
+      message: "prompt is too long: 1000000 tokens > 200000 maximum",
+      requestBodyValues: {},
+      responseBody: JSON.stringify({
+        error: { message: "prompt is too long: 1000000 tokens > 200000 maximum" },
+      }),
+      statusCode: 400,
+      url: "https://api.example.com/v1",
+    });
+    const scripted = createScriptedModel((_opts, n) =>
+      n === 2 ? { error: overflow } : { text: `Reply ${n}`, usage: { inputTokens: 25 } },
+    );
+    const session = createCoreSession({
+      agent: {
+        instructions: "Headless budgeted helper.",
+        limits: { sessionUsage: { limit: () => scripted.callCount() >= 2, onExceed: "fail" } },
+        model: scripted.model,
+        name: "budgeted-compaction",
+      },
+      sessionId: "budgeted-compaction-session",
+      storage: memory(),
+    });
+
+    await session.send("First turn");
+    const second = await session.send("Second turn");
+    expect(second.exit?.kind).toBe("ended");
+    expect(scripted.callCount()).toBe(2);
+
+    const events = [];
+    for await (const event of session.stream()) events.push(event);
+    expect(events.filter((e) => e.type === "context.started")).toEqual([]);
+    expect(events.filter((e) => e.type === "session.ended")).toEqual([
+      expect.objectContaining({
+        data: expect.objectContaining({
+          error: expect.objectContaining({ code: "SESSION_USAGE_LIMIT_REACHED" }),
+        }),
+      }),
+    ]);
+  });
 });

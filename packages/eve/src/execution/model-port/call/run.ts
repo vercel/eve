@@ -24,7 +24,11 @@ import {
   historyBeforeCall,
   OVERFLOW_UNCOMPACTED_MESSAGE,
 } from "#execution/compaction/step.js";
-import { enforceBudget } from "#execution/core/budget.js";
+import {
+  endOnSessionUsageLimit,
+  enforceBudget,
+  sessionUsageLimitFailure,
+} from "#execution/core/budget.js";
 import { agentSettings } from "#execution/core/effective-agent-config.js";
 import { resolveHitlHandlers } from "#execution/core/hitl-handlers.js";
 import {
@@ -89,6 +93,7 @@ import {
   mergeRequestHeaders,
   CompactionStageError,
   EagerRetryBlockedError,
+  UsageLimitStageError,
   modelAttempts,
   prepareNativeRequest,
   resolveAttemptAttribution,
@@ -255,6 +260,8 @@ export async function runModelStep(
   let unkeptUsage: Usage | undefined;
   let compactionFailure: { readonly error: unknown } | undefined;
   let retryBlocked: { readonly error: unknown } | undefined;
+  let usageLimit: Awaited<ReturnType<typeof sessionUsageLimitFailure>>;
+  let spentSinceBudgetCheck = false;
   let attemptIndex = 0;
   let started: number | undefined;
   let acceptedOutput = false;
@@ -427,12 +434,19 @@ export async function runModelStep(
     ref.reasoning ??
     agentSettings(runtime).reasoning;
   const throwStoredFailure = (error?: unknown) => {
+    if (usageLimit) throw new UsageLimitStageError(usageLimit);
     if (compactionFailure) throw new CompactionStageError(compactionFailure.error);
     if (retryBlocked) {
       throw error instanceof EagerRetryBlockedError
         ? error
         : new EagerRetryBlockedError(retryBlocked.error);
     }
+  };
+  const checkUsageLimitMidStep = async () => {
+    if (!spentSinceBudgetCheck) return;
+    usageLimit = await sessionUsageLimitFailure(runtime, store);
+    if (usageLimit) throw new UsageLimitStageError(usageLimit);
+    spentSinceBudgetCheck = false;
   };
   const syncRewrittenMessages = (
     nextHistory: readonly HarnessModelMessage[],
@@ -545,6 +559,7 @@ export async function runModelStep(
               return false;
             }
             await attempts.flushRetry();
+            await checkUsageLimitMidStep();
             if (!draft) await prepareMessages();
             const target = resolvedTarget ?? baseTurnTarget();
             const preparedAttempt = await prepare(
@@ -580,6 +595,8 @@ export async function runModelStep(
               });
             } catch (error) {
               failCompaction(error);
+            } finally {
+              spentSinceBudgetCheck = true;
             }
             if (!compacted) return false;
             const prev = {
@@ -638,7 +655,9 @@ export async function runModelStep(
     );
   } catch (rawError) {
     const error =
-      rawError instanceof CompactionStageError || rawError instanceof EagerRetryBlockedError
+      rawError instanceof CompactionStageError ||
+      rawError instanceof EagerRetryBlockedError ||
+      rawError instanceof UsageLimitStageError
         ? rawError.error
         : rawError;
     throwIfSessionStreamDead(error);
@@ -648,6 +667,7 @@ export async function runModelStep(
       if (usage && runId !== undefined) await store.apply(recordRunUsage(runId, usage));
     }
     throwIfTurnAborted(runtime.config.abortSignal);
+    if (usageLimit) return await endOnSessionUsageLimit(store, usageLimit, takeUnkeptUsage());
     if (error instanceof DefinitionFailedError) {
       return await failTurn(runtime, store, error, "REACTION_FAILED");
     }
@@ -716,6 +736,7 @@ export async function runModelStep(
     override: CallAttemptRequest,
     meta: CallAttemptMeta<ResolvedTurnTarget>,
   ): Promise<HarnessStepResult> {
+    await checkUsageLimitMidStep();
     if (!draft) await prepareMessages();
     const target = meta.resolvedTarget ?? baseTurnTarget();
     const { active } = target;
@@ -729,6 +750,7 @@ export async function runModelStep(
       await store.apply(startRunFact({ attempt, modelId: active.reference.id, runId }));
     }
     started = attempt;
+    spentSinceBudgetCheck = true;
     requestEnvelopeTokens = envelopeOf(preparedAttempt.envelopeTokens);
     generation.begin();
 
