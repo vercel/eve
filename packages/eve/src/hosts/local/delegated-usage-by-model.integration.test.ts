@@ -87,50 +87,72 @@ function scriptedModel(input: {
   });
 }
 
+function makeReaderEditorAgent(input: {
+  readonly callId: string;
+  readonly doneText: string;
+  readonly editorText: string;
+  readonly onUsageRecorded: (data: UsageRecordedData) => void;
+  readonly readerText: string;
+  readonly toolName: string;
+  readonly tools: NonNullable<Parameters<typeof createAgent>[0]["tools"]>;
+}) {
+  return createAgent({
+    hooks: {
+      usage: defineHook({
+        events: {
+          "usage.recorded": (event) => {
+            input.onUsageRecorded(event.data);
+          },
+        },
+      }),
+    },
+    model: scriptedModel({
+      modelId: "gpt-6.3-astra",
+      provider: "openai",
+      turns: [
+        {
+          costUsd: 0.002,
+          inputTokens: 100,
+          outputTokens: 20,
+          toolCalls: [{ input: {}, toolCallId: input.callId, toolName: input.toolName }],
+        },
+        { costUsd: 0.003, inputTokens: 200, outputTokens: 30, text: input.doneText },
+      ],
+    }),
+    subagents: {
+      editor: {
+        description: "Pro editor",
+        model: scriptedModel({
+          modelId: "deepseek-v4-pro",
+          provider: "deepseek",
+          turns: [{ costUsd: 0.0009, inputTokens: 700, outputTokens: 150, text: input.editorText }],
+        }),
+      },
+      reader: {
+        description: "Flash reader",
+        model: scriptedModel({
+          modelId: "deepseek-v4.1-flash",
+          provider: "deepseek",
+          turns: [{ costUsd: 0.0005, inputTokens: 500, outputTokens: 100, text: input.readerText }],
+        }),
+      },
+    },
+    tools: input.tools,
+  });
+}
+
 describe("delegated per-model usage attribution", () => {
   it("emits one usage.recorded event with byModel for a mixed-model workflow tool call", async () => {
     const parentEvents: UsageRecordedData[] = [];
-    const agent = await createAgent({
-      hooks: {
-        usage: defineHook({
-          events: {
-            "usage.recorded": (event) => {
-              parentEvents.push(event.data);
-            },
-          },
-        }),
+    const agent = await makeReaderEditorAgent({
+      callId: "call_work_1",
+      doneText: "done",
+      editorText: "edited",
+      onUsageRecorded: (data) => {
+        parentEvents.push(data);
       },
-      model: scriptedModel({
-        modelId: "gpt-6.3-astra",
-        provider: "openai",
-        turns: [
-          {
-            costUsd: 0.002,
-            inputTokens: 100,
-            outputTokens: 20,
-            toolCalls: [{ input: {}, toolCallId: "call_work_1", toolName: "work" }],
-          },
-          { costUsd: 0.003, inputTokens: 200, outputTokens: 30, text: "done" },
-        ],
-      }),
-      subagents: {
-        editor: {
-          description: "Pro editor",
-          model: scriptedModel({
-            modelId: "deepseek-v4-pro",
-            provider: "deepseek",
-            turns: [{ costUsd: 0.0009, inputTokens: 700, outputTokens: 150, text: "edited" }],
-          }),
-        },
-        reader: {
-          description: "Flash reader",
-          model: scriptedModel({
-            modelId: "deepseek-v4.1-flash",
-            provider: "deepseek",
-            turns: [{ costUsd: 0.0005, inputTokens: 500, outputTokens: 100, text: "read" }],
-          }),
-        },
-      },
+      readerText: "read",
+      toolName: "work",
       tools: {
         work: defineWorkflowTool({
           description: "Delegates to both reader and editor under one callId.",
@@ -401,48 +423,16 @@ describe("delegated per-model usage attribution", () => {
       notifyLateRecorded = resolve;
     });
 
-    const lateAgent = await createAgent({
-      hooks: {
-        usage: defineHook({
-          events: {
-            "usage.recorded": (event) => {
-              parentEvents.push(event.data);
-              if (event.data.kind === "delegated-late") notifyLateRecorded();
-            },
-          },
-        }),
+    const lateAgent = await makeReaderEditorAgent({
+      callId: "call_late_1",
+      doneText: "served-done",
+      editorText: "edited-late",
+      onUsageRecorded: (data) => {
+        parentEvents.push(data);
+        if (data.kind === "delegated-late") notifyLateRecorded();
       },
-      model: scriptedModel({
-        modelId: "gpt-6.3-astra",
-        provider: "openai",
-        turns: [
-          {
-            costUsd: 0.002,
-            inputTokens: 100,
-            outputTokens: 20,
-            toolCalls: [{ input: {}, toolCallId: "call_late_1", toolName: "serve_work" }],
-          },
-          { costUsd: 0.003, inputTokens: 200, outputTokens: 30, text: "served-done" },
-        ],
-      }),
-      subagents: {
-        editor: {
-          description: "Late Pro editor",
-          model: scriptedModel({
-            modelId: "deepseek-v4-pro",
-            provider: "deepseek",
-            turns: [{ costUsd: 0.0009, inputTokens: 700, outputTokens: 150, text: "edited-late" }],
-          }),
-        },
-        reader: {
-          description: "Initial Flash reader",
-          model: scriptedModel({
-            modelId: "deepseek-v4.1-flash",
-            provider: "deepseek",
-            turns: [{ costUsd: 0.0005, inputTokens: 500, outputTokens: 100, text: "read-first" }],
-          }),
-        },
-      },
+      readerText: "read-first",
+      toolName: "serve_work",
       tools: {
         serve_work: defineWorkflowTool({
           description: "Replies with reader spend, then runs editor after call settlement.",

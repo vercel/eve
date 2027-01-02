@@ -253,7 +253,7 @@ describe("usage a child reports", () => {
     expect(turn3.delta.byModel).toBeUndefined();
   });
 
-  it("handles old flat checkpoints, between-turn compaction, and legacy-plus-known attribution cleanly", () => {
+  it("attributes the first known run after a flat main checkpoint, subtracts only reported compaction, and preserves legacy-plus-known totals", () => {
     let session = makeSession();
     let projection = storedProjection(session.state);
     const applyFacts = (facts: readonly SessionEvent[]) => {
@@ -266,63 +266,77 @@ describe("usage a child reports", () => {
       session = saveProjection(session, projection);
     };
 
+    const oldUsage = { ...spent(400, 80), costUsd: 0.0004 };
     applyFacts([
+      { data: { deliveryId: "d_1" }, type: "delivery.admitted" },
       {
-        data: { attempt: 1, modelId: "model/old", runId: "r_old" },
-        type: "model.started",
+        data: { cause: { deliveryId: "d_1" }, follows: null, turnId: "turn_1" },
+        type: "turn.started",
       },
       {
-        data: {
-          kind: "model",
-          owner: { runId: "r_old" },
-          usage: { ...spent(400, 80), costUsd: 0.0004 },
-        },
+        data: { kind: "model", owner: { callId: "legacy_pre_upgrade" }, usage: oldUsage },
         type: "usage.recorded",
       },
     ]);
+    expect(projection.view.usage.total).toEqual(oldUsage);
+    expect(projection.view.usage.byModel).toBeUndefined();
     session = {
       ...session,
       state: {
         ...session.state,
-        [SESSION_STATE_KEYS.reportedSessionUsage]: { ...spent(400, 80), costUsd: 0.0004 },
+        [SESSION_STATE_KEYS.reportedSessionUsage]: oldUsage,
       },
     };
+
+    const newRunUsage = { ...spent(200, 40), costUsd: 0.0002 };
     applyFacts([
+      { data: { owner: { turnId: "turn_1" }, runId: "r_new" }, type: "model.requested" },
+      { data: { attempt: 1, modelId: "model/new", runId: "r_new" }, type: "model.started" },
       {
-        data: { attempt: 1, modelId: "model/new", runId: "r_new" },
-        type: "model.started",
-      },
-      {
-        data: {
-          kind: "model",
-          owner: { runId: "r_new" },
-          usage: { ...spent(200, 40), costUsd: 0.0002 },
-        },
+        data: { kind: "model", owner: { runId: "r_new" }, usage: newRunUsage },
         type: "usage.recorded",
       },
     ]);
+    expect(projection.view.usage.byModel).toEqual({ "model/new": newRunUsage });
+
     const bridged = takeSessionUsageDelta(session);
     expect(bridged.delta).toEqual({
+      byModel: {
+        "model/new": {
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          costUsd: expect.closeTo(0.0002, 10),
+          inputTokens: 200,
+          outputTokens: 40,
+        },
+      },
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       costUsd: expect.closeTo(0.0002, 10),
       inputTokens: 200,
       outputTokens: 40,
     });
-    expect("byModel" in bridged.delta).toBe(false);
+    expect(takeSessionUsageDelta(bridged.session).delta).toMatchObject({
+      costUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    });
+    expect(takeSessionUsageDelta(bridged.session).delta.byModel).toBeUndefined();
 
     session = bridged.session;
     const compactUsage = { ...spent(100, 20), costUsd: 0.0001 };
     applyFacts([
-      {
-        data: { attempt: 1, modelId: "model/compact", runId: "r_compact" },
-        type: "model.started",
-      },
+      { data: { owner: { turnId: "turn_1" }, runId: "r_compact" }, type: "model.requested" },
+      { data: { attempt: 1, modelId: "model/compact", runId: "r_compact" }, type: "model.started" },
       {
         data: { kind: "model", owner: { runId: "r_compact" }, usage: compactUsage },
         type: "usage.recorded",
       },
     ]);
+    expect(projection.view.usage.byModel).toEqual({
+      "model/compact": compactUsage,
+      "model/new": newRunUsage,
+    });
     session = markUsageReported(session, compactUsage, "model/compact");
 
     applyFacts([

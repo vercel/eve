@@ -286,7 +286,7 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
     }
   });
 
-  it("reads top-level usageByModel beside strict outcome, preserves wire skew backcompat, and validates totals", async () => {
+  it("reads outcome.usageDelta.byModel, keeps outer outcome strict, preserves wire skew backcompat, and validates totals", async () => {
     const flash = {
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
@@ -302,18 +302,26 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       outputTokens: 150,
     };
     const usageByModel = { "deepseek/deepseek-v4.1-flash": flash };
-
-    const withBreakdown = await post({
-      callId: "call-with-models",
+    const turnBody = (
+      callId: string,
+      usageDelta: Record<string, unknown>,
+      opts?: { readonly extraOutcome?: Record<string, unknown>; readonly output?: string },
+    ) => ({
+      callId,
       kind: "turn.completed",
       outcome: {
         kind: "terminal",
-        result: { kind: "succeeded", output: "ok" },
-        usageDelta: { ...flash, byModel: usageByModel },
+        result: { kind: "succeeded", output: opts?.output ?? "ok" },
+        ...opts?.extraOutcome,
+        usageDelta,
       },
-      output: "ok",
+      output: opts?.output ?? "ok",
       subagentName: "reader",
     });
+
+    const withBreakdown = await post(
+      turnBody("call-with-models", { ...flash, byModel: usageByModel }),
+    );
     expect(withBreakdown.status).toBe(202);
     expect(resumeRunnableHook).toHaveBeenLastCalledWith(
       REPLY,
@@ -331,37 +339,24 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       }),
     );
 
-    const extraOutcomeKey = await post({
-      callId: "call-nested",
-      kind: "turn.completed",
-      outcome: {
-        kind: "terminal",
-        result: { kind: "succeeded", output: "ok" },
-        usageByModel,
-        usageDelta: flash,
-      },
-      output: "ok",
-      subagentName: "reader",
-    });
+    const extraOutcomeKey = await post(
+      turnBody("call-nested", flash, { extraOutcome: { usageByModel } }),
+    );
     expect(extraOutcomeKey.status).toBe(400);
 
-    const legacyFlat = await post({
-      callId: "call-legacy",
-      kind: "turn.completed",
-      outcome: {
-        kind: "terminal",
-        result: { kind: "succeeded", output: "legacy-ok" },
-        usageDelta: {
+    const legacyFlat = await post(
+      turnBody(
+        "call-legacy",
+        {
           cacheReadTokens: 0,
           cacheWriteTokens: 0,
           costUsd: 0.0014,
           inputTokens: 1200,
           outputTokens: 250,
         },
-      },
-      output: "legacy-ok",
-      subagentName: "reader",
-    });
+        { output: "legacy-ok" },
+      ),
+    );
     expect(legacyFlat.status).toBe(202);
     const legacyCall = resumeRunnableHook.mock.calls.at(-1)?.[1] as {
       readonly results: readonly { readonly usage?: Record<string, unknown> }[];
@@ -375,73 +370,45 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
       outputTokens: 250,
     });
 
-    const excessive = await post({
-      callId: "call-excessive",
-      kind: "turn.completed",
-      outcome: {
-        kind: "terminal",
-        result: { kind: "succeeded", output: "ok" },
-        usageDelta: {
-          ...flash,
-          byModel: {
-            "deepseek/deepseek-v4-pro": pro,
-            "deepseek/deepseek-v4.1-flash": flash,
-          },
+    const excessive = await post(
+      turnBody("call-excessive", {
+        ...flash,
+        byModel: {
+          "deepseek/deepseek-v4-pro": pro,
+          "deepseek/deepseek-v4.1-flash": flash,
         },
-      },
-      output: "ok",
-      subagentName: "reader",
-    });
-    expect(excessive.status).toBe(400);
-
-    const floatValid = await post({
-      callId: "call-float",
-      kind: "turn.completed",
-      outcome: {
-        kind: "terminal",
-        result: { kind: "succeeded", output: "ok" },
-        usageDelta: {
-          byModel: {
-            "model/a": {
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-              costUsd: 0.0001 + 0.0003,
-              inputTokens: 200,
-              outputTokens: 20,
-            },
-            "model/b": {
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-              costUsd: 0.0002,
-              inputTokens: 100,
-              outputTokens: 10,
-            },
-          },
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: 0.0006,
-          inputTokens: 300,
-          outputTokens: 30,
-        },
-      },
-      output: "ok",
-      subagentName: "reader",
-    });
-    expect(floatValid.status).toBe(202);
-
-    const pollutedBody = JSON.parse(
-      JSON.stringify({
-        callId: "call-polluted",
-        kind: "turn.completed",
-        outcome: {
-          kind: "terminal",
-          result: { kind: "succeeded", output: "ok" },
-          usageDelta: flash,
-        },
-        output: "ok",
-        subagentName: "reader",
       }),
     );
+    expect(excessive.status).toBe(400);
+
+    const floatValid = await post(
+      turnBody("call-float", {
+        byModel: {
+          "model/a": {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.0001 + 0.0003,
+            inputTokens: 200,
+            outputTokens: 20,
+          },
+          "model/b": {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: 0.0002,
+            inputTokens: 100,
+            outputTokens: 10,
+          },
+        },
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: 0.0006,
+        inputTokens: 300,
+        outputTokens: 30,
+      }),
+    );
+    expect(floatValid.status).toBe(202);
+
+    const pollutedBody = JSON.parse(JSON.stringify(turnBody("call-polluted", flash)));
     pollutedBody.outcome.usageDelta.byModel = JSON.parse(`{"__proto__":${JSON.stringify(flash)}}`);
     const polluted = await post(pollutedBody);
     expect(polluted.status).toBe(400);
@@ -462,39 +429,31 @@ describe("handleSessionCallbackRequest from a protocol 2 child", () => {
         checkpointB = modelBCost;
       }
     }
-    const longLivedValid = await post({
-      callId: "call-long-lived-float",
-      kind: "turn.completed",
-      outcome: {
-        kind: "terminal",
-        result: { kind: "succeeded", output: "ok" },
-        usageDelta: {
-          byModel: {
-            A: {
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-              costUsd: modelACost - checkpointA,
-              inputTokens: 450_000,
-              outputTokens: 45_000,
-            },
-            B: {
-              cacheReadTokens: 0,
-              cacheWriteTokens: 0,
-              costUsd: modelBCost - checkpointB,
-              inputTokens: 450_000,
-              outputTokens: 45_000,
-            },
+    const longLivedValid = await post(
+      turnBody("call-long-lived-float", {
+        byModel: {
+          A: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: modelACost - checkpointA,
+            inputTokens: 450_000,
+            outputTokens: 45_000,
           },
-          cacheReadTokens: 0,
-          cacheWriteTokens: 0,
-          costUsd: aggCost - checkpointAgg,
-          inputTokens: 900_000,
-          outputTokens: 90_000,
+          B: {
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            costUsd: modelBCost - checkpointB,
+            inputTokens: 450_000,
+            outputTokens: 45_000,
+          },
         },
-      },
-      output: "ok",
-      subagentName: "reader",
-    });
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        costUsd: aggCost - checkpointAgg,
+        inputTokens: 900_000,
+        outputTokens: 90_000,
+      }),
+    );
     expect(longLivedValid.status).toBe(202);
 
     requestPublicDestination.mockImplementation(

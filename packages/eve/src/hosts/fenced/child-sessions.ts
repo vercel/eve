@@ -221,8 +221,7 @@ export function subtractUsage(
   )
     any = true;
   if (!any) return undefined;
-  const byModel =
-    c?.byModel === undefined && isPos(c) ? undefined : usageByModelSince(t.byModel, c?.byModel);
+  const byModel = usageByModelSince(t.byModel, c?.byModel);
   return byModel !== undefined ? { ...o, byModel } : o;
 }
 

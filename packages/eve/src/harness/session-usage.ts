@@ -4,7 +4,6 @@ import type { SessionStateMap } from "#harness/types.js";
 import type { SessionView } from "#protocol/session-projection/tables.js";
 import {
   addTokenUsage,
-  flatTokenUsage,
   isSafeModelId,
   usageSince,
   withUsageByModel,
@@ -43,10 +42,7 @@ export function takeSessionUsageDelta<T extends { readonly state?: SessionStateM
   const previous = reportedUsage(session.state);
   const delta = usageSince(attributed, previous);
   return {
-    delta:
-      previous.byModel === undefined && hasPositiveReportedUsage(previous)
-        ? flatTokenUsage(delta)
-        : delta,
+    delta,
     session: withReported(session, attributed),
   };
 }
@@ -68,17 +64,6 @@ export function markUsageReported<T extends { readonly state?: SessionStateMap }
 
 export function withModelUsage(view: SessionView, usage: TokenUsage): SessionView {
   return { ...view, usage: { byKind: { model: usage }, total: usage } };
-}
-
-function hasPositiveReportedUsage(usage: TokenUsage): boolean {
-  return (
-    usage.inputTokens > 0 ||
-    usage.outputTokens > 0 ||
-    usage.cacheReadTokens > 0 ||
-    usage.cacheWriteTokens > 0 ||
-    (usage.costUsd ?? 0) > 0 ||
-    (usage.marketCostUsd ?? 0) > 0
-  );
 }
 
 function reportedUsage(state: SessionStateMap | undefined): AttributedUsage {
