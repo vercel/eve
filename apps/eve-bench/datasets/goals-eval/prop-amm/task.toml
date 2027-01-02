@@ -1,0 +1,21 @@
+schema_version = "1.4"
+artifacts = ["/app/programs/starter/src/lib.rs"]
+
+[task]
+name = "goals-eval/prop-amm"
+version = "1.0.0"
+description = "Maximize average edge in Paradigm's Rust Prop-AMM challenge (benedictbrady/prop-amm-challenge)."
+keywords = ["goals-eval", "optimization", "rust", "amm", "paradigm"]
+
+[agent]
+timeout_sec = 1800
+
+[verifier]
+timeout_sec = 600
+environment_mode = "separate"
+
+[environment]
+build_timeout_sec = 900
+cpus = 4
+memory_mb = 4096
+allow_internet = false

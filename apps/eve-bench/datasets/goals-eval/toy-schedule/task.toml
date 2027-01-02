@@ -1,0 +1,21 @@
+schema_version = "1.4"
+artifacts = ["/app/schedule.py"]
+
+[task]
+name = "goals-eval/toy-schedule"
+version = "1.0.0"
+description = "Minimize VLIW clock cycles in schedule.py (baseline 448 cycles) from paradigmxyz/nanoclimb."
+keywords = ["goals-eval", "optimization", "vliw", "nanoclimb", "python"]
+
+[agent]
+timeout_sec = 900
+
+[verifier]
+timeout_sec = 120
+environment_mode = "separate"
+
+[environment]
+build_timeout_sec = 600
+cpus = 2
+memory_mb = 2048
+allow_internet = false

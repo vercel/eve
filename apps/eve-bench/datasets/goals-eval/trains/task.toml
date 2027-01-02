@@ -1,0 +1,19 @@
+schema_version = "1.4"
+
+[task]
+name = "goals-eval/trains"
+version = "1.0.0"
+description = "Nanoswarm Trains 8-module Python benchmark from riteshroshann/nanoswarm."
+keywords = ["goals-eval", "multi-agent", "nanoswarm", "python"]
+
+[agent]
+timeout_sec = 900
+
+[verifier]
+timeout_sec = 120
+
+[environment]
+build_timeout_sec = 600
+cpus = 2
+memory_mb = 2048
+allow_internet = false
