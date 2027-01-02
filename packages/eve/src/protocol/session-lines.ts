@@ -25,7 +25,7 @@ export function linesOf(
   for (const event of events) {
     if (isProgressType(event.type)) {
       flush();
-      lines.push({ progress: event } satisfies ProgressLine<SessionEvent>);
+      lines.push({ at, progress: event } satisfies ProgressLine<SessionEvent>);
     } else {
       facts.push(event);
     }
@@ -40,7 +40,7 @@ export function eventsOfLine(
   progressAt: string,
 ): SessionStreamEvent[] {
   const records: readonly unknown[] = "facts" in line ? line.facts : [line.progress];
-  const at = "facts" in line ? line.at : progressAt;
+  const at = "facts" in line ? line.at : (line.at ?? progressAt);
   const events: SessionStreamEvent[] = [];
   records.forEach((raw, index) => {
     if (raw === null || typeof raw !== "object") return;
