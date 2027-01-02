@@ -9,6 +9,12 @@ import { UploadPolicyKey } from "#context/keys.js";
 import { defineState } from "#definitions/authoring/state.js";
 import { createCoreAgent } from "#embed/core-agent.js";
 import type { HarnessModelMessage } from "#harness/messages.js";
+import {
+  collectSliceAbortSignal,
+  NO_CANCEL,
+  planActorSlice,
+  projectActorCheckpoint,
+} from "#hosts/fenced/actor-shared.js";
 import { createResumableToolDriver } from "#hosts/fenced/durable-tools.js";
 import { createFencedActorRuntime } from "#hosts/fenced/fenced-actor.js";
 import { createStoredLineStore } from "#hosts/fenced/session-lines.js";
@@ -793,5 +799,146 @@ describe("SessionRecord v1 schema & context split", () => {
     expect(get).toHaveBeenCalledTimes(3);
     await loadHistoryChunks(storage, small);
     expect(get).toHaveBeenCalledTimes(3);
+  });
+
+  it("records every coalesced delivery ID in deliveredIds so retried follow-ups deduplicate", () => {
+    const initial = createInitialSessionRecord("sess-coalesce-dedup", 1_000);
+    const alice = {
+      attributes: {},
+      authenticator: "test",
+      principalId: "alice",
+      principalType: "user" as const,
+    };
+    const first = toPendingDelivery({
+      auth: alice,
+      deliveries: [{ deliveryId: "del-a1", parts: [{ kind: "text", text: "first" }] }],
+      message: "first",
+    });
+    const second = toPendingDelivery({
+      auth: alice,
+      deliveries: [{ deliveryId: "del-a2", parts: [{ kind: "text", text: "second" }] }],
+      message: "second",
+    });
+    const latest: SessionRecord = {
+      ...initial,
+      pendingInputs: [first, second],
+    };
+    const coalesced = toPendingDelivery({
+      auth: alice,
+      deliveries: [
+        { deliveryId: "del-a1", parts: [{ kind: "text", text: "first" }] },
+        { deliveryId: "del-a2", parts: [{ kind: "text", text: "second" }] },
+      ],
+      message: "first\n\nsecond",
+    });
+    const next = projectActorCheckpoint(latest, {
+      hasControls: false,
+      historyChunkIds: [],
+      leaseMs: 30_000,
+      now: 2_000,
+      ownerId: "owner-1",
+      runnable: false,
+      snapshot: {
+        serializedContext: {},
+        session: {
+          compaction: initial.compaction!,
+          continuationToken: "",
+          history: [],
+          sessionId: initial.sessionId,
+          state: initial.state,
+        },
+      },
+      taken: coalesced,
+    });
+    expect(next.pendingInputs).toEqual([]);
+    expect(next.deliveredIds).toEqual(["del-a1", "del-a2"]);
+  });
+
+  it("coalesces startup deliveries only when auth matches, preserving preserveAuthAttributes, clientContext, and abort signals", () => {
+    const initial = createInitialSessionRecord("sess-batch-auth", 1_000);
+    const aliceBase = {
+      attributes: { action_token: "tok-secret", tenant: "t1" },
+      authenticator: "slack",
+      issuer: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "sub-alice-1",
+    };
+    const aliceOmittedToken = {
+      attributes: { tenant: "t1" },
+      authenticator: "slack",
+      issuer: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "sub-alice-1",
+    };
+    const aliceOtherTenant = {
+      attributes: { tenant: "t2" },
+      authenticator: "slack",
+      issuer: "slack",
+      principalId: "alice",
+      principalType: "user" as const,
+      subject: "sub-alice-1",
+    };
+    const d1 = {
+      ...toPendingDelivery({
+        auth: aliceBase,
+        deliveries: [{ deliveryId: "d1", parts: [{ kind: "text", text: "one" }] }],
+        message: "one",
+        preserveAuthAttributes: ["action_token"],
+      }),
+      clientContext: ["ctx-1"],
+    };
+    const d2 = {
+      ...toPendingDelivery({
+        auth: aliceOmittedToken,
+        deliveries: [{ deliveryId: "d2", parts: [{ kind: "text", text: "two" }] }],
+        message: "two",
+        preserveAuthAttributes: ["action_token"],
+      }),
+      clientContext: ["ctx-2"],
+    };
+    const d3 = toPendingDelivery({
+      auth: aliceOtherTenant,
+      deliveries: [{ deliveryId: "d3", parts: [{ kind: "text", text: "three" }] }],
+      message: "three",
+    });
+    const record: SessionRecord = { ...initial, pendingInputs: [d1, d2, d3] };
+    const secondAbort = new AbortController();
+    const session = {
+      compaction: initial.compaction!,
+      continuationToken: "",
+      history: [],
+      sessionId: initial.sessionId,
+      state: initial.state,
+    };
+    const driveState = {
+      knownInputs: new Set<string | undefined>(),
+      local: {
+        cancelling: NO_CANCEL,
+        controls: [],
+        steering: new AbortController(),
+        waiters: new Map([
+          ["d1", new Set([{ resolve: () => {}, signal: new AbortController().signal }])],
+          ["d2", new Set([{ resolve: () => {}, signal: secondAbort.signal }])],
+        ]),
+      },
+      record,
+      taken: undefined as ReturnType<typeof toPendingDelivery> | undefined,
+      takenIds: new Set<string>(),
+      turnOf: new Map<string, string>(),
+    };
+    const plan = planActorSlice(driveState as never, session, 10);
+    expect(plan.takenIds).toEqual(["d1", "d2"]);
+    expect(plan.preSteered).toBe(true);
+    expect(driveState.taken?.auth?.attributes).toEqual({
+      action_token: "tok-secret",
+      tenant: "t1",
+    });
+    expect(driveState.taken?.clientContext).toEqual(["ctx-1", "ctx-2"]);
+    const signal = collectSliceAbortSignal(driveState as never, plan, new AbortController().signal);
+    expect(signal.aborted).toBe(false);
+    secondAbort.abort(new Error("cancel second"));
+    expect(signal.aborted).toBe(true);
   });
 });
