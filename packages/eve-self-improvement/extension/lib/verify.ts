@@ -5,13 +5,24 @@ import { Vercel, assertDeployment } from "./providers.js";
 import { allPassed, compareMetrics } from "./gates.js";
 import type { Candidate, Check, Deployment, Receipt, RuntimeProof } from "./types.js";
 
+async function startSmoke(client: Client, smoke: NonNullable<Config["verification"]["smoke"]>) {
+  if (!smoke.createSessionFirst)
+    return (await client.sessions.create({ message: smoke.message })).delivery;
+  const signal = AbortSignal.timeout(30_000);
+  const { session } = await client.sessions.create({ signal });
+  return session.send(smoke.message, { signal });
+}
+
 export async function authenticatedSmoke(
   c: Config,
   deployment: Deployment,
   origin = deployment.url,
 ): Promise<Check> {
   assertDeployment(c, deployment, deployment.sha, deployment.environment);
-  if (origin !== deployment.url && origin !== c.project.productionUrl)
+  if (
+    origin !== deployment.url &&
+    !(deployment.environment === "production" && origin === c.project.productionUrl)
+  )
     throw new Error("Smoke origin is outside the verified deployment");
   const smoke = c.verification.smoke;
   if (!smoke || !c.verification.authHeaders)
@@ -20,19 +31,28 @@ export async function authenticatedSmoke(
       status: "unavailable",
       reason: "Configure an authenticated deterministic tool smoke test",
     };
-  const headers = await c.verification.authHeaders(deployment.environment);
-  if (!Object.keys(headers).some((key) => /authorization|cookie|x-api-key/i.test(key)))
+  const baseUrl = smoke.agent ? `${origin}/eve/${smoke.agent}` : origin;
+  const headers = await c.verification.authHeaders(deployment.environment, {
+    origin,
+    deploymentId: deployment.id,
+    sha: deployment.sha,
+  });
+  if (
+    !Object.entries(headers).some(
+      ([key, value]) => /^(authorization|cookie|x-api-key)$/iu.test(key) && value.trim(),
+    )
+  )
     return {
       name: "fresh authenticated tool",
       status: "failed",
       reason:
         "No application authentication headers supplied; protection bypass alone is insufficient",
     };
-  const client = new Client({ baseUrl: origin, headers, redirect: "error" });
+  const client = new Client({ baseUrl, headers, redirect: "error" });
   await client.health();
-  const { session, delivery } = await client.sessions.create({ message: smoke.message });
+  const delivery = await startSmoke(client, smoke);
   const result = await delivery.result({ signal: AbortSignal.timeout(90000) });
-  if (result.status !== "completed")
+  if (result.status !== "completed" || result.outcome !== "handled")
     return {
       name: "fresh authenticated tool",
       status: "failed",
@@ -40,9 +60,11 @@ export async function authenticatedSmoke(
     };
   const requested = new Set<string>();
   let executed = false;
-  for await (const event of client.sessions
-    .attach(session.id)
-    .stream({ follow: false, signal: AbortSignal.timeout(30000) })) {
+  let turnId: string | undefined;
+  for await (const event of delivery.stream({ signal: AbortSignal.timeout(30000) })) {
+    if (event.type === "delivery.consumed" && event.data.deliveryId === delivery.deliveryId)
+      turnId = event.data.turnId;
+    if (!turnId || event.scope?.turnId !== turnId) continue;
     if (
       event.type === "call.requested" &&
       event.data.capability.kind === "tool" &&
@@ -62,7 +84,7 @@ export async function authenticatedSmoke(
     status: executed ? "passed" : "failed",
     reason: executed
       ? `Actual ${smoke.toolName} call/result verified in a fresh session stream`
-      : "Model prose was not accepted as evidence of tool execution",
+      : "No matching tool call and output in the smoke delivery's turn",
   };
 }
 export function receiptValid(receipt: Receipt | undefined, expectedId?: string): boolean {
