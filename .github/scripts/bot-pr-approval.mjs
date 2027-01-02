@@ -1,6 +1,6 @@
 const BOT = "roboeve[bot]";
 
-export async function approvedReview({ github, context, workflow }) {
+export async function approvedReview({ github, context, workflow, carryApproval = false }) {
   const { pull_request: pr, review, repository } = context.payload;
   if (
     context.eventName !== "pull_request_review" ||
@@ -23,11 +23,12 @@ export async function approvedReview({ github, context, workflow }) {
     head_sha: pr.head.sha,
     per_page: 100,
   });
-  const original = data.workflow_runs.find(
+  const runs = data.workflow_runs.filter(
     (run) =>
       !/^PR #\d+ \[labeled\]/u.test(run.display_title) &&
       run.pull_requests.some((pull) => pull.number === pr.number),
   );
+  const [original] = runs;
   if (
     !original ||
     ![pr.user, original.actor, original.triggering_actor].some((user) => user?.login === BOT)
@@ -72,7 +73,12 @@ export async function approvedReview({ github, context, workflow }) {
       access.user?.id === item.user.id &&
       ["write", "maintain", "admin"].includes(access.permission)
     ) {
-      return item.id === review.id && item.user.id === review.user.id;
+      if (item.id !== review.id || item.user.id !== review.user.id) return false;
+      return !(
+        carryApproval &&
+        isBot(pr.user) &&
+        (await suiteAlreadyRan({ github, context, workflow, runs }))
+      );
     }
   }
   return false;
@@ -88,6 +94,7 @@ const DECISIVE_REVIEWS = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"])
 const MAX_FOLLOW_UP_COMMITS = 20;
 const MAX_REVIEWERS = 50;
 const MAX_PAGES = 10;
+const MAX_DEDUPE_RUNS = 5;
 // GitHub returns at most 300 files for a commit before paginating.
 const COMMIT_FILE_LIMIT = 300;
 
@@ -282,4 +289,39 @@ async function carryDenial({ github, context }) {
   // The file list follows the live head, so confirm it still matches.
   const { data: latest } = await github.rest.pulls.get(target);
   return isEligiblePull(latest, scope) ? null : "PR changed since this event";
+}
+
+/**
+ * Whether a `pull_request` run for this head passed the suite or is running it.
+ * A deferred run also concludes `success`, so only its jobs tell them apart.
+ * Both e2e workflows name their first job `changes` and their required check
+ * after the workflow file. Any error lets the review start the suite.
+ */
+async function suiteAlreadyRan({ github, context, workflow, runs }) {
+  const required = workflow.replace(/\.ya?ml$/u, "");
+  try {
+    for (const run of runs.slice(0, MAX_DEDUPE_RUNS)) {
+      const { data } = await github.rest.actions.listJobsForWorkflowRun({
+        ...context.repo,
+        run_id: run.id,
+        filter: "latest",
+        per_page: 100,
+      });
+      const result = data.jobs.find((job) => job.name === required);
+      const changes = data.jobs.find((job) => job.name === "changes");
+      const passed = result?.conclusion === "success";
+      const running =
+        run.status !== "completed" &&
+        result?.status !== "completed" &&
+        changes !== undefined &&
+        (changes.status !== "completed" || changes.conclusion === "success");
+      if (passed || running) {
+        console.log(`Run ${run.id} already covers ${required} for this revision.`);
+        return true;
+      }
+    }
+  } catch (error) {
+    console.warn(`Could not check earlier runs: ${error?.message ?? error}`);
+  }
+  return false;
 }

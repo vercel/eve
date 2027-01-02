@@ -63,11 +63,13 @@ jobs:
         uses: actions/github-script@v9
         env:
           WORKFLOW_FILE: ${{ inputs.workflow-file }}
+          CARRY_APPROVAL: ${{ inputs.carry-approval }}
         with:
           script: |
             const { approvedReview } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
             // Until the default branch has this helper, no review can start a suite.
-            if (await approvedReview?.({ github, context, workflow: process.env.WORKFLOW_FILE })) {
+            const carryApproval = process.env.CARRY_APPROVAL === 'true';
+            if (await approvedReview?.({ github, context, workflow: process.env.WORKFLOW_FILE, carryApproval })) {
               core.setOutput('run', 'true');
             }
       - id: carry

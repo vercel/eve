@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { approvedReview, carriedApproval } from "./bot-pr-approval.mjs";
 
@@ -202,7 +203,7 @@ function carryFixture({
           },
         })),
         getCommit: api("getCommit", ({ ref }) => ({
-          data: bySha.get(ref) ?? followUp(Number.parseInt(ref, 16), { author: ada }),
+          data: bySha.get(ref) ?? followUp(Number.parseInt(ref, 16), { author: ben }),
           headers: link ? { link } : {},
         })),
         compareCommitsWithBasehead: api("compare", ({ basehead }) => ({
@@ -313,7 +314,7 @@ test("every commit after the approval must be a verified factory follow-up", asy
   });
   const withCommit = (extra) => ({ commits: [followUp(2, extra), followUp(3)] });
   await expectDenied({
-    human: withCommit({ author: ada }),
+    human: withCommit({ author: ben }),
     unknownAuthor: withCommit({ author: null }),
     committer: withCommit({ committer: bot }),
     unverified: withCommit({ commit: { ...good.commit, verification: { verified: false } } }),
@@ -356,4 +357,70 @@ test("carry-forward fails closed on API errors", async (t) => {
     assert.equal(await carriedApproval(carryFixture({ commits, fail })), false, fail);
   }
   assert.equal(await carriedApproval(carryFixture({ commits })), true);
+});
+
+const job = (name, conclusion = "success") => ({
+  name,
+  status: conclusion ? "completed" : "in_progress",
+  conclusion,
+});
+
+function dedupeFixture(runs, { carryApproval = true, author = bot } = {}) {
+  const deps = fixture({ original: { ...pr, user: author } });
+  const workflowRuns = runs.map(({ status = "completed", number = 7 }, i) => ({
+    id: i + 1,
+    status,
+    actor: bot,
+    pull_requests: [{ number }],
+  }));
+  deps.github.rest.actions = {
+    listWorkflowRuns: async () => ({ data: { workflow_runs: workflowRuns } }),
+    listJobsForWorkflowRun: async ({ run_id }) => {
+      const { jobs } = runs[run_id - 1];
+      if (!jobs) throw new Error("HTTP 502");
+      return { data: { jobs } };
+    },
+  };
+  return { ...deps, workflow: "e2e-local.yml", carryApproval };
+}
+
+test("a review does not repeat a suite that already passed or is running", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const passed = { jobs: [job("changes"), job("e2e-local")] };
+  for (const runs of [
+    [passed],
+    [{ status: "in_progress", jobs: [job("changes"), job("e2e-local")] }],
+    [{ status: "in_progress", jobs: [job("changes", null)] }],
+    [{ status: "in_progress", jobs: [job("changes")] }],
+    [{ status: "in_progress", jobs: [job("gate / wait", null)] }, passed],
+  ])
+    assert.equal(await approvedReview(dedupeFixture(runs)), false);
+  assert.equal(await approvedReview(dedupeFixture([passed], { carryApproval: false })), true);
+  assert.equal(await approvedReview(dedupeFixture([passed], { author: ben })), true);
+});
+
+test("a review still starts a suite that was deferred, failed or is unknown", async (t) => {
+  t.mock.method(console, "warn", () => {});
+  const deferred = [job("gate / decide"), job("changes", "skipped")];
+  for (const runs of [
+    [{ jobs: deferred }],
+    [{ status: "in_progress", jobs: deferred }],
+    [{ status: "queued", jobs: [job("gate / decide", null)] }],
+    [{ jobs: [job("changes"), job("e2e-local", "failure")] }],
+    [{ status: "in_progress", jobs: [job("changes"), job("e2e-local", "failure")] }],
+    [{ jobs: [job("changes"), job("e2e-local (shard 1)", "cancelled")] }],
+    [{ status: "in_progress", jobs: [job("changes", "failure")] }],
+    [{}],
+    [{ jobs: deferred }, { number: 9, jobs: [job("e2e-local")] }],
+  ])
+    assert.equal(await approvedReview(dedupeFixture(runs)), true);
+});
+
+test("workflows that carry approval keep the job names deduplication reads", () => {
+  for (const suite of ["e2e-local", "e2e-vercel"]) {
+    const source = readFileSync(new URL(`../workflows/${suite}.yml`, import.meta.url), "utf8");
+    assert.match(source, /carry-approval: true/u);
+    assert.match(source, /^ {4}name: changes$/mu);
+    assert.ok(source.includes(`needs.route.outputs.run == 'true' && '${suite}' ||`));
+  }
 });
