@@ -1,5 +1,17 @@
 # eve
 
+## 1.34.2
+
+Released 2027-01-02 · [Compare with 1.34.1](https://github.com/vercel/eve/compare/eve%401.34.1...eve%401.34.2)
+
+### Bug Fixes
+
+- Code Mode programs get the tool's own result when a call such as `bash` is promoted to a background task (`status: "running"`) or settles after the program yields to a new message, instead of failing with `InvalidToolOutput` on the model-facing text. ([#8473](https://github.com/vercel/eve/pull/8473))
+- Keep the extension namespace on connections returned by a mapped `defineDynamic()` connection mounted through an inline extension, so their tools are named `<namespace>__<connection>__<tool>`. ([#8463](https://github.com/vercel/eve/pull/8463))
+- Fix `"use step"` helpers called from a `serve` workflow tool under `eve dev` and in-process evals, so `ctx.getSandbox()`, `ctx.getToken()`, and `ctx.to()` work for each call the task receives, as they do after `eve build`.
+  Thanks @tejaskash for the report and plan in [#8491](https://github.com/vercel/eve/issues/8491). ([#8492](https://github.com/vercel/eve/pull/8492))
+- Settle a turn as cancelled when the cancel lands while its dynamic definitions load in a fresh process, instead of failing the step on every retry and ending the session. ([#8447](https://github.com/vercel/eve/pull/8447))
+
 ## 1.34.1
 
 Released 2027-01-01 · [Compare with 1.34.0](https://github.com/vercel/eve/compare/eve%401.34.0...eve%401.34.1)
