@@ -35,6 +35,18 @@
 //                (<dev-startup-dir>/init.jsonl: its stdout, with each run's
 //                terminal output beside it as init-<run>.log); subject
 //                `scaffold` (init's default project), every run cold
+//   routes       a built app served by fresh server processes: cold start to
+//                listening, first health and info, bytes of modules loaded; warm
+//                p50 latency and disk `stat` calls per request on health, info
+//                and a channel POST; and, where the package can serve a portable
+//                bundle through `eve/internal/compiled-artifacts-override`, the
+//                same through an override (cold unpack and load, warm requests
+//                and `materialize` calls, resuming a session on a fresh instance,
+//                memory growth over 10 served agents), from
+//                packages/eve/scripts/benchmark-routes.mjs in the same job
+//                (<dev-startup-dir>/routes.jsonl: its stdout); subject `server`,
+//                every run starts fresh server processes. A package without the
+//                override has the default metrics and `unavailable` override ones
 //
 // A planned probe without data is a `missing` record, as in records.jsonl.
 //
@@ -73,6 +85,26 @@ export const FRAMEWORK_RECORD_METRICS = Object.freeze({
   "init.created_ms": framework("ms"),
   "init.prompt_visible_ms": framework("ms"),
   "init.ready_ms": framework("ms"),
+  "routes.cold_import_ms": framework("ms"),
+  "routes.cold_health_ms": framework("ms"),
+  "routes.cold_info_ms": framework("ms"),
+  "routes.cold_loaded_bytes": framework("bytes"),
+  "routes.warm_health_p50_ms": framework("ms"),
+  "routes.warm_info_p50_ms": framework("ms"),
+  "routes.warm_channel_p50_ms": framework("ms"),
+  "routes.warm_default_stat_count": framework("count"),
+  "routes.override_cold_total_ms": framework("ms"),
+  "routes.override_cold_materialize_ms": framework("ms"),
+  "routes.override_cold_load_ms": framework("ms"),
+  "routes.override_cold_materialize_count": framework("count"),
+  "routes.override_warm_info_p50_ms": framework("ms"),
+  "routes.override_warm_channel_p50_ms": framework("ms"),
+  "routes.override_warm_tool_p50_ms": framework("ms"),
+  "routes.override_warm_materialize_count": framework("count"),
+  "routes.override_warm_stat_count": framework("count"),
+  "routes.override_resume_cold_ms": framework("ms"),
+  "routes.override_resume_warm_ms": framework("ms"),
+  "routes.override_multi_agent_rss_bytes": framework("bytes"),
 });
 
 /** The package probe's file in the dev-startup directory, and its subject. */
@@ -81,6 +113,33 @@ const PACKAGE_SUBJECT = "eve";
 /** The init probe's file in the dev-startup directory, and its subject. */
 export const INIT_RESULTS_FILE = "init.jsonl";
 const INIT_SUBJECT = "scaffold";
+/** The routes probe's file in the dev-startup directory, and its subject. */
+export const ROUTES_RESULTS_FILE = "routes.jsonl";
+const ROUTES_SUBJECT = "server";
+
+/** The routes probe's result fields, by the metric each becomes. */
+const ROUTES_FIELDS = Object.freeze({
+  coldImportMs: "routes.cold_import_ms",
+  coldHealthMs: "routes.cold_health_ms",
+  coldInfoMs: "routes.cold_info_ms",
+  coldLoadedBytes: "routes.cold_loaded_bytes",
+  warmHealthP50Ms: "routes.warm_health_p50_ms",
+  warmInfoP50Ms: "routes.warm_info_p50_ms",
+  warmChannelP50Ms: "routes.warm_channel_p50_ms",
+  warmDefaultStatCount: "routes.warm_default_stat_count",
+  overrideColdTotalMs: "routes.override_cold_total_ms",
+  overrideColdMaterializeMs: "routes.override_cold_materialize_ms",
+  overrideColdLoadMs: "routes.override_cold_load_ms",
+  overrideColdMaterializeCount: "routes.override_cold_materialize_count",
+  overrideWarmInfoP50Ms: "routes.override_warm_info_p50_ms",
+  overrideWarmChannelP50Ms: "routes.override_warm_channel_p50_ms",
+  overrideWarmToolP50Ms: "routes.override_warm_tool_p50_ms",
+  overrideWarmMaterializeCount: "routes.override_warm_materialize_count",
+  overrideWarmStatCount: "routes.override_warm_stat_count",
+  overrideResumeColdMs: "routes.override_resume_cold_ms",
+  overrideResumeWarmMs: "routes.override_resume_warm_ms",
+  overrideMultiAgentRssBytes: "routes.override_multi_agent_rss_bytes",
+});
 
 /** Legs that build and start a local production server, and so carry build and start probes. */
 export function probedLegs(legs) {
@@ -174,8 +233,9 @@ export function buildFrameworkRecords({ plan, legs, devStartupDir, githubRunId, 
   const devStartup = plan.registry.dev_startup;
   const packageProbe = plan.registry.package;
   const initProbe = plan.registry.init;
+  const routesProbe = plan.registry.routes;
   const meta =
-    devStartup || packageProbe || initProbe
+    devStartup || packageProbe || initProbe || routesProbe
       ? readOptionalJson(devStartupDir && join(devStartupDir, "meta.json"))
       : undefined;
   if (meta !== undefined && meta.sha !== plan.sha)
@@ -317,6 +377,46 @@ export function buildFrameworkRecords({ plan, legs, devStartupDir, githubRunId, 
                 "init.prompt_visible_ms": duration(line.promptVisibleMs),
                 "init.ready_ms": duration(line.readyMs),
               },
+            }),
+      );
+    }
+  }
+  if (routesProbe) {
+    const lines = readJsonLines(devStartupDir && join(devStartupDir, ROUTES_RESULTS_FILE));
+    for (let run = 1; run <= routesProbe.runs; run += 1) {
+      const base = {
+        probe: "routes",
+        subject: ROUTES_SUBJECT,
+        subjectDigest: routesProbe.digest,
+        world: "local",
+        attempt: run,
+        cold: true,
+        runnerOs: meta?.runner_os,
+      };
+      const line = lines?.find((entry) => entry.mode === "routes" && entry.run === run);
+      records.push(
+        line === undefined
+          ? record({
+              ...base,
+              missing:
+                meta === undefined
+                  ? "job-missing"
+                  : lines === undefined
+                    ? "probe-missing"
+                    : "run-missing",
+            })
+          : record({
+              ...base,
+              path: DEV_STARTUP_ARTIFACT_PATH,
+              metrics: Object.fromEntries(
+                Object.entries(ROUTES_FIELDS).map(([field, metric]) => [
+                  metric,
+                  // null is a package without the override, not a failed measurement
+                  line[field] === null
+                    ? { status: "unavailable", reason: "not-supported" }
+                    : amount(line[field], "missing-value"),
+                ]),
+              ),
             }),
       );
     }
