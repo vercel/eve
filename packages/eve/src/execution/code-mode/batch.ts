@@ -370,12 +370,19 @@ async function runCallToolsBatch(
     if (state.pendingBatchOutcomes.unvalidatedIndices?.length) {
       const cat = await loadCatalog(env, excluded);
       const check = new Set(state.pendingBatchOutcomes.unvalidatedIndices);
+      const calls = store.view().projection.view.calls;
       outcomes = await Promise.all(
-        state.pendingBatchOutcomes.calls.map((c, i) =>
-          check.has(i)
-            ? validateOut(cat, requests[i] ?? { ...c, kind: "call" }, outcomes[i]!)
-            : outcomes[i]!,
-        ),
+        state.pendingBatchOutcomes.calls.map((c, i) => {
+          if (!check.has(i)) return outcomes[i]!;
+          const row = calls[c.callId];
+          const out =
+            outcomes[i]!.ok && row?.status === "settled" && row.outcome === "completed"
+              ? row.output !== undefined
+                ? ({ ok: true, value: row.output } as const)
+                : outcomes[i]!
+              : outcomes[i]!;
+          return validateOut(cat, requests[i] ?? { ...c, kind: "call" }, out);
+        }),
       );
     }
     await env.persist(undefined, {

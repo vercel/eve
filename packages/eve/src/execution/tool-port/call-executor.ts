@@ -5,6 +5,7 @@ import {
 } from "#execution/tool-port/step-provenance.js";
 import type { ApprovalMemory, RememberRequest } from "#approval/evaluation.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
+import type { JsonValue } from "#shared/json.js";
 import { approvedClearance, type Clearance } from "#harness/clearance.js";
 import type { ApprovalAsk, SessionView, StepCoordinates } from "#harness/session-machine/view.js";
 import type {
@@ -169,6 +170,7 @@ interface RunnableToolCallInput {
   readonly definition: RunnableTool;
   readonly excludedTools?: readonly string[];
   readonly messages: readonly ModelMessage[];
+  readonly programCall?: boolean;
   readonly publish: HandleEventFn;
   readonly telemetry?: TelemetryOptions;
   readonly modelCallId?: string;
@@ -379,6 +381,7 @@ export async function runClearedToolCall(
   let invoked = false;
   let inlineContinuation: ToolContinuation | undefined;
   let inlineDetached = false;
+  let inlinePendingOutput: JsonValue | undefined;
   let inlineDoneError = false;
   let inlineParked = false;
   let completed: CallResult | undefined;
@@ -485,6 +488,7 @@ export async function runClearedToolCall(
                 if (res.kind === "detach") {
                   inlineContinuation = res.continuation;
                   inlineDetached = true;
+                  inlinePendingOutput = res.pendingOutput;
                   output = res.receipt;
                 } else {
                   output = res.output;
@@ -567,7 +571,10 @@ export async function runClearedToolCall(
     }
     toolResults.push({
       input: args,
-      output,
+      output:
+        inlineDetached && input.programCall === true && inlinePendingOutput !== undefined
+          ? inlinePendingOutput
+          : output,
       toolCallId: callId,
       toolName,
       type: "tool-result",
