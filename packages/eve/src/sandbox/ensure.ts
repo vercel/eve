@@ -494,7 +494,8 @@ export async function ensureSandboxAccess(
     idleTimeoutMs,
     sessionId: input.sessionId,
     async captureState() {
-      if (opening !== undefined) await opening;
+      if (requiring !== undefined) await requiring.catch(() => undefined);
+      if (opening !== undefined) await opening.catch(() => undefined);
       return captured();
     },
     currentGeneration() {
