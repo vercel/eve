@@ -1,7 +1,6 @@
 import type { HarnessModelMessage } from "#harness/messages.js";
 import type { StoredLine } from "#protocol/session-events/envelope.js";
 import { eveGlobal } from "#shared/eve-global.js";
-import { recordServerTiming } from "#shared/server-timing.js";
 import { createUlid as ulid } from "#shared/ulid.js";
 import {
   concatBytes,
@@ -816,7 +815,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   };
 
   const load = async (handle: RunHandle): Promise<View> => {
-    const loadStarted = performance.now();
     for (let attempt = 1; attempt <= MAX_CAS_RETRIES; attempt += 1) {
       const mail: { readonly slot: number; readonly entry: MailboxEntry }[] = [];
       const deltas: Delta[] = [];
@@ -892,7 +890,6 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         stored ??
         (foreign.length > 0 ? createInitialSessionRecord(handle.sessionId, Date.now()) : undefined);
       remember(viewUpdatedAt, handle.runId, Date.now());
-      recordServerTiming("io_load", performance.now() - loadStarted);
       return remember(views, handle.runId, {
         cursor: {
           chain: deltas.length,

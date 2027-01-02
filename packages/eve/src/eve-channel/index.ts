@@ -16,7 +16,6 @@ import {
   readRemoteAgentStreamHeadersResolver,
   readRouteSessionCreator,
 } from "#channel/route-context.js";
-import { recordServerTiming, withServerTiming } from "#shared/server-timing.js";
 import { EVE_SESSION_ID_HEADER } from "#protocol/session-http.js";
 import {
   AGENT_INFO_FORBIDDEN_CODE,
@@ -561,88 +560,82 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
           payload,
         });
         if (forwarded instanceof Response) return forwarded;
-        return await withServerTiming(async () => {
-          const admitStart = performance.now();
-          const denied = await admit(
-            req,
+        const denied = await admit(
+          req,
+          sessionId,
+          authResult,
+          sessionNotActiveResponse,
+          forwarded.accepted ? forwarded.auth : undefined,
+        );
+        if (denied !== undefined) return denied;
+        const body = parseSessionMessageBody(payload);
+        if (body instanceof Response) return body;
+
+        const policyRejection = checkUploadPolicy(body, uploadPolicy);
+        if (policyRejection !== null) return policyRejection;
+
+        let clientContext = resolveTurnClientContext(undefined, body.context);
+        let context: readonly string[] | undefined;
+        let history: readonly SessionHistoryMessage[] | undefined;
+        let title: string | undefined;
+        let hookTurnPolicy: EveChannelConfig["turnPolicy"];
+        let dispatchAuth: SessionAuthContext | null = forwarded.auth;
+        let dispatchMessage = body.message;
+        if (body.message !== undefined) {
+          const messageResult = await resolveOnMessage({
+            auth: forwarded.auth,
+            clientContext: body.context,
+            config: input,
+            message: body.message,
+            request: req,
             sessionId,
-            authResult,
-            sessionNotActiveResponse,
-            forwarded.accepted ? forwarded.auth : undefined,
+            turnPolicy: body.turnPolicy,
+          });
+          if (messageResult instanceof Response) return messageResult;
+          clientContext = messageResult.clientContext;
+          context = messageResult.context;
+          history = messageResult.history;
+          if (messageResult.message !== undefined) dispatchMessage = messageResult.message;
+          title = messageResult.title;
+          hookTurnPolicy = messageResult.turnPolicy;
+          dispatchAuth = messageResult.auth;
+        }
+
+        let result: Awaited<ReturnType<Session["send"]>>;
+        try {
+          const session = attachSession(sessionId);
+          const options = attachClientContext(
+            {
+              auth: dispatchAuth,
+              inbox: body.inbox,
+              callback: body.callback,
+              context,
+              history,
+              ...(body.metadata !== undefined && { metadata: body.metadata }),
+              outputSchema: body.outputSchema,
+              turnPolicy: hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
+              title,
+              ...(body.idempotencyKey !== undefined && {
+                deliveryId: await deliveryIdForIdempotencyKey(body.idempotencyKey),
+                idempotencyKey: body.idempotencyKey,
+              }),
+            },
+            clientContext,
           );
-          recordServerTiming("auth", performance.now() - admitStart);
-          if (denied !== undefined) return denied;
-          const body = parseSessionMessageBody(payload);
-          if (body instanceof Response) return body;
-
-          const policyRejection = checkUploadPolicy(body, uploadPolicy);
-          if (policyRejection !== null) return policyRejection;
-
-          let clientContext = resolveTurnClientContext(undefined, body.context);
-          let context: readonly string[] | undefined;
-          let history: readonly SessionHistoryMessage[] | undefined;
-          let title: string | undefined;
-          let hookTurnPolicy: EveChannelConfig["turnPolicy"];
-          let dispatchAuth: SessionAuthContext | null = forwarded.auth;
-          let dispatchMessage = body.message;
-          if (body.message !== undefined) {
-            const messageResult = await resolveOnMessage({
-              auth: forwarded.auth,
-              clientContext: body.context,
-              config: input,
-              message: body.message,
-              request: req,
-              sessionId,
-              turnPolicy: body.turnPolicy,
-            });
-            if (messageResult instanceof Response) return messageResult;
-            clientContext = messageResult.clientContext;
-            context = messageResult.context;
-            history = messageResult.history;
-            if (messageResult.message !== undefined) dispatchMessage = messageResult.message;
-            title = messageResult.title;
-            hookTurnPolicy = messageResult.turnPolicy;
-            dispatchAuth = messageResult.auth;
-          }
-
-          let result: Awaited<ReturnType<Session["send"]>>;
-          try {
-            const sendStart = performance.now();
-            const session = attachSession(sessionId);
-            const options = attachClientContext(
-              {
-                auth: dispatchAuth,
-                inbox: body.inbox,
-                callback: body.callback,
-                context,
-                history,
-                ...(body.metadata !== undefined && { metadata: body.metadata }),
-                outputSchema: body.outputSchema,
-                turnPolicy: hookTurnPolicy ?? turnPolicyForRequest(body.turnPolicy, input.turnPolicy),
-                title,
-                ...(body.idempotencyKey !== undefined && {
-                  deliveryId: await deliveryIdForIdempotencyKey(body.idempotencyKey),
-                  idempotencyKey: body.idempotencyKey,
-                }),
-              },
-              clientContext,
-            );
-            result =
-              body.answers === undefined
-                ? await session.send(dispatchMessage!, options)
-                : await session.respond(body.answers, options);
-            recordServerTiming("send", performance.now() - sendStart);
-          } catch (error) {
-            const stranded = sessionCommandErrorResponse(error);
-            if (stranded !== undefined) return stranded;
-            const errorId = logError(log, "session-message request failed", error, { sessionId });
-            return Response.json(
-              { error: "Failed to send the session message.", errorId, ok: false },
-              { status: 500 },
-            );
-          }
-          return deliveryResponse(result);
-        });
+          result =
+            body.answers === undefined
+              ? await session.send(dispatchMessage!, options)
+              : await session.respond(body.answers, options);
+        } catch (error) {
+          const stranded = sessionCommandErrorResponse(error);
+          if (stranded !== undefined) return stranded;
+          const errorId = logError(log, "session-message request failed", error, { sessionId });
+          return Response.json(
+            { error: "Failed to send the session message.", errorId, ok: false },
+            { status: 500 },
+          );
+        }
+        return deliveryResponse(result);
       }),
 
       POST(EVE_SESSION_CANCEL_ROUTE_PATTERN, async (req, { attachSession, params }) => {
@@ -772,16 +765,9 @@ export function eveChannel(input: EveChannelConfig): EveChannel {
       }),
 
       GET(EVE_SESSION_STREAM_ROUTE_PATTERN, async (req, { attachSession, params }) => {
-        return await withServerTiming(async () => {
-          const authStart = performance.now();
-          const opened = await openSession(req, params, sessionNotFoundResponse);
-          recordServerTiming("auth", performance.now() - authStart);
-          if (opened instanceof Response) return opened;
-          const streamStart = performance.now();
-          const res = await createSessionStreamResponse(req, attachSession(opened.sessionId));
-          recordServerTiming("stream_open", performance.now() - streamStart);
-          return res;
-        });
+        const opened = await openSession(req, params, sessionNotFoundResponse);
+        if (opened instanceof Response) return opened;
+        return await createSessionStreamResponse(req, attachSession(opened.sessionId));
       }),
 
       GET(EVE_DESCENDANT_STREAM_ROUTE_PATTERN, async (req, args) => {
