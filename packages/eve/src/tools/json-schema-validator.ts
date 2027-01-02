@@ -64,12 +64,16 @@ const SCHEMA_LIMIT = Symbol();
 
 export class JsonSchemaValidationLimitError extends Error {}
 
+export function validateJsonSchema(schema: JsonObject): string | undefined {
+  return validateSchema(schema, schema, new Set(), new Map());
+}
+
 export function createJsonSchemaValidator(
   schema: JsonObject,
   check?: (value: unknown) => string | undefined,
   options?: {
     readonly applyDefaults?: boolean;
-    readonly failClosed?: boolean;
+    readonly failClosed?: boolean | "schema";
     readonly throwOnLimit?: boolean;
   },
 ): (value: unknown) => StandardSchemaV1.Result<unknown> {
@@ -89,7 +93,7 @@ export function createJsonSchemaValidator(
     }
   };
   const failSchema = (value: unknown, reason: string) => {
-    if (failClosed) return { issues: [{ message: reason }] };
+    if (failClosed !== false) return { issues: [{ message: reason }] };
     warnOnce(reason);
     return { value };
   };
@@ -208,7 +212,7 @@ export function createJsonSchemaValidator(
           const compiled = getCompiledPattern(source, compiledPatterns, compileBudget);
           if (compiled === INVALID_PATTERN) throw new Error(compiled);
           if (compiled === "unsupported") {
-            if (failClosed || throwOnLimit) {
+            if (failClosed === true || throwOnLimit) {
               hitLimit(path, out, UNSUPPORTED_PATTERN, true);
             } else {
               warnOnce(UNSUPPORTED_PATTERN);

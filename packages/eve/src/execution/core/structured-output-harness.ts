@@ -2,6 +2,7 @@ import { structuredReplyTool } from "#definitions/harness/context.js";
 import { REPLY_TOOL_NAME } from "#protocol/reply-tool.js";
 import { defineHarness, type Harness, type HarnessDefinition } from "#shared/harness-definition.js";
 import type { JsonObject, JsonValue } from "#shared/json.js";
+import { validateJsonSchema } from "#tools/json-schema-validator.js";
 
 const DEFAULT_TOOL_NAME = "structured_reply";
 const DEFAULT_MAX_RETRIES = 2;
@@ -25,10 +26,21 @@ function structuredOutputNext(
   toolName: string,
   maxRetries: number,
   perTurn: boolean,
+  fixedSchema?: JsonObject,
 ): NonNullable<HarnessDefinition["next"]> {
   const missingNotice = missingStructuredOutputNotice(toolName);
   return async (ctx, below) => {
     const action = await below();
+    const activeSchema = perTurn ? ctx.turn?.outputSchema : fixedSchema;
+    if (
+      ctx.reason === "input" &&
+      activeSchema !== undefined &&
+      !("fail" in action) &&
+      !("cancel" in action) &&
+      validateJsonSchema(activeSchema) !== undefined
+    ) {
+      return { fail: OUTPUT_SCHEMA_NOT_FULFILLED };
+    }
     if (
       (ctx.reason !== "model" && ctx.reason !== "tasks") ||
       (perTurn && ctx.turn?.outputSchema === undefined)
@@ -87,7 +99,7 @@ export function createStructuredOutputHarness(
   const toolName = options?.toolName ?? DEFAULT_TOOL_NAME;
   const maxRetries = options?.maxRetries ?? DEFAULT_MAX_RETRIES;
   return defineHarness({
-    next: structuredOutputNext(toolName, maxRetries, false),
+    next: structuredOutputNext(toolName, maxRetries, false, schema),
     tools: {
       [toolName]: structuredReplyTool(schema),
     },

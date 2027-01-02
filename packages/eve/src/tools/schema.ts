@@ -82,6 +82,7 @@ export function isToolSchema(value: unknown): value is ToolSchema {
 export function defineJsonSchema<T = unknown>(
   schema: JsonObject,
   check?: (value: T) => string | undefined,
+  options?: { readonly failClosed?: boolean | "schema" },
 ): ToolSchema<T> {
   const emit = (): Record<string, unknown> => structuredClone(schema) as Record<string, unknown>;
   const toolSchema = {
@@ -91,6 +92,7 @@ export function defineJsonSchema<T = unknown>(
       validate: createJsonSchemaValidator(
         schema,
         check as ((value: unknown) => string | undefined) | undefined,
+        options,
       ),
       jsonSchema: { input: emit, output: emit },
     },
