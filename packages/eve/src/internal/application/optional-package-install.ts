@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 
 import { ensurePnpmOptionalDependencyDefaults } from "#setup/primitives/pm/pnpm-build-policy.js";
 
-import { EVE_DEV_ENV_FLAG, isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { EVE_DEV_ENV_FLAG, isEveDevEnvironment } from "#shared/dev-environment.js";
 import {
   importInstalledEnginePackage,
   resolveInstalledEnginePackageEntrypointHref,

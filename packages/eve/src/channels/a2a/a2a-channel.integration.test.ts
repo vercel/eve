@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   startInProcessHttpServer,
   type InProcessHttpServerHandle,
-} from "#cli/dev/in-process-http.js";
+} from "#hosts/dev-server/in-process-http.js";
 import { createAgent } from "#embed/create-agent.js";
 import { mockModel } from "#evals/mock-model.js";
 import { encodeTaskId } from "#channels/a2a/ids.js";

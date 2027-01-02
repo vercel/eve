@@ -8,7 +8,7 @@ import {
   createExternalsPolicy,
   type ExternalsPolicy,
 } from "#internal/nitro/host/externals-policy.js";
-import { createHostRouteTable, type HostRouteTable } from "#internal/nitro/host/host-routes.js";
+import { createHostRouteTable, type HostRouteTable } from "#routes/host-route-table.js";
 import type { PreparedApplicationHost } from "#internal/nitro/host/types.js";
 import type { HostRuntime } from "#internal/nitro/host/runtime-plugin.js";
 import { createEveVercelOptions } from "#internal/nitro/host/vercel-build-output-config.js";
@@ -51,7 +51,7 @@ export interface HostSpec {
   readonly externals: ExternalsPolicy;
   readonly legacyAgentNames?: readonly string[];
   readonly preset: "vercel" | undefined;
-  readonly routes: HostRouteTable;
+  readonly routes: HostRouteTable<"production">;
   readonly runtime: HostRuntime;
   readonly runtimePlugins: readonly HostRuntimePlugin[];
   readonly skills: readonly string[];

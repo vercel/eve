@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   AUTHORED_ARTIFACTS_UPDATED_LOG_LINE,
   formatChangeDetectedLogLine,
-} from "#internal/nitro/host/dev-watcher-log.js";
+} from "#hosts/dev-server/watcher-log.js";
 import { startTuiRunner } from "#testing/process-cli/tui-runner-harness.js";
 import type { SessionHandle } from "#shared/session.js";
 

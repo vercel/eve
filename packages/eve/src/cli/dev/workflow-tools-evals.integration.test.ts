@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import { isInModelCallScope } from "#context/model-call-scope.js";
 import { isInWorkflowStep } from "#context/workflow-step.js";
 import { defineState } from "#definitions/authoring/state.js";

@@ -18,7 +18,7 @@ import {
   ContextAgentTraceStateStore,
   readSessionTraceDecision,
 } from "#instrumentation/tracing/eve/agent-trace-context-store.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import { createLogger, formatError } from "#context/logging.js";
 import {
   applyLiveDeliveryAudienceCeiling,

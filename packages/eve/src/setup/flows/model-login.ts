@@ -1,6 +1,6 @@
 import { isDynamicSentinel } from "#dynamic/definition.js";
-import { resolveModelEndpointStatus } from "#internal/resolve-model-endpoint-status.js";
-import { classifyModelRouting } from "#internal/classify-model-routing.js";
+import { resolveModelEndpointStatus } from "#models/resolve-model-endpoint-status.js";
+import { classifyModelRouting } from "#models/classify-model-routing.js";
 import type { ConnectedModel } from "#shared/model-connection.js";
 import { DEFAULT_AGENT_MODEL_ID } from "#shared/default-agent-model.js";
 import { parseChatGptFastModelId } from "#shared/chatgpt-model.js";

@@ -1,6 +1,6 @@
 import { Client } from "#client/client.js";
 import type { ClientAuth, ClientOptions, TokenValue } from "#client/types.js";
-import { readVercelProjectLink } from "#internal/vercel/project-link.js";
+import { readVercelProjectLink } from "#services/vercel/project-link.js";
 import { resolveDevelopmentClientOptions } from "#services/dev-client/client-options.js";
 import {
   resolveVerifiedRemoteDevelopmentClient,

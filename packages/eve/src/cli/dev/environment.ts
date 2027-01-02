@@ -2,4 +2,4 @@ export {
   getDevelopmentEnvironmentFilePaths,
   loadDevelopmentEnvironmentFiles,
   readDevelopmentEnvironmentHostValues,
-} from "#internal/development-environment.js";
+} from "#services/dev-client/environment.js";

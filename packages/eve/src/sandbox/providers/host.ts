@@ -3,8 +3,11 @@ import type {
   HostSandboxEnvironmentOptions,
   HostSandboxRuntimeOptions,
 } from "#sandbox/contracts/host-sandbox.js";
-import type { SandboxSession } from "#public/sandbox/index.js";
-import { defineSandboxProvider, type SandboxProvider } from "#public/sandbox/provider.js";
+import {
+  defineSandboxProvider,
+  type SandboxProvider,
+  type SandboxSession,
+} from "#sandbox/contracts/provider.js";
 
 export type {
   HostSandboxEnvironmentOptions,

@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { TurnPolicy } from "#channel/types.js";
 import { defineChannel, POST } from "#channels/index.js";
-import { createInProcessEvalHarness, type InProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness, type InProcessEvalHarness } from "#evals/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals, satisfies } from "#evals/expect/index.js";

@@ -1,5 +1,5 @@
-import type { AgentWorkspace } from "#internal/project-context.js";
-import { buildHomePageHtml } from "#internal/nitro/routes/index.js";
+import type { AgentWorkspace } from "#discover/project-context.js";
+import { buildHomePageHtml } from "#eve-channel/home-page.js";
 
 export function buildMultiAgentLandingPage(workspace: AgentWorkspace): string {
   const agentCount = workspace.members.length;

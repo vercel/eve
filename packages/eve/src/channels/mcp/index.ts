@@ -44,7 +44,7 @@ import {
   type PlainHttpPolicy,
   validateHttpEndpointRequest,
   validateHttpMetadataRequest,
-} from "#internal/http/request-guards.js";
+} from "#services/http/request-guards.js";
 import {
   createMcpStreamableHttpServer,
   defineMcpTool,

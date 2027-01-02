@@ -6,8 +6,8 @@ import {
   installLocalDevCapabilityEnvironment,
   withLocalDevRequestScope,
 } from "#services/dev-client/local-dev-capability.js";
-import { stampDevelopmentClientAddress } from "#internal/http/dev-client-address.js";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import { stampDevelopmentClientAddress } from "#services/dev-client/address.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#services/dev-client/transport.js";
 import { ContextContainer, contextStorage } from "#context/container.js";
 import { deserializeContext, serializeContext } from "#execution/session/serialize-context.js";
 

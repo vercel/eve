@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SessionCallback } from "#channel/types.js";
 import { createEveCallbackRoutePath } from "#protocol/routes.js";
 import { normalizePublicEveRoutePath } from "#shared/eve-route-path.js";
-import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
+import { isLocalDevelopmentServer } from "#shared/dev-environment.js";
 import { isBlockedDestinationHost } from "#shared/network-address.js";
 
 type SessionCallbackParseResult =

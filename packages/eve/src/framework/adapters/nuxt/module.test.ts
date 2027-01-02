@@ -5,7 +5,7 @@ import type { IncomingMessage } from "node:http";
 import { H3Core } from "nitro/h3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { DEVELOPMENT_PROXY_PEER_HEADER } from "#internal/http/dev-client-address.js";
+import { DEVELOPMENT_PROXY_PEER_HEADER } from "#services/dev-client/address.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE } from "#shared/eve-route-path.js";
 

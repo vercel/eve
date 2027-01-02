@@ -1,5 +1,5 @@
 import { getVercelOidcToken } from "@vercel/oidc";
-import { readVercelProjectLink } from "#internal/vercel/project-link.js";
+import { readVercelProjectLink } from "#services/vercel/project-link.js";
 import { toErrorMessage } from "#shared/errors.js";
 import { z } from "zod";
 
