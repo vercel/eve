@@ -87,6 +87,14 @@ export default {
       sunset: "when @workflow/core stops statically importing default worlds",
     },
     {
+      kind: "module",
+      importer: "@spectrum-ts/core",
+      specifiers: ["open-graph-scraper"],
+      with: "src/channels/photon/openGraphScraper.ts",
+      issue: "https://github.com/vercel/eve/issues/8366",
+      sunset: "when open-graph-scraper's cheerio no longer depends on domutils <4.1.0",
+    },
+    {
       kind: "package-file",
       importer: "facade",
       specifiers: ["@vercel/oidc"],
