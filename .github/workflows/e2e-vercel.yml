@@ -575,6 +575,10 @@ jobs:
 
       - name: Run interleaved Cold vs Prewarmed TTFT probe
         if: success()
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
         run: |
           set -euo pipefail
           node --env-file="e2e/fixtures/agent-workflow-stress/.env.local" ./scripts/bench-ttft-probe.mjs

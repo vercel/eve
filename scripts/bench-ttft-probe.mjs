@@ -8,13 +8,24 @@ const WA_URL = process.env.WA_URL ?? "https://eve-e2e-k9oqgyntj-curated-tests.ve
 const N = Number(process.env.N ?? 20);
 const OUT_PATH = process.env.OUT_PATH ?? ".artifacts/ttft-probe.json";
 
+let bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+if (!bypass && process.env.VERCEL_TOKEN && process.env.VERCEL_PROJECT_ID) {
+  const q = process.env.VERCEL_ORG_ID
+    ? `?teamId=${encodeURIComponent(process.env.VERCEL_ORG_ID)}`
+    : "";
+  const proj = await fetch(
+    `https://api.vercel.com/v9/projects/${process.env.VERCEL_PROJECT_ID}${q}`,
+    { headers: { authorization: `Bearer ${process.env.VERCEL_TOKEN}` } },
+  ).then((r) => r.json());
+  const entries = Object.entries(proj.protectionBypass ?? {});
+  bypass = entries.find(([, v]) => v?.scope === "automation-bypass")?.[0] ?? entries[0]?.[0];
+}
+
 const headers = {
   ...(process.env.VERCEL_OIDC_TOKEN && {
     authorization: `Bearer ${process.env.VERCEL_OIDC_TOKEN}`,
   }),
-  ...(process.env.VERCEL_AUTOMATION_BYPASS_SECRET && {
-    "x-vercel-protection-bypass": process.env.VERCEL_AUTOMATION_BYPASS_SECRET,
-  }),
+  ...(bypass && { "x-vercel-protection-bypass": bypass }),
 };
 
 const wf = new Client({ baseUrl: WF_URL, headers });
