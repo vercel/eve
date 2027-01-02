@@ -200,10 +200,11 @@ export function renderDirectRoutesModule(
   input: {
     readonly appRoot: string;
     readonly routeData: ProductionRouteData;
-    readonly workflowArtifacts: Pick<WorkflowArtifacts, "workflowsPath">;
+    readonly workflowArtifacts?: Pick<WorkflowArtifacts, "workflowsPath">;
     readonly workflowWorldId?: string;
   },
 ): string {
+  const ensureWorkflowWorld = input.routeData.host !== "world";
   let needsChannelDispatch = false;
   let needsChannelHttp = false;
   let needsBuiltInHealth = false;
@@ -212,6 +213,7 @@ export function renderDirectRoutesModule(
   let needsConnectionEvents = false;
   let needsPrivateFunctionGuard = false;
   let needsScheduleConsumer = false;
+  let needsWorldQueue = false;
   let needsLazyWorkflow = false;
   let directWorkflowPrefix: string | undefined;
   let backlogModules:
@@ -269,6 +271,13 @@ export function renderDirectRoutesModule(
           `  { method: ${JSON.stringify(route.method)}, path: ${JSON.stringify(route.path)}, handler: ${renderPrivateFunctionHandler({ handlerExpr: "scheduleConsumerRoute", privateVercelFunction: route.privateVercelFunction })} },`,
         );
         break;
+      case "world-queue":
+        needsWorldQueue = true;
+        if (route.privateVercelFunction !== undefined) needsPrivateFunctionGuard = true;
+        httpEntries.push(
+          `  { method: ${JSON.stringify(route.method)}, path: ${JSON.stringify(route.path)}, handler: ${renderPrivateFunctionHandler({ handlerExpr: "worldQueueRoute", privateVercelFunction: route.privateVercelFunction })} },`,
+        );
+        break;
       case "workflow-backlog": {
         backlogModules ??= resolveWorkflowBacklogModulePaths(input.appRoot);
         if (backlogModules === undefined) break;
@@ -302,18 +311,24 @@ export function renderDirectRoutesModule(
 
   const needsScheduleTasks = table.scheduleTasks.length > 0;
   const needsConfig =
-    needsChannelDispatch || needsConnectionEvents || needsScheduleConsumer || needsScheduleTasks;
-  const needsWorld =
-    needsChannelHttp ||
-    needsChannelWs ||
+    needsChannelDispatch ||
     needsConnectionEvents ||
     needsScheduleConsumer ||
-    needsLazyWorkflow ||
+    needsWorldQueue ||
     needsScheduleTasks;
+  const needsWorld =
+    ensureWorkflowWorld &&
+    (needsChannelHttp ||
+      needsChannelWs ||
+      needsConnectionEvents ||
+      needsScheduleConsumer ||
+      needsLazyWorkflow ||
+      needsScheduleTasks);
   const needsLazy =
     needsChannelDispatch ||
     needsConnectionEvents ||
     needsScheduleConsumer ||
+    needsWorldQueue ||
     needsLazyWorkflow ||
     needsScheduleTasks ||
     backlogModules !== undefined;
@@ -338,10 +353,17 @@ export function renderDirectRoutesModule(
     lines.push(
       `import { readCompiledArtifactsOverride } from ${importSourceModule("src/execution/session/runtime-artifacts-source.ts")};`,
       `import { traceChannelRequest } from ${importSourceModule("src/routes/channel-request-instrumentation.ts")};`,
-      `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
+      ...(ensureWorkflowWorld
+        ? [
+            `import { workflowEntryReference } from ${importSourceModule("src/hosts/workflow/references.ts")};`,
+          ]
+        : []),
     );
   }
   if (directWorkflowPrefix !== undefined) {
+    if (input.workflowArtifacts === undefined) {
+      throw new Error("Workflow route requires built workflow artifacts.");
+    }
     lines.push(
       `import { POST as workflowPost } from ${stringifyEsmImportSpecifier(input.workflowArtifacts.workflowsPath)};`,
     );
@@ -371,7 +393,9 @@ export function renderDirectRoutesModule(
   }
   if (needsChannelHttp) {
     lines.push(
-      "const channelRoute = (routeKey) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, routeKey, config));",
+      ensureWorkflowWorld
+        ? "const channelRoute = (routeKey) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelRequest(event, routeKey, config));"
+        : "const channelRoute = (routeKey) => (event) => loadChannelDispatch().then((mod) => mod.dispatchChannelRequest(event, routeKey, config));",
     );
   }
   if (needsBuiltInHealth) {
@@ -383,7 +407,9 @@ export function renderDirectRoutesModule(
       "    if (readCompiledArtifactsOverride() !== undefined) return await dispatch(event);",
       "    return await traceChannelRequest({ request: event.req, routeKey }, async (span) => {",
       "      span?.channel({ channelName, channelKind });",
-      '      return Response.json({ ok: true, status: "ready", workflowId: workflowEntryReference.workflowId });',
+      ensureWorkflowWorld
+        ? '      return Response.json({ ok: true, status: "ready", workflowId: workflowEntryReference.workflowId });'
+        : '      return Response.json({ host: "world", ok: true, status: "ready" });',
       "    });",
       "  };",
       "};",
@@ -391,7 +417,9 @@ export function renderDirectRoutesModule(
   }
   if (needsChannelWs) {
     lines.push(
-      "const channelWsRoute = (routeKey) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelWebSocketRequest(event, routeKey, config));",
+      ensureWorkflowWorld
+        ? "const channelWsRoute = (routeKey) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadChannelDispatch()]).then(([, mod]) => mod.dispatchChannelWebSocketRequest(event, routeKey, config));"
+        : "const channelWsRoute = (routeKey) => (event) => loadChannelDispatch().then((mod) => mod.dispatchChannelWebSocketRequest(event, routeKey, config));",
     );
   }
   if (needsChannelPreflight) {
@@ -402,16 +430,29 @@ export function renderDirectRoutesModule(
   if (needsConnectionEvents) {
     lines.push(
       `const loadConnectionEvents = lazy(() => import(${importSourceModule("src/routes/connection-events.ts")}));`,
-      "const connectionEventRoute = (connectionName) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadConnectionEvents()]).then(([, mod]) => mod.handleConnectionEventRequest({ runtime: config, connectionName }, event.req));",
+      ensureWorkflowWorld
+        ? "const connectionEventRoute = (connectionName) => (event) => Promise.all([ensureWorkflowWorldInstalled(), loadConnectionEvents()]).then(([, mod]) => mod.handleConnectionEventRequest({ runtime: config, connectionName }, event.req));"
+        : "const connectionEventRoute = (connectionName) => (event) => loadConnectionEvents().then((mod) => mod.handleConnectionEventRequest({ runtime: config, connectionName }, event.req));",
     );
   }
   if (needsScheduleConsumer) {
     lines.push(
       `const loadScheduleConsumer = lazy(() => import(${importSourceModule("src/routes/schedule-collection-consumer.ts")}));`,
-      "const scheduleConsumerRoute = (event) => Promise.all([ensureWorkflowWorldInstalled(), loadScheduleConsumer()]).then(([, mod]) => mod.handleScheduleCollectionConsumer(config, event.req));",
+      ensureWorkflowWorld
+        ? "const scheduleConsumerRoute = (event) => Promise.all([ensureWorkflowWorldInstalled(), loadScheduleConsumer()]).then(([, mod]) => mod.handleScheduleCollectionConsumer(config, event.req));"
+        : "const scheduleConsumerRoute = (event) => loadScheduleConsumer().then((mod) => mod.handleScheduleCollectionConsumer(config, event.req));",
+    );
+  }
+  if (needsWorldQueue) {
+    lines.push(
+      `const loadWorldQueue = lazy(() => import(${importSourceModule("src/routes/world-runtime.ts")}));`,
+      "const worldQueueRoute = (event) => loadWorldQueue().then((mod) => mod.handleWorldQueueRequest(config, event.req));",
     );
   }
   if (needsLazyWorkflow) {
+    if (input.workflowArtifacts === undefined) {
+      throw new Error("Workflow route requires built workflow artifacts.");
+    }
     lines.push(
       `const loadWorkflow = lazy(() => import(${stringifyEsmImportSpecifier(input.workflowArtifacts.workflowsPath)}));`,
       "const lazyWorkflowRoute = async ({ req }) => { const [, { POST }] = await Promise.all([ensureWorkflowWorldInstalled(), loadWorkflow()]); return await POST(req); };",
@@ -437,7 +478,9 @@ export function renderDirectRoutesModule(
       "  nitroTaskName,",
       "  meta: { description },",
       "  async run() {",
-      "    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);",
+      ensureWorkflowWorld
+        ? "    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);"
+        : "    const { dispatchScheduleTask } = await loadScheduleTask();",
       "    return { result: await dispatchScheduleTask(taskName, config) };",
       "  },",
       "});",
@@ -487,7 +530,7 @@ export function renderDirectRoutesModule(
 
 function renderDirectGraph(
   spec: HostSpec,
-  workflowArtifacts: WorkflowArtifacts,
+  workflowArtifacts: WorkflowArtifacts | undefined,
 ): RenderedDirectGraph {
   const { locations } = spec;
   const virtual = new Map<string, string>(locations.compiledArtifacts.virtualModules);
@@ -497,9 +540,10 @@ function renderDirectGraph(
       appRoot: locations.appRoot,
       routeData: createProductionRouteData(locations.appRoot, {
         agentId: spec.agentId,
+        host: spec.host,
         legacyAgentNames: spec.legacyAgentNames,
       }),
-      workflowArtifacts,
+      ...(workflowArtifacts !== undefined && { workflowArtifacts }),
       workflowWorldId: locations.compiledArtifacts.workflowWorldId,
     }),
   );
@@ -525,6 +569,8 @@ function renderServerCoreSource(spec: HostSpec): string {
   const workflowWorldId = stringifyEsmImportSpecifier(
     spec.locations.compiledArtifacts.workflowWorldId,
   );
+  const isWorldHost = spec.host === "world";
+  const worldRuntimeImport = importSourceModule("src/routes/world-runtime.ts");
   const lazyWorld = spec.runtime.lazyWorkflowWorld === true;
 
   const activePlugins = spec.runtimePlugins.filter(
@@ -553,14 +599,16 @@ function renderServerCoreSource(spec: HostSpec): string {
 
   return [
     `import ${bootstrapId};`,
-    ...(lazyWorld
-      ? [
-          `import { closeInstalledWorkflowWorld, registerWorkflowWorldLoader } from ${worldLifecycleImport};`,
-        ]
-      : [
-          `import { installWorkflowWorldPlugin } from ${workflowWorldId};`,
-          `import { closeInstalledWorkflowWorld } from ${worldLifecycleImport};`,
-        ]),
+    ...(isWorldHost
+      ? [`import { closeProductionWorldHosts } from ${worldRuntimeImport};`]
+      : lazyWorld
+        ? [
+            `import { closeInstalledWorkflowWorld, registerWorkflowWorldLoader } from ${worldLifecycleImport};`,
+          ]
+        : [
+            `import { installWorkflowWorldPlugin } from ${workflowWorldId};`,
+            `import { closeInstalledWorkflowWorld } from ${worldLifecycleImport};`,
+          ]),
     ...(spec.runtime.workflowSandbox
       ? [`import { installWorkflowSandboxLoader } from ${sandboxLoaderImport};`]
       : []),
@@ -568,14 +616,18 @@ function renderServerCoreSource(spec: HostSpec): string {
     `import { httpRoutes, tasks, wsRoutes } from ${JSON.stringify(DIRECT_ROUTES_ID)};`,
     ...pluginImports,
     "",
-    ...(lazyWorld
-      ? [
-          `registerWorkflowWorldLoader(() => import(${workflowWorldId}).then((mod) => mod.installWorkflowWorldPlugin()));`,
-        ]
-      : ["await installWorkflowWorldPlugin();"]),
+    ...(isWorldHost
+      ? []
+      : lazyWorld
+        ? [
+            `registerWorkflowWorldLoader(() => import(${workflowWorldId}).then((mod) => mod.installWorkflowWorldPlugin()));`,
+          ]
+        : ["await installWorkflowWorldPlugin();"]),
     "",
     "export const app = createDirectApp();",
-    "app.onClose(closeInstalledWorkflowWorld);",
+    isWorldHost
+      ? "app.onClose(closeProductionWorldHosts);"
+      : "app.onClose(closeInstalledWorkflowWorld);",
     ...(spec.runtime.workflowSandbox
       ? [
           `installWorkflowSandboxLoader(() => import(${sandboxRuntimeImport}).then((mod) => mod.workflowSandboxModule));`,
@@ -1117,20 +1169,23 @@ export async function buildDirectHost(
     }
   }
 
-  const workflowArtifacts = await measurePhase(profiler, "workflow.build", () =>
-    new WorkflowBundleBuilder({
-      agentName: spec.agentName,
-      appRoot: locations.appRoot,
-      authoredWorkflowModules: locations.compiledArtifacts.authoredWorkflowModules,
-      compiledArtifactsBootstrapPath: locations.compiledArtifacts.bootstrapId,
-      extensionMounts: spec.extensionMounts,
-      extensionOverridePaths: spec.extensionOverridePaths,
-      outDir: locations.workflowBuildDir,
-      inlineSourcemap: false,
-      rootDir: resolvePackageRoot(),
-      workflowVm: spec.workflowVm,
-    }).build(),
-  );
+  const isWorldHost = spec.host === "world";
+  const workflowArtifacts = isWorldHost
+    ? undefined
+    : await measurePhase(profiler, "workflow.build", () =>
+        new WorkflowBundleBuilder({
+          agentName: spec.agentName,
+          appRoot: locations.appRoot,
+          authoredWorkflowModules: locations.compiledArtifacts.authoredWorkflowModules,
+          compiledArtifactsBootstrapPath: locations.compiledArtifacts.bootstrapId,
+          extensionMounts: spec.extensionMounts,
+          extensionOverridePaths: spec.extensionOverridePaths,
+          outDir: locations.workflowBuildDir,
+          inlineSourcemap: false,
+          rootDir: resolvePackageRoot(),
+          workflowVm: spec.workflowVm,
+        }).build(),
+      );
 
   const { graph, hostPlugins } = await measurePhase(profiler, "direct.prepare", () => {
     const builtGraph = renderDirectGraph(spec, workflowArtifacts);
@@ -1141,7 +1196,7 @@ export async function buildDirectHost(
       extensionMounts: spec.extensionMounts,
       extensionOverridePaths: spec.extensionOverridePaths,
       hostBundledPackageRoots: locations.compiledArtifacts.hostBundledPackageRoots,
-      workflowArtifacts,
+      ...(workflowArtifacts !== undefined && { workflowArtifacts }),
     });
     return { graph: builtGraph, hostPlugins: builtHostPlugins };
   });
@@ -1194,7 +1249,9 @@ export async function buildDirectHost(
       platform: "node",
       plugins: [
         createVirtualModulesPlugin(graph.virtual, graph.sideEffectIds),
-        createWorkflowCodeTextPlugin(workflowArtifacts),
+        ...(workflowArtifacts !== undefined
+          ? [createWorkflowCodeTextPlugin(workflowArtifacts)]
+          : []),
         createExternalsPolicyPlugin({
           appRoot: locations.appRoot,
           authoredPackageRoot: spec.authored.packageRoot,

@@ -327,9 +327,20 @@ describe("createHostRouteTable", () => {
 
   it("classifies every route in HOST_ROUTE_AUTH_CLASSIFICATION and guards every Vercel function route", () => {
     const scenarios = [
-      { mode: "development" as const, vercel: false, world: undefined },
-      { mode: "production" as const, vercel: false, world: "@workflow/world-postgres" },
-      { mode: "production" as const, vercel: true, world: "@workflow/world-postgres" },
+      { host: undefined, mode: "development" as const, vercel: false, world: undefined },
+      {
+        host: undefined,
+        mode: "production" as const,
+        vercel: false,
+        world: "@workflow/world-postgres",
+      },
+      {
+        host: undefined,
+        mode: "production" as const,
+        vercel: true,
+        world: "@workflow/world-postgres",
+      },
+      { host: "world" as const, mode: "production" as const, vercel: true, world: undefined },
     ];
     const observedKinds = new Set<string>();
 
@@ -342,6 +353,7 @@ describe("createHostRouteTable", () => {
           vercelScheduleCollection: true,
           world: scenario.world,
         }),
+        ...(scenario.host !== undefined && { host: scenario.host }),
         mode: scenario.mode,
         scheduleRegistrations: [DAILY],
         vercel: scenario.vercel,

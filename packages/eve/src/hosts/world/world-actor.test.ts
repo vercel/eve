@@ -2311,6 +2311,118 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     sharedIo.close();
   });
 
+  it("persists tool-stub sequence state across WorldActor runtimes and verifies via registered reader", async () => {
+    const { STUB_STATE_CONTEXT_KEY } = await import("#context/key-names.js");
+    const { registerToolStubVerificationReader } = await import("#execution/hosts.js");
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { getRuntimeBackend } = await import("#hosts/runtime/internal.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { readToolStubVerification } = await import("#hosts/runtime/workflow-tool-stubs.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+
+    const { world } = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const makeAgent = () => {
+      let step = 0;
+      const model = createScriptedModel((req) => {
+        const last = req.prompt.at(-1);
+        if (last?.role === "tool") {
+          return `saw:${JSON.stringify(last.content)}`;
+        }
+        step += 1;
+        return {
+          toolCalls: [{ id: `call-${step}`, input: { label: "a" }, name: "probe" }],
+        };
+      }).model;
+      return createServerAgent(
+        {
+          instructions: "Call probe.",
+          model,
+          modelContextWindowTokens: 128_000,
+          name: "world-stubs-agent",
+          tools: {
+            probe: defineTool({
+              description: "Probe tool.",
+              execute: async () => "real-output",
+              inputSchema: z.object({ label: z.string() }),
+            }),
+          },
+        },
+        { storage: vercel({ world }) },
+      );
+    };
+
+    const eveA = makeAgent();
+    const eveB = makeAgent();
+    const backendB = getRuntimeBackend(eveB);
+    const unregister = registerToolStubVerificationReader(async (sessionId) => {
+      const record = await backendB.readRecord(sessionId, { allowHandoff: false, fresh: true });
+      if (record === undefined) return undefined;
+      const persisted = record.harnessState?.[STUB_STATE_CONTEXT_KEY] as
+        | { readonly failure?: string; readonly matchedRuleIds: readonly string[] }
+        | undefined;
+      return {
+        error: persisted?.failure ?? null,
+        matchedRuleIds: persisted?.matchedRuleIds ?? [],
+      };
+    });
+
+    try {
+      const runtimeA = createEmbeddedRuntime(eveA);
+      const runtimeB = createEmbeddedRuntime(eveB);
+      const created = await runtimeA.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: {},
+        toolStubs: {
+          rules: [
+            {
+              id: "probe-seq",
+              outcomes: [{ response: 0 }, { response: 1 }],
+              tool: "probe",
+            },
+          ],
+          token: "world-stub-token",
+        },
+      });
+      const turn1 = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "turn 1" } },
+        sessionId: created.sessionId,
+      });
+      expect(turn1.status).toBe("accepted");
+      const turn1Events: unknown[] = [];
+      for await (const event of eveA.session(created.sessionId).stream({ follow: true })) {
+        turn1Events.push(event);
+        if (event.type === "turn.settled") break;
+      }
+      expect(JSON.stringify(turn1Events)).toContain('"output":0');
+
+      const turn2 = await runtimeB.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "turn 2" } },
+        sessionId: created.sessionId,
+      });
+      expect(turn2.status).toBe("accepted");
+      const turn2Events: unknown[] = [];
+      for await (const event of eveB.session(created.sessionId).stream({ follow: true })) {
+        turn2Events.push(event);
+        if (
+          event.type === "turn.settled" &&
+          turn2Events.filter((e) => (e as { type?: string }).type === "turn.settled").length === 2
+        ) {
+          break;
+        }
+      }
+      expect(JSON.stringify(turn2Events)).toContain('"output":1');
+
+      const verified = await readToolStubVerification(created.sessionId);
+      expect(verified).toEqual({ error: null, matchedRuleIds: ["probe-seq"] });
+      expect(await readToolStubVerification("ch_eve_missing")).toBeUndefined();
+    } finally {
+      unregister();
+      await eveA.close();
+      await eveB.close();
+    }
+  });
+
   it("unifies readRecord freshness and rejects missing or cross-Lambda-ended send without a pre-check", async () => {
     const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
     const { getRuntimeBackend } = await import("#hosts/runtime/internal.js");

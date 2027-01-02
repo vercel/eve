@@ -355,21 +355,6 @@ export function createEmbeddedRuntime(
   };
 
   const resolveActiveSessionId = async (token: string) => {
-    const aliased = backend.channels?.resolveAlias?.(token);
-    if (aliased !== undefined) {
-      const record = await lookup(aliased, { fresh: true });
-      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
-        return aliased;
-      }
-    }
-    const durableAlias = await backend.resolveContinuationAlias?.(token);
-    if (durableAlias !== undefined) {
-      const record = await lookup(durableAlias, { fresh: true });
-      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
-        backend.channels?.alias?.(token, durableAlias);
-        return durableAlias;
-      }
-    }
     const { sessionId, exists } = await locate(token);
     return exists ? sessionId : undefined;
   };

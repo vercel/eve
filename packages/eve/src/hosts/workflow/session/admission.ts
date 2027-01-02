@@ -18,6 +18,7 @@ import {
   isWorkflowMessage,
   type SessionInbox,
   type SessionInboxPayload,
+  type SessionWorldHandoffPayload,
 } from "#execution/session-inbox/inbox.js";
 import {
   decodeSessionInboxPayload,
@@ -31,6 +32,7 @@ type SessionAdmission =
   | { readonly admission: DeliveryAdmission; readonly kind: "delivery" }
   | { readonly kind: "cancel"; readonly origin?: ControlOrigin }
   | { readonly kind: "consumed" }
+  | { readonly kind: "handoff-to-world"; readonly payload: SessionWorldHandoffPayload }
   | { readonly kind: "unsupported"; readonly settlement: ControlSettlement }
   | { readonly kind: "runtime-action-result"; readonly payload: RuntimeActionResultHookPayload }
   | { readonly kind: "subagent-interaction"; readonly payload: SubagentInteractionHookPayload }
@@ -55,6 +57,9 @@ export async function admitSessionInboxPayload(
   }
   if (value.kind === "subagent-interaction") {
     return { kind: "subagent-interaction", payload: value };
+  }
+  if (value.kind === "handoff-to-world") {
+    return { kind: "handoff-to-world", payload: value };
   }
 
   let command;

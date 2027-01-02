@@ -31,24 +31,37 @@ export async function dispatchScheduleTask(
     return { skipped: "schedules-disabled", taskName };
   }
 
-  return await dispatchScheduleTaskFromArtifacts(taskName, resolveHostArtifactsSource(runtime));
+  return await dispatchScheduleTaskFromArtifacts(
+    taskName,
+    resolveHostArtifactsSource(runtime),
+    runtime.data.kind === "production" && runtime.data.host === "world" ? "world" : "workflow",
+  );
 }
 
 export async function dispatchScheduleTaskFromArtifacts(
   taskName: string,
   compiledArtifactsSource: RuntimeCompiledArtifactsSource,
+  host: "workflow" | "world" = "workflow",
 ): Promise<{ scheduleId: string; sessionIds: readonly string[] }> {
   const schedule = await loadResolvedCompiledScheduleByTaskName(taskName, {
     compiledArtifactsSource,
   });
 
   const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
-  const createRuntime =
-    installedInProcessRuntime() === undefined ? await workflowRuns.loadCreateRuntime() : undefined;
-  const runtime = activeSessionRuntime({
-    compiledArtifactsSource,
-    createRuntime,
-  });
+  const runtime =
+    host === "world"
+      ? (
+          await (
+            await import("#routes/world-runtime.js")
+          ).resolveProductionWorldRuntime(compiledArtifactsSource)
+        ).runtime
+      : activeSessionRuntime({
+          compiledArtifactsSource,
+          createRuntime:
+            installedInProcessRuntime() === undefined
+              ? await workflowRuns.loadCreateRuntime()
+              : undefined,
+        });
   const dispatcher = new ScheduleDispatcher({
     runtime,
     channels: agent.channels?.() ?? [],

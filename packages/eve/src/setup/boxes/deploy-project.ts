@@ -6,6 +6,7 @@ import {
   runPackageManagerInstall,
 } from "#setup/primitives/pm/run.js";
 import { runVercel } from "#setup/primitives/run-vercel.js";
+import { EVE_HOST_ENV, type EveHostMode } from "#shared/host-mode.js";
 
 import {
   detectDeployment,
@@ -36,6 +37,7 @@ interface DeployProjectOptions {
   skip?: boolean;
   ensureLinkedProject?: "interactive-vercel-link";
   headless?: boolean;
+  host?: EveHostMode;
   deps?: DeployProjectDeps;
 }
 
@@ -121,17 +123,22 @@ export function deployProject(
         }
       }
 
+      const worldHost = options.host === "world";
       const deployArgs = [
         "deploy",
         "--prod",
         "--yes",
         "--logs",
+        ...(worldHost ? ["--build-env", `${EVE_HOST_ENV}=world`] : []),
         ...(input.headless ? ["--non-interactive"] : []),
       ];
+      const deployEnv: Readonly<Record<string, string>> = worldHost
+        ? { ...VERCEL_DEPLOY_ENV, [EVE_HOST_ENV]: "world" }
+        : VERCEL_DEPLOY_ENV;
       const success = await withPhase(log, "Deploying the agent to Vercel production...", () =>
         deps.runVercel(deployArgs, {
           cwd: projectPath,
-          extraEnv: VERCEL_DEPLOY_ENV,
+          extraEnv: deployEnv,
           nonInteractive: input.headless,
           onOutput,
           signal,

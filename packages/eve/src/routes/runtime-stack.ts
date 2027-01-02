@@ -76,7 +76,14 @@ export async function resolveRouteRuntime(
               scheduleCollectionsSource: resolveHostArtifactsSource(hostRuntime),
             }),
         };
-  const runtime = createWorkflowRuntime({ compiledArtifactsSource });
+  const isWorldHost = hostRuntime.data.kind === "production" && hostRuntime.data.host === "world";
+  const runtime = isWorldHost
+    ? (
+        await (
+          await import("#routes/world-runtime.js")
+        ).resolveProductionWorldRuntime(compiledArtifactsSource)
+      ).runtime
+    : createWorkflowRuntime({ compiledArtifactsSource });
   const agentScope = servedAgent ?? compiledArtifactsSource.agentId;
   if (request !== undefined) {
     bindRequestToAgent(request, agentScope, compiledArtifactsSource.legacyAgentNames);
@@ -96,10 +103,7 @@ export async function resolveRouteRuntime(
       };
     }
   }
-  const agent = await resolveSessionAgentFromSource({
-    compiledArtifactsSource,
-    origin: overrideSource !== undefined ? "direct" : "serialized",
-  });
+  const agent = await resolveSessionAgentFromSource({ compiledArtifactsSource });
   return {
     agentName: agent.name ?? agent.id ?? "eve",
     compiledArtifactsSource: agent.source ?? compiledArtifactsSource,

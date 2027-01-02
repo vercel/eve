@@ -356,6 +356,7 @@ export interface PendingDelivery extends HarnessStepInput {
 const EPHEMERAL_CONTEXT_KEYS: ReadonlySet<string> = new Set([
   SESSION_AGENT_CONTEXT_KEY_NAME,
   BUNDLE_CONTEXT_KEY_NAME,
+  "eve.channel",
   "eve.stateLayout",
   "eve.uploadPolicy",
 ]);

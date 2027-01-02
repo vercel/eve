@@ -1,4 +1,6 @@
+import { createLogger } from "#context/logging.js";
 import { STUB_CONTEXT_KEY } from "#context/key-names.js";
+import { EVE_SESSION_ATTRIBUTE } from "#execution/eve-workflow-attributes.js";
 import { withPendingHistory } from "#execution/session/pending-history.js";
 import { SUBAGENT_SESSION_MARKER } from "#execution/core/sessions-port.js";
 import { createInitialSessionRecord } from "#hosts/fenced/session-record.js";
@@ -17,9 +19,16 @@ import {
   queuePrefixOf,
   registerWorldQueueHandler,
   requireFencedWorld,
+  resolveBareWakeFromRun,
+  resolveWorldContinuationSessionId,
   type EventsChannelPool,
   type QueueMessageHandler,
 } from "#hosts/world/world-actor-io.js";
+import {
+  installWorkflowHandoffWorld,
+  migrateLegacyWorkflowRunToWorld,
+  resumeWorkflowHandoffHook,
+} from "#hosts/workflow/world-migration.js";
 import type { WorldPort } from "#hosts/world/world-port.js";
 import {
   createWorldAgentRuntime,
@@ -27,12 +36,14 @@ import {
   type WorldAgentRuntime,
 } from "#hosts/world/world-subagents.js";
 import type { SessionStreamEvent } from "#protocol/session-event.js";
+import { sessionCommandHookToken, sessionInboxHookToken } from "#shared/session-inbox-address.js";
 import type { SessionStreamOptions } from "#shared/session.js";
 import type { RuntimeBlobBackend, StoredBlobRecord } from "./attachments.js";
 import { toCoreAgentInput } from "#lowering/blueprint.js";
 import { sanitizeMediaType } from "./http-security.js";
 import {
   registerSessionStrategy,
+  SessionNotActiveError,
   type ReadRecordOptions,
   type RuntimeBackend,
   type RuntimeLineStreamOptions,
@@ -118,6 +129,10 @@ export interface VercelStrategyOptions {
   readonly queueConsumerGroup?: string;
   /** Run turns inline inside the calling request instead of enqueue-only dispatch. Defaults to `true`. */
   readonly runInRequest?: boolean;
+  /** Lazily trigger Workflow → WorldActor handoff when a legacy Workflow session still owns the token/sessionId. */
+  readonly lazyWorkflowHandoff?: boolean;
+  /** Timeout in ms to wait for a lazy Workflow → WorldActor export to land. Defaults to 15000. */
+  readonly lazyWorkflowHandoffTimeoutMs?: number;
   /** Platform `waitUntil` hook for detached background work. */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
@@ -167,6 +182,8 @@ function vercelTriggerConsumerGroup(functionPattern: string): string {
   );
 }
 
+const log = createLogger("hosts.world-strategy");
+
 function validateQueueRoute(queueRoute: string | undefined): string | undefined {
   if (queueRoute === undefined) return undefined;
   if (!queueRoute.startsWith("/") || queueRoute.includes("?") || queueRoute.includes("#")) {
@@ -204,8 +221,20 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         | undefined;
 
       const handleQueueMessage: QueueMessageHandler = async (message, meta) => {
-        const input = (message as { readonly input?: unknown } | null)?.input;
-        if (!isWakeInput(input)) return undefined;
+        const rawInput = (message as { readonly input?: unknown } | null)?.input;
+        const { world: resolvedWorld } = await ensureWorld();
+        const input = isWakeInput(rawInput)
+          ? rawInput
+          : await resolveBareWakeFromRun(resolvedWorld, message);
+        if (input === undefined) return undefined;
+        const normalizedMessage = isWakeInput(rawInput)
+          ? message
+          : {
+              ...(typeof message === "object" && message !== null
+                ? (message as Record<string, unknown>)
+                : {}),
+              input,
+            };
         const rootId = input.sessionId.split(SUBAGENT_SESSION_MARKER)[0]!;
         let rt: WorldAgentRuntime = await cache.runtimeFor(rootId);
         for (const step of input.route ?? []) {
@@ -213,7 +242,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           if (child === undefined) return undefined;
           rt = child;
         }
-        return await rt.handleQueueMessage(message, meta as WorldQueueMeta);
+        return await rt.handleQueueMessage(normalizedMessage, meta as WorldQueueMeta);
       };
 
       const ensureWorld = () => {
@@ -247,6 +276,9 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
               resolvedWorld.registerRoute(prefix, queueRoute);
             } else {
               registerWorldQueueHandler(resolvedWorld, prefix, handleQueueMessage);
+            }
+            if (options.lazyWorkflowHandoff === true) {
+              installWorkflowHandoffWorld(resolvedWorld);
             }
             return {
               ...(channelPool !== undefined && { channelPool }),
@@ -418,6 +450,101 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         },
       };
 
+      const waitForSeededSession = async (
+        io: ReturnType<typeof createRunIo>,
+        sessionId: string,
+        timeoutMs: number,
+      ): Promise<boolean> => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline && !closeAbort.signal.aborted) {
+          const handle = await io.open(sessionId, false);
+          if (handle !== undefined && (await io.load(handle)).record !== undefined) return true;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 100);
+            timer.unref?.();
+          });
+        }
+        return false;
+      };
+
+      const triggerLegacyWorkflowHandoff = async (
+        hookToken: string,
+        fallbackSessionId?: string,
+      ): Promise<string | undefined> => {
+        if (options.lazyWorkflowHandoff !== true) return undefined;
+        const { io, world: resolvedWorld } = await ensureWorld();
+        const holder = await resolvedWorld.hooks.getByToken(hookToken).catch(() => undefined);
+        if (holder === undefined) return undefined;
+        const run = await resolvedWorld.runs
+          .get(holder.runId, { resolveData: "none" })
+          .catch(() => undefined);
+        const attrSessionId = run?.attributes?.[EVE_SESSION_ATTRIBUTE];
+        const targetSessionId =
+          typeof attrSessionId === "string" && attrSessionId.length > 0
+            ? attrSessionId
+            : (fallbackSessionId ?? holder.runId);
+        const existingHandle = await io.open(targetSessionId, false);
+        if (existingHandle !== undefined && (await io.load(existingHandle)).record !== undefined) {
+          return targetSessionId;
+        }
+        const migrated = await migrateLegacyWorkflowRunToWorld(resolvedWorld, {
+          legacyRunId: holder.runId,
+          ...(options.queueNamespace !== undefined && {
+            queueNamespace: options.queueNamespace,
+          }),
+          targetSessionId,
+        }).catch((error: unknown) => {
+          log.warn("direct legacy workflow migration threw; falling back to handoff hook", {
+            deploymentId: run?.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
+          return undefined;
+        });
+        if (migrated !== undefined) {
+          return migrated.sessionId;
+        }
+        log.warn(
+          "direct legacy workflow migration returned no state; falling back to handoff-to-world hook",
+          {
+            deploymentId: run?.deploymentId,
+            legacyRunId: holder.runId,
+            targetSessionId,
+          },
+        );
+        try {
+          await resumeWorkflowHandoffHook(resolvedWorld, hookToken, {
+            kind: "handoff-to-world",
+            ...(options.queueNamespace !== undefined && {
+              queueNamespace: options.queueNamespace,
+            }),
+            targetSessionId,
+          });
+        } catch (error) {
+          log.warn("legacy workflow handoff-to-world hook fallback failed", {
+            deploymentId: run?.deploymentId,
+            err: error instanceof Error ? error.message : String(error),
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
+          return undefined;
+        }
+        const seeded = await waitForSeededSession(
+          io,
+          targetSessionId,
+          options.lazyWorkflowHandoffTimeoutMs ?? 15_000,
+        );
+        if (!seeded) {
+          log.warn("legacy workflow handoff-to-world hook fallback timed out waiting for seed", {
+            deploymentId: run?.deploymentId,
+            legacyRunId: holder.runId,
+            targetSessionId,
+          });
+        }
+        return seeded ? targetSessionId : undefined;
+      };
+
       const readRecord = async (sid: string, readOptions?: ReadRecordOptions) => {
         if (readOptions?.fresh === false) {
           const cached = cachedIo?.peekRecord(sid, readOptions.maxAgeMs);
@@ -429,7 +556,18 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           const cached = io.peekRecord(sid, readOptions.maxAgeMs);
           if (cached !== undefined) return cached;
         }
-        const handle = await io.open(sid, false);
+        let handle = await io.open(sid, false);
+        if (
+          handle === undefined &&
+          options.lazyWorkflowHandoff === true &&
+          readOptions?.allowHandoff !== false
+        ) {
+          const migrated = await triggerLegacyWorkflowHandoff(
+            sessionInboxHookToken(sessionCommandHookToken(sid)),
+            sid,
+          );
+          if (migrated !== undefined) handle = await io.open(migrated, false);
+        }
         if (handle === undefined) return undefined;
         return (await io.load(handle)).record;
       };
@@ -458,14 +596,40 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
             sessionId,
             track: inflight.track,
           }),
-        deliverStepInput: (sessionId, stepInput) =>
-          deliverRuntimeStepInput({
-            input: stepInput,
-            runtimeFor: cache.runtimeFor,
-            sessionId,
-            streamEvents: openEventStream,
-            track: inflight.track,
-          }),
+        deliverStepInput: async (sessionId, stepInput) => {
+          try {
+            return await deliverRuntimeStepInput({
+              input: stepInput,
+              runtimeFor: cache.runtimeFor,
+              sessionId,
+              streamEvents: openEventStream,
+              track: inflight.track,
+            });
+          } catch (error) {
+            if (
+              !(error instanceof SessionNotActiveError) ||
+              stepInput.requireExisting !== true ||
+              options.lazyWorkflowHandoff !== true
+            ) {
+              throw error;
+            }
+            const { io } = await ensureWorld();
+            cachedIo = io;
+            if ((await io.open(sessionId, false)) !== undefined) throw error;
+            const migrated = await triggerLegacyWorkflowHandoff(
+              sessionInboxHookToken(sessionCommandHookToken(sessionId)),
+              sessionId,
+            );
+            if (migrated === undefined) throw error;
+            return await deliverRuntimeStepInput({
+              input: stepInput,
+              runtimeFor: cache.runtimeFor,
+              sessionId: migrated,
+              streamEvents: openEventStream,
+              track: inflight.track,
+            });
+          }
+        },
         runControl: (sessionId, control) =>
           runRuntimeControl({
             control,
@@ -563,6 +727,15 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
         async prewarm(sessionId) {
           await cache.runtimeFor(sessionId);
           return { sessionId };
+        },
+        async resolveContinuationAlias(continuationToken) {
+          const { world: resolvedWorld } = await ensureWorld();
+          const aliased = await resolveWorldContinuationSessionId(resolvedWorld, continuationToken);
+          if (aliased !== undefined) return aliased;
+          if (options.lazyWorkflowHandoff === true) {
+            return await triggerLegacyWorkflowHandoff(sessionInboxHookToken(continuationToken));
+          }
+          return undefined;
         },
         readStream: openEventStream,
         session: sessionHandle,

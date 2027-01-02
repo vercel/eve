@@ -33,3 +33,9 @@ export interface StubScope {
   readonly rootSessionId?: string;
   readonly agentPath?: string;
 }
+
+export interface StubPlaybackSnapshot {
+  readonly positions: Readonly<Record<string, number>>;
+  readonly matchedRuleIds: readonly string[];
+  readonly failure?: string;
+}

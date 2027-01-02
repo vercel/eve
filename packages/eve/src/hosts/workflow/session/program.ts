@@ -55,6 +55,7 @@ import {
 import { type SessionInboxHandle } from "#execution/session-inbox/inbox.js";
 import type { SessionTimeoutControl } from "#execution/session/timeout.js";
 import type { SessionHandoff } from "#hosts/workflow/session/handoff.js";
+import { exportSessionToWorldStep } from "#hosts/workflow/session/handoff-steps.js";
 import { prewarmSessionStep } from "#hosts/workflow/session/prewarm-step.js";
 import { stopIdleSessionSandboxStep } from "#hosts/workflow/session/idle-sandbox-step.js";
 import type { SandboxRunning } from "#sandbox/state.js";
@@ -103,7 +104,8 @@ export interface SessionBoot {
 
 type SessionLoopOutcome =
   | { readonly kind: "terminal"; readonly outcome: SessionTerminalOutcome }
-  | { readonly kind: "transferred" };
+  | { readonly kind: "transferred" }
+  | { readonly kind: "transferred-to-world" };
 
 type SessionActionResult =
   | { readonly action: TurnOutcome; readonly kind: "action" }
@@ -169,6 +171,9 @@ export async function runPreparedSession(
         loop = await runSessionLoop(boot, { cursor, host, inbox, progress });
       } finally {
         await inbox.dispose();
+      }
+      if (loop.kind === "transferred-to-world") {
+        return { output: "" };
       }
       if (loop.kind === "transferred") {
         if (boot.anchor.kind !== "self") return { output: "" };
@@ -360,6 +365,7 @@ async function runSessionLoop(
           kind:
             | "workflow"
             | "cancel-working-tasks"
+            | "handoff-to-world"
             | "prewarm"
             | "runtime-action-result"
             | "subagent-interaction";
@@ -370,6 +376,7 @@ async function runSessionLoop(
         readonly wakes: NonNullable<TurnStepPayload["continuationWakes"]>;
       }
     | { readonly kind: "transferred" }
+    | { readonly kind: "transferred-to-world" }
   > => {
     while (true) {
       if (timerError !== undefined) throw timerError.error;
@@ -384,6 +391,25 @@ async function runSessionLoop(
       });
       const next =
         timerFailure === undefined ? await delivery : await Promise.race([timerFailure, delivery]);
+      if (next.kind === "handoff-to-world") {
+        if (
+          unstartedData.length === 0 &&
+          progress.caller === undefined &&
+          !hasWorkingDetachedTasks(cursor.sessionState.snapshot.session.state) &&
+          queue.pendingCount === 0 &&
+          !inbox.hasPending()
+        ) {
+          const exported = await exportSessionToWorldStep({
+            ...(next.payload.queueNamespace !== undefined && {
+              queueNamespace: next.payload.queueNamespace,
+            }),
+            sessionId: next.payload.targetSessionId ?? boot.sessionId,
+            transferState: transferState(),
+          }).catch(() => ({ kind: "failed" as const }));
+          if (exported.kind === "exported") return { kind: "transferred-to-world" };
+        }
+        continue;
+      }
       if (next.kind === "prewarm") {
         if (
           prewarmSettled &&
@@ -514,6 +540,7 @@ async function runSessionLoop(
           if (inbox.takenOver) return await handoff.adoptTakeover();
           return { kind: "terminal", outcome: expired() };
         case "transferred":
+        case "transferred-to-world":
           return next;
         case "expired":
           return { kind: "terminal", outcome: expired() };
@@ -668,6 +695,7 @@ async function runSessionLoop(
           if (inbox.takenOver) return await handoff.adoptTakeover();
           return { kind: "terminal", outcome: { kind: "expired" } };
         case "transferred":
+        case "transferred-to-world":
           return next;
         case "expired":
           return { kind: "terminal", outcome: { kind: "expired" } };

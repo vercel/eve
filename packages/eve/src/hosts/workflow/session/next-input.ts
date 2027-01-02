@@ -13,7 +13,11 @@ import type {
   SessionInputQueue,
   TurnSelection,
 } from "#execution/session/input-queue.js";
-import type { SessionInboxHandle, SessionInboxReader } from "#execution/session-inbox/inbox.js";
+import type {
+  SessionInboxHandle,
+  SessionInboxReader,
+  SessionWorldHandoffPayload,
+} from "#execution/session-inbox/inbox.js";
 import { admitSessionInboxPayload } from "#hosts/workflow/session/admission.js";
 import type { SessionStateCursor } from "#execution/session/state-cursor.js";
 import type {
@@ -24,6 +28,7 @@ import type { WorkflowToolRunMessage } from "#execution/tools/workflow/messages.
 
 export type NextTurnInstruction =
   | { readonly kind: "prewarm"; readonly targetDeploymentId: string }
+  | { readonly kind: "handoff-to-world"; readonly payload: SessionWorldHandoffPayload }
   | { readonly kind: "runtime-action-result"; readonly payload: RuntimeActionResultHookPayload }
   | { readonly kind: "subagent-interaction"; readonly payload: SubagentInteractionHookPayload }
   | { readonly kind: "workflow"; readonly message: WorkflowToolRunMessage }
@@ -98,6 +103,9 @@ export async function nextTurnDelivery(input: {
     if (admitted.kind === "workflow") return { kind: "workflow", message: admitted.message };
     if (admitted.kind === "subagent-interaction") {
       return { kind: "subagent-interaction", payload: admitted.payload };
+    }
+    if (admitted.kind === "handoff-to-world") {
+      return { kind: "handoff-to-world", payload: admitted.payload };
     }
     if (admitted.kind === "runtime-action-result") {
       return { kind: "runtime-action-result", payload: admitted.payload };

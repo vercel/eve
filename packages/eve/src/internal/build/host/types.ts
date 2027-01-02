@@ -2,8 +2,10 @@ import type { BuildManifestResult } from "#compiler/build-manifest.js";
 import type { ResolvedScheduleDefinition } from "#compiler/types.js";
 import type { PreparedCompiledArtifacts } from "#internal/build/host/compiled-artifacts.js";
 import type { ScheduleRegistration } from "#schedules/runtime/register.js";
+import type { EveHostMode } from "#shared/host-mode.js";
 
 export interface ApplicationBuildOptions {
+  readonly host?: EveHostMode;
   readonly profileOutputPath?: string;
   readonly publicRoutePrefix?: string;
   readonly skipSandboxPrewarm: boolean;
