@@ -16,51 +16,95 @@ export default defineEval({
       durationMs: number;
       modelFinishedAt?: number;
       modelStartedAt?: number;
+      postMs?: number;
+      postServerTiming?: string;
       sendEpochMs: number;
       settledAt?: number;
       settledEpochMs: number;
+      streamHeadersMs?: number;
+      streamServerTiming?: string;
       turnNumber: number;
       turnStartedAt?: number;
     }> = [];
 
-    for (let turnNumber = 1; turnNumber <= TURN_COUNT; turnNumber += 1) {
-      const marker = `sequential-turn-${String(turnNumber).padStart(3, "0")}`;
-      const sendEpochMs = Date.now();
-      const startedAt = performance.now();
-      const result = await (session === undefined ? t.send(marker) : session.send(marker));
-      const durationMs = performance.now() - startedAt;
-      const settledEpochMs = Date.now();
-      const elapsedSeconds = durationMs / 1_000;
+    const originalFetch = globalThis.fetch;
+    let currentTurnFetch:
+      | {
+          postMs?: number;
+          postServerTiming?: string;
+          streamHeadersMs?: number;
+          streamServerTiming?: string;
+        }
+      | undefined;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      const method = (
+        init?.method ??
+        (typeof input === "object" && "method" in input ? input.method : "GET")
+      ).toUpperCase();
+      const started = performance.now();
+      const response = await originalFetch(input, init);
+      const elapsed = performance.now() - started;
+      if (currentTurnFetch !== undefined) {
+        const timing = response.headers.get("server-timing") ?? undefined;
+        if (method === "POST" && url.includes("/eve/v1/session")) {
+          currentTurnFetch.postMs = elapsed;
+          currentTurnFetch.postServerTiming = timing;
+        } else if (method === "GET" && url.includes("/stream")) {
+          currentTurnFetch.streamHeadersMs = elapsed;
+          currentTurnFetch.streamServerTiming = timing;
+        }
+      }
+      return response;
+    }) as typeof globalThis.fetch;
 
-      samples.push({ durationMs, turnNumber });
+    try {
+      for (let turnNumber = 1; turnNumber <= TURN_COUNT; turnNumber += 1) {
+        const marker = `sequential-turn-${String(turnNumber).padStart(3, "0")}`;
+        currentTurnFetch = {};
+        const sendEpochMs = Date.now();
+        const startedAt = performance.now();
+        const result = await (session === undefined ? t.send(marker) : session.send(marker));
+        const durationMs = performance.now() - startedAt;
+        const settledEpochMs = Date.now();
+        const elapsedSeconds = durationMs / 1_000;
 
-      t.log(
-        `turn ${String(turnNumber).padStart(3, "0")}/${TURN_COUNT} completed in ${elapsedSeconds.toFixed(3)}s`,
-      );
+        samples.push({ durationMs, turnNumber });
 
-      session ??= result.session;
+        t.log(
+          `turn ${String(turnNumber).padStart(3, "0")}/${TURN_COUNT} completed in ${elapsedSeconds.toFixed(3)}s`,
+        );
 
-      const turn = result.expectOk();
-      const eventAt = (type: string) => {
-        const match = turn.events.find((event) => event.type === type);
-        const at = match !== undefined && "meta" in match ? match.meta?.at : undefined;
-        if (typeof at !== "string") return undefined;
-        const parsed = Date.parse(at);
-        return Number.isFinite(parsed) ? parsed : undefined;
-      };
-      phases.push({
-        durationMs,
-        modelFinishedAt: eventAt("model.finished"),
-        modelStartedAt: eventAt("model.started"),
-        sendEpochMs,
-        settledAt: eventAt("turn.settled"),
-        settledEpochMs,
-        turnNumber,
-        turnStartedAt: eventAt("turn.started"),
-      });
+        session ??= result.session;
 
-      await t.require(turn.sessionId, equals(session.id));
-      await t.require(turn.reply, equals(`stress-ack:${turnNumber}:${marker}`));
+        const turn = result.expectOk();
+        const eventAt = (type: string) => {
+          const match = turn.events.find((event) => event.type === type);
+          const at = match !== undefined && "meta" in match ? match.meta?.at : undefined;
+          if (typeof at !== "string") return undefined;
+          const parsed = Date.parse(at);
+          return Number.isFinite(parsed) ? parsed : undefined;
+        };
+        phases.push({
+          durationMs,
+          modelFinishedAt: eventAt("model.finished"),
+          modelStartedAt: eventAt("model.started"),
+          postMs: currentTurnFetch.postMs,
+          postServerTiming: currentTurnFetch.postServerTiming,
+          sendEpochMs,
+          settledAt: eventAt("turn.settled"),
+          settledEpochMs,
+          streamHeadersMs: currentTurnFetch.streamHeadersMs,
+          streamServerTiming: currentTurnFetch.streamServerTiming,
+          turnNumber,
+          turnStartedAt: eventAt("turn.started"),
+        });
+
+        await t.require(turn.sessionId, equals(session.id));
+        await t.require(turn.reply, equals(`stress-ack:${turnNumber}:${marker}`));
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
     }
 
     t.log(

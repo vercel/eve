@@ -96,6 +96,7 @@ import {
   type WorldSessionRecord,
 } from "./world-actor-io.js";
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
+import { recordServerTiming } from "#shared/server-timing.js";
 import type { WorldPort, WorldQueueOptions, WorldQueueResult } from "./world-port.js";
 
 const log = createLogger("execution.world-actor");
@@ -1740,10 +1741,12 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         };
         accept(report(snapshotRecord, false, { deliveryId }), local.nextLineSeq);
       } else {
+        const openStart = performance.now();
         const handle = await io.open(sessionId, true).catch((error: unknown) => {
           leave();
           throw error;
         });
+        recordServerTiming("io_open", performance.now() - openStart);
         if (handle === undefined) {
           leave();
           throw new Error(`WorldActor could not open session "${sessionId}".`);
@@ -1760,9 +1763,26 @@ export function createWorldActorRuntime(config: WorldActorConfig): WorldActorRun
         let sent: WorldQueueResult | undefined;
         let enqueueError: unknown;
         if (canSpeculateEnqueue) {
+          const casStart = performance.now();
+          const queueStart = performance.now();
           const [claimResult, enqueueResult] = await Promise.allSettled([
-            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle),
-            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)),
+            acquireOrEnqueue(sessionId, addressed, undefined, posted, false, handle).finally(() =>
+              recordServerTiming("cas", performance.now() - casStart),
+            ),
+            enqueueStrict(handle, ...driveWake(sessionId, attemptKey)).then(
+              (res) => {
+                recordServerTiming(
+                  "queue",
+                  performance.now() - queueStart,
+                  res.experimental_hold?.status ?? "no_hold",
+                );
+                return res;
+              },
+              (err) => {
+                recordServerTiming("queue", performance.now() - queueStart, "err");
+                throw err;
+              },
+            ),
           ]);
           sent = enqueueResult.status === "fulfilled" ? enqueueResult.value : undefined;
           if (claimResult.status === "rejected") {
