@@ -64,3 +64,73 @@ it("skips schedules on a worker pod of the Postgres world chart and names the ro
     `Schedules are disabled in this process (${WORKFLOW_ROLE_ENV}=${WORKFLOW_WORKER_ROLE}); skipping "heartbeat"`,
   ]);
 });
+
+const CLAIM = {
+  agent: "ops",
+  cron: "* * * * *",
+  firedAt: Date.parse("2026-12-17T10:05:00.010Z"),
+  schedule: "digest",
+};
+
+function claimPool(won: boolean) {
+  const queries: string[] = [];
+  const Pool = class {
+    on() {}
+    async end() {}
+    async query(text: string) {
+      queries.push(text.startsWith("DO $$") ? "ensure" : "claim");
+      return { rows: [{ claimed: won ? 1 : 0 }] };
+    }
+  };
+  return { Pool, queries };
+}
+
+it("skips a tick another process claimed before resolving the schedule", async () => {
+  const { Pool, queries } = claimPool(false);
+
+  await expect(
+    dispatchScheduleTask(
+      "eve.schedule.digest",
+      { kind: "production", sandboxScope: "test" },
+      { ...CLAIM, Pool },
+    ),
+  ).resolves.toEqual({
+    skipped: "tick-claimed-elsewhere",
+    taskName: "eve.schedule.digest",
+    tick: "2026-12-17T10:05:00.000Z",
+  });
+
+  expect(queries).toEqual(["ensure", "claim"]);
+  expect(mocks.resolveNitroCompiledArtifactsSource).not.toHaveBeenCalled();
+  expect(mocks.loadResolvedCompiledScheduleByTaskName).not.toHaveBeenCalled();
+});
+
+it("dispatches a tick this process claimed", async () => {
+  const { Pool } = claimPool(true);
+  mocks.loadResolvedCompiledScheduleByTaskName.mockRejectedValue(new Error("resolved schedule"));
+
+  await expect(
+    dispatchScheduleTask(
+      "eve.schedule.digest",
+      { kind: "production", sandboxScope: "test" },
+      { ...CLAIM, Pool },
+    ),
+  ).rejects.toThrow("resolved schedule");
+
+  expect(mocks.loadResolvedCompiledScheduleByTaskName).toHaveBeenCalledOnce();
+});
+
+it("doesn't claim ticks while schedules are disabled", async () => {
+  vi.stubEnv("EVE_SCHEDULES_DISABLED", "true");
+  const { Pool, queries } = claimPool(true);
+
+  await expect(
+    dispatchScheduleTask(
+      "eve.schedule.digest",
+      { kind: "production", sandboxScope: "test" },
+      { ...CLAIM, Pool },
+    ),
+  ).resolves.toMatchObject({ skipped: "schedules-disabled" });
+
+  expect(queries).toEqual([]);
+});

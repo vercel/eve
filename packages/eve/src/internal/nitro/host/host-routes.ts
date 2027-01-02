@@ -37,6 +37,7 @@ import {
 } from "#internal/nitro/host/route-handlers.js";
 import type { PrivateVercelFunctionKind } from "#internal/nitro/routes/private-function-guard.js";
 import type { ProductionNitroArtifactsConfig } from "#internal/nitro/routes/runtime-artifacts.js";
+import type { ScheduleTickClaimData } from "#internal/nitro/routes/schedule-tick-claim.js";
 import {
   EVE_SCHEDULE_COLLECTION_CONSUMER_ROUTE_PATH,
   hasVercelScheduleCollections,
@@ -115,6 +116,7 @@ export interface HostScheduleTask extends ScheduleRegistration {
 export interface HostRouteTable {
   readonly routes: readonly HostRoute[];
   readonly scheduleTasks: readonly HostScheduleTask[];
+  readonly scheduleTickClaim?: { readonly agent: string };
 }
 
 interface HostRouteTableInput {
@@ -211,7 +213,8 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
       vercelFunction: "schedule-queue",
     });
   }
-  if (servesWorkflowBacklog(input)) {
+  const selfHostedPostgres = selfHostsPostgresWorld(input);
+  if (selfHostedPostgres) {
     routes.push({ kind: "workflow-backlog", method: "GET", path: `${WORKFLOW_BACKLOG_PATH}/**` });
   }
   routes.push({
@@ -236,6 +239,8 @@ export function createHostRouteTable(input: HostRouteTableInput): HostRouteTable
   return {
     routes,
     scheduleTasks,
+    ...(selfHostedPostgres &&
+      scheduleTasks.length > 0 && { scheduleTickClaim: { agent: agentName } }),
   };
 }
 
@@ -257,7 +262,7 @@ function hasDirectWorkflowQueue(input: HostRouteTableInput): boolean {
   return input.mode === "production" && !input.vercel && configuredWorld !== undefined;
 }
 
-function servesWorkflowBacklog(input: HostRouteTableInput): boolean {
+function selfHostsPostgresWorld(input: HostRouteTableInput): boolean {
   const configuredWorld = input.agentConfig.experimental?.workflow?.world;
   return hasDirectWorkflowQueue(input) && configuredWorld === WORLD_POSTGRES_PACKAGE;
 }
@@ -291,6 +296,9 @@ export async function renderHostRoutes(
   await mkdir(dirname(input.artifactsConfigPath), { recursive: true });
   await writeFile(input.artifactsConfigPath, JSON.stringify(input.artifactsConfig));
   const handlers: NitroEventHandler[] = [];
+  let resolvedWorldPostgres: ReturnType<typeof resolveWorldPostgresModulePaths> | null = null;
+  const worldPostgresModulePaths = () =>
+    (resolvedWorldPostgres ??= resolveWorldPostgresModulePaths(input.appRoot));
   const virtual: Record<string, string> = {
     [ROUTE_CONFIG_ID]: renderRouteConfigModule({ configPath: input.artifactsConfigPath }),
   };
@@ -369,7 +377,7 @@ export async function renderHostRoutes(
         );
         break;
       case "workflow-backlog": {
-        const modulePaths = resolveWorkflowBacklogModulePaths(input.appRoot);
+        const modulePaths = worldPostgresModulePaths();
         if (modulePaths === undefined) break;
         addVirtualHandler(
           `route${WORKFLOW_BACKLOG_PATH}`,
@@ -392,9 +400,32 @@ export async function renderHostRoutes(
 
   const tasks: HostNitroRoutes["tasks"] = {};
   const scheduledTasks: Record<string, string[]> = {};
+  const pgModulePath =
+    table.scheduleTickClaim === undefined ? undefined : worldPostgresModulePaths()?.pgModulePath;
+  const claimsPath = join(dirname(input.artifactsConfigPath), "schedule-tick-claims.json");
+  if (table.scheduleTickClaim !== undefined && pgModulePath !== undefined) {
+    const { agent } = table.scheduleTickClaim;
+    const claims: Record<string, ScheduleTickClaimData> = {};
+    for (const { cron, scheduleId, taskName, timezone } of table.scheduleTasks) {
+      claims[taskName] = {
+        agent,
+        cron,
+        schedule: scheduleId,
+        ...(timezone !== undefined && { timezone }),
+      };
+    }
+    await writeFile(claimsPath, JSON.stringify(claims));
+  }
   for (const task of table.scheduleTasks) {
     const digest = createHash("sha256").update(task.taskName).digest("hex").slice(0, 16);
-    const handler = addVirtualModule(`schedule-task/${digest}`, renderScheduleTaskModule(task));
+    const handler = addVirtualModule(
+      `schedule-task/${digest}`,
+      renderScheduleTaskModule({
+        description: task.description,
+        taskName: task.taskName,
+        ...(pgModulePath !== undefined && { tickClaim: { claimsPath, pgModulePath } }),
+      }),
+    );
     tasks[task.nitroTaskName] = { description: task.description, handler };
     if (input.timezoneRunner && task.timezone !== undefined) continue;
     const cronTasks = (scheduledTasks[task.cron] ??= []);
@@ -415,7 +446,7 @@ export async function renderHostRoutes(
   };
 }
 
-function resolveWorkflowBacklogModulePaths(
+function resolveWorldPostgresModulePaths(
   appRoot: string,
 ): { readonly kubernetesModulePath: string; readonly pgModulePath: string } | undefined {
   try {
@@ -428,7 +459,7 @@ function resolveWorkflowBacklogModulePaths(
     };
   } catch (error) {
     backlogLog.warn(
-      `Not serving the workflow backlog at ${WORKFLOW_BACKLOG_PATH}: ${WORLD_POSTGRES_PACKAGE}/kubernetes or pg can't be resolved from the app. KEDA and the Helm chart's prune job need it.`,
+      `Not serving the workflow backlog at ${WORKFLOW_BACKLOG_PATH} or claiming schedule ticks: ${WORLD_POSTGRES_PACKAGE}/kubernetes or pg can't be resolved from the app. KEDA, the Helm chart's prune job, and running schedules on more than one replica need it.`,
       { error: error instanceof Error ? error.message : String(error) },
     );
     return undefined;

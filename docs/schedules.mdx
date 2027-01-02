@@ -183,7 +183,7 @@ Find each schedule's run history with `vercel schedules executions list <name>`,
 
 ## Self-deployed hosts
 
-Outside Vercel, `eve build && eve start` runs schedules while the Node server process runs. Schedules with an explicit timezone keep their configured local time across daylight saving changes.
+Outside Vercel, `eve build && eve start` runs schedules while the Node server process runs. To run several processes, see [Run schedules](./guides/deployment/self-hosted-operations#run-schedules). Schedules with an explicit timezone keep their configured local time across daylight saving changes.
 
 For a fixed daily time, such as `"30 2 * * *"`, a skipped local time runs at the next valid local time. A repeated local time runs once, at its first occurrence. Vercel schedules use the platform's timezone handling.
 

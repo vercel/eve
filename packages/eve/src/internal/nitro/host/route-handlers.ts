@@ -146,7 +146,16 @@ export function renderHostHandler(input: {
 export function renderScheduleTaskModule(input: {
   readonly description: string;
   readonly taskName: string;
+  readonly tickClaim?: {
+    readonly claimsPath: string;
+    readonly pgModulePath: string;
+  };
 }): string {
+  const { tickClaim } = input;
+  const dispatchArgs = [JSON.stringify(input.taskName), "config"];
+  if (tickClaim !== undefined) {
+    dispatchArgs.push("{ ...tickClaim, firedAt, Pool: (pg.default ?? pg).Pool }");
+  }
   return [
     importRouteConfig,
     ...renderLazyModuleLoader(
@@ -154,11 +163,26 @@ export function renderScheduleTaskModule(input: {
       "scheduleTaskModule",
       importSourceModule("src/internal/nitro/routes/schedule-task.ts"),
     ),
+    ...(tickClaim === undefined
+      ? []
+      : [
+          `import tickClaims from ${stringifyNitroDataImportSpecifier("text", tickClaim.claimsPath)};`,
+          `const tickClaim = JSON.parse(tickClaims)[${JSON.stringify(input.taskName)}];`,
+          ...renderLazyModuleLoader(
+            "loadPg",
+            "pgModule",
+            stringifyEsmImportSpecifier(tickClaim.pgModulePath),
+            false,
+          ),
+        ]),
     `export default {`,
     `  meta: { description: ${JSON.stringify(input.description)} },`,
     `  async run(event) {`,
-    `    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);`,
-    `    return { result: await dispatchScheduleTask(${JSON.stringify(input.taskName)}, config) };`,
+    ...(tickClaim === undefined ? [] : [`    const firedAt = Date.now();`]),
+    tickClaim === undefined
+      ? `    const [, { dispatchScheduleTask }] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask()]);`
+      : `    const [, { dispatchScheduleTask }, pg] = await Promise.all([ensureWorkflowWorldInstalled(), loadScheduleTask(), loadPg()]);`,
+    `    return { result: await dispatchScheduleTask(${dispatchArgs.join(", ")}) };`,
     `  },`,
     `};`,
   ].join("\n");
