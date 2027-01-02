@@ -51,7 +51,7 @@ jobs:
           else
             echo 'run=true' >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7
         if: github.event_name == 'pull_request_review' || steps.normal.outputs.carry == 'true'
         with:
           ref: refs/heads/${{ github.event.repository.default_branch }}
@@ -60,7 +60,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: review
         if: github.event_name == 'pull_request_review'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: actions/github-script@v9
         env:
           WORKFLOW_FILE: ${{ inputs.workflow-file }}
         with:
@@ -72,7 +72,7 @@ jobs:
             }
       - id: carry
         if: steps.normal.outputs.carry == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        uses: actions/github-script@v9
         with:
           script: |
             const { carriedApproval } = await import(`${process.env.GITHUB_WORKSPACE}/.github/scripts/bot-pr-approval.mjs`);
