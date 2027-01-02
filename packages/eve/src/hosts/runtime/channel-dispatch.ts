@@ -54,6 +54,7 @@ import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-cha
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
+import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import {
   copyView,
@@ -451,6 +452,7 @@ export function createEmbeddedChannelRuntime(
       );
     },
     getStreamTailIndex: channel.getStreamTailIndex,
+    getStreamVersion: async () => EVE_MESSAGE_STREAM_VERSION,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),

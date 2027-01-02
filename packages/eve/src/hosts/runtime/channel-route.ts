@@ -296,8 +296,10 @@ export function createEmbeddedRuntime(
     compiled?.adapter ?? { kind: channelName ?? "http" };
   const continuationGenerations = options.continuationGenerations ?? new Map<string, number>();
 
-  const lookup = async (sessionId: string) => {
-    const record = await backend.readRecord(sessionId);
+  const validateLookupRecord = (
+    sessionId: string,
+    record: Awaited<ReturnType<typeof backend.readRecord>>,
+  ) => {
     if (
       record &&
       (record.sessionId !== sessionId ||
@@ -308,6 +310,15 @@ export function createEmbeddedRuntime(
       throw new Error("Channel binding mismatch.");
     }
     return record;
+  };
+
+  const lookup = async (sessionId: string) =>
+    validateLookupRecord(sessionId, await backend.readRecord(sessionId));
+
+  const peekOrLookup = async (sessionId: string) => {
+    const peeked = backend.peekRecord?.(sessionId);
+    if (peeked !== undefined) return validateLookupRecord(sessionId, peeked);
+    return await lookup(sessionId);
   };
 
   const locate = async (token: string, key = channelName ?? "http") => {
@@ -411,7 +422,7 @@ export function createEmbeddedRuntime(
       }
       return existingRecord;
     };
-    const resolvedKey = explicitKey ?? (await loadExistingRecord())?.channel?.channelKey;
+    const resolvedKey = explicitKey ?? (await peekOrLookup(sessionId))?.channel?.channelKey;
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
@@ -710,7 +721,7 @@ export function createEmbeddedRuntime(
   return createEmbeddedChannelRuntime(runtime, backend, {
     getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
     hasRunnableOwner: async (sessionId) => {
-      const record = await lookup(sessionId);
+      const record = await peekOrLookup(sessionId);
       return record !== undefined && !record.linesClosed && !record.channel?.retired;
     },
     resolveActiveSessionId,

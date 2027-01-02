@@ -573,6 +573,7 @@ export function vercel(options: VercelStrategyOptions = {}): SessionStrategy {
           worldInit = undefined;
           if (pending !== undefined) {
             const resolved = await pending.catch(() => undefined);
+            resolved?.io.close();
             resolved?.channelPool?.close();
             await resolved?.release?.();
           }

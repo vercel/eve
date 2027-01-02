@@ -444,6 +444,89 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   const confirmed = new Map<string, StreamSeek>();
   const feeds = new Map<string, LocalLineFeed>();
   const chunkValues = new Map<string, string>();
+  interface PooledWriteSession {
+    chunkSeq: number;
+    idleTimer?: ReturnType<typeof setTimeout>;
+    inUse: boolean;
+    readonly session: WorldStreamWriteSession;
+  }
+  const writeSessions = new Map<string, PooledWriteSession>();
+  const clearWriteSessionTimer = (entry: PooledWriteSession) => {
+    if (entry.idleTimer !== undefined) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = undefined;
+    }
+  };
+  const evictIdleWriteSessions = (keepRunId: string) => {
+    if (writeSessions.size <= DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES) return;
+    for (const [key, entry] of writeSessions) {
+      if (writeSessions.size <= DEFAULT_EVENTS_CHANNEL_MAX_ENTRIES) break;
+      if (key === keepRunId || entry.inUse) continue;
+      writeSessions.delete(key);
+      clearWriteSessionTimer(entry);
+      void Promise.resolve(entry.session.release?.() ?? entry.session.dispose?.()).catch(
+        () => undefined,
+      );
+    }
+  };
+  const acquireWriteSession = (handle: RunHandle): PooledWriteSession | undefined => {
+    if (world.streams.createWriteSession === undefined) return undefined;
+    const existing = writeSessions.get(handle.runId);
+    if (existing !== undefined && !existing.inUse) {
+      clearWriteSessionTimer(existing);
+      existing.inUse = true;
+      writeSessions.delete(handle.runId);
+      writeSessions.set(handle.runId, existing);
+      return existing;
+    }
+    const created: PooledWriteSession = {
+      chunkSeq: 0,
+      inUse: true,
+      session: world.streams.createWriteSession(handle.runId, handle.streamName, {
+        writerId: `wrtr_${ulid()}`,
+      }),
+    };
+    if (existing === undefined) {
+      writeSessions.set(handle.runId, created);
+      evictIdleWriteSessions(handle.runId);
+    }
+    return created;
+  };
+  const releaseWriteSession = (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    if (writeSessions.get(runId) !== entry) {
+      void Promise.resolve(entry.session.release?.()).catch(() => undefined);
+      return;
+    }
+    clearWriteSessionTimer(entry);
+    const timer = setTimeout(() => {
+      if (entry.idleTimer !== timer || entry.inUse) return;
+      entry.idleTimer = undefined;
+      if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+      void Promise.resolve(entry.session.release?.()).catch(() => undefined);
+    }, DEFAULT_EVENTS_CHANNEL_IDLE_MS);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  };
+  const disposeWriteSession = (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    clearWriteSessionTimer(entry);
+    if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+    void Promise.resolve(entry.session.dispose?.()).catch(() => undefined);
+  };
+  const closeWriteSession = async (runId: string, entry: PooledWriteSession) => {
+    entry.inUse = false;
+    clearWriteSessionTimer(entry);
+    if (writeSessions.get(runId) === entry) writeSessions.delete(runId);
+    await entry.session.close();
+  };
+  const closeIo = () => {
+    for (const [key, entry] of writeSessions) {
+      clearWriteSessionTimer(entry);
+      writeSessions.delete(key);
+      void Promise.resolve(entry.session.dispose?.()).catch(() => undefined);
+    }
+  };
   const wakeFeed = (feed: LocalLineFeed) => {
     for (const wake of feed.waiters) wake();
     feed.waiters.clear();
@@ -1114,28 +1197,53 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
   ): LineWriter => {
     const flushMs = options.flushMs ?? 0;
     const queued = new Map<number, string | undefined>();
+    const committedSeqs = new Set<number>();
     let next = start;
+    let localFeedNext = start;
     let chunkIndex = startChunkIndex;
     let lastSeek: StreamSeek | undefined = options.initialSeek;
     let chain: Promise<void> = Promise.resolve();
     let scheduled = false;
     let failure: unknown;
     let stopped = false;
-    let writeSession: WorldStreamWriteSession | undefined;
-    let sessionChunkSeq = 0;
+    let pooledSession: PooledWriteSession | undefined = acquireWriteSession(handle);
+    const pushToLocalFeed = (entries: readonly StreamEntry[], advancedSeq: number) => {
+      const feed = feeds.get(handle.runId);
+      if (feed === undefined || feed.epoch !== epoch) return;
+      for (const entry of entries) {
+        if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
+          feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
+        }
+      }
+      if (advancedSeq > feed.nextSeq) feed.nextSeq = advancedSeq;
+      trimFeed(feed);
+      wakeFeed(feed);
+    };
+    const flushCommittedToLocalFeed = () => {
+      if (stopped) return;
+      const entries: StreamEntry[] = [];
+      while (queued.has(localFeedNext) && committedSeqs.has(localFeedNext)) {
+        const json = queued.get(localFeedNext);
+        entries.push(
+          json === undefined
+            ? { epoch, kind: "skip", seq: localFeedNext }
+            : { epoch, json, kind: "line", seq: localFeedNext },
+        );
+        localFeedNext += 1;
+      }
+      if (entries.length > 0) pushToLocalFeed(entries, localFeedNext);
+    };
     const writeBatch = async (chunks: Uint8Array[]) => {
       if (world.streams.createWriteSession !== undefined) {
-        writeSession ??= world.streams.createWriteSession(handle.runId, handle.streamName, {
-          writerId: `wrtr_${ulid()}`,
-        });
+        pooledSession ??= acquireWriteSession(handle);
+        const active = pooledSession!;
         try {
-          await writeSession.write(sessionChunkSeq, chunks);
-          sessionChunkSeq += chunks.length;
+          await active.session.write(active.chunkSeq, chunks);
+          active.chunkSeq += chunks.length;
           return;
         } catch (error) {
-          const broken = writeSession;
-          writeSession = undefined;
-          void Promise.resolve(broken.dispose?.()).catch(() => undefined);
+          pooledSession = undefined;
+          disposeWriteSession(handle.runId, active);
           failure = error;
           return;
         }
@@ -1167,24 +1275,18 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
         const chunks = await Promise.all(batch.map((entry) => sealEntry(handle, entry)));
         await writeBatch(chunks);
         if (failure !== undefined || stopped) return;
-        for (let index = 0; index < batch.length; index += 1) queued.delete(next + index);
+        for (let index = 0; index < batch.length; index += 1) {
+          queued.delete(next + index);
+          committedSeqs.delete(next + index);
+        }
         next += batch.length;
+        if (next > localFeedNext) localFeedNext = next;
         chunkIndex += batch.length;
         lastSeek = { chunkIndex, epoch, seq: next };
         if ((confirmed.get(handle.runId)?.epoch ?? -1) <= epoch) {
           remember(confirmed, handle.runId, lastSeek);
         }
-        const feed = feeds.get(handle.runId);
-        if (feed !== undefined && feed.epoch === epoch) {
-          for (const entry of batch) {
-            if (entry.kind === "line" && entry.seq >= feed.firstSeq) {
-              feed.lines.set(entry.seq, { epoch, json: entry.json, seq: entry.seq });
-            }
-          }
-          if (next > feed.nextSeq) feed.nextSeq = next;
-          trimFeed(feed);
-          wakeFeed(feed);
-        }
+        pushToLocalFeed(batch, next);
       }
     };
     const kick = () => {
@@ -1194,10 +1296,10 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     };
     return {
       async closeStream() {
-        const session = writeSession;
-        writeSession = undefined;
-        if (session !== undefined) {
-          await session.close();
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active !== undefined) {
+          await closeWriteSession(handle.runId, active);
           return;
         }
         await world.streams.close(handle.runId, handle.streamName);
@@ -1216,21 +1318,26 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
       },
       put(seq, json, committed = true) {
         if (seq < next || stopped) return;
-        if (!committed) invalidateLocalFeed(handle);
         queued.set(seq, json);
+        if (committed) {
+          committedSeqs.add(seq);
+          flushCommittedToLocalFeed();
+        } else {
+          invalidateLocalFeed(handle);
+        }
         if (queued.has(next)) kick();
       },
       async release() {
-        const session = writeSession;
-        writeSession = undefined;
-        if (session === undefined) return;
-        await Promise.resolve(session.release?.()).catch(() => undefined);
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active === undefined) return;
+        releaseWriteSession(handle.runId, active);
       },
       stop() {
         stopped = true;
-        const session = writeSession;
-        writeSession = undefined;
-        void Promise.resolve(session?.dispose?.()).catch(() => undefined);
+        const active = pooledSession;
+        pooledSession = undefined;
+        if (active !== undefined) disposeWriteSession(handle.runId, active);
         endLocalFeed(handle, epoch);
       },
     };
@@ -1410,6 +1517,7 @@ export function createRunIo(config: WorldIoConfig, specVersion: number) {
     adopt,
     beginLocalFeed,
     cas,
+    close: closeIo,
     confirmedSeek,
     createLineWriter,
     endLocalFeed,

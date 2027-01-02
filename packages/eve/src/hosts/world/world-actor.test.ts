@@ -2060,7 +2060,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     expect(eventsListCalls).toBeGreaterThan(listBeforeRecovery);
   });
 
-  it("uses world.streams.createWriteSession with monotonic chunkSeq, release on turn end, close on session end, and dispose on failure", async () => {
+  it("pools world.streams.createWriteSession across warm turns with monotonic chunkSeq, closes on session end, and disposes on failure", async () => {
     const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
     const calls: string[] = [];
     let failNextWrite = false;
@@ -2101,20 +2101,25 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       },
     };
 
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
     const runtime = createWorldAgentRuntime(
       {
         model: createScriptedModel(["WS_1", "WS_2"]).model,
         modelContextWindowTokens: 128_000,
         name: "stream-ws-session-agent",
       },
-      { world: spiedWorld },
+      { io: sharedIo, world: spiedWorld },
     );
 
     const t1 = await runtime.deliver("sess-stream-ws", { message: "first" });
     expect(t1.settledTurn?.output).toBe("WS_1");
-    expect(calls.some((entry) => entry === "create:true")).toBe(true);
+    expect(calls.filter((entry) => entry === "create:true")).toHaveLength(1);
     expect(calls.some((entry) => entry.startsWith("write:0:"))).toBe(true);
-    expect(calls).toContain("release");
+
+    const t2 = await runtime.deliver("sess-stream-ws", { message: "second" });
+    expect(t2.settledTurn?.output).toBe("WS_2");
+    expect(calls.filter((entry) => entry === "create:true")).toHaveLength(1);
 
     calls.length = 0;
     await runtime.end("sess-stream-ws", "done");
@@ -2122,13 +2127,59 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
 
     calls.length = 0;
     failNextWrite = true;
-    const { createRunIo } = await import("./world-actor-io.js");
-    const io = createRunIo({ world: spiedWorld }, 11);
-    const handle = (await io.open("sess-stream-ws-fail", true))!;
-    const writer = io.createLineWriter(handle, 1, 0, 0);
+    const handle = (await sharedIo.open("sess-stream-ws-fail", true))!;
+    const writer = sharedIo.createLineWriter(handle, 1, 0, 0);
     writer.put(0, JSON.stringify({ facts: [], meta: { at: "2026-01-01T00:00:00.000Z" } }));
     await expect(writer.flush()).rejects.toThrow("stream write transport broken");
     expect(calls).toContain("dispose");
+
+    sharedIo.close();
+  });
+
+  it("delivers durably committed lines to LocalLineFeed immediately before stream write settles", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const gate = Promise.withResolvers<void>();
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        write: async (runId, name, chunk) => {
+          await gate.promise;
+          return await baseWorld.streams.write(runId, name, chunk);
+        },
+        writeMulti:
+          baseWorld.streams.writeMulti === undefined
+            ? undefined
+            : async (runId, name, chunks) => {
+                await gate.promise;
+                return await baseWorld.streams.writeMulti!(runId, name, chunks);
+              },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const io = createRunIo({ world: spiedWorld }, 11);
+    const handle = (await io.open("sess-local-feed-immediate", true))!;
+    io.beginLocalFeed(handle, 1, 0);
+    const writer = io.createLineWriter(handle, 1, 0, 0);
+    const abort = new AbortController();
+    const iter = io
+      .readStream(handle, { follow: true, signal: abort.signal, startIndex: 0 })
+      [Symbol.asyncIterator]();
+
+    const line = JSON.stringify({ facts: [], meta: { at: "2026-01-01T00:00:00.000Z" } });
+    writer.put(0, line, true);
+
+    const received = await iter.next();
+    expect(received.done).toBe(false);
+    expect(received.value?.seq).toBe(0);
+    expect(received.value?.json).toBe(line);
+
+    gate.resolve(undefined);
+    await writer.flush();
+    abort.abort();
+    await iter.return(undefined);
+    io.close();
   });
 
   it("reuses io.peekRecord in lines() to avoid a duplicate events.list RPC on warm shared RunIo", async () => {
