@@ -54,6 +54,7 @@ import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-cha
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
 import type { SessionEvent, SessionStreamEvent } from "#protocol/session-event.js";
+import { EVE_MESSAGE_STREAM_VERSION } from "#protocol/session-http.js";
 import { createEventReader } from "#protocol/session-lines.js";
 import {
   copyView,
@@ -66,7 +67,7 @@ import { checkJsonBounds } from "#shared/json-bounds.js";
 import type { JsonObject } from "#shared/json.js";
 import type { SessionAuthContext } from "#shared/session-types.js";
 
-import type { RuntimeBackend } from "./internal.js";
+import { SessionNotActiveError, type RuntimeBackend } from "./internal.js";
 import type { EveRuntime, RuntimeChannelInput } from "./types.js";
 
 export interface RuntimeChannelRegistry {
@@ -350,9 +351,6 @@ export function createEmbeddedChannelRuntime(
     }
     if (command.kind === "send") {
       const isReply = "reply" in command && command.reply === true;
-      if (channel.hasRunnableOwner !== undefined && !(await channel.hasRunnableOwner(sessionId))) {
-        return { status: "session_not_active" } as SessionCommandResult<TCommand>;
-      }
       const deliveryId = command.delivery?.deliveryId ?? command.idempotencyKey;
       const callerCallback =
         "caller" in command && command.caller?.replyTo.kind === "callback"
@@ -363,18 +361,26 @@ export function createEmbeddedChannelRuntime(
               url: command.caller.replyTo.url,
             }
           : undefined;
-      const delivery = await channel.send(sessionId, command.payload, adapterOverride, {
-        auth: command.auth,
-        ...(callerCallback !== undefined && { callback: callerCallback }),
-        continuationToken,
-        deliveryId,
-        ...(command.idempotencyKey !== undefined && { idempotencyKey: command.idempotencyKey }),
-        principalPolicy: command.principalPolicy,
-        ...(isReply && { reply: true as const }),
-        ...("caller" in command &&
-          command.caller !== undefined && { typedAnswers: false as const }),
-        turnPolicy: command.turnPolicy,
-      });
+      let delivery: Delivery;
+      try {
+        delivery = await channel.send(sessionId, command.payload, adapterOverride, {
+          auth: command.auth,
+          ...(callerCallback !== undefined && { callback: callerCallback }),
+          continuationToken,
+          deliveryId,
+          ...(command.idempotencyKey !== undefined && { idempotencyKey: command.idempotencyKey }),
+          principalPolicy: command.principalPolicy,
+          ...(isReply && { reply: true as const }),
+          ...("caller" in command &&
+            command.caller !== undefined && { typedAnswers: false as const }),
+          turnPolicy: command.turnPolicy,
+        });
+      } catch (error) {
+        if (error instanceof SessionNotActiveError) {
+          return { status: "session_not_active" } as SessionCommandResult<TCommand>;
+        }
+        throw error;
+      }
       return attachCommandDelivery(
         {
           deliveryId: delivery.deliveryId,
@@ -408,7 +414,7 @@ export function createEmbeddedChannelRuntime(
       streamOptions,
     ): Promise<ReadableStream<SessionStreamEvent>> => {
       await backend.assertStreamReadable?.(sessionId);
-      if ((await backend.readRecord(sessionId)) === undefined) {
+      if ((await backend.readRecord(sessionId, { fresh: false })) === undefined) {
         throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
           name: "WorkflowRunNotFoundError",
         });
@@ -424,7 +430,7 @@ export function createEmbeddedChannelRuntime(
     },
     getLineStream: async (sessionId, streamOptions): Promise<ReadableStream<unknown>> => {
       await backend.assertStreamReadable?.(sessionId);
-      if ((await backend.readRecord(sessionId)) === undefined) {
+      if ((await backend.readRecord(sessionId, { fresh: false })) === undefined) {
         throw Object.assign(new Error(`Session "${sessionId}" not found.`), {
           name: "WorkflowRunNotFoundError",
         });
@@ -447,6 +453,7 @@ export function createEmbeddedChannelRuntime(
       );
     },
     getStreamTailIndex: channel.getStreamTailIndex,
+    getStreamVersion: async () => EVE_MESSAGE_STREAM_VERSION,
     getTurnState: async (sessionId) =>
       projectActiveTurnFromRecord(await backend.readRecord(sessionId)),
     ...(channel.hasRunnableOwner !== undefined && { hasRunnableOwner: channel.hasRunnableOwner }),

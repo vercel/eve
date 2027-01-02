@@ -59,7 +59,7 @@ import {
 } from "./channel-dispatch.js";
 import { createIgnoredDelivery } from "./delivery.js";
 import type { FetchHandler, FetchHandlerContext } from "./fetch-handler.js";
-import { getRuntimeBackend } from "./internal.js";
+import { getRuntimeBackend, SessionNotActiveError, type ReadRecordOptions } from "./internal.js";
 import type { EveRuntime } from "./types.js";
 
 export type { RuntimeChannelInput as ChannelHandlerInput } from "./types.js";
@@ -296,8 +296,10 @@ export function createEmbeddedRuntime(
     compiled?.adapter ?? { kind: channelName ?? "http" };
   const continuationGenerations = options.continuationGenerations ?? new Map<string, number>();
 
-  const lookup = async (sessionId: string) => {
-    const record = await backend.readRecord(sessionId);
+  const validateLookupRecord = (
+    sessionId: string,
+    record: Awaited<ReturnType<typeof backend.readRecord>>,
+  ) => {
     if (
       record &&
       (record.sessionId !== sessionId ||
@@ -310,7 +312,25 @@ export function createEmbeddedRuntime(
     return record;
   };
 
+  const lookup = async (sessionId: string, readOptions?: ReadRecordOptions) =>
+    validateLookupRecord(sessionId, await backend.readRecord(sessionId, readOptions));
+
   const locate = async (token: string, key = channelName ?? "http") => {
+    const aliased = backend.channels?.resolveAlias?.(token);
+    if (aliased !== undefined) {
+      const record = await lookup(aliased, { fresh: true });
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        return { sessionId: aliased, exists: true };
+      }
+    }
+    const durableAlias = await backend.resolveContinuationAlias?.(token);
+    if (durableAlias !== undefined) {
+      const record = await lookup(durableAlias, { fresh: true });
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        backend.channels?.alias?.(token, durableAlias);
+        return { sessionId: durableAlias, exists: true };
+      }
+    }
     const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
     const hashInput = channelName !== undefined ? `${channelName}\0${token}` : token;
     const prefix = channelName !== undefined ? `ch_${safeKey}` : "ch";
@@ -321,7 +341,7 @@ export function createEmbeddedRuntime(
       gen++
     ) {
       const sessionId = gen === 0 ? base : `${base}_${gen}`;
-      const record = await lookup(sessionId);
+      const record = await lookup(sessionId, { fresh: true });
       if (record?.linesClosed || record?.channel?.retired) continue;
       continuationGenerations.delete(hashInput);
       continuationGenerations.set(hashInput, gen);
@@ -337,9 +357,17 @@ export function createEmbeddedRuntime(
   const resolveActiveSessionId = async (token: string) => {
     const aliased = backend.channels?.resolveAlias?.(token);
     if (aliased !== undefined) {
-      const record = await lookup(aliased);
+      const record = await lookup(aliased, { fresh: true });
       if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
         return aliased;
+      }
+    }
+    const durableAlias = await backend.resolveContinuationAlias?.(token);
+    if (durableAlias !== undefined) {
+      const record = await lookup(durableAlias, { fresh: true });
+      if (record !== undefined && !record.linesClosed && !record.channel?.retired) {
+        backend.channels?.alias?.(token, durableAlias);
+        return durableAlias;
       }
     }
     const { sessionId, exists } = await locate(token);
@@ -362,8 +390,10 @@ export function createEmbeddedRuntime(
       readonly continuationToken?: string;
       readonly deliveryId?: string;
       readonly idempotencyKey?: string;
+      readonly knownNew?: boolean;
       readonly principalPolicy?: Parameters<typeof backend.deliverStepInput>[1]["principalPolicy"];
       readonly reply?: true;
+      readonly requireExisting?: boolean;
       readonly schedule?: {
         readonly definition: string;
         readonly instance?: string;
@@ -384,11 +414,16 @@ export function createEmbeddedRuntime(
     const loadExistingRecord = async () => {
       if (!existingRecordLoaded) {
         existingRecordLoaded = true;
-        existingRecord = await lookup(sessionId);
+        existingRecord =
+          opts.knownNew === true ? undefined : await lookup(sessionId, { fresh: true });
       }
       return existingRecord;
     };
-    const resolvedKey = explicitKey ?? (await loadExistingRecord())?.channel?.channelKey;
+    const resolvedKey =
+      explicitKey ??
+      (opts.knownNew !== true && backend.channels !== undefined
+        ? (await lookup(sessionId, { fresh: false }))?.channel?.channelKey
+        : undefined);
     const registered =
       resolvedKey !== undefined ? backend.channels?.find?.(resolvedKey) : undefined;
     const effectiveAdapter = registered?.adapter ?? adapter;
@@ -409,6 +444,12 @@ export function createEmbeddedRuntime(
       stepInput = { message: payload.message };
     } else if (effectiveAdapter.deliver !== undefined || effectiveAdapter.fetchFile !== undefined) {
       const record = await loadExistingRecord();
+      if (
+        opts.requireExisting === true &&
+        (record === undefined || record.linesClosed === true || record.channel?.retired === true)
+      ) {
+        throw new SessionNotActiveError(sessionId);
+      }
       const existingBinding = record?.channel;
       const deliverState = seedChannelState(
         effectiveAdapter.state,
@@ -647,6 +688,7 @@ export function createEmbeddedRuntime(
             ...(opts.idempotencyKey !== undefined && { idempotencyKey: opts.idempotencyKey }),
             outputSchema: stepInput.outputSchema,
             preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
+            ...(opts.requireExisting === true && { requireExisting: true }),
             ...(standaloneUserStatePatch !== undefined && {
               userStatePatch: standaloneUserStatePatch,
             }),
@@ -664,12 +706,14 @@ export function createEmbeddedRuntime(
               effectiveAdapter.uploadPolicy,
             ),
             inputText: readInputText(stepInput) ?? readInputText(payload),
+            ...(opts.knownNew === true && { knownNew: true }),
             message: sanitizedMessage,
             ...(mergedMetadata !== undefined && { metadata: mergedMetadata }),
             outputSchema: stepInput.outputSchema,
             preserveAuthAttributes: effectiveAdapter.preserveAuthAttributes,
             principalPolicy: opts.principalPolicy,
             ...(opts.reply === true && { reply: true as const }),
+            ...(opts.requireExisting === true && { requireExisting: true }),
             ...(opts.toolStubs !== undefined && { toolStubs: opts.toolStubs }),
             ...((opts.typedAnswers === false || effectiveAdapter.kind === "subagent") && {
               typedAnswers: false as const,
@@ -687,20 +731,28 @@ export function createEmbeddedRuntime(
   return createEmbeddedChannelRuntime(runtime, backend, {
     getStreamTailIndex: async (sessionId) => ((await lookup(sessionId))?.nextLineSeq ?? 0) - 1,
     hasRunnableOwner: async (sessionId) => {
-      const record = await lookup(sessionId);
+      const record = await lookup(sessionId, { fresh: false });
       return record !== undefined && !record.linesClosed && !record.channel?.retired;
     },
     resolveActiveSessionId,
     send: async (sessionId, payload, adapter, opts) =>
-      (await runDeliver(sessionId, payload, adapter ?? defaultAdapter, opts)).delivery,
+      (
+        await runDeliver(sessionId, payload, adapter ?? defaultAdapter, {
+          ...opts,
+          requireExisting: true,
+        })
+      ).delivery,
     waitUntil,
     async createSession(input) {
       const key = input.channelName ?? channelName ?? "http";
       const safeKey = key.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 32) || "channel";
-      const sessionId =
+      const located =
         input.continuationToken === undefined
-          ? `ch_${safeKey}_${crypto.randomUUID()}`
-          : (await locate(input.continuationToken, key)).sessionId;
+          ? undefined
+          : await locate(input.continuationToken, key);
+      const knownNew = input.continuationToken === undefined || located?.exists === false;
+      const sessionId =
+        located === undefined ? `ch_${safeKey}_${crypto.randomUUID()}` : located.sessionId;
       const adapter = input.adapter ?? defaultAdapter;
       const hasMessage =
         input.input.message !== undefined &&
@@ -734,11 +786,20 @@ export function createEmbeddedRuntime(
                 rootSessionId: input.toolStubs.rootSessionId ?? sessionId,
               }
             : undefined;
+        const initialAuth =
+          input.auth !== undefined || input.initiatorAuth !== undefined
+            ? {
+                current: input.auth ?? null,
+                initiator: input.initiatorAuth ?? input.auth ?? null,
+              }
+            : undefined;
         const claimed = await backend.seedHistory(
           sessionId,
           sanitized,
           initialChannel,
           initialToolStubs,
+          initialAuth,
+          knownNew ? { knownNew: true } : undefined,
         );
         if (claimed) await backend.prewarm(sessionId);
         return {
@@ -773,6 +834,7 @@ export function createEmbeddedRuntime(
           continuationToken: input.continuationToken,
           deliveryId: input.delivery?.deliveryId ?? input.idempotencyKey,
           ...(input.idempotencyKey !== undefined && { idempotencyKey: input.idempotencyKey }),
+          ...(knownNew && { knownNew: true }),
           principalPolicy: conflictSend?.principalPolicy,
           ...(input.schedule !== undefined && { schedule: input.schedule }),
           ...(input.toolStubs !== undefined && {

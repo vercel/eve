@@ -779,7 +779,7 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
       streams: {
         ...baseWorld.streams,
         async getChunks(runId, name, opts) {
-          if (name.includes("_c_")) chunkProbeCalls += 1;
+          if (name.includes("_c")) chunkProbeCalls += 1;
           return await baseWorld.streams.getChunks(runId, name, opts);
         },
       },
@@ -1679,5 +1679,775 @@ describe("WorldActor graceful shutdown and read-only on handlers", () => {
     releaseFirstTurn.resolve();
     const firstSettled = await first;
     expect(firstSettled.settledTurn?.output).toBe("First reply.");
+  });
+
+  it("flushes turn.started and model.started to the World stream while the model call is still in flight", async () => {
+    const { world } = createSimulatedWorld({ now: () => 1_700_000_000_000 });
+    const releaseModel = Promise.withResolvers<void>();
+    const modelEntered = Promise.withResolvers<void>();
+    const model = createScriptedModel(async () => {
+      modelEntered.resolve();
+      await releaseModel.promise;
+      return "OK_LIVE";
+    }).model;
+
+    const runtime = createWorldAgentRuntime(
+      {
+        model,
+        modelContextWindowTokens: 128_000,
+        name: "live-model-start-agent",
+      },
+      { liveProgress: true, world },
+    );
+
+    const modelStartedObserved = Promise.withResolvers<void>();
+    const streamAbort = new AbortController();
+    const seenTypes: string[] = [];
+
+    const delivering = runtime.deliver("sess-live-model-start", { message: "Ping" });
+    await modelEntered.promise;
+
+    const reader = (async () => {
+      for await (const event of runtime.stream("sess-live-model-start", {
+        follow: true,
+        signal: streamAbort.signal,
+      })) {
+        seenTypes.push(event.type);
+        if (event.type === "model.started") {
+          modelStartedObserved.resolve();
+        }
+        if (event.type === "turn.settled") {
+          streamAbort.abort();
+        }
+      }
+    })();
+
+    await modelStartedObserved.promise;
+    expect(seenTypes).toContain("model.started");
+    expect(seenTypes).not.toContain("model.settled");
+    expect(seenTypes).not.toContain("turn.settled");
+
+    releaseModel.resolve();
+    const result = await delivering;
+    await reader;
+    expect(result.settledTurn?.output).toBe("OK_LIVE");
+    expect(seenTypes).toContain("turn.settled");
+  });
+
+  it("opens openEventsChannel before acquireOrEnqueue writes and serves warm peekRecord with zero events.list RPCs", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const trace: string[] = [];
+    let held = 0;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "step_started") {
+            trace.push(`create:${held > 0 ? "ws" : "http"}`);
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["OK_1", "OK_2"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "ws-and-peek-agent",
+      },
+      {
+        io: sharedIo,
+        openEventsChannel: () => {
+          held += 1;
+          trace.push("open");
+          return () => {
+            held -= 1;
+            trace.push("release");
+          };
+        },
+        world: spiedWorld,
+      },
+    );
+
+    const turn1 = await runtime.deliver("sess-ws-warm", { message: "Turn 1" });
+    expect(turn1.settledTurn?.output).toBe("OK_1");
+    expect(held).toBe(0);
+    expect(trace[0]).toBe("open");
+    expect(
+      trace.filter((entry) => entry.startsWith("create:")).every((e) => e === "create:ws"),
+    ).toBe(true);
+
+    const listCallsAfterTurn1 = eventsListCalls;
+    const peeked = sharedIo.peekRecord("sess-ws-warm");
+    expect(peeked?.sessionId).toBe("sess-ws-warm");
+    expect(eventsListCalls).toBe(listCallsAfterTurn1);
+
+    trace.length = 0;
+    const turn2 = await runtime.deliver("sess-ws-warm", { message: "Turn 2" });
+    expect(turn2.settledTurn?.output).toBe("OK_2");
+    expect(held).toBe(0);
+    expect(eventsListCalls).toBe(listCallsAfterTurn1);
+    expect(trace[0]).toBe("open");
+    expect(
+      trace.filter((entry) => entry.startsWith("create:")).every((e) => e === "create:ws"),
+    ).toBe(true);
+  });
+
+  it("pools openEventsChannel across warm turns, recovers from self-closed transports, and drains on close()", async () => {
+    const { createEventsChannelPool } = await import("./world-actor-io.js");
+    const transports = new Map<string, { id: number; refs: number; closed: boolean }>();
+    let nextId = 0;
+    const closedIds: number[] = [];
+
+    const rawOpen = (runId: string) => {
+      let transport = transports.get(runId);
+      if (transport === undefined) {
+        transport = { closed: false, id: ++nextId, refs: 0 };
+        transports.set(runId, transport);
+      }
+      const bound = transport;
+      bound.refs += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (bound.closed) return;
+        bound.refs -= 1;
+        if (bound.refs === 0) {
+          bound.closed = true;
+          closedIds.push(bound.id);
+          if (transports.get(runId) === bound) transports.delete(runId);
+        }
+      };
+    };
+
+    const pool = createEventsChannelPool(rawOpen, { idleMs: 60_000, maxEntries: 2 });
+
+    pool.warm("wrun_1");
+    const firstTransport = transports.get("wrun_1")!;
+    expect(firstTransport.refs).toBe(1);
+
+    const rel1 = pool.acquire("wrun_1")!;
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(2);
+    rel1();
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(1);
+    expect(closedIds).toEqual([]);
+
+    const rel2 = pool.acquire("wrun_1")!;
+    expect(transports.get("wrun_1")).toBe(firstTransport);
+    expect(firstTransport.refs).toBe(2);
+    rel2();
+    expect(firstTransport.refs).toBe(1);
+    expect(nextId).toBe(1);
+
+    firstTransport.closed = true;
+    transports.delete("wrun_1");
+    const rel3 = pool.acquire("wrun_1")!;
+    const secondTransport = transports.get("wrun_1")!;
+    expect(secondTransport.id).toBe(2);
+    expect(secondTransport.refs).toBe(1);
+    rel3();
+    expect(transports.get("wrun_1")).toBe(secondTransport);
+    expect(secondTransport.refs).toBe(1);
+
+    pool.warm("wrun_2");
+    pool.warm("wrun_3");
+    expect(transports.has("wrun_1")).toBe(false);
+    expect(closedIds).toContain(2);
+    expect(transports.has("wrun_2")).toBe(true);
+    expect(transports.has("wrun_3")).toBe(true);
+
+    pool.close();
+    expect(transports.size).toBe(0);
+  });
+
+  it("commits optimistic warm CAS with zero events.list RPCs and falls back cleanly on 412 InBandSupersededError", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const ioA = createRunIo({ world: spiedWorld }, 11);
+    const ioB = createRunIo({ world: spiedWorld }, 11);
+    const runtimeA = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["A1", "A2", "A3"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "optimistic-cas-a",
+      },
+      { io: ioA, world: spiedWorld },
+    );
+    const runtimeB = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["B1"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "optimistic-cas-b",
+      },
+      { io: ioB, world: spiedWorld },
+    );
+
+    const r1 = await runtimeA.deliver("sess-cas-opt", { message: "one" });
+    expect(r1.settledTurn?.output).toBe("A1");
+
+    const listAfterTurn1 = eventsListCalls;
+    const r2 = await runtimeA.deliver("sess-cas-opt", { message: "two" });
+    expect(r2.settledTurn?.output).toBe("A2");
+    expect(eventsListCalls).toBe(listAfterTurn1);
+
+    const rB = await runtimeB.deliver("sess-cas-opt", { message: "concurrent-from-b" });
+    expect(rB.settledTurn?.output).toBe("B1");
+
+    const listBeforeRecovery = eventsListCalls;
+    const r3 = await runtimeA.deliver("sess-cas-opt", { message: "three-after-412" });
+    expect(r3.settledTurn?.output).toBe("A3");
+    expect(eventsListCalls).toBeGreaterThan(listBeforeRecovery);
+  });
+
+  it("pools world.streams.createWriteSession across warm turns with monotonic chunkSeq, closes on session end, and disposes on failure", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const calls: string[] = [];
+    let failNextWrite = false;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        createWriteSession(runId, name, { writerId }) {
+          calls.push(`create:${writerId.startsWith("wrtr_")}`);
+          return {
+            async write(chunkSeq, chunks) {
+              calls.push(`write:${chunkSeq}:${chunks.length}`);
+              if (failNextWrite) {
+                failNextWrite = false;
+                throw new Error("stream write transport broken");
+              }
+              const bytes = chunks.map((chunk) =>
+                typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk,
+              );
+              if (baseWorld.streams.writeMulti !== undefined) {
+                await baseWorld.streams.writeMulti(runId, name, bytes);
+              } else {
+                for (const chunk of bytes) await baseWorld.streams.write(runId, name, chunk);
+              }
+            },
+            async close() {
+              calls.push("close");
+              await baseWorld.streams.close(runId, name);
+            },
+            release() {
+              calls.push("release");
+            },
+            dispose() {
+              calls.push("dispose");
+            },
+          };
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["WS_1", "WS_2"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "stream-ws-session-agent",
+      },
+      { io: sharedIo, world: spiedWorld },
+    );
+
+    const t1 = await runtime.deliver("sess-stream-ws", { message: "first" });
+    expect(t1.settledTurn?.output).toBe("WS_1");
+    expect(calls.filter((entry) => entry === "create:true")).toHaveLength(1);
+    expect(calls.some((entry) => entry.startsWith("write:0:"))).toBe(true);
+
+    const t2 = await runtime.deliver("sess-stream-ws", { message: "second" });
+    expect(t2.settledTurn?.output).toBe("WS_2");
+    expect(calls.filter((entry) => entry === "create:true")).toHaveLength(1);
+
+    calls.length = 0;
+    await runtime.end("sess-stream-ws", "done");
+    expect(calls).toContain("close");
+
+    calls.length = 0;
+    failNextWrite = true;
+    const handle = (await sharedIo.open("sess-stream-ws-fail", true))!;
+    const writer = sharedIo.createLineWriter(handle, 1, 0, 0);
+    writer.put(0, JSON.stringify({ facts: [], meta: { at: "2026-01-01T00:00:00.000Z" } }));
+    await expect(writer.flush()).rejects.toThrow("stream write transport broken");
+    expect(calls).toContain("dispose");
+
+    sharedIo.close();
+  });
+
+  it("delivers durably committed lines to LocalLineFeed immediately before stream write settles", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const gate = Promise.withResolvers<void>();
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        write: async (runId, name, chunk) => {
+          await gate.promise;
+          return await baseWorld.streams.write(runId, name, chunk);
+        },
+        writeMulti:
+          baseWorld.streams.writeMulti === undefined
+            ? undefined
+            : async (runId, name, chunks) => {
+                await gate.promise;
+                return await baseWorld.streams.writeMulti!(runId, name, chunks);
+              },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const io = createRunIo({ world: spiedWorld }, 11);
+    const handle = (await io.open("sess-local-feed-immediate", true))!;
+    io.beginLocalFeed(handle, 1, 0);
+    const writer = io.createLineWriter(handle, 1, 0, 0);
+    const abort = new AbortController();
+    const iter = io
+      .readStream(handle, { follow: true, signal: abort.signal, startIndex: 0 })
+      [Symbol.asyncIterator]();
+
+    const line = JSON.stringify({ facts: [], meta: { at: "2026-01-01T00:00:00.000Z" } });
+    writer.put(0, line, true);
+
+    const received = await iter.next();
+    expect(received.done).toBe(false);
+    expect(received.value?.seq).toBe(0);
+    expect(received.value?.json).toBe(line);
+
+    gate.resolve(undefined);
+    await writer.flush();
+    abort.abort();
+    await iter.return(undefined);
+    io.close();
+  });
+
+  it("reuses io.peekRecord in lines() to avoid a duplicate events.list RPC on warm shared RunIo", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const writerRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Hello"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "peek-lines-agent",
+      },
+      { agentKey: "agent-a", io: sharedIo, world: spiedWorld },
+    );
+    await writerRuntime.deliver("sess-peek-lines", { message: "hi" });
+
+    const readerRuntime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "peek-lines-agent",
+      },
+      { agentKey: "agent-a", io: sharedIo, world: spiedWorld },
+    );
+    const listsBefore = eventsListCalls;
+    const collected: unknown[] = [];
+    for await (const entry of readerRuntime.lines("sess-peek-lines", {
+      follow: false,
+      startIndex: 0,
+    })) {
+      collected.push(entry);
+    }
+    expect(collected.length).toBeGreaterThan(0);
+    expect(eventsListCalls).toBe(listsBefore);
+  });
+
+  it("stores all history chunks in a single append-only stream, hydrates cold history in 1 getChunks RPC, and falls back to legacy per-chunk streams", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    const writtenChunkStreams = new Set<string>();
+    const getChunksNames: string[] = [];
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      streams: {
+        ...baseWorld.streams,
+        getChunks: async (runId, name, opts) => {
+          getChunksNames.push(name);
+          return await baseWorld.streams.getChunks(runId, name, opts);
+        },
+        write: async (runId, name, chunk) => {
+          if (name.endsWith("_c") || name.includes("_c_")) writtenChunkStreams.add(name);
+          return await baseWorld.streams.write(runId, name, chunk);
+        },
+        writeMulti:
+          baseWorld.streams.writeMulti === undefined
+            ? undefined
+            : async (runId, name, chunks) => {
+                if (name.endsWith("_c") || name.includes("_c_")) writtenChunkStreams.add(name);
+                return await baseWorld.streams.writeMulti!(runId, name, chunks);
+              },
+      },
+    };
+
+    const rt1 = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(() => "ok").model,
+        modelContextWindowTokens: 128_000,
+        name: "single-chunk-stream",
+      },
+      { world: spiedWorld },
+    );
+    for (let turn = 1; turn <= 24; turn += 1) {
+      await rt1.deliver("sess-single-c", { message: `m${turn}` });
+    }
+    expect(writtenChunkStreams.size).toBe(1);
+    const [onlyStream] = [...writtenChunkStreams];
+    expect(onlyStream?.endsWith("_c")).toBe(true);
+
+    getChunksNames.length = 0;
+    const rt2 = createWorldAgentRuntime(
+      {
+        model: createScriptedModel([]).model,
+        modelContextWindowTokens: 128_000,
+        name: "single-chunk-stream",
+      },
+      { world: spiedWorld },
+    );
+    const coldHistory = await rt2.history("sess-single-c");
+    expect(coldHistory).toHaveLength(48);
+    expect(getChunksNames).toEqual([onlyStream]);
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const legacyIo = createRunIo({ world: spiedWorld }, 11);
+    const handle = (await legacyIo.open("sess-legacy-c", true))!;
+    const legacyKey = "eve:chunk:legacy123";
+    const legacyStream = `strm_${handle.runId.slice("wrun_".length)}_c_${await handle.cipher.name(legacyKey)}`;
+    const sealedLegacy = await handle.cipher.seal(
+      new TextEncoder().encode(JSON.stringify("legacy-chunk-value")),
+      legacyKey,
+    );
+    await spiedWorld.streams.write(handle.runId, legacyStream, sealedLegacy);
+    const readLegacy = await handle.chunks.get(legacyKey);
+    expect(readLegacy?.value).toBe("legacy-chunk-value");
+    legacyIo.close();
+  });
+
+  it("pre-arms LocalLineFeed during deliverAttached so concurrent readStream skips world.streams.get", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let delayCreate: Promise<void> | undefined;
+    let streamsGetCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (delayCreate !== undefined && data.eventType === "step_started") {
+            const gate = delayCreate;
+            delayCreate = undefined;
+            await gate;
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        get: async (runId, name, startIndex) => {
+          streamsGetCalls += 1;
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1 reply", "Turn 2 reply"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "prearm-local-feed",
+      },
+      { io: sharedIo, liveProgress: false, world: spiedWorld },
+    );
+    const turn1 = await runtime.deliver("sess-prearm", { message: "first" });
+    expect(turn1.settledTurn?.output).toBe("Turn 1 reply");
+    const startIndex = (await runtime.getRecord("sess-prearm"))?.nextLineSeq ?? 0;
+    expect(startIndex).toBeGreaterThan(0);
+
+    streamsGetCalls = 0;
+    const acquireGate = Promise.withResolvers<void>();
+    delayCreate = acquireGate.promise;
+
+    const deliverPromise = runtime.deliver("sess-prearm", { message: "second" });
+    await Promise.resolve();
+
+    const streamAbort = new AbortController();
+    const receivedTypes: string[] = [];
+    const reading = (async () => {
+      for await (const event of runtime.stream("sess-prearm", {
+        follow: true,
+        signal: streamAbort.signal,
+        startIndex,
+      })) {
+        receivedTypes.push(event.type);
+        if (event.type === "turn.settled") {
+          streamAbort.abort();
+          break;
+        }
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(streamsGetCalls).toBe(0);
+    acquireGate.resolve(undefined);
+
+    const [turn2] = await Promise.all([deliverPromise, reading]);
+    expect(turn2.settledTurn?.output).toBe("Turn 2 reply");
+    expect(receivedTypes).toContain("turn.settled");
+    expect(streamsGetCalls).toBe(0);
+    sharedIo.close();
+  });
+
+  it("falls through to world.streams.get when pre-armed deliverAttached fails or does not acquire", async () => {
+    const baseWorld: WorldPort = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let failStepWrite = false;
+    let delayStepWrite: Promise<void> | undefined;
+    let streamsGetCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        create: async (runId, data, params) => {
+          if (data.eventType === "step_started") {
+            if (delayStepWrite !== undefined) {
+              const gate = delayStepWrite;
+              delayStepWrite = undefined;
+              await gate;
+            }
+            if (failStepWrite) {
+              failStepWrite = false;
+              throw new Error("simulated acquire failure");
+            }
+          }
+          return await baseWorld.events.create(runId, data, params);
+        },
+      },
+      streams: {
+        ...baseWorld.streams,
+        get: async (runId, name, startIndex) => {
+          streamsGetCalls += 1;
+          return await baseWorld.streams.get(runId, name, startIndex);
+        },
+      },
+    };
+
+    const { createRunIo } = await import("./world-actor-io.js");
+    const sharedIo = createRunIo({ world: spiedWorld }, 11);
+    const runtime = createWorldAgentRuntime(
+      {
+        model: createScriptedModel(["Turn 1"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "prearm-fallback",
+      },
+      { io: sharedIo, world: spiedWorld },
+    );
+    await runtime.deliver("sess-prearm-fail", { message: "first" });
+    const startIndex = (await runtime.getRecord("sess-prearm-fail"))?.nextLineSeq ?? 0;
+
+    streamsGetCalls = 0;
+    const gate = Promise.withResolvers<void>();
+    delayStepWrite = gate.promise;
+    failStepWrite = true;
+
+    const failedDeliver = runtime.deliver("sess-prearm-fail", { message: "second" });
+    await Promise.resolve();
+
+    const abort = new AbortController();
+    const reading = (async () => {
+      for await (const _event of runtime.stream("sess-prearm-fail", {
+        follow: true,
+        signal: abort.signal,
+        startIndex,
+      })) {
+        break;
+      }
+    })();
+
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(streamsGetCalls).toBe(0);
+    gate.resolve(undefined);
+    await expect(failedDeliver).rejects.toThrow("simulated acquire failure");
+    await expect.poll(() => streamsGetCalls, { timeout: 1000 }).toBeGreaterThan(0);
+
+    abort.abort();
+    await reading;
+    sharedIo.close();
+  });
+
+  it("unifies readRecord freshness and rejects missing or cross-Lambda-ended send without a pre-check", async () => {
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { getRuntimeBackend } = await import("#hosts/runtime/internal.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+
+    const baseWorld = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let eventsListCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      events: {
+        ...baseWorld.events,
+        list: async (params) => {
+          eventsListCalls += 1;
+          return await baseWorld.events.list(params);
+        },
+      },
+    };
+    const makeAgent = () =>
+      createServerAgent(
+        {
+          instructions: "Answer briefly.",
+          model: createScriptedModel(["Reply 1", "Reply 2"]).model,
+          modelContextWindowTokens: 128_000,
+          name: "read-record-agent",
+        },
+        { storage: vercel({ world: spiedWorld }) },
+      );
+
+    const eveA = makeAgent();
+    const eveB = makeAgent();
+    try {
+      const runtimeA = createEmbeddedRuntime(eveA);
+      const runtimeB = createEmbeddedRuntime(eveB);
+      const backendA = getRuntimeBackend(eveA);
+
+      const missing = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "nope" } },
+        sessionId: "ch_eve_nonexistent",
+      });
+      expect(missing).toEqual({ status: "session_not_active" });
+      expect(await backendA.readRecord("ch_eve_nonexistent")).toBeUndefined();
+
+      const created = await runtimeA.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: { message: "hello" },
+      });
+      for await (const event of created.events) {
+        if (event.type === "turn.settled") break;
+      }
+
+      const listsAfterTurn1 = eventsListCalls;
+      expect((await backendA.readRecord(created.sessionId, { fresh: false }))?.sessionId).toBe(
+        created.sessionId,
+      );
+      expect(eventsListCalls).toBe(listsAfterTurn1);
+
+      expect((await backendA.readRecord(created.sessionId))?.sessionId).toBe(created.sessionId);
+      expect(eventsListCalls).toBeGreaterThan(listsAfterTurn1);
+
+      const ended = await runtimeB.dispatchSession({
+        command: { deliveryId: "reset-remote-1", kind: "reset", reason: "done" },
+        sessionId: created.sessionId,
+      });
+      expect(ended.status).toBe("reset");
+
+      const afterRemoteEnd = await runtimeA.dispatchSession({
+        command: { auth: null, kind: "send", payload: { message: "too late" } },
+        sessionId: created.sessionId,
+      });
+      expect(afterRemoteEnd).toEqual({ status: "session_not_active" });
+    } finally {
+      await eveA.close();
+      await eveB.close();
+    }
+  });
+
+  it("skips hooks.getByToken on knownNew session creation and recovers cleanly from HookConflictError", async () => {
+    const { createEmbeddedRuntime } = await import("#hosts/runtime/channel-route.js");
+    const { createServerAgent } = await import("#hosts/runtime/server-runtime.js");
+    const { vercel } = await import("#hosts/runtime/world-strategy.js");
+    const { createRunIo } = await import("./world-actor-io.js");
+
+    const baseWorld = createSimulatedWorld({ now: () => 1_700_000_000_000 }).world;
+    let getByTokenCalls = 0;
+    const spiedWorld: WorldPort = {
+      ...baseWorld,
+      hooks: {
+        ...baseWorld.hooks,
+        getByToken: async (token) => {
+          getByTokenCalls += 1;
+          return await baseWorld.hooks.getByToken(token);
+        },
+      },
+    };
+
+    const eve = createServerAgent(
+      {
+        instructions: "Answer briefly.",
+        model: createScriptedModel(["Created inline", "Seeded reply"]).model,
+        modelContextWindowTokens: 128_000,
+        name: "known-new-agent",
+      },
+      { storage: vercel({ world: spiedWorld }) },
+    );
+    try {
+      const runtime = createEmbeddedRuntime(eve);
+
+      const inline = await runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: { message: "hello inline" },
+      });
+      for await (const event of inline.events) {
+        if (event.type === "turn.settled") break;
+      }
+      expect(getByTokenCalls).toBe(0);
+
+      const seeded = await runtime.createSession({
+        adapter: { kind: "http" },
+        auth: null,
+        input: {},
+      });
+      expect(seeded.claimedContinuation).toBe(true);
+      expect(getByTokenCalls).toBe(0);
+
+      const io1 = createRunIo({ world: spiedWorld }, 11);
+      const io2 = createRunIo({ world: spiedWorld }, 11);
+      const winner = (await io1.open("sess-known-new-race", true, { knownNew: true }))!;
+      const contender = (await io2.open("sess-known-new-race", true, { knownNew: true }))!;
+      expect(contender.runId).toBe(winner.runId);
+      expect(getByTokenCalls).toBe(0);
+      io1.close();
+      io2.close();
+    } finally {
+      await eve.close();
+    }
   });
 });

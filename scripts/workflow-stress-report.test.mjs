@@ -232,3 +232,29 @@ test("filters v2 metrics by fixture and rejects malformed phase durations", asyn
     /Invalid Workflow stress sample phase duration/,
   );
 });
+
+test("tags WorldActor stress reports with host metadata and heading", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "eve-world-stress-report-"));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const artifactDirectory = join(root, "2026-08-31", "evals");
+
+  await writeArtifact(artifactDirectory, "sequential.json", {
+    fixture: "agent-workflow-stress",
+    samples: [
+      { durationMs: 1_500, turnNumber: 1 },
+      { durationMs: 1_000, turnNumber: 2 },
+    ],
+    scenario: "sequential",
+    schemaVersion: 1,
+    unit: "milliseconds",
+  });
+  await writeArtifact(artifactDirectory, "concurrent.json", concurrentMetric());
+
+  const metrics = await collectWorkflowStressMetrics(root);
+  const report = createWorkflowStressReport(metrics, { host: "world", sha: "fedcba" });
+  const markdown = renderWorkflowStressMarkdown(report);
+
+  assert.equal(report.metadata.host, "world");
+  assert.match(markdown, /^## WorldActor stress performance/m);
+  assert.match(markdown, /host=`world`/);
+});

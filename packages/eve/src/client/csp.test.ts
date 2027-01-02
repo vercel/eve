@@ -31,6 +31,10 @@ it("loads and validates browser client entrypoints without compiling code from s
     success: true,
     data: { ok: true, status: "ready", workflowId: "wf_1" },
   });
+  expect(healthMod.parseHealthResult({ host: "world", ok: true, status: "ready" })).toEqual({
+    success: true,
+    data: { host: "world", ok: true, status: "ready" },
+  });
   expect(
     deliveryMod.parseDeliveryResponse({ ok: true, sessionId: "s_1", deliveryId: "d_1" }),
   ).toEqual({
