@@ -158,13 +158,14 @@ export const deriveResourceRootEntries = (
 export const createCompiledSubagentNodeId = (parentNodeId: string, sourceId: string): string =>
   parentNodeId === ROOT_COMPILED_AGENT_NODE_ID ? sourceId : `${parentNodeId}::${sourceId}`;
 
+export const toolNameFromLogicalPath = (logicalPath: string): string =>
+  stripLogicalPathExtension(logicalPath)
+    .replace(/^tools\//, "")
+    .replaceAll("/", "-");
+
 export function disabledToolNames(sourceComposition: AgentSourceComposition): readonly string[] {
   return sourceComposition.entries.flatMap((entry) => {
     if (entry.kind !== "disabled" || !entry.source.logicalPath.startsWith("tools/")) return [];
-    return [
-      stripLogicalPathExtension(entry.source.logicalPath)
-        .replace(/^tools\//, "")
-        .replaceAll("/", "-"),
-    ];
+    return [toolNameFromLogicalPath(entry.source.logicalPath)];
   });
 }
