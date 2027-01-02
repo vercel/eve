@@ -573,6 +573,12 @@ jobs:
             --markdown ".artifacts/world-stress-report.md"
           cat ".artifacts/world-stress-report.md" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Run interleaved Cold vs Prewarmed TTFT probe
+        if: success()
+        run: |
+          set -euo pipefail
+          node --env-file="e2e/fixtures/agent-workflow-stress/.env.local" ./scripts/bench-ttft-probe.mjs
+
       - name: Upload WorldActor stress performance
         if: success()
         uses: actions/upload-artifact@v7
@@ -581,6 +587,7 @@ jobs:
           path: |
             .artifacts/world-stress-report.json
             .artifacts/world-stress-report.md
+            .artifacts/ttft-probe.json
             e2e/fixtures/agent-workflow-stress/.eve/evals
           include-hidden-files: true
           if-no-files-found: error
