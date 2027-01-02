@@ -16,6 +16,7 @@ import {
   sendSessionHandoverPartStep,
   type SuccessorStartInput,
 } from "#hosts/workflow/session/handoff-steps.js";
+import { resolveInstalledPackageInfo } from "#internal/application/package.js";
 import { positionState } from "#testing/session-machine.js";
 import { captureLogRecords } from "#testing/log-records.js";
 import { SessionAgentKey } from "#execution/session/runtime-context-keys.js";
@@ -285,6 +286,34 @@ describe("prepareSuccessorStep", () => {
       expect(deserializeContextMock).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [
+      "skips setAttributes when stamped for the same eve version",
+      { sourceEveVersion: resolveInstalledPackageInfo().version, stamped: true },
+      0,
+    ],
+    ["calls setAttributes when ownerAttributes is omitted", undefined, 1],
+    [
+      "calls setAttributes when stamped by a different eve version",
+      { sourceEveVersion: "0.0.0-previous", stamped: true },
+      1,
+    ],
+  ] as const)("%s", async (_name, ownerAttributes, expectedCalls) => {
+    deserializeContextMock.mockResolvedValue(contextWithAgent().context);
+    readDurableSessionMock.mockReturnValue({});
+
+    await expect(
+      prepareSuccessorStep({
+        migration: { kind: "current", checkpoint: createCheckpoint() },
+        ...(ownerAttributes !== undefined && { ownerAttributes }),
+        sessionId: "session-1",
+        source: NO_ADDRESSES,
+      }),
+    ).resolves.toEqual({ kind: "valid" });
+
+    expect(setAttributesMock).toHaveBeenCalledTimes(expectedCalls);
+  });
 });
 
 describe("startSuccessorStep", () => {
@@ -356,14 +385,23 @@ describe("startSuccessorStep", () => {
             handoffVersion: 3,
             hookTokens: input.hookTokens,
             kind: "handoff",
+            ownerAttributesStamped: true,
             ownerDeploymentId: "deployment-b",
             sessionWritable,
             sessionId: "anchor-1",
+            sourceEveVersion: resolveInstalledPackageInfo().version,
             sourceRunId: "owner-1",
           },
         ],
         "deployment-b",
-        retention === undefined ? undefined : { experimental_retention: retention },
+        {
+          attributes: {
+            "$eve.direct_reply": "1",
+            "$eve.prewarm": "1",
+            "$eve.session": "anchor-1",
+          },
+          ...(retention !== undefined && { experimental_retention: retention }),
+        },
       );
     },
   );

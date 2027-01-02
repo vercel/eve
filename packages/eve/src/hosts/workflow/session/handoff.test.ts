@@ -26,6 +26,7 @@ vi.mock("#hosts/workflow/session/handoff-steps.js", () => ({
   reportHandoverPartStuckStep: (...args: unknown[]) => reportHandoverPartStuckStepMock(...args),
   reportSessionHandoffRetainedStep: (...args: unknown[]) =>
     reportSessionHandoffRetainedStepMock(...args),
+  reportSessionTakenOverOutsideAttemptStep: vi.fn(),
   sendSessionHandoverPartStep: (...args: unknown[]) => sendSessionHandoverPartStepMock(...args),
   startSuccessorStep: (...args: unknown[]) => startSuccessorStepMock(...args),
 }));
@@ -453,6 +454,84 @@ describe("SessionHandoff", () => {
     expect(reportSessionHandoffRetainedStepMock).toHaveBeenCalledWith(
       expect.objectContaining({ error: "unsupported checkpoint", reason: "activation-failed" }),
     );
+  });
+
+  it("pre-creates anchor and next activation hook when idle and reuses the prepared hook on transfer", async () => {
+    installActivation({ error: new Error("first failed"), kind: "failed", payloads: [] });
+    startSuccessorStepMock.mockResolvedValue(STARTED);
+    const handoff = createHandoff(createInbox());
+
+    handoff.prepareWhenIdle();
+    handoff.prepareWhenIdle();
+    expect(created.map((hook) => hook.token)).toEqual(["session-1:anchor", "owner-1:handoff:0"]);
+
+    await expect(handoff.tryTransfer(selection("deployment-b"), state())).resolves.toEqual({
+      kind: "retained",
+      reason: "activation-failed",
+    });
+    expect(created.filter((hook) => hook.token === "owner-1:handoff:0")).toHaveLength(1);
+
+    handoff.prepareWhenIdle();
+    expect(created.map((hook) => hook.token)).toContain("owner-1:handoff:1");
+  });
+
+  it("disposes preparedActivation on adoptTakeover", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
+    handoff.prepareWhenIdle();
+    const prepared = created.find((hook) => hook.token === "owner-1:handoff:0")!;
+
+    await handoff.adoptTakeover();
+    expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("disposes preparedActivation on awaitAnchoredResult", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
+    handoff.prepareWhenIdle();
+    const prepared = created.find((hook) => hook.token === "owner-1:handoff:0")!;
+
+    await expect(handoff.awaitAnchoredResult()).resolves.toEqual({ output: "done" });
+    expect(prepared.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("still disposes the anchor when disposing preparedActivation fails", async () => {
+    installActivation();
+    const handoff = createHandoff(createInbox());
+    handoff.prepareWhenIdle();
+    const prepared = created.find((hook) => hook.token === "owner-1:handoff:0")!;
+    const anchor = created.find((hook) => hook.token === "session-1:anchor")!;
+    prepared.dispose.mockRejectedValueOnce(new Error("dispose failed"));
+
+    await expect(handoff.disposeAnchor()).rejects.toThrow("dispose failed");
+    expect(anchor.dispose).toHaveBeenCalledOnce();
+  });
+
+  it("hands over immediately without arming the boot deadline timer when already taken over", async () => {
+    installActivation();
+    let takenOver = false;
+    let claimedTokens = ["eve:session:session-1:inbox"];
+    const inbox = createInbox({
+      claimedTokens,
+      takenOver: true,
+    });
+    Object.defineProperty(inbox, "claimedTokens", {
+      get: () => claimedTokens,
+    });
+    Object.defineProperty(inbox, "takenOver", {
+      get: () => takenOver,
+    });
+    startSuccessorStepMock.mockImplementation(async () => {
+      claimedTokens = [];
+      takenOver = true;
+      return STARTED;
+    });
+
+    await expect(
+      createHandoff(inbox).tryTransfer(selection("deployment-b"), state()),
+    ).resolves.toEqual({ kind: "transferred" });
+    expect(sleepMock).not.toHaveBeenCalled();
+    expect(sendSessionHandoverPartStepMock).toHaveBeenCalledOnce();
   });
 });
 

@@ -135,6 +135,7 @@ function makeMoves(
     adoptTakeover: vi.fn(async () => ({ kind: "transferred" as const })),
     awaitAnchoredResult: vi.fn(async () => ({ output: "handed-off" })),
     disposeAnchor: vi.fn(async () => {}),
+    prepareWhenIdle: vi.fn(),
     tryCompactionTransfer: vi.fn(async () => ({
       kind: "retained" as const,
       reason: "same-deployment" as const,
@@ -150,13 +151,64 @@ function makeMoves(
 beforeEach(() => vi.clearAllMocks());
 
 describe("runPreparedSession deferred session timeout", () => {
-  it("skips starting sessionTimeout when a turn-started session completes immediately", async () => {
+  it("skips starting sessionTimeout and preparing handoff hooks when a turn-started session completes immediately", async () => {
     const timeout = makeTimeout(async () => {});
+    const moves = makeMoves(vi.fn());
 
-    await runPreparedSession(makeBoot(timeout), makeInbox().inbox, makeHost("done"));
+    await runPreparedSession(makeBoot(timeout), makeInbox().inbox, makeHost("done", moves));
 
     expect(timeout.start).not.toHaveBeenCalled();
     expect(timeout.dispose).toHaveBeenCalledOnce();
+    expect(moves.prepareWhenIdle).not.toHaveBeenCalled();
+  });
+
+  it("reuses turnControl across turns on a successor, prepares idle handoff hooks, and disposes anchor on exit", async () => {
+    const timeout = makeTimeout(async () => {});
+    const { inbox, push } = makeInbox();
+    await inbox.claimSessionHook("channel:alice");
+    const idle = Promise.withResolvers<void>();
+    const moves = makeMoves(vi.fn());
+    vi.mocked(moves.prepareWhenIdle).mockImplementation(() => {
+      idle.resolve();
+    });
+    const notify = vi.fn(async () => {});
+    const seenSignals: {
+      readonly abortSignal?: AbortSignal;
+      readonly steeringSignal?: AbortSignal;
+    }[] = [];
+    const runTurnStep = vi.fn(
+      async (input: { abortSignal?: AbortSignal; steeringSignal?: AbortSignal }) => {
+        seenSignals.push({ abortSignal: input.abortSignal, steeringSignal: input.steeringSignal });
+        if (seenSignals.length === 1) {
+          return { action: "parked" as const, settled: { output: "turn-1" }, stateDelta: {} };
+        }
+        return { action: "done" as const, output: "turn-2", stateDelta: {} };
+      },
+    );
+    const boot: SessionBoot = {
+      ...makeBoot(timeout),
+      anchor: { kind: "successor", notify },
+      initialTurnControl: undefined,
+    };
+
+    const run = runPreparedSession(boot, inbox, {
+      applyRunMessages: vi.fn(async () => ({ cancelled: false, stateDelta: {} })),
+      moves,
+      runTurnStep,
+      until: () => new Promise<never>(() => {}),
+    });
+    await idle.promise;
+    push({ kind: "send", payload: { message: "follow-up" } });
+    await run;
+
+    expect(seenSignals).toHaveLength(2);
+    expect(seenSignals[0]!.abortSignal).toBeDefined();
+    expect(seenSignals[0]!.abortSignal).toBe(seenSignals[1]!.abortSignal);
+    expect(seenSignals[0]!.steeringSignal).toBeDefined();
+    expect(seenSignals[0]!.steeringSignal).toBe(seenSignals[1]!.steeringSignal);
+    expect(moves.prepareWhenIdle).toHaveBeenCalledOnce();
+    expect(moves.disposeAnchor).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledOnce();
   });
 
   it("fails the session when deferred sessionTimeout.start() rejects after parking", async () => {

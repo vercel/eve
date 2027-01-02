@@ -15,6 +15,7 @@ import {
 import { normalizeSerializableError } from "#execution/workflow-errors.js";
 import { isHookConflictError } from "#hosts/workflow/runtime/hook-ownership.js";
 import {
+  createLocalCancelController,
   createSessionInbox,
   type SessionInboxHandle,
   type SessionInboxPayload,
@@ -27,8 +28,12 @@ import {
   signalSessionAnchorStep,
   signalSessionOwnerActivationStep,
   endRetiredTaskRunsStep,
+  type PreparedCheckpointMigration,
 } from "#hosts/workflow/session/handoff-steps.js";
-import { migrateSessionCheckpoint } from "#backcompat/checkpoints/checkpoint-migrations.js";
+import {
+  migrateSessionCheckpoint,
+  type SessionCheckpointMigration,
+} from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { preV27Projection, withProjection } from "#backcompat/v26/pre-v27-checkpoint.js";
 import type { WorkflowRunAddress } from "#context/core-host.js";
 import {
@@ -81,6 +86,24 @@ interface PreparedSuccessor {
   readonly retiredTaskRuns?: readonly WorkflowRunAddress[];
 }
 
+function slimMigration(
+  migration: Exclude<SessionCheckpointMigration, { readonly kind: "busy" }>,
+): PreparedCheckpointMigration {
+  if (migration.kind === "incompatible") {
+    return { detail: migration.detail, kind: "incompatible" };
+  }
+  const checkpoint =
+    migration.kind === "pre-v27" ? migration.imported.checkpoint : migration.checkpoint;
+  return {
+    checkpoint: {
+      serializedContext: checkpoint.serializedContext,
+      sessionState: checkpoint.sessionState,
+      sessionTimeoutMs: checkpoint.sessionTimeoutMs,
+    },
+    kind: migration.kind,
+  };
+}
+
 async function prepareSuccessor(
   input: HandoffWorkflowEntryInput,
   source: { readonly runId: string; readonly hookTokens: readonly string[] },
@@ -92,7 +115,13 @@ async function prepareSuccessor(
     return undefined;
   }
   const validation = await prepareSuccessorStep({
-    migration,
+    migration: slimMigration(migration),
+    ...(input.ownerAttributesStamped === true && {
+      ownerAttributes: {
+        sourceEveVersion: input.sourceEveVersion,
+        stamped: true,
+      },
+    }),
     sessionId,
     source,
   });
@@ -203,7 +232,7 @@ async function handBack(
   input: { readonly attemptKey: string; readonly sessionId: string; readonly sourceRunId: string },
 ): Promise<void> {
   const watch = watchRunEnd(input.sourceRunId);
-  const settled = new AbortController();
+  const settled = createLocalCancelController();
   try {
     const outcome = await Promise.race([
       inbox.whenTakenOver(settled.signal).then(() => "taken-back" as const),

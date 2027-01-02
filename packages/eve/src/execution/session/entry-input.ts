@@ -36,6 +36,8 @@ export type HandoffWorkflowEntryInput = SessionHandoffStart & {
   readonly checkpoint: SessionCheckpoint;
   readonly handoffVersion?: number;
   readonly hookTokens?: readonly string[];
+  readonly ownerAttributesStamped?: boolean;
+  readonly sourceEveVersion?: string;
   readonly sourceRunId?: string;
   readonly kind: "handoff";
   readonly ownerDeploymentId: string;

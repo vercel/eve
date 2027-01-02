@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { takeLeadingAppliedRunMessages } from "#execution/session/workflow-tool-run.js";
 
 import {
+  createLocalCancelController,
   createSessionInbox,
   type SessionInboxHandle,
   type SessionInboxPayload,
@@ -788,6 +789,20 @@ describe("createSessionInbox", () => {
 
     expect(auth.dispose).toHaveBeenCalledOnce();
     expect(auth.return).not.toHaveBeenCalled();
+  });
+
+  it("cancels whenTakenOver via LocalCancelController without an AbortController", async () => {
+    installHooks(createMockHook({ token: "stable" }));
+    const inbox = createSessionInbox(workflowInboxTransport("session-1"));
+    await inbox.claimSessionHook("stable");
+
+    const cancel = createLocalCancelController();
+    const wait = inbox.whenTakenOver(cancel.signal);
+    const reason = new Error("attempt settled");
+    cancel.abort(reason);
+
+    await expect(wait).rejects.toBe(reason);
+    await inbox.dispose();
   });
 });
 

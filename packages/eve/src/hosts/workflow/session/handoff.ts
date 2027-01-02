@@ -7,10 +7,11 @@ import {
   isHookConflictError,
 } from "#hosts/workflow/runtime/hook-ownership.js";
 import { sessionCommandHookToken } from "#shared/session-inbox-address.js";
-import type {
-  SessionHandoverPayload,
-  SessionInboxHandle,
-  SessionInboxPayload,
+import {
+  createLocalCancelController,
+  type SessionHandoverPayload,
+  type SessionInboxHandle,
+  type SessionInboxPayload,
 } from "#execution/session-inbox/inbox.js";
 import type { TurnSelection } from "#execution/session/input-queue.js";
 import type { SessionHandoffStart, WorkflowEntryResult } from "#execution/session/entry-input.js";
@@ -180,12 +181,24 @@ type RetainedAttempt = {
 export class SessionHandoff {
   private readonly input: SessionHandoffInput;
   private anchor: Hook<WorkflowEntryResult> | undefined;
+  private preparedActivation: Hook<SessionOwnerActivation> | undefined;
   private readonly incompatibleTargetDeploymentIds = new Set<string>();
   private attempts = 0;
   private worldUnsupported = false;
 
   constructor(input: SessionHandoffInput) {
     this.input = input;
+  }
+
+  prepareWhenIdle(): void {
+    if (this.worldUnsupported) return;
+    this.ensureAnchor();
+    if (this.preparedActivation === undefined) {
+      const ownerRunId = getWorkflowMetadata().workflowRunId;
+      this.preparedActivation = createHook<SessionOwnerActivation>({
+        token: `${ownerRunId}:handoff:${String(this.attempts)}`,
+      });
+    }
   }
 
   async tryTransfer(
@@ -236,13 +249,16 @@ export class SessionHandoff {
     if (!isSessionStateIdleForHandoff(state)) return { kind: "retained", reason: "not-idle" };
     const ownerRunId = getWorkflowMetadata().workflowRunId;
     const attempt = this.attempts++;
+    const activation =
+      this.preparedActivation ??
+      createHook<SessionOwnerActivation>({
+        token: `${ownerRunId}:handoff:${String(attempt)}`,
+      });
+    this.preparedActivation = undefined;
     const attemptKey = `${ownerRunId}:${String(attempt)}`;
     const hookTokens = inbox.claimedTokens;
-    const activation = createHook<SessionOwnerActivation>({
-      token: `${ownerRunId}:handoff:${String(attempt)}`,
-    });
     this.ensureAnchor();
-    const attemptEnded = new AbortController();
+    const attemptEnded = createLocalCancelController();
     const startedAt = Date.now();
     try {
       let candidateRunId: string;
@@ -279,6 +295,7 @@ export class SessionHandoff {
       let watch: RunWatch | undefined;
       let deadline: Promise<AttemptSettlement> | undefined;
       while (true) {
+        if (inbox.takenOver) return await this.handOver(attemptKey);
         const needsDeadline = inbox.hasPending() || inbox.claimedTokens.length < hookTokens.length;
         if (watch === undefined && deadline === undefined && needsDeadline) {
           const remaining = startedAt + HANDOFF_BOOT_DEADLINE_MS - Date.now();
@@ -327,6 +344,7 @@ export class SessionHandoff {
   }
 
   async adoptTakeover(): Promise<{ readonly kind: "transferred" }> {
+    await Promise.allSettled([this.disposePreparedActivation()]);
     await reportSessionTakenOverOutsideAttemptStep({ sessionId: this.input.sessionId });
     this.ensureAnchor();
     return { kind: "transferred" };
@@ -408,7 +426,14 @@ export class SessionHandoff {
     });
   }
 
+  private async disposePreparedActivation(): Promise<void> {
+    const prepared = this.preparedActivation;
+    this.preparedActivation = undefined;
+    if (prepared !== undefined) await disposeHook(prepared);
+  }
+
   async awaitAnchoredResult(): Promise<WorkflowEntryResult> {
+    await Promise.allSettled([this.disposePreparedActivation()]);
     if (this.anchor === undefined) throw new Error("Session anchor was never claimed.");
     try {
       return await this.anchor;
@@ -418,10 +443,15 @@ export class SessionHandoff {
   }
 
   async disposeAnchor(): Promise<void> {
-    if (this.anchor === undefined) return;
     const anchor = this.anchor;
     this.anchor = undefined;
-    await disposeHook(anchor);
+    const results = await Promise.allSettled([
+      this.disposePreparedActivation(),
+      anchor === undefined ? Promise.resolve() : disposeHook(anchor),
+    ]);
+    for (const result of results) {
+      if (result.status === "rejected") throw result.reason;
+    }
   }
 
   private async reportRetained(

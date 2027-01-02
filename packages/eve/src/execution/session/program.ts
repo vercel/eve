@@ -116,6 +116,7 @@ export type SessionMoves = Pick<
   | "adoptTakeover"
   | "awaitAnchoredResult"
   | "disposeAnchor"
+  | "prepareWhenIdle"
   | "tryCompactionTransfer"
   | "tryPrewarmTransfer"
   | "tryTransfer"
@@ -129,6 +130,7 @@ const RETAINED: SessionMoves = {
     throw new Error("A session its host keeps in one place never moves, so nothing anchors it.");
   },
   disposeAnchor: async () => {},
+  prepareWhenIdle: () => {},
   tryCompactionTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryPrewarmTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
   tryTransfer: async () => ({ kind: "retained", reason: "same-deployment" }),
@@ -235,6 +237,7 @@ async function reportResultToAnchor(
       await boot.anchor.notify?.(result);
       return;
     case "successor":
+      await handoff.disposeAnchor();
       if (loop?.kind === "transferred") return;
       await boot.anchor.notify(result);
       return;
@@ -441,8 +444,7 @@ async function runSessionLoop(
     }
   };
 
-  let turnControl =
-    boot.initialTurnControl ?? (boot.anchor.kind === "self" ? createTurnControl() : undefined);
+  let turnControl: TurnControl | undefined = boot.initialTurnControl ?? createTurnControl();
   let compactionHandoffDue = false;
   const runTurn = async (payload: TurnStepPayload | undefined): Promise<TurnOutcome> => {
     const caller = progress.caller;
@@ -569,6 +571,7 @@ async function runSessionLoop(
           .finally(() => {
             prewarmSettled = true;
           });
+        if (!inbox.hasPending() && queue.pendingCount === 0) handoff.prepareWhenIdle();
         return await awaitPrewarmedAction();
       case "parked":
         return { action: { kind: "park" }, kind: "action" };
@@ -652,6 +655,7 @@ async function runSessionLoop(
       if (transferred !== undefined) return transferred;
 
       armTimer();
+      if (!inbox.hasPending() && queue.pendingCount === 0) handoff.prepareWhenIdle();
 
       turnControl ??= createTurnControl();
       const next = await nextParkedActivity();

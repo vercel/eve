@@ -7,7 +7,6 @@ import {
   deserializeContext,
   IncompatibleStateLayoutError,
 } from "#execution/session/serialize-context.js";
-import type { SessionCheckpointMigration } from "#backcompat/checkpoints/checkpoint-migrations.js";
 import { readDurableSession } from "#execution/durable-session-read.js";
 import { isSessionStateIdleForHandoff } from "#hosts/workflow/session/handoff-state.js";
 import type { SessionOwnerActivation } from "#hosts/workflow/session/handoff.js";
@@ -85,17 +84,26 @@ export async function startSuccessorStep(input: SuccessorStartInput): Promise<Su
     checkpoint,
     handoffVersion: SESSION_HANDOFF_VERSION,
     kind: "handoff",
+    ownerAttributesStamped: true,
     ownerDeploymentId: targetDeploymentId,
     sessionWritable,
     sessionId: anchorRunId,
+    sourceEveVersion: resolveInstalledPackageInfo().version,
   };
   const run = await startWorkflowOnDeployment(
     workflowEntryReference,
     [workflowInput],
     targetDeploymentId,
-    checkpoint.retention === undefined
-      ? undefined
-      : { experimental_retention: checkpoint.retention },
+    {
+      attributes: {
+        [EVE_SESSION_ATTRIBUTE]: anchorRunId,
+        [EVE_DIRECT_REPLY_ATTRIBUTE]: "1",
+        [EVE_PREWARM_ATTRIBUTE]: "1",
+      },
+      ...(checkpoint.retention !== undefined && {
+        experimental_retention: checkpoint.retention,
+      }),
+    },
   );
   return { kind: "started", runId: run.runId };
 }
@@ -106,13 +114,29 @@ export async function hasRunEndedStep(input: { readonly runId: string }): Promis
   return await hasRunEnded(input.runId);
 }
 
+export type PreparedCheckpointValidationInput = Pick<
+  SessionCheckpoint,
+  "serializedContext" | "sessionState" | "sessionTimeoutMs"
+>;
+
+export type PreparedCheckpointMigration =
+  | { readonly kind: "incompatible"; readonly detail: string }
+  | {
+      readonly kind: "current" | "pre-v27";
+      readonly checkpoint: PreparedCheckpointValidationInput;
+    };
+
 export type SessionCheckpointValidation =
   | { readonly kind: "valid" }
   | { readonly kind: "incompatible"; readonly reason: "checkpoint-version" }
   | { readonly kind: "source-gone" };
 
 export async function prepareSuccessorStep(input: {
-  readonly migration: Exclude<SessionCheckpointMigration, { readonly kind: "busy" }>;
+  readonly migration: PreparedCheckpointMigration;
+  readonly ownerAttributes?: {
+    readonly sourceEveVersion?: string;
+    readonly stamped?: boolean;
+  };
   readonly sessionId: string;
   readonly source: { readonly runId: string; readonly hookTokens: readonly string[] };
 }): Promise<SessionCheckpointValidation> {
@@ -131,8 +155,7 @@ export async function prepareSuccessorStep(input: {
     if (migration.kind === "pre-v27") return unreadable(detail);
     throw new Error(detail);
   };
-  const checkpoint =
-    migration.kind === "pre-v27" ? migration.imported.checkpoint : migration.checkpoint;
+  const { checkpoint } = migration;
   const timeout = checkpoint.sessionTimeoutMs;
   if (
     timeout !== false &&
@@ -152,7 +175,10 @@ export async function prepareSuccessorStep(input: {
     return refuse("Session checkpoint contains pending work and cannot be handed off.");
   }
   if (!(await holdsEveryAddress(input.source))) return { kind: "source-gone" };
-  await recordSessionOwner(input.sessionId);
+  const ownerStampedForCurrentVersion =
+    input.ownerAttributes?.stamped === true &&
+    input.ownerAttributes.sourceEveVersion === resolveInstalledPackageInfo().version;
+  if (!ownerStampedForCurrentVersion) await recordSessionOwner(input.sessionId);
   if (migration.kind === "pre-v27")
     log.info("session handoff accepted from an owner before v27", { sessionId: input.sessionId });
   return { kind: "valid" };
