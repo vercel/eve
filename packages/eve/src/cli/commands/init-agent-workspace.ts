@@ -5,8 +5,8 @@ import pc from "picocolors";
 
 import { eveCliBanner } from "#cli/banner.js";
 
-import { assertValidPublicAgentName } from "#internal/agent-name.js";
-import { findEveProjectContext, MissingAgentFilesError } from "#internal/project-context.js";
+import { assertValidPublicAgentName } from "#discover/agent-name.js";
+import { findEveProjectContext, MissingAgentFilesError } from "#discover/project-context.js";
 import { resolveInitAgentSettings } from "#shared/default-agent-model.js";
 import type { AgentReasoningDefinition } from "#shared/agent-definition.js";
 import { validateModelSlug } from "#setup/flows/model-source-change.js";

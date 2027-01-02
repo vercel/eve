@@ -21,7 +21,7 @@ import type { ExtensionMountMetadata } from "#shared/host-metadata.js";
 import { escapeRegex, exactRegex, pathsRegex } from "#internal/bundler/filters.js";
 import type { ExternalsPolicy } from "#internal/nitro/host/externals-policy.js";
 import { createHostedGraphPlugin } from "#internal/nitro/host/hosted-graph-plugin.js";
-import { workflowHandlerPath } from "#internal/nitro/host/host-routes.js";
+import { workflowHandlerPath } from "#internal/nitro/host/render-host-routes.js";
 import type { WorkflowArtifacts } from "#internal/workflow-build/builder.js";
 import {
   WORKFLOW_FLOW_ASSETS_DIR,

@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import type { SessionAuthContext } from "#channel/types.js";
 import { createAgent } from "#embed/create-agent.js";
 import { eveChannel, type EveAuthFn } from "#eve-channel/index.js";

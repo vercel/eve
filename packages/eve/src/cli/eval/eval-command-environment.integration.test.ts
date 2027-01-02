@@ -35,7 +35,7 @@ vi.mock("#evals/target.js", async (importOriginal) => ({
   resolveEvalTargetHandle: mockedEvalDependencies.resolveEvalTargetHandle,
 }));
 
-vi.mock("#cli/dev/in-process-dev.js", () => ({
+vi.mock("#hosts/dev-server/in-process-dev.js", () => ({
   createInProcessDevelopmentServer: mockedEvalDependencies.createDevelopmentServer,
 }));
 

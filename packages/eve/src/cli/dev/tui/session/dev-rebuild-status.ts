@@ -1,4 +1,4 @@
-import type { WatcherChangeEvent } from "#internal/nitro/host/dev-watcher-log.js";
+import type { WatcherChangeEvent } from "#hosts/dev-server/watcher-log.js";
 
 type DevRebuildPhase = "rebuilding" | "rebuilt" | "reloading";
 

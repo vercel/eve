@@ -34,7 +34,7 @@ import type { DynamicSubagentAgentConfig } from "#subagents/dynamic-agent-config
 import { readConversationId } from "#context/conversation-identity.js";
 import { buildConversationContext } from "#channel/conversation-context.js";
 import { ConversationContextKey } from "#context/conversation-context.js";
-import { resolveInstrumentationEnvironment } from "#internal/application/dev-environment.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import { configuredModelIdOf } from "#models/options.js";
 
 export function buildRunContext(input: {

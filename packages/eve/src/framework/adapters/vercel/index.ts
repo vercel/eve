@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-import { resolveEveProjectContext } from "#internal/project-context.js";
+import { resolveEveProjectContext } from "#discover/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
 import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
 import {

@@ -49,6 +49,7 @@ import { createLogger } from "#context/logging.js";
 import { defineChannel, type ChannelDefinition } from "#definitions/authoring/channel.js";
 import { channelOf } from "#definitions/frame.js";
 import { ChannelKey } from "#execution/session/runtime-context-keys.js";
+import { resolveInstrumentationEnvironment } from "#shared/dev-environment.js";
 import type { ActorChannelHost, ChannelBatchItem } from "#hosts/fenced/actor-channel.js";
 import { projectActiveTurnFromRecord } from "#hosts/fenced/active-turn.js";
 import type { ChannelBindingRecord, ChannelDeliveryMeta } from "#hosts/fenced/session-record.js";
@@ -91,12 +92,6 @@ export class ChannelNotRegisteredError extends Error {
 export const MAX_CHANNEL_META_BYTES = 64 * 1024;
 const utf8 = new TextEncoder();
 const log = createLogger("hosts.channel-dispatch");
-
-function resolveInstrumentationEnvironment(): "development" | "preview" | "production" {
-  const env = typeof process !== "undefined" ? process.env : undefined;
-  if (env?.EVE_DEV === "1" || env?.VERCEL_ENV === "development") return "development";
-  return env?.VERCEL_ENV === "preview" ? "preview" : "production";
-}
 
 export function toReadable<T>(
   iterable: AsyncIterable<T>,

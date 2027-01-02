@@ -1,6 +1,6 @@
 import { NonRetryableError } from "#shared/run-errors.js";
 import { requestPublicDestination, UnsafeDestinationError } from "#execution/public-destination.js";
-import { isLocalDevelopmentServer } from "#internal/application/dev-environment.js";
+import { isLocalDevelopmentServer } from "#shared/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import { createLogger } from "#context/logging.js";
 import { isObject } from "#shared/guards.js";

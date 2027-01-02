@@ -1445,7 +1445,9 @@ export async function checkRule93PackagingAndCiIntegrity(
 
 // ---------- Rule 103: Nitro host route auth classification & private Vercel function guard ----------
 
-const RULE103_HOST_ROUTES_FILE = "packages/eve/src/internal/nitro/host/host-routes.ts";
+const RULE103_HOST_ROUTES_FILE = "packages/eve/src/routes/host-route-table.ts";
+const RULE103_RENDER_HOST_ROUTES_FILE =
+  "packages/eve/src/internal/nitro/host/render-host-routes.ts";
 const RULE103_ROUTE_HANDLERS_FILE = "packages/eve/src/internal/nitro/host/route-handlers.ts";
 
 /**
@@ -1941,12 +1943,18 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
   /** @type {Violation[]} */
   const violations = [];
   const hostRoutesAbs = join(repoRoot, RULE103_HOST_ROUTES_FILE);
+  const renderHostRoutesAbs = join(repoRoot, RULE103_RENDER_HOST_ROUTES_FILE);
   const routeHandlersAbs = join(repoRoot, RULE103_ROUTE_HANDLERS_FILE);
-  const [hostRoutesRaw, routeHandlersRaw] = await Promise.all([
+  const [hostRoutesRaw, renderHostRoutesRaw, routeHandlersRaw] = await Promise.all([
     readFile(hostRoutesAbs, "utf8"),
+    readFile(renderHostRoutesAbs, "utf8").catch(() => undefined),
     readFile(routeHandlersAbs, "utf8"),
   ]);
   const hostRoutesAst = sourceFileCache.getOrParse(hostRoutesAbs, hostRoutesRaw);
+  const renderHostRoutesAst =
+    renderHostRoutesRaw === undefined
+      ? undefined
+      : sourceFileCache.getOrParse(renderHostRoutesAbs, renderHostRoutesRaw);
   const routeHandlersAst = sourceFileCache.getOrParse(routeHandlersAbs, routeHandlersRaw);
 
   /** @type {Map<string, import("typescript/ast").TypeLiteralNode>} */
@@ -1957,6 +1965,24 @@ export async function checkRule103NitroHostRouteInvariants(sourceFileCache, repo
   let classificationDecl;
   /** @type {Map<string, import("typescript/ast").Node>} */
   const hostLocalFunctions = new Map();
+
+  const collectFunctions = (ast) => {
+    walkAst(ast, (node) => {
+      if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {
+        hostLocalFunctions.set(node.name.text, node.body);
+      } else if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer !== undefined
+      ) {
+        const init = unwrapExpression(node.initializer);
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+          hostLocalFunctions.set(node.name.text, init.body);
+        }
+      }
+    });
+  };
+  if (renderHostRoutesAst !== undefined) collectFunctions(renderHostRoutesAst);
 
   walkAst(hostRoutesAst, (node) => {
     if (ts.isFunctionDeclaration(node) && node.name !== undefined && node.body !== undefined) {

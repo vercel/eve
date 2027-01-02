@@ -1,6 +1,6 @@
 // @linux-only: OAuth token sharing
 import { afterEach, expect, it, vi } from "vitest";
-import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#internal/application/dev-transport.js";
+import { DEVELOPMENT_WORKFLOW_SECRET_ENV } from "#services/dev-client/transport.js";
 const stored = vi.hoisted(() => new Map<string, string>());
 vi.mock("just-secrets", () => ({
   secrets: {
@@ -10,7 +10,7 @@ vi.mock("just-secrets", () => ({
     },
   },
 }));
-vi.mock("#internal/development-environment.js", () => ({
+vi.mock("#services/dev-client/environment.js", () => ({
   loadDevelopmentEnvironmentFiles: async () => {},
 }));
 import { writeVercelSession } from "./store.js";

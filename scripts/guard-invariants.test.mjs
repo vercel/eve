@@ -40,6 +40,7 @@ import {
   checkRule96WorkflowQuarantine,
   checkRule97NoFunctionToStringCacheKey,
   checkRule98NoHarnessLayerPrepareHooks,
+  checkRule99NitroProductionOnly,
   checkRule101RuntimeValueSccs,
   checkRule102PhaseDag,
   collectRule101ValueImports,
@@ -577,7 +578,12 @@ test("rules 81–82 keep built-in adapters out of runtime and public entries thi
     ["public/memory/index.ts", "export const implementedHere = () => true;", 82],
     ["public/memory/index.ts", 'export * from "#memory/index.js";', undefined],
     ["execution/example.ts", 'import("#public/memory/index.js");', 82],
-    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', undefined],
+    ["sandbox/providers/docker.ts", 'import("#public/sandbox/provider.js");', 82],
+    [
+      "sandbox/runtime/bindings/vercel-errors.ts",
+      'import("#public/workflow/index.js");',
+      undefined,
+    ],
     ["tools/provided/sleep.ts", 'import("#public/tools/index.js");', undefined],
     ["public/react/index.ts", 'export * from "#client/frameworks/react/index.js";', undefined],
     ["public/react/index.ts", 'export * from "#client/frameworks/vue/index.js";', 82],
@@ -644,7 +650,7 @@ test("rule 44 blocks sandbox orchestration imports inside sandbox bindings and p
       'import "#sandbox/state.js"; export const p = defineSandboxProvider({});',
       [],
     ],
-    ["sandbox/runtime/bindings/docker.ts", 'import "#public/sandbox/provider.js";', []],
+    ["sandbox/runtime/bindings/docker.ts", 'import "#sandbox/contracts/provider.js";', []],
   ];
   for (const [file, code, expected] of cases) {
     const violations = [];
@@ -1127,7 +1133,7 @@ test("rule 96 permits allowlisted quarantine files and dynamic-only imports in t
   );
   checkRule96WorkflowQuarantine(
     makeFile(
-      "packages/eve/src/internal/nitro/routes/runtime-stack.ts",
+      "packages/eve/src/routes/runtime-stack.ts",
       `import { createWorkflowRuntime } from "#hosts/workflow/runtime.js";`,
     ),
     violations,
@@ -1350,9 +1356,11 @@ test("rule 102 enforces compilation and lowering phase DAG boundaries", () => {
 test("rule 103 enforces Nitro host route auth classification and private Vercel function guards", async () => {
   const dir = mkdtempSync(join(tmpdir(), "eve-rule103-"));
   const hostDir = join(dir, "packages/eve/src/internal/nitro/host");
+  const routesDir = join(dir, "packages/eve/src/routes");
   mkdirSync(hostDir, { recursive: true });
+  mkdirSync(routesDir, { recursive: true });
   const write = (hostRoutes, routeHandlers) => {
-    writeFileSync(join(hostDir, "host-routes.ts"), hostRoutes);
+    writeFileSync(join(routesDir, "host-route-table.ts"), hostRoutes);
     writeFileSync(join(hostDir, "route-handlers.ts"), routeHandlers);
   };
   const validHandlers = `
@@ -1560,5 +1568,24 @@ test("rule 103 enforces Nitro host route auth classification and private Vercel 
     );
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("rule 99 keeps Nitro host production-only", () => {
+  const cases = [
+    ["hosts/dev-server/in-process-http.ts", 'import "#internal/nitro/host/types.js";', [99]],
+    ["cli/dev/command.ts", 'import "#internal/nitro/host.js";', [99]],
+    ["routes/channel-dispatch.ts", 'import "#internal/nitro/host/render-host-routes.js";', [99]],
+    ["hosts/dev-server/in-process-http.ts", 'import "#routes/host-route-table.js";', []],
+    ["cli/commands/build.ts", 'import "#internal/nitro/host.js";', []],
+  ];
+  for (const [file, code, expected] of cases) {
+    const violations = [];
+    checkRule99NitroProductionOnly(makeFile(`packages/eve/src/${file}`, code), violations);
+    assert.deepEqual(
+      violations.map(({ rule }) => rule),
+      expected,
+      `${file}: ${code}`,
+    );
   }
 });

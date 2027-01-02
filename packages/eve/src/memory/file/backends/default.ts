@@ -1,4 +1,4 @@
-import { isEveDevEnvironment } from "#internal/application/dev-environment.js";
+import { isEveDevEnvironment } from "#shared/dev-environment.js";
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
 import type { MemoryDocumentBackend } from "#memory/file/backend.js";
 import { inMemory } from "#memory/file/backends/in-memory.js";

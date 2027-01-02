@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { addImports, addServerPlugin, defineNuxtModule, extendRouteRules } from "@nuxt/kit";
 
 import { isVercelEnvironment } from "#shared/vercel-environment.js";
-import { attachDevelopmentProxyPeerHeader } from "#internal/http/dev-client-address.js";
+import { attachDevelopmentProxyPeerHeader } from "#services/dev-client/address.js";
 import type { VercelServicesConfig } from "#framework/adapters/vercel/vercel-services-config.js";
 import { EVE_ROUTE_PREFIX } from "#protocol/routes.js";
 import { EVE_VERCEL_ROUTE_PATH_BLOCK_ROUTE, joinEveRoutePath } from "#shared/eve-route-path.js";

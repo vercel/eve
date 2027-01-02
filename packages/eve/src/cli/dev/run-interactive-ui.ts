@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
-import { devBootPhase, type DevBootProgressReporter } from "#internal/dev-boot-progress.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { devBootPhase, type DevBootProgressReporter } from "#hosts/dev-server/boot-progress.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import {
   resumeDevelopmentRuntimeArtifacts,
   suspendDevelopmentRuntimeArtifacts,

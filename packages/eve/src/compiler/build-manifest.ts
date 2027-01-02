@@ -87,7 +87,7 @@ import {
   type AuthoredModuleGraph,
 } from "#internal/authored-module-graph.js";
 import { runWithInProcessCompile } from "#internal/in-process-compile-scope.js";
-import { findEveProjectContext } from "#internal/project-context.js";
+import { findEveProjectContext } from "#discover/project-context.js";
 import type { ModelMetadata } from "#models/catalog.js";
 import { createCompiledRuntimeModelCatalogLoader } from "#services/model-catalog-loader.js";
 import { ROOT_COMPILED_AGENT_NODE_ID } from "#shared/agent-node-id.js";

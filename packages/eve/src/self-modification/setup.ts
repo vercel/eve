@@ -15,7 +15,7 @@ import {
   runVercelCaptureStdout,
   type VercelCaptureResult,
 } from "#setup/primitives/run-vercel.js";
-import type { VercelProjectLink } from "#internal/vercel/project-link.js";
+import type { VercelProjectLink } from "#services/vercel/project-link.js";
 
 import { renderLocalSelfModificationExtension } from "./scaffold.js";
 

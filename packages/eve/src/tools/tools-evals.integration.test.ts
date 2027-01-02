@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { defineChannel, isChannel, POST } from "#channels/index.js";
-import { createInProcessEvalHarness } from "#cli/dev/in-process-eval.js";
+import { createInProcessEvalHarness } from "#evals/in-process-eval.js";
 import { createAgent } from "#embed/create-agent.js";
 import { defineEval } from "#evals/define-eval.js";
 import { equals } from "#evals/expect/index.js";

@@ -1,7 +1,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import type { AgentWorkspace } from "#internal/project-context.js";
+import type { AgentWorkspace } from "#discover/project-context.js";
 import { writeMultiAgentSummary } from "#internal/vercel-agent-summary.js";
 import { assembleEveVercelServices } from "#framework/adapters/vercel/assemble-eve-services.js";
 import { buildMultiAgentLandingPage } from "#internal/vercel/build-multi-agent-landing-page.js";

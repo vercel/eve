@@ -2,6 +2,7 @@ import type { MessageContent } from "#shared/message-content.js";
 import { validateSessionHistory } from "#internal/session-history.js";
 import type { SessionHistoryMessage } from "#shared/session-history.js";
 
+export { validateSessionHistory };
 export type { SessionHistoryMessage };
 
 import type { SendPayload } from "#channel/routes.js";
